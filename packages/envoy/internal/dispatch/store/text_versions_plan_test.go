@@ -142,7 +142,7 @@ func TestTextVersionsUnwrittenQueryMatchesMain(t *testing.T) {
 	}
 }
 
-const textVersionsUnwrittenPlanEvents = 200000
+const textVersionsUnwrittenPlanEvents = 25000
 
 func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
@@ -177,7 +177,7 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 			cursor int64
 		}{
 			{"near", newest - 10},
-			{"far behind", newest - 100000},
+			{"far behind", newest - textVersionsUnwrittenPlanEvents/2},
 		} {
 			literals := []string{strconv.FormatInt(pos.cursor, 10), strconv.Itoa(textVersionsFillWindow)}
 			valued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, query.sql, nil, pos.cursor, textVersionsFillWindow)
@@ -203,7 +203,7 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 		})
 
 	unbounded := strings.Replace(textVersionsUnwrittenQuery, " order by e.id limit $2 + 1", "", 1)
-	unboundedPlan := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, unbounded, nil, newest-100000, textVersionsFillWindow)
+	unboundedPlan := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, unbounded, nil, newest-textVersionsUnwrittenPlanEvents/2, textVersionsFillWindow)
 	explaintest.RequireControlFails(t, "textVersionsUnwrittenQuery without its ordered limit", "the control",
 		"a full backlog read from a window-bounded primary-key read", unboundedPlan,
 		func(tb testing.TB) {

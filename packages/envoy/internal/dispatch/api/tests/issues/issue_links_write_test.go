@@ -54,7 +54,7 @@ func TestAPatchWritesOnlyTheLinksThatChange(t *testing.T) {
 		if answered := apitest.DecodeBody[model.Issue](t, response).ExternalLinks; !slices.Equal(answered, step.answer) {
 			t.Errorf("%s: the answer holds %v, want %v", step.name, answered, step.answer)
 		}
-		if read := apitest.ReadTestIssue(t, handler, key).ExternalLinks; !slices.Equal(read, step.answer) {
+		if read := apitest.ReadIssue(t, handler, key, "alice").ExternalLinks; !slices.Equal(read, step.answer) {
 			t.Errorf("%s: a read finds %v, want %v", step.name, read, step.answer)
 		}
 		writes := map[string]int64{}

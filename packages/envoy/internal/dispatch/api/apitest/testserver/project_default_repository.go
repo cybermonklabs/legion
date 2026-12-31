@@ -6,16 +6,20 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func SetDefaultRepository(t *testing.T, handler http.Handler, project string, repo any) api.ProjectDefaultRepositoryForTest {
+type ProjectDefaultRepositoryRow struct {
+	Project string  `json:"key"`
+	Repo    *string `json:"default_repository"`
+}
+
+func SetDefaultRepository(t *testing.T, handler http.Handler, project string, repo any) ProjectDefaultRepositoryRow {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
-		map[string]any{"repo": repo}, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+project,
+		map[string]any{"default_repository": repo}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("set %s's default repository to %v: status=%d body=%s", project, repo, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.ProjectDefaultRepositoryForTest](t, response)
+	return apitest.DecodeBody[ProjectDefaultRepositoryRow](t, response)
 }

@@ -5,9 +5,9 @@ package legion_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T) {
@@ -56,6 +55,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 			attempt := rig.Take(t, "source", team)
 			worker := rig.Worker(t, "session-0123456789abcdef")
 			binding := rig.Confirm(t, attempt, team, worker)
+			rig.Github.RejectRequests(t)
 			url := "https://github.com/acme/widgets/pull/70"
 			if !tc.attributed {
 				apitest.WantStatus(t, "link a pull request without claiming its work", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
@@ -131,91 +131,35 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 	const repo, number, repositoryID = "acme/widgets", 70, int64(31)
 	pullID := apitest.TestPullID(repositoryID, number)
 	for _, tc := range []struct {
-		name          string
-		reused        bool
-		cached        bool
-		outage        bool
-		unidentified  bool
-		replaced      bool
-		stopped       bool
-		cancelled     bool
-		wantDelivered bool
+		name         string
+		unidentified bool
+		stopped      bool
+		cancelled    bool
 	}{
-		{name: "exact pull", wantDelivered: true},
-		{name: "unique observed pull", cached: true, wantDelivered: true},
-		{name: "outage and exact retry", outage: true, wantDelivered: true},
-		{name: "stop during outage", outage: true, stopped: true},
-		{name: "cancelled in a new plan during outage", outage: true, cancelled: true},
+		{name: "receipt accepted before attribution"},
+		{name: "stop while the event is missing", stopped: true},
+		{name: "cancelled in a new plan while the event is missing", cancelled: true},
 		{name: "missing original identity", unidentified: true},
-		{name: "replacement returned by GitHub", replaced: true},
-		{name: "different repository at the same name", reused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-			// GitHub's repository read answers the id the case's pull reads carry, so the default
-			// repository's write records it for the project as production does.
 			rig.ServeRepositoryRead(repo)
 			f.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
 				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
 			})
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
-			if tc.unidentified {
-				f.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusServiceUnavailable)
-				})
-			}
 			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
 				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, repo)
 			f.SetPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
-				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
+				map[string]any{"id": "dependent", "role": "implementer", "merges": false, "needs": []string{"source"}})
 			attempt := f.Take(t, "source", f.Team)
 			worker := f.Worker(t, "session-0123456789abcdef")
+			f.Github.RejectRequests(t)
 			binding := f.Confirm(t, attempt, f.Team, worker)
 
 			url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 			now := time.Now().UTC()
-			answer := func(status int, body any) http.HandlerFunc {
-				return func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, status, body) }
-			}
-			f.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", answer(http.StatusOK,
-				map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read"}}))
-			f.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation), answer(http.StatusCreated,
-				map[string]any{"token": "ghs_tour", "expires_at": now.Add(time.Hour).Format(time.RFC3339)}))
-			var reads atomic.Int32
-			var providerDown atomic.Bool
-			providerDown.Store(tc.outage || tc.cached)
-			f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
-				reads.Add(1)
-				if providerDown.Load() {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				id := repositoryID
-				if tc.replaced {
-					id++
-				}
-				core.WriteJSON(w, http.StatusOK, map[string]any{
-					"id": apitest.TestPullID(id, number), "number": number, "state": "open", "html_url": url, "title": f.Issue.Key + ": source",
-					"created_at": now, "updated_at": now,
-					"base": map[string]any{"ref": "main", "repo": map[string]any{"id": id, "full_name": repo}},
-					"head": map[string]any{"ref": "legion/work", "sha": apitest.TaskWorkflowHead, "repo": map[string]any{"id": id, "full_name": repo}},
-				})
-			})
-			var observed bool
-			if err := f.Database.Pool.QueryRow(t.Context(), `select exists (select from pull_request_heads where repo = $1 and number = $2)`,
-				repo, number).Scan(&observed); err != nil || observed {
-				t.Fatalf("the pull must exist at GitHub before Dispatch has observed it: observed=%t err=%v", observed, err)
-			}
-			if tc.cached {
-				if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, delivery.PullRequestHead{
-					Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: pullID,
-					HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
-					URL: url, EventAt: &now, CheckedAt: &now,
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			facts := report.Facts{
 				Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: number},
@@ -223,49 +167,47 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 			if !tc.unidentified {
 				facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, pullID
 			}
-			if tc.outage || tc.unidentified || tc.replaced {
-				// GitHub naming a replacement is a conflict; an answer nobody can read waits for a retry.
-				status, code := http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
-				if tc.replaced {
-					status, code = http.StatusConflict, "RUN_REPORT_CONFLICT"
-				}
-				apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), status, code)
+			if tc.unidentified || tc.stopped || tc.cancelled {
+				apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				if apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Report != nil {
 					t.Fatal("unproved identity left an accepted receipt")
 				}
-				if tc.unidentified {
-					apitest.WriteKnownMergeOnBase(t, f.Database, repo, number, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("d", 40))
-					apitest.SeedExec(t, f.Database, "an earlier release recorded the merge without GitHub IDs", `update pull_request_heads
-						set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, repo, number)
-					apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
-					if apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Report != nil {
-						t.Fatal("a later attributed row gave an unidentified submission a receipt")
-					}
-					return
+			}
+			if tc.unidentified {
+				apitest.WriteKnownMergeOnBase(t, f.Database, repo, number, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("d", 40))
+				apitest.SeedExec(t, f.Database, "an earlier release recorded the merge without GitHub IDs", `update pull_request_heads
+					set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, repo, number)
+				apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				if apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Report != nil {
+					t.Fatal("a later attributed row gave an unidentified submission a receipt")
 				}
-				if tc.replaced {
-					return
+				return
+			}
+			if tc.stopped || tc.cancelled {
+				if tc.cancelled {
+					apitest.WantStatus(t, "cancel the task in a new plan version while the pull event is missing",
+						f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+							"source": "default", "generation": 2,
+							"tasks":         []map[string]any{{"id": "dependent", "role": "implementer"}},
+							"cancellations": []map[string]string{{"task": "source", "reason": "Nobody can confirm its pull request."}},
+						}), http.StatusOK)
+				} else {
+					apitest.WantStatus(t, "retire the launch while the pull event is missing",
+						f.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
 				}
-				if tc.stopped || tc.cancelled {
-					if tc.cancelled {
-						apitest.WantStatus(t, "cancel the task in a new plan version while GitHub is unavailable",
-							f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
-								"source": "default", "generation": 2,
-								"tasks":         []map[string]any{{"id": "dependent", "role": "implementer"}},
-								"cancellations": []map[string]string{{"task": "source", "reason": "Nobody can confirm its pull request."}},
-							}), http.StatusOK)
-					} else {
-						apitest.WantStatus(t, "retire the original launch while GitHub is unavailable",
-							f.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
-					}
-					history := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay a stopped launch as history",
-						f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
-					if history.Status != report.Historical || !reflect.DeepEqual(history.Facts, facts) {
-						t.Fatalf("the stopped launch's pending report returned %+v", history)
-					}
-					return
+				history := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay a stopped launch as history",
+					f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
+				if history.Status != report.Historical || !reflect.DeepEqual(history.Facts, facts) {
+					t.Fatalf("the stopped launch's pending report returned %+v", history)
 				}
-				providerDown.Store(false)
+				return
+			}
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, delivery.PullRequestHead{
+				Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: pullID,
+				HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
+				URL: url, EventAt: &now, CheckedAt: &now,
+			}); err != nil {
+				t.Fatal(err)
 			}
 			receipt := f.ReportFor(t, attempt, binding, worker, facts)
 			var checked bool
@@ -291,57 +233,48 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				}
 			}
 			requireDelivery(false)
-			recordMerge := func(repository string, id int64) {
+			recordMerge := func() {
 				t.Helper()
 				now := time.Now().UTC()
 				if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, delivery.PullRequestHead{
-					Repo: repository, Number: number, PullRepositoryID: id, PullRequestID: apitest.TestPullID(id, number),
+					Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: pullID,
 					HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "merged",
-					VerifiedHeadRepository: repository,
+					VerifiedHeadRepository: repo,
 					IssueKey:               &f.Issue.Key, AttributionSource: "title", AttributionComplete: true, URL: url,
 					MergedAt: &now, EventAt: &now, CheckedAt: &now, MergeCommitSHA: strings.Repeat("c", 40),
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			observedRepositoryID := repositoryID
-			if tc.reused {
-				observedRepositoryID++
-			}
-			recordMerge(repo, observedRepositoryID)
+			recordMerge()
 			if got := len(f.Workflow(t).PullRequests); got != 1 {
 				t.Fatalf("workflow sees %d attributed pulls, want 1", got)
 			}
-			readsBeforeReplay := reads.Load()
-			if tc.cached && readsBeforeReplay != 0 {
-				t.Fatalf("a uniquely observed pair still made %d provider reads", readsBeforeReplay)
-			}
-			providerDown.Store(true)
 			if replay := f.ReportFor(t, attempt, binding, worker, facts); !reflect.DeepEqual(replay, receipt) {
 				t.Fatalf("report replay returned %+v, want original receipt %+v", replay, receipt)
 			}
-			if reads.Load() != readsBeforeReplay {
-				t.Fatal("receipt replay read GitHub")
+			requireDelivery(true)
+			path := "/tasks/dependent/take"
+			input := apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "dependent"))
+			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the released dependent",
+				f.Call(t, http.MethodPost, path, f.Daemon, input), http.StatusOK))
+			recordMerge()
+			f.ReportFor(t, attempt, binding, worker, facts)
+			repeated := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "replay that take after duplicate delivery",
+				f.Call(t, http.MethodPost, path, f.Daemon, input), http.StatusOK))
+			if repeated != grant {
+				t.Fatalf("take replay granted %+v, want %+v", repeated, grant)
 			}
-			requireDelivery(tc.wantDelivered)
-			if tc.wantDelivered {
-				path := "/tasks/dependent/take"
-				input := apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "dependent"))
-				grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the released dependent",
-					f.Call(t, http.MethodPost, path, f.Daemon, input), http.StatusOK))
-				recordMerge(repo, observedRepositoryID)
-				f.ReportFor(t, attempt, binding, worker, facts)
-				repeated := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "replay that take after duplicate delivery",
-					f.Call(t, http.MethodPost, path, f.Daemon, input), http.StatusOK))
-				if repeated != grant {
-					t.Fatalf("take replay granted %+v, want %+v", repeated, grant)
-				}
-				apitest.WantStatus(t, "the dependent cannot be taken again with a new request",
-					f.Call(t, http.MethodPost, path, f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "dependent"))), http.StatusConflict)
-				snapshot := f.Workflow(t)
-				if len(snapshot.Attempts) != 2 || apitest.TaskSlotIn(t, snapshot, "dependent").Ready {
-					t.Fatalf("replaying %s released the dependent more than once: %+v", receipt.ID, snapshot.Attempts)
-				}
+			apitest.WantStatus(t, "the dependent cannot be taken again with a new request",
+				f.Call(t, http.MethodPost, path, f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "dependent"))), http.StatusConflict)
+			snapshot := f.Workflow(t)
+			if len(snapshot.Attempts) != 2 || apitest.TaskSlotIn(t, snapshot, "dependent").Ready {
+				t.Fatalf("replaying %s released the dependent more than once: %+v", receipt.ID, snapshot.Attempts)
+			}
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
+			testserver.WantClosed(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+			if close.Status(t) != "done" || close.Events(t, "issue.closed") != 1 {
+				t.Fatal("verified close did not credit the merge of the pull accepted before attribution")
 			}
 		})
 	}
@@ -399,13 +332,11 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 			merged(&middle, &middle, otherHead, merge), merged(&after, &middle, strings.Repeat("e", 40), merge)}},
 	} {
 		for _, input := range []struct {
-			name                      string
-			attributedFirst, reversed bool
+			name     string
+			reversed bool
 		}{
-			{name: "before_attribution/original_order"},
-			{name: "before_attribution/reversed_order", reversed: true},
-			{name: "after_attribution/original_order", attributedFirst: true},
-			{name: "after_attribution/reversed_order", attributedFirst: true, reversed: true},
+			{name: "after_attribution/original_order"},
+			{name: "after_attribution/reversed_order", reversed: true},
 		} {
 			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
 				t.Parallel()
@@ -419,6 +350,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				f.SetPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 					map[string]any{"id": "dependent", "role": "implementer", "merges": false, "needs": []string{"source"}})
 				attempt := f.Take(t, "source", f.Team)
+				f.Github.RejectRequests(t)
 				worker := f.Worker(t, "session-0123456789abcdef")
 				binding := f.Confirm(t, attempt, f.Team, worker)
 				record := func(name string, row observation) {
@@ -441,9 +373,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 							strings.ToLower(name), number, row.head)
 					}
 				}
-				if input.attributedFirst {
-					record(repo, observation{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
-				}
+				record(repo, observation{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
 				receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{
 					Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}",
 					PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID},
@@ -455,13 +385,11 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					from workflow_run_reports where id = $1`, receipt.ID).Scan(&checked, &savedRepositoryID, &savedPullID); err != nil {
 					t.Fatal(err)
 				}
-				if checked != input.attributedFirst || savedRepositoryID != repositoryID || savedPullID != pullID {
-					t.Fatalf("receipt identity checked=%t, IDs=(%d,%d); want checked=%t, IDs=(%d,%d)",
-						checked, savedRepositoryID, savedPullID, input.attributedFirst, repositoryID, pullID)
+				if !checked || savedRepositoryID != repositoryID || savedPullID != pullID {
+					t.Fatalf("receipt identity checked=%t, IDs=(%d,%d); want checked with IDs=(%d,%d)",
+						checked, savedRepositoryID, savedPullID, repositoryID, pullID)
 				}
-				if input.attributedFirst {
-					apitest.SeedExec(t, f.Database, "replace the acceptance observation with the final evidence", `delete from pull_request_heads where repo = $1 and number = $2`, repo, number)
-				}
+				apitest.SeedExec(t, f.Database, "replace the acceptance observation with the final evidence", `delete from pull_request_heads where repo = $1 and number = $2`, repo, number)
 				names := [2]string{repo, renamed}
 				if input.reversed {
 					// The reader sorts by repository, so exchange the names to reverse its row order.
@@ -504,16 +432,6 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					if grant.Attempt == "" || grant.TeamRun != f.Team {
 						t.Fatalf("take returned invalid grant %+v", grant)
 					}
-					replay := f.Call(t, http.MethodPost, path, f.Daemon, input)
-					if repeated := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "replay the dependent take", replay, http.StatusOK)); repeated != grant {
-						t.Fatalf("take replay returned %+v, want %+v", repeated, grant)
-					}
-					fresh := f.Call(t, http.MethodPost, path, f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "dependent")))
-					apitest.WantStatus(t, "take the dependent under a fresh request", fresh, http.StatusConflict)
-					if got := len(f.Workflow(t).Attempts); got != 2 {
-						t.Fatalf("workflow has %d attempts, want the source and exactly one dependent", got)
-					}
-					t.Logf("dependent take=%d, replay=%d (same grant), fresh take=%d", take.Code, replay.Code, fresh.Code)
 				}
 				close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
 				response := close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t))
@@ -540,102 +458,42 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 	}
 }
 
-func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
+func TestAPlacementReportChecksTheIdentityRecordedAtLaunch(t *testing.T) {
 	for _, tc := range []struct {
-		name              string
-		anchor, anchored  bool
-		replaceRepository bool
-		legacyNamed       bool
-		provider          bool
-		noPullAtLaunch    bool
-		launchOutage      bool
-		staleAtLaunch     bool
-		conflictingReads  bool
-		keepStaleRow      bool
-		renamed           bool
+		name     string
+		atLaunch bool
+		repoOnly bool
+		noPull   bool
+		replace  bool
+		rename   bool
 	}{
-		{name: "matching pull and repository", anchor: true, anchored: true},
-		{name: "only repository known at launch", anchor: true},
-		{name: "GitHub supplies the repository ID at launch", anchor: true, provider: true},
-		{name: "launch before pull creation", anchor: true, provider: true, noPullAtLaunch: true, legacyNamed: true},
-		{name: "GitHub outage does not block launch", provider: true, launchOutage: true, noPullAtLaunch: true, legacyNamed: true},
-		{name: "same name reused after launch", anchor: true, anchored: true, replaceRepository: true},
-		{name: "same name reused after launch with a stale pull row", anchor: true, anchored: true, replaceRepository: true, keepStaleRow: true},
-		{name: "same name reused before launch", anchor: true, staleAtLaunch: true},
-		{name: "GitHub repository and pull reads disagree", anchor: true, conflictingReads: true},
-		{name: "the original repository was renamed", anchor: true, anchored: true, legacyNamed: true, renamed: true},
-		{name: "no launch anchor, then an attributed observation of the launch's pull"},
-		{name: "older client names the anchored pull", anchor: true, anchored: true, legacyNamed: true},
+		{name: "repository-only observation leaves the launch pull ID unknown", atLaunch: true, repoOnly: true},
+		{name: "pull number assigned with no IDs observed"},
+		{name: "launch before a pull number is assigned", noPull: true},
+		{name: "same name reused after launch", atLaunch: true, replace: true},
+		{name: "original pull observed under a renamed repository", atLaunch: true, rename: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
-			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
 				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, apitest.SettlementRepo)
-			if tc.provider {
-				apitest.SeedExec(t, f.Database, "Dispatch has no pull observation at launch", `delete from pull_request_heads
+			if !tc.atLaunch {
+				apitest.SeedExec(t, f.Database, "remove the pull observation before launch", `delete from pull_request_heads
 					where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
-			} else if !tc.anchor {
-				apitest.SeedExec(t, f.Database, "the launch cannot see either immutable ID", `update pull_request_heads
-					set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
-			} else if !tc.anchored {
-				apitest.SeedExec(t, f.Database, "the launch knows the repository but not its pull ID", `update pull_request_heads
+			} else if tc.repoOnly {
+				apitest.SeedExec(t, f.Database, "only the repository ID was observed", `update pull_request_heads
 					set pull_request_id = null where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 			}
-			if tc.staleAtLaunch {
-				apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("c", 40))
-			}
-			repoPath := "/repos/" + apitest.SettlementRepo
 			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
-			var metadataReads atomic.Int32
-			f.Github.Answer(http.MethodGet, repoPath, func(w http.ResponseWriter, _ *http.Request) {
-				metadataReads.Add(1)
-				if tc.launchOutage {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				if !tc.anchor {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				currentID := repositoryID
-				if tc.staleAtLaunch {
-					currentID++
-				}
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": currentID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
-			})
-			pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, apitest.SettlementPull)
-			servePullAs := func(id int64) {
-				f.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(id, apitest.SettlementPull), "number": apitest.SettlementPull,
-						"base": map[string]any{"repo": map[string]any{"id": id, "full_name": apitest.SettlementRepo}}})
-				})
-			}
-			switch {
-			case tc.staleAtLaunch, tc.conflictingReads:
-				servePullAs(repositoryID + 1)
-			case !tc.anchored:
-				f.Github.Answer(http.MethodGet, pullPath, http.NotFound)
-			}
+			f.Github.RejectRequests(t)
 			attempt := f.Take(t, "source", f.Team)
 			worker := f.Worker(t, "session-0123456789abcdef")
-			if tc.conflictingReads {
-				refused, _ := f.LaunchAt(t, attempt, worker, apitest.TaskWorkflowHead)
-				apitest.RequireRefused(t, refused, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
-				if launches := len(apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Launches); launches != 0 {
-					t.Fatalf("contradictory answers left %d launches, want none", launches)
-				}
-				f.Github.Answer(http.MethodGet, pullPath, http.NotFound)
-			}
 			var binding string
-			if tc.noPullAtLaunch {
+			if tc.noPull {
 				binding = f.Confirm(t, attempt, f.Team, worker)
 			} else {
 				binding = f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-			}
-			if metadataReads.Load() == 0 {
-				t.Fatal("the launch did not request repository metadata from GitHub")
 			}
 			var placement report.Placement
 			err := f.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
@@ -644,66 +502,35 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 				t.Fatalf("read confirmed launch placement: %v", err)
 			}
 			wantRepoID, wantPullID := repositoryID, pullID
-			if !tc.anchor {
-				wantRepoID = 0
-			}
-			if !tc.anchored {
+			if !tc.atLaunch || tc.repoOnly {
 				wantPullID = 0
-			}
-			if tc.staleAtLaunch {
-				wantRepoID++
-				wantPullID = apitest.TestPullID(wantRepoID, apitest.SettlementPull)
 			}
 			if placement.RepositoryID != wantRepoID || placement.PullID != wantPullID {
 				t.Fatalf("stored launch identity = (%d, %d), want (%d, %d)",
 					placement.RepositoryID, placement.PullID, wantRepoID, wantPullID)
 			}
 			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("c", 40))
-			if tc.conflictingReads {
-				servePullAs(repositoryID + 1)
-			} else if !tc.staleAtLaunch {
-				servePullAs(repositoryID)
+			if tc.replace {
+				apitest.SeedExec(t, f.Database, "the same name now points to another repository's pull", `update pull_request_heads
+					set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
+					apitest.SettlementRepo, apitest.SettlementPull, repositoryID+1, apitest.TestPullID(repositoryID+1, apitest.SettlementPull))
 			}
-			if tc.replaceRepository {
-				replacement := repositoryID + 1
-				replacementPull := apitest.TestPullID(replacement, apitest.SettlementPull)
-				if !tc.keepStaleRow {
-					apitest.SeedExec(t, f.Database, "the same name now points to a different pull with identical Git objects", `update pull_request_heads
-						set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
-						apitest.SettlementRepo, apitest.SettlementPull, replacement, replacementPull)
-				}
-				servePullAs(replacement)
-			}
-			if tc.renamed {
-				const renamedRepo = "acme/widgets-renamed"
-				renamedPath := fmt.Sprintf("/repos/%s/pulls/%d", renamedRepo, apitest.SettlementPull)
-				f.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, r *http.Request) {
-					http.Redirect(w, r, githubtest.URL(r, renamedPath), http.StatusMovedPermanently)
-				})
-				f.Github.Answer(http.MethodGet, renamedPath, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
-						"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
-				})
-				apitest.SeedExec(t, f.Database, "GitHub moved the original pull and kept its identity",
-					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, renamedRepo)
-				apitest.SeedExec(t, f.Database, "record the renamed repository's protected default branch", `insert into merge_window_repositories
-					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, renamedRepo)
-				apitest.VerifyFixturePullRepository(t, f.Database, renamedRepo, apitest.SettlementPull)
+			if tc.rename {
+				apitest.SeedExec(t, f.Database, "the pull was observed under the new repository name", `update pull_request_heads
+					set repo = 'acme/widgets-renamed' where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+				apitest.SeedExec(t, f.Database, "record the renamed repository's protected branch", `insert into merge_window_repositories
+					(repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets-renamed', 'main', 'base', '{}', now())`)
+				apitest.VerifyFixturePullRepository(t, f.Database, "acme/widgets-renamed", apitest.SettlementPull)
 			} else {
 				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			}
 			facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}"}
-			if tc.legacyNamed {
+			if tc.noPull {
 				facts.PullRequest = &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
 			}
-			if tc.launchOutage || tc.replaceRepository || tc.conflictingReads {
-				// GitHub naming a different pull, or two repositories at once, is a conflict; an answer nobody
-				// can read waits.
-				status, code := http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
-				if tc.replaceRepository || tc.conflictingReads {
-					status, code = http.StatusConflict, "RUN_REPORT_CONFLICT"
-				}
-				apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), status, code)
+			if tc.replace {
+				answer := f.Submit(t, attempt, binding, worker, facts)
+				apitest.RequireRefused(t, answer, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				w := f.Workflow(t)
 				if apitest.TaskAttemptIn(t, w, attempt).Report != nil || apitest.TaskSlotIn(t, w, "dependent").Ready {
 					t.Fatal("an unproved launch identity left a receipt or released the dependent")
@@ -712,30 +539,391 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 			}
 			receipt := f.ReportFor(t, attempt, binding, worker, facts)
 			snapshot := f.Workflow(t)
-			if tc.staleAtLaunch {
-				if apitest.TaskAttemptIn(t, snapshot, attempt).Delivered || apitest.TaskSlotIn(t, snapshot, "dependent").Ready {
-					t.Fatal("the previous repository's merge delivered the current repository's receipt")
-				}
-				var gotRepo, gotPull int64
-				if err := f.Database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id
-					from workflow_run_reports where id = $1`, receipt.ID).Scan(&gotRepo, &gotPull); err != nil {
-					t.Fatal(err)
-				}
-				if gotRepo != wantRepoID || gotPull != wantPullID {
-					t.Fatalf("receipt identity = (%d, %d), want (%d, %d)", gotRepo, gotPull, wantRepoID, wantPullID)
-				}
-				return
-			}
 			if !apitest.TaskAttemptIn(t, snapshot, attempt).Delivered || !apitest.TaskSlotIn(t, snapshot, "dependent").Ready {
 				t.Fatalf("original pull did not deliver receipt %s", receipt.ID)
 			}
-			f.Take(t, "dependent", f.Team)
-			if replay := f.ReportFor(t, attempt, binding, worker, facts); !reflect.DeepEqual(receipt, replay) {
-				t.Fatalf("replay returned %+v, want %+v", replay, receipt)
+		})
+	}
+}
+
+const (
+	currentResultRepositoryID  int64 = 7001
+	previousResultRepositoryID int64 = 7008
+)
+
+func newResultRepositoryReuseFixture(t *testing.T, tasks ...map[string]any) testserver.TaskSettlementFixture {
+	t.Helper()
+	const repo = apitest.SettlementRepo
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.ServeRepositoryRead(repo)
+	rig.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{
+			"id": currentResultRepositoryID, "full_name": repo, "default_branch": "main",
+		})
+	})
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+	var recordedID int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select repository_id from project_repository_ids
+		where project = $1 and repo = $2`, project, repo).Scan(&recordedID); err != nil || recordedID != currentResultRepositoryID {
+		t.Fatalf("project repository ID = %d, want %d: %v", recordedID, currentResultRepositoryID, err)
+	}
+	rig.Github.RejectRequests(t)
+	rig.SetPlan(t, tasks...)
+	return testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+}
+
+func recordResultPullObservation(t *testing.T, f testserver.TaskSettlementFixture, head delivery.PullRequestHead) {
+	t.Helper()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, head); err != nil {
+		t.Fatalf("record pull %s#%d in repository %d: %v", head.Repo, head.Number, head.PullRepositoryID, err)
+	}
+}
+
+const reusedResultPullNumber = 1
+
+func launchBeforeCurrentResultPullEvent(t *testing.T) (testserver.TaskSettlementFixture, string, string, testserver.TourCaller) {
+	t.Helper()
+	const repo = apitest.SettlementRepo
+	f := newResultRepositoryReuseFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true, "workspace": "issue"})
+	at := time.Now().UTC().Add(-time.Minute)
+	recordResultPullObservation(t, f, delivery.PullRequestHead{
+		Repo: repo, Number: reusedResultPullNumber, PullRepositoryID: previousResultRepositoryID,
+		PullRequestID: apitest.TestPullID(previousResultRepositoryID, reusedResultPullNumber),
+		HeadSHA:       apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
+		AttributionSource: "none", AttributionComplete: true, EventAt: &at, CheckedAt: &at, FromEvent: true,
+	})
+	attempt := f.Take(t, "source", f.Team)
+	worker := f.Worker(t, "session-reused-repository-without-pull")
+	binding := f.Confirm(t, attempt, f.Team, worker)
+	return f, attempt, binding, worker
+}
+
+func requireResultLaunchRepository(t *testing.T, f testserver.TaskSettlementFixture, attempt string, number int, revision string) {
+	t.Helper()
+	var placement report.Placement
+	if err := f.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, attempt).Scan(&placement); err != nil {
+		t.Fatalf("read confirmed launch placement: %v", err)
+	}
+	if placement.Workspace != "issue" || placement.Repository != apitest.SettlementRepo ||
+		placement.RepositoryID != currentResultRepositoryID || placement.PullRequest != number ||
+		placement.PullID != 0 || placement.Revision != revision {
+		t.Fatalf("stored launch placement = %+v, want issue workspace with repository %s (%d), pull number %d, no pull ID and revision %q",
+			placement, apitest.SettlementRepo, currentResultRepositoryID, number, revision)
+	}
+}
+
+func TestAReportWithCurrentRepositoryIDsSucceedsAfterItsEvent(t *testing.T) {
+	t.Parallel()
+	const repo, number = apitest.SettlementRepo, reusedResultPullNumber
+	f, attempt, binding, worker := launchBeforeCurrentResultPullEvent(t)
+	pullID := apitest.TestPullID(currentResultRepositoryID, number)
+	at := time.Now().UTC()
+	recordResultPullObservation(t, f, delivery.PullRequestHead{
+		Repo: repo, Number: number, PullRepositoryID: currentResultRepositoryID, PullRequestID: pullID,
+		HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
+		IssueKey: &f.Issue.Key, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &at, CheckedAt: &at, FromEvent: true,
+	})
+	facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: currentResultRepositoryID, PullID: pullID}}
+	answer := f.Submit(t, attempt, binding, worker, facts)
+	if answer.Code != http.StatusOK {
+		t.Errorf("report after the current repository's event = %d %s, want 200", answer.Code, answer.Body)
+	} else {
+		receipt := apitest.DecodeBody[report.Receipt](t, answer)
+		if receipt.ID == "" || receipt.Run != attempt || receipt.Status != report.Accepted || !reflect.DeepEqual(receipt.Facts, facts) {
+			t.Errorf("report receipt = %+v, want accepted facts %+v for attempt %s", receipt, facts, attempt)
+		}
+	}
+	requireResultLaunchRepository(t, f, attempt, 0, "")
+}
+
+func TestANameOnlyReportWaitsForTheCurrentRepositoryEvent(t *testing.T) {
+	t.Parallel()
+	f, attempt, binding, worker := launchBeforeCurrentResultPullEvent(t)
+	facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: reusedResultPullNumber}}
+	answer := f.Submit(t, attempt, binding, worker, facts)
+	if answer.Code != http.StatusServiceUnavailable {
+		t.Errorf("name-only report before the current repository's event = %d %s, want 503", answer.Code, answer.Body)
+	} else {
+		apitest.RequireRefused(t, answer, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	}
+	if count := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where run_id = $1`, attempt); count != 0 {
+		t.Errorf("name-only report with only a previous repository's observation left %d receipts, want 0", count)
+	}
+	requireResultLaunchRepository(t, f, attempt, 0, "")
+}
+
+func TestAReportCanConfirmItsRepositoryAfterLaunch(t *testing.T) {
+	t.Parallel()
+	const repo, number = apitest.SettlementRepo, apitest.SettlementPull
+	pullID := apitest.TestPullID(currentResultRepositoryID, number)
+	for _, tc := range []struct {
+		name       string
+		launchPull bool
+		reused     bool
+	}{
+		{name: "the launch names the pull", launchPull: true},
+		{name: "the report names the pull"},
+		{name: "a newer observation from another repository keeps the report pending", reused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newResultRepositoryReuseFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true, "workspace": "issue"})
+			removeProjectRepositoryIdentity(t, f)
+			attempt := f.Take(t, "source", f.Team)
+			worker := f.Worker(t, "session-unanchored-result")
+			var binding string
+			var launchNumber int
+			facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+			if tc.launchPull {
+				binding = f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+				launchNumber = number
+			} else {
+				binding = f.Confirm(t, attempt, f.Team, worker)
+				facts.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number}
 			}
-			snapshot = f.Workflow(t)
-			if len(snapshot.Attempts) != 2 || apitest.TaskSlotIn(t, snapshot, "dependent").Ready {
-				t.Fatal("replaying the placement report released the dependent again")
+			source := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			launch := source.LatestLaunch()
+			if launch == nil || launch.Placement == nil || launch.Placement.Workspace != "issue" ||
+				launch.Placement.Repository != repo || launch.Placement.RepositoryID != 0 ||
+				launch.Placement.PullID != 0 || launch.Placement.PullRequest != launchNumber {
+				t.Fatalf("launch = %+v, want an issue placement naming %s with pull number %d and no IDs", launch, repo, launchNumber)
+			}
+			submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
+			key := uuid.NewString()
+			submit := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Serve(f.ReportRequest(t, attempt, worker, submission, key))
+			}
+			const countReceipts = `select count(*) from workflow_run_reports where run_id = $1`
+			apitest.RequireRefused(t, submit(), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			if got := apitest.CountRows(t, f.Database, countReceipts, attempt); got != 0 {
+				t.Fatalf("report before the observation wrote %d receipts, want zero", got)
+			}
+
+			observe := func(repositoryID int64, number int, at time.Time) {
+				t.Helper()
+				recordResultPullObservation(t, f, delivery.PullRequestHead{
+					Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: apitest.TestPullID(repositoryID, number),
+					HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
+					EventAt: &at, CheckedAt: &at, FromEvent: true,
+				})
+			}
+			at := time.Now().UTC()
+			observe(currentResultRepositoryID, number, at)
+			if tc.reused {
+				observe(previousResultRepositoryID, number+1, at.Add(time.Second))
+				apitest.RequireRefused(t, submit(), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				if got := apitest.CountRows(t, f.Database, countReceipts, attempt); got != 0 {
+					t.Fatalf("report after repository name reuse wrote %d receipts, want zero", got)
+				}
+				return
+			}
+			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "retry after the observation with the same key", submit(), http.StatusOK))
+			if receipt.ID == "" || receipt.Status != report.Accepted {
+				t.Fatalf("report receipt = %+v, want acceptance", receipt)
+			}
+			var storedRepo, storedPull int64
+			var checked bool
+			if err := f.Database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id, pull_identity_checked
+				from workflow_run_reports where id = $1`, receipt.ID).Scan(&storedRepo, &storedPull, &checked); err != nil ||
+				storedRepo != currentResultRepositoryID || storedPull != pullID || checked {
+				t.Fatalf("stored receipt identity = (%d, %d), checked = %t, want (%d, %d) before attribution: %v",
+					storedRepo, storedPull, checked, currentResultRepositoryID, pullID, err)
+			}
+		})
+	}
+}
+
+func TestARepositoryNameReusedBeforeLaunchCannotDeliverFromThePreviousRepository(t *testing.T) {
+	t.Parallel()
+	const repo, number, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	const otherNumber = number - 1
+	pullID := apitest.TestPullID(currentResultRepositoryID, number)
+	f := newResultRepositoryReuseFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
+		map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
+	apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
+		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, repo)
+	earlier := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	recordMerge := func(repositoryID int64, at time.Time) {
+		t.Helper()
+		recordResultPullObservation(t, f, delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/work", BaseRef: "main", State: "merged",
+			PullRepositoryID: repositoryID, PullRequestID: apitest.TestPullID(repositoryID, number),
+			VerifiedHeadRepository: repo, IssueKey: &f.Issue.Key, AttributionSource: "title", AttributionComplete: true,
+			MergedAt: &at, EventAt: &at, CheckedAt: &at, MergeCommitSHA: strings.Repeat("c", 40), FromEvent: true,
+		})
+	}
+	recordMerge(previousResultRepositoryID, earlier)
+	otherAt := earlier.Add(time.Second)
+	recordResultPullObservation(t, f, delivery.PullRequestHead{
+		Repo: repo, Number: otherNumber, HeadSHA: head, HeadRef: "legion/other", BaseRef: "main", State: "open",
+		PullRepositoryID: currentResultRepositoryID, PullRequestID: apitest.TestPullID(currentResultRepositoryID, otherNumber),
+		AttributionSource: "none", AttributionComplete: true, EventAt: &otherAt, CheckedAt: &otherAt, FromEvent: true,
+	})
+
+	attempt := f.Take(t, "source", f.Team)
+	worker := f.Worker(t, "session-before-launch-name-reuse")
+	binding := f.ConfirmAt(t, attempt, worker, head)
+	requireResultLaunchRepository(t, f, attempt, number, head)
+	submission := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
+		Summary: "Finished the source task", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: currentResultRepositoryID, PullID: pullID},
+	}}
+	key := uuid.NewString()
+	first := f.Serve(f.ReportRequest(t, attempt, worker, submission, key))
+	t.Logf("worker report with only the previous repository's directly recorded observation returned HTTP %d for key %s", first.Code, key)
+	if first.Code != http.StatusServiceUnavailable {
+		t.Errorf("report with only the previous repository's observation = %d %s, want 503", first.Code, first.Body)
+	} else {
+		apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+		reason := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error
+		if !strings.Contains(reason, "different repository") || !strings.Contains(reason, "pull_request webhook") {
+			t.Errorf("pending report does not explain the stale observation and the event it needs: %s", reason)
+		}
+	}
+	pending := f.Workflow(t)
+	if apitest.TaskAttemptIn(t, pending, attempt).Report != nil || apitest.TaskSlotIn(t, pending, "dependent").Ready {
+		t.Fatal("the previous repository's pull left a receipt or released the dependent")
+	}
+
+	recordMerge(currentResultRepositoryID, earlier.Add(2*time.Second))
+	answer := f.Serve(f.ReportRequest(t, attempt, worker, submission, key))
+	t.Logf("worker report after the matching observation returned HTTP %d for the same key %s", answer.Code, key)
+	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "retry with the same key after the current repository's event", answer, http.StatusOK))
+	if receipt.ID == "" || receipt.Run != attempt || receipt.Status != report.Accepted {
+		t.Fatalf("retry receipt = %+v, want acceptance for attempt %s", receipt, attempt)
+	}
+	var savedRepositoryID, savedPullID int64
+	if err := f.Database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id
+		from workflow_run_reports where id = $1`, receipt.ID).Scan(&savedRepositoryID, &savedPullID); err != nil {
+		t.Fatal(err)
+	}
+	if savedRepositoryID != currentResultRepositoryID || savedPullID != pullID {
+		t.Fatalf("receipt IDs = (%d, %d), want (%d, %d)", savedRepositoryID, savedPullID, currentResultRepositoryID, pullID)
+	}
+
+	requireDelivery := func(want bool) {
+		t.Helper()
+		workflow := f.Workflow(t)
+		source := apitest.TaskAttemptIn(t, workflow, attempt)
+		dependent := apitest.TaskSlotIn(t, workflow, "dependent")
+		if source.Report == nil || source.Report.ID != receipt.ID || source.Delivered != want || dependent.Ready != want {
+			t.Fatalf("for accepted receipt %s, delivered = %t and dependent ready = %t, want both %t",
+				receipt.ID, source.Delivered, dependent.Ready, want)
+		}
+	}
+	requireDelivery(true)
+	recordMerge(previousResultRepositoryID, earlier.Add(3*time.Second))
+	requireDelivery(false)
+}
+
+func TestAReportUsesOnlyObservationsOfItsFixedRepository(t *testing.T) {
+	t.Parallel()
+	const repo, renamed, number = apitest.SettlementRepo, "acme/widgets-renamed", apitest.SettlementPull
+	const exactPullID, roundedPullID int64 = 9007199254740993, 9007199254740992
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	for _, tc := range []struct {
+		name                     string
+		namedRepositoryID        int64
+		namedPullID              int64
+		wrongPullID              int64
+		onlyLaunchRepositoryID   bool
+		omitRenamed              bool
+		renamedAttributedToIssue bool
+		wantStatus               int
+	}{
+		{name: "attributed renamed observation supplies the IDs", namedRepositoryID: repositoryID, renamedAttributedToIssue: true},
+		{name: "partial attribution cannot attach an unattributed renamed observation", namedPullID: pullID},
+		{name: "different repository ID under the old name is ignored", namedRepositoryID: repositoryID + 1},
+		{name: "different pull ID without a repository ID is ignored", namedPullID: pullID + 1, onlyLaunchRepositoryID: true},
+		{name: "pull ID without a repository ID cannot confirm the bound pull", namedPullID: pullID + 1, omitRenamed: true, wantStatus: http.StatusServiceUnavailable},
+		{name: "different pull ID in the fixed repository is a conflict", namedPullID: exactPullID, wrongPullID: roundedPullID, onlyLaunchRepositoryID: true, omitRenamed: true, wantStatus: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true})
+			if tc.onlyLaunchRepositoryID {
+				apitest.SeedExec(t, f.Database, "record only the launch repository ID", `update pull_request_heads
+					set pull_request_id = null where repo = $1 and number = $2`, repo, number)
+				apitest.WriteHead(t, f.Database, repo, number+1, apitest.TaskWorkflowHead, "open", "")
+			}
+			f.Github.RejectRequests(t)
+			attempt := f.Take(t, "source", f.Team)
+			worker := f.Worker(t, "session-renamed-repository")
+			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			if !tc.omitRenamed {
+				at := time.Now().UTC()
+				head := delivery.PullRequestHead{
+					Repo: renamed, Number: number, PullRepositoryID: repositoryID, PullRequestID: pullID,
+					HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open", FromEvent: true,
+					VerifiedHeadRepository: renamed, EventAt: &at,
+				}
+				if tc.renamedAttributedToIssue {
+					head.IssueKey, head.AttributionSource, head.AttributionComplete = &f.Issue.Key, "title", true
+				}
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, head); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.wrongPullID > 0 {
+				at := time.Now().UTC()
+				recordResultPullObservation(t, f, delivery.PullRequestHead{
+					Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: tc.namedPullID,
+					HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "open",
+					VerifiedHeadRepository: repo, IssueKey: &f.Issue.Key, AttributionSource: "title", AttributionComplete: true,
+					EventAt: &at, CheckedAt: &at, FromEvent: true,
+				})
+			} else {
+				apitest.SeedExec(t, f.Database, "record IDs under the old name", `update pull_request_heads
+					set pull_repository_id = nullif($3::bigint, 0), pull_request_id = nullif($4::bigint, 0),
+					issue_key = case when $5 then null else issue_key end, attribution_complete = not $5
+					where repo = $1 and number = $2`, repo, number, tc.namedRepositoryID, tc.namedPullID, tc.renamedAttributedToIssue)
+			}
+			facts := report.Facts{Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: number}}
+			if tc.wrongPullID > 0 {
+				facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, tc.wrongPullID
+			}
+			answer := f.Submit(t, attempt, binding, worker, facts)
+			wantPullID, wantAttributed := pullID, tc.renamedAttributedToIssue
+			switch tc.wantStatus {
+			case http.StatusConflict:
+				apitest.RequireRefused(t, answer, http.StatusConflict, "RUN_REPORT_CONFLICT")
+			case http.StatusServiceUnavailable:
+				apitest.RequireRefused(t, answer, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			}
+			if tc.wantStatus != 0 {
+				if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where run_id = $1`, attempt); got != 0 {
+					t.Fatalf("a report with unconfirmed identity left %d receipts", got)
+				}
+				if tc.wrongPullID == 0 {
+					return
+				}
+				wantPullID, wantAttributed = tc.namedPullID, true
+				facts.PullRequest.PullID = wantPullID
+				answer = f.Submit(t, attempt, binding, worker, facts)
+			}
+			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the exact observed pull", answer, http.StatusOK))
+			if tc.wrongPullID > 0 && (receipt.PullRequest == nil || receipt.PullRequest.PullID != wantPullID) {
+				t.Fatalf("receipt pull = %+v, want exact pull ID %d", receipt.PullRequest, wantPullID)
+			}
+			var savedRepo, savedPull int64
+			var checked bool
+			if err := f.Database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id, pull_identity_checked
+				from workflow_run_reports where id = $1`, receipt.ID).Scan(&savedRepo, &savedPull, &checked); err != nil {
+				t.Fatal(err)
+			}
+			if savedRepo != repositoryID || savedPull != wantPullID || checked != wantAttributed {
+				t.Fatalf("receipt identity = (%d, %d), attributed = %t, want (%d, %d), attributed = %t",
+					savedRepo, savedPull, checked, repositoryID, wantPullID, wantAttributed)
+			}
+			if tc.wrongPullID > 0 {
+				t.Logf("stored the exact pull ID %d on the accepted receipt", savedPull)
 			}
 		})
 	}

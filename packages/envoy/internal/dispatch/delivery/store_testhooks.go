@@ -1,0 +1,18 @@
+//go:build testhooks
+
+package delivery
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
+	return withPullRequestHeadLock(ctx, pool, pr.Repo, pr.Number, func(tx pgx.Tx) error {
+		if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+			return err
+		}
+		return upsertPullRequestRow(ctx, tx, pr, false, nil)
+	})
+}

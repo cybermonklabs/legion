@@ -64,7 +64,7 @@ func TestANewIssueThatAHeadAlreadyNamesKeepsItsNumber(t *testing.T) {
 	if again := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice", key); again.Code != http.StatusCreated {
 		t.Fatalf("the create sent again under its key answers %d %s, want 201", again.Code, again.Body.String())
 	}
-	if issue := apitest.ReadTestIssue(t, handler, "NAMED-2"); issue.Title != "The named issue" {
+	if issue := apitest.ReadIssue(t, handler, "NAMED-2", "alice"); issue.Title != "The named issue" {
 		t.Errorf("NAMED-2 is %q, want the issue that was refused once", issue.Title)
 	}
 	testwait.Until(t, "the head to claim the issue that it named first", func() (bool, bool) {

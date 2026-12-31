@@ -82,10 +82,18 @@ func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, broker *events.B
 	head.AttributionComplete = false
 	head.CheckedAt = nil
 	head.attributionCheck = nil
-	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
 		_, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	// The import names this pull request and reads it by its number, so a result's commit read no
+	// longer holds back its identity.
+	if _, err := tx.Exec(ctx, endCommitReadMark, head.Repo, head.Number); err != nil {
+		return fmt.Errorf("end the commit read mark of %s#%d: %w", head.Repo, head.Number, err)
+	}
+	return nil
 }
 
 // ReadOpeningGitHubKind distinguishes a GitHub issue from a pull at a native import's repository and number.

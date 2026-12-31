@@ -89,7 +89,7 @@ func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) err
 	if err != nil {
 		return err
 	}
-	defer rollbackBounded(ctx, tx)
+	defer RollbackDetached(ctx, tx)
 	if err := ExecLockWait(ctx, tx, `select public.settle_pull_request_item_claim_marks($1, $2)`, item.repo, item.number); err != nil {
 		return fmt.Errorf("settle pull request item %s#%d: %w", item.repo, item.number, err)
 	}

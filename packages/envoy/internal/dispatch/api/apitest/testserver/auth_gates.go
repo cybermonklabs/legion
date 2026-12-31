@@ -14,15 +14,20 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -49,14 +54,19 @@ var UnmarkedGates = []string{
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
-	api.GoneNodeUnderIssueQueryForTest,
+	issues.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
-	api.OwnedPodSessionsStatementForTest,
-	api.DocumentProjectsByIDForTest,
+	core.OwnedPodSessionsStatementForTest,
+	apiMoveAccess.DocumentProjectsByIDForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",
 	"select exists (select 1 from workflow_task_attempts",
 	"from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3",
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
+	"select number from pull_request_former_heads",
+	"select project_key from issues where repo = $1 and project_key is not null",
+	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
+	"select coalesce(bool_and(newest.login = $2), false) from",
+	"c.number, 1 as depth",
 }
 
 type GateReads struct {
@@ -111,7 +121,7 @@ func (g *GateReads) Read(ctx context.Context, sql string) {
 	if open {
 		g.Timed[sender] = true
 	} else {
-		g.Untimed[sender] = strings.Join(strings.Fields(sql), " ")
+		g.Untimed[sender] = sql
 	}
 }
 
@@ -123,14 +133,36 @@ func (g *GateReads) Taken() (timed map[string]bool, untimed map[string]string, w
 	return timed, untimed, words, answered
 }
 
-var answersYesOrNo = regexp.MustCompile(`(?i)^(?:/\*.*?\*/ )?select (?:true|1|exists ?\()`)
+var answersByARow = regexp.MustCompile(`(?is)^\s*(?:/\*.*?\*/\s*)*select\s+(?:1|from)\b`)
 
 // UntimedQuestions takes what g saw and answers, by its sender, each access read that was on no open
-// timer and whose statement answers only yes or no. A handler can use such an answer only to go on, to
-// refuse or to hide, so the read needs a timer whatever its route does with it.
-func (g *GateReads) UntimedQuestions() map[string]string {
+// timer and whose statement answers only yes or no: by whether it finds a row, or with booleans alone, as
+// database describes it. A handler can use such an answer only to go on, to refuse or to hide, so the
+// read needs a timer whatever its route does with it.
+func (g *GateReads) UntimedQuestions(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
 	_, untimed, _, _ := g.Taken()
-	maps.DeleteFunc(untimed, func(_, sql string) bool { return !answersYesOrNo.MatchString(sql) })
+	if len(untimed) == 0 {
+		return nil
+	}
+	connection, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("open a connection to describe the access reads: %v", err)
+	}
+	defer connection.Release()
+	maps.DeleteFunc(untimed, func(sender, sql string) bool {
+		if answersByARow.MatchString(sql) {
+			return false
+		}
+		described, err := connection.Conn().PgConn().Prepare(t.Context(), "", sql, nil)
+		if err != nil {
+			t.Errorf("describe the access read of %s: %v\n\t%.300s", sender, err, sql)
+			return true
+		}
+		return len(described.Fields) == 0 || slices.ContainsFunc(described.Fields, func(field pgconn.FieldDescription) bool {
+			return field.DataTypeOID != pgtype.BoolOID
+		})
+	})
 	return untimed
 }
 
@@ -246,14 +278,14 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
-		{What: "the same approval, sent again", Gate: "api.(*server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
+		{What: "the same approval, sent again", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
 		{What: "what its rows name, read again", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
 		{What: "their sign-in, read again", Gate: "core.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
-		{What: "a person's stream of a run's events", Gate: "api.(*server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's stream of a run's events", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
 		{What: "a person's undo of a plan", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
-		{What: "the same undo, sent again", Gate: "api.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
+		{What: "the same undo, sent again", Gate: "going.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
 		{What: "the issues that undo names", Gate: "core.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
 		{What: "a plan's follow of an ask", Gate: "core.(*PlanBackend).ask", Status: http.StatusOK, Send: gates.Inside(w.Server, follow, func(r *http.Request) error {
 			person, _, err := api.ServerOptionalActorForTest(w.Server, r)

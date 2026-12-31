@@ -14,10 +14,7 @@ import (
 
 const storeTestParallelism = 4
 
-var (
-	migratedStoreTemplate   testdb.Template
-	migratedStoreMigrations int
-)
+var migratedStoreTemplate testdb.Template
 
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
@@ -25,7 +22,6 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(migratedStoreTemplate.Main("legion_store_test", func(ctx context.Context, dsn string) error {
-		migratedStoreMigrations++
 		store, err := Open(ctx, dsn)
 		if err != nil {
 			return fmt.Errorf("open the template database: %w", err)

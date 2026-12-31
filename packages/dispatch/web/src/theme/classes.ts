@@ -201,7 +201,6 @@ export const SUCCESS_TEXT = THEME_COLORS.success;
 export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 
 export const dangerHoverText = "hover:text-danger-hover";
-export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
 export const hoverToDangerText = "hover:text-danger";
 
@@ -871,6 +870,7 @@ registerText(
   pageColor("page-ink"),
   pageColor("page-waiting-tint")
 );
+registerText("danger text on page-paper", DANGER_TEXT, pageColor("page-paper"));
 registerText(
   "page-waiting-text text on page-paper",
   pageColor("page-waiting-text"),

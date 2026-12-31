@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A force push of a branch that Dispatch received but could not record now invalidates the branch's saved changed-file lists at the merge window's next reconcile or repair pass, before that pass reads GitHub. Before, a failed read of the merge queue, or a failed comparison of a moved default branch, stopped the pass first, so the pull requests on that branch kept the lists from before the force push, and a code owner review could be judged from them.
+time: 2026-12-31T02:28:01Z
+custom:
+  Issue: INFRA-10216

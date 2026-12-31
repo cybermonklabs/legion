@@ -503,7 +503,7 @@ func (s *Server) createIssueOnce(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -567,7 +567,7 @@ func (s *Server) createIssueOnce(w http.ResponseWriter, r *http.Request, input C
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
-	event, err := s.QueueStampedEvent(ledger, model.IssueCreated.New(IssueOwner(key).Event("", actor, nil), actor, payload), "artifact", artifactID)
+	event, err := s.QueueStampedEvent(ledger, model.IssueCreated.New(IssueOwner(key).Event(actor), actor, payload), "artifact", artifactID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -670,13 +670,13 @@ func (s *Server) createIssueOnce(w http.ResponseWriter, r *http.Request, input C
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
-// of that issue and its assignee. A parent may be an issue of any project. caller is the one
-// project the request's credential names, empty for a credential that names none. A parent that
+// of that issue and its assignee. A parent may be an issue of any project. caller is the
+// project that the request's credential is bound to. A parent that
 // no issue holds answers parentNotFound. A credential that names one project is asked about the
 // parent again here, under the locks, as RefuseUnseenDependencies asked before them, and this read
 // is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
-func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
+func readCreateParent(ctx context.Context, q Queryer, caller ProjectTie, parent string) (string, *string, error) {
 	defer AuthTimeOf(ctx).Span()()
 	var project string
 	var assignee *string
@@ -693,7 +693,7 @@ func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (st
 	if err != nil {
 		return "", nil, err
 	}
-	if caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), project, private) {
+	if caller.Tied() && !access.CredentialCovers(ListedCredential(ctx, caller), project, private) {
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil
@@ -777,9 +777,7 @@ type nearCopyOutcome struct {
 func (s *Server) runNearCopyGate(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	if s.NearCopyGateRun != nil {
-		s.NearCopyGateRun()
-	}
+	s.Hooks.beforeNearCopyGate()
 	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
@@ -905,7 +903,7 @@ func (s *Server) respondWithExistingExternalIssue(
 				return
 			}
 			payload.OpeningGitHubReference = opening
-			verified, err = s.AppendEvent(r.Context(), adviceReadTx, model.IssueUpdated.New(IssueOwner(existingKey).Event("", actor, nil), actor, payload))
+			verified, err = s.AppendEvent(r.Context(), adviceReadTx, model.IssueUpdated.New(IssueOwner(existingKey).Event(actor), actor, payload))
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return

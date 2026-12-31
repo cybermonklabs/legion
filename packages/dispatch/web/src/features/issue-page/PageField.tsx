@@ -3,13 +3,18 @@ import type { ReactNode } from "react";
 
 export function PageField({
   describedBy,
+  invalid,
   label,
   ...input
-}: InputProps & { readonly describedBy: string; readonly label: string }): ReactNode {
+}: InputProps & {
+  readonly describedBy: string;
+  readonly invalid?: boolean;
+  readonly label: string;
+}): ReactNode {
   return (
     <div className="w-full min-w-0">
       <PaletteScope name="page">
-        <Field describedBy={describedBy} label={label} labelHidden>
+        <Field describedBy={describedBy} invalid={invalid} label={label} labelHidden>
           <Input {...input} />
         </Field>
       </PaletteScope>

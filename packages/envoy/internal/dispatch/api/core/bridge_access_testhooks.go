@@ -19,13 +19,9 @@ const AskReadersForTest = askReaders
 
 const AuthHeaderForTest = authHeader
 
-func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
-
 type AuthTimeFieldsForTest struct {
 	Seconds *metrics.Histogram
 }
-
-type AuthTimeKeyForTest = AuthTimeKey
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
@@ -210,3 +206,8 @@ var WithoutAuthTimeForTest = WithoutAuthTime
 var WriteBlockedByForTest = writeBlockedBy
 
 type WriteScopeForTest = writeScope
+
+// What the tests of access alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type DefineInputForTest = DefineInput

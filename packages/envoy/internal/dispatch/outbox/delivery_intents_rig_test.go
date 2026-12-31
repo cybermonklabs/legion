@@ -128,7 +128,7 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 	t.Helper()
 	if rig.relay == nil {
 		t.Fatalf("the API server's Background has no RelayIntent, so no outbox relays a delivery intent: " +
-			"the relay, (*server).relayIntent, which Register sets, is dispatch://INFRA-7343's W4")
+			"the relay, api/conversations.(*Server).RelayIntent, which Register sets, is dispatch://INFRA-7343's W4")
 	}
 }
 
@@ -141,7 +141,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders, Intents: rig.relay, QueueUndelivered: rig.background.QueueUndelivered,
+		RoleClaims: holders, Sessions: holders, Intents: rig.relay, Undelivered: rig.background.Undelivered,
 	}
 }
 

@@ -1,6 +1,6 @@
 module github.com/sjawhar/legion/atefake
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/spiffe/go-spiffe/v2 v2.8.1

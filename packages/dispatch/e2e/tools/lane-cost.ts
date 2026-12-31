@@ -54,10 +54,17 @@ interface TargetRecord {
   readonly bep: string;
 }
 
+interface TimedStep {
+  readonly startMs: number;
+  durationMs: number;
+}
+
 interface BlobAttempt extends Attempt {
   readonly record: TargetRecord;
   readonly parallelIndex: number;
   readonly hooksEndMs: number;
+  readonly blockState: boolean;
+  readonly restores: readonly TimedStep[];
   readonly nav: { readonly startMs: number; readonly address: string } | undefined;
 }
 
@@ -84,6 +91,7 @@ interface Group {
 
 interface Request {
   readonly whenMs: number;
+  readonly startMs: number;
   readonly route: string;
   readonly status: number;
   readonly elapsedMs: number;
@@ -321,7 +329,10 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
     string,
     { testId: string; retry: number; parallelIndex: number; startMs: number }
   >();
-  const hooks = new Map<string, { resultId: string; startMs: number; durationMs: number }>();
+  const hooks = new Map<string, TimedStep & { resultId: string }>();
+  const restores = new Map<string, TimedStep>();
+  const restoresByResult = new Map<string, TimedStep[]>();
+  const blockState = new Set<string>();
   const navs = new Map<string, { startMs: number; address: string }[]>();
   const ends: { resultId: string; durationMs: number; status: string }[] = [];
   const project = (
@@ -395,8 +406,18 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
             typeof step.startTime !== "number"
           )
             break;
+          const key = `${params.resultId}\u0000${step.id}`;
+          if (step.title?.startsWith("blockState seed ")) blockState.add(params.resultId);
+          if (step.title?.startsWith("blockState restore ")) {
+            blockState.add(params.resultId);
+            const span = { durationMs: 0, startMs: step.startTime };
+            restores.set(key, span);
+            const list = restoresByResult.get(params.resultId) ?? [];
+            list.push(span);
+            restoresByResult.set(params.resultId, list);
+          }
           if (step.title === "Before Hooks" && step.parentStepId === undefined) {
-            hooks.set(step.id, {
+            hooks.set(key, {
               durationMs: 0,
               resultId: params.resultId,
               startMs: step.startTime,
@@ -409,8 +430,10 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
           break;
         }
         case "onStepEnd": {
-          const hook = params?.step?.id === undefined ? undefined : hooks.get(params.step.id);
-          if (hook) hook.durationMs = params?.step?.duration ?? 0;
+          if (params?.resultId === undefined || params.step?.id === undefined) break;
+          const key = `${params.resultId}\u0000${params.step.id}`;
+          const span = hooks.get(key) ?? restores.get(key);
+          if (span) span.durationMs = Math.max(0, params.step.duration ?? 0);
           break;
         }
         case "onTestEnd": {
@@ -451,6 +474,7 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
       }
     }
     return {
+      blockState: blockState.has(end.resultId),
       durationMs: end.durationMs,
       hooksEndMs,
       identity: test.identity,
@@ -459,6 +483,7 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
       project: test.project,
       record,
       retry: begin.retry,
+      restores: restoresByResult.get(end.resultId) ?? [],
       spec: test.spec,
       startMs: begin.startMs,
       status: end.status,
@@ -529,13 +554,19 @@ export function requestOf(line: string): Request | undefined {
   ) {
     return undefined;
   }
+  const whenMs = epochMs(request.time);
+  const elapsedMs = Number(request.elapsed_ms);
   return {
     dbMs: /^\d+$/.test(String(request.db_ms)) ? Number(request.db_ms) : 0,
-    elapsedMs: Number(request.elapsed_ms),
+    elapsedMs,
     node: request.user_agent === "node",
     route: request.route,
+    startMs:
+      typeof request.request_started_at === "string"
+        ? epochMs(request.request_started_at)
+        : whenMs - elapsedMs,
     status: Number(request.status),
-    whenMs: epochMs(request.time),
+    whenMs,
   };
 }
 
@@ -580,7 +611,7 @@ function readBepFile(path: string): Map<string, TestAttempt[]> | undefined {
   return attempts;
 }
 
-function coveredMs(attempts: readonly Attempt[]): number {
+function coveredMs(attempts: readonly TimedStep[]): number {
   const spans = attempts
     .map((attempt) => [attempt.startMs, attempt.startMs + attempt.durationMs] as const)
     .sort((a, b) => a[0] - b[0]);
@@ -1039,7 +1070,14 @@ function seedMeasures(
         a.identity.localeCompare(b.identity)
     )
     .map((attempt): SeedRow => {
-      const seedPhaseMs = attempt.nav === undefined ? 0 : attempt.nav.startMs - attempt.hooksEndMs;
+      const seedPhaseMs = coveredMs([
+        ...attempt.restores,
+        ...(attempt.nav === undefined
+          ? []
+          : [
+              { durationMs: attempt.nav.startMs - attempt.hooksEndMs, startMs: attempt.hooksEndMs },
+            ]),
+      ]);
       const firstPage =
         attempt.nav === undefined ? "" : attempt.nav.address.replace(ADDRESS_ID, ":id");
       if (stackOf(attempt.record.label) === "stub") {
@@ -1076,8 +1114,16 @@ function seedMeasures(
       for (let index = firstAt(log, attempt.startMs); index < log.length; index++) {
         const request = log[index];
         if (request === undefined || request.whenMs > Math.max(seedEnd, rowEnd)) break;
-        if (request.node && request.whenMs <= seedEnd)
+        if (
+          request.node &&
+          request.whenMs <= seedEnd &&
+          !attempt.restores.some(
+            ({ startMs, durationMs }) =>
+              request.startMs >= startMs && request.startMs < startMs + durationMs
+          )
+        ) {
           seed.set(request.route, (seed.get(request.route) ?? 0) + 1);
+        }
         if (request.whenMs <= rowEnd && request.status !== 101) {
           served.count += 1;
           served.ms += request.elapsedMs;
@@ -1100,6 +1146,10 @@ function seedMeasures(
   const known = rows.filter((row) => row.seed !== undefined);
   const groups = new Map<string, SeedGroup>();
   for (const row of known) {
+    // A row that uses blockState seeds once for its block or restores the block's snapshot, so
+    // its seed is shared by design; a row with no seed call still repeats a row that opens the
+    // same page.
+    if (row.attempt.blockState) continue;
     const calls = [...(row.seed ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const key = JSON.stringify([row.attempt.spec, row.attempt.project, calls, row.firstPage]);
     const entry = groups.get(key) ?? {
@@ -1501,6 +1551,7 @@ function jsonDocument(
           ? null
           : {
               attempts: seed.rows.map((row) => ({
+                blockState: row.attempt.blockState,
                 firstPage: row.firstPage,
                 identity: row.attempt.identity,
                 retry: row.attempt.retry,

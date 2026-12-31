@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The login that the NATS auth service gives a Legion daemon under a `daemon/-/-` entry can no longer use the consumer `legion-go-<KEY>-github`, its probes or its changing names. Through that consumer the login could read the GitHub notifications of every repository. Of GitHub's notifications it now reads only `notifications.github.repository_cache`.
+
+  - **Order of the update:** a daemon built before #13801 opens that consumer, so it does not start under the new login. Update such a daemon before the broker. No later daemon opens the consumer.
+  - The logins of a `daemon/-/*` entry and of a hub's `daemon: true` user keep their rights, and every other login is still refused that consumer. No login level changes.
+  - A consumer of this name that an earlier daemon made stays on the stream, because neither the daemon with `scoped_nats_intake` nor its login can delete it. It holds back no message.
+time: 2026-12-31T01:45:00Z
+custom:
+  Issue: INFRA-9626

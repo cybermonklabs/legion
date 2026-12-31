@@ -46,6 +46,12 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
+		{"public.embedding_windows_enqueue(text,text,jsonb)", true},
+		{"public.embedding_windows_dequeue(text,text,text[])", true},
+		{"public.search_upkeep_touch_slots(integer[])", true},
+		{"public.search_upkeep_slot(text,text)", true},
+		{"public.search_upkeep_issue_classes(text[])", true},
+		{"public.search_upkeep_kept_triggers_stand()", true},
 	} {
 		var public, reader, request bool
 		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
@@ -168,7 +174,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := []string{
-		"github_repository_identity_cursor", "github_repository_observations", "key_fill_control",
+		"github_repository_identity_cursor", "github_repository_observations", "graph_copies_run", "key_fill_control",
 		"pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items",
 		"question_document_removals", "session_history_complete", "session_tuple_marks",
 	}

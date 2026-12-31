@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const attributionMovesTogether = 25
@@ -649,8 +650,9 @@ func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	batch := &store.LockBatch{}
-	store.QueueLockWait(batch, "", store.PullRequestHeadRowsLock, repos, numbers)
+	batch := &pgx.Batch{}
+	var locks advisorystore.Batch
+	locks.Queue(batch, advisorystore.LockPullRequestLinkReadPairs(repos, numbers))
 	batch.Queue(store.PullRequestWritersMark, repos, numbers)
-	return store.SendBatch(ctx, tx, batch)
+	return locks.Send(ctx, tx, batch).Close()
 }

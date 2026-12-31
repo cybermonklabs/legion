@@ -2,11 +2,13 @@ package storetest
 
 import (
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func readRoleUnread(t *testing.T, st *store.Store) []string {
@@ -29,39 +31,45 @@ func readRoleUnread(t *testing.T, st *store.Store) []string {
 	return unread
 }
 
-// endsWithTheColdGrants migrates what open returns and compares the columns that the read role cannot read with those of a
-// database that was migrated whole. The histories stand in tests of their own, because each replays the migrations and
-// one test for all of them passes the time that a test may take.
-func endsWithTheColdGrants(t *testing.T, open func(testing.TB) *store.Store, unread ...string) {
+func TestAHistoryAtTheFirstSendRequestKeyColumnEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
+	t.Parallel()
+	requireColdGrantsAfterMigrate(t, OpenAtSendRequestKeyColumn, "messages.send_request_key")
+}
+
+func TestAHistoryBeforeTheQuestionMapRevisionsEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
+	t.Parallel()
+	requireColdGrantsAfterMigrate(t, OpenAtQuestionMapRevisionsPending)
+}
+
+func TestAHistoryBeforeTheVersionFormEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
+	t.Parallel()
+	requireColdGrantsAfterMigrate(t, OpenBeforeVersionForm)
+}
+
+func requireColdGrantsAfterMigrate(t *testing.T, open func(testing.TB) *store.Store, unread ...string) {
 	t.Helper()
-	cold := readRoleUnread(t, OpenWithReadRole(t))
-	if !slices.Contains(cold, "agent_tokens.token_hash") {
-		t.Fatalf("the cold database's census finds %v unread, which holds no withheld credential, so it shows nothing", cold)
-	}
-	want := slices.Sorted(slices.Values(slices.Concat(cold, unread)))
+	ready(t)
+	end, bounded := testdb.ConnectEnd(t)
+	var making sync.WaitGroup
+	making.Go(func() { _, _ = makeFrom(readRoleKept.Key, readRoleKept.Migrate, end, bounded) })
+	t.Cleanup(making.Wait)
+
 	st := open(t)
-	if before := readRoleUnread(t, st); len(before) <= len(want) {
-		t.Fatalf("control: before the history's Migrate the census finds %d unread columns, want more than the cold database's %d", len(before), len(want))
-	}
+	before := readRoleUnread(t, st)
 	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := readRoleUnread(t, st); !slices.Equal(got, want) {
-		t.Errorf("after the history's Migrate dispatch_reader cannot read %v, want %v: a cold database's, and %v", got, want, unread)
+	after := readRoleUnread(t, st)
+
+	want := readRoleUnread(t, OpenWithReadRole(t))
+	if !slices.Contains(want, "agent_tokens.token_hash") {
+		t.Fatalf("the cold database's census finds %v unread, which holds no withheld credential, so it shows nothing", want)
 	}
-}
-
-func TestTheFirstSendRequestKeyEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
-	t.Parallel()
-	endsWithTheColdGrants(t, OpenAtSendRequestKeyColumn, "messages.send_request_key")
-}
-
-func TestPendingQuestionMapRevisionsEndWithTheColdGrantsOfTheReadRole(t *testing.T) {
-	t.Parallel()
-	endsWithTheColdGrants(t, OpenAtQuestionMapRevisionsPending)
-}
-
-func TestAPendingVersionFormEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
-	t.Parallel()
-	endsWithTheColdGrants(t, OpenBeforeVersionForm)
+	want = slices.Sorted(slices.Values(slices.Concat(want, unread)))
+	if len(before) <= len(want) {
+		t.Fatalf("control: before the history's Migrate the census finds %d unread columns, want more than the cold database's %d", len(before), len(want))
+	}
+	if !slices.Equal(after, want) {
+		t.Errorf("after the history's Migrate dispatch_reader cannot read %v, want %v: a cold database's, and %v", after, want, unread)
+	}
 }

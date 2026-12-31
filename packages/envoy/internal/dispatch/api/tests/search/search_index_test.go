@@ -197,23 +197,6 @@ func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.St
 	}
 }
 
-func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
-		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
-	}
-	for {
-		batch, err := database.FillMeaningVectorsBatch(ctx)
-		if err != nil {
-			t.Fatalf("fill meaning_vectors: %v", err)
-		}
-		if batch.Done {
-			return
-		}
-	}
-}
-
 func newPlanIndexCatalog(database *store.Store) *apitest.PlanIndexCatalog {
 	return &apitest.PlanIndexCatalog{Database: database, Read: map[string][3]string{}}
 }
