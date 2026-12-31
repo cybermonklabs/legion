@@ -1752,6 +1752,150 @@ describe("a topic that Legion's plugin follows for a role", () => {
   );
 });
 
+describe("a follow that is still open when its session is left", () => {
+  test("it is taken off the listener's row after a kill and a restart, though its registration lands after them", async () => {
+    const sessionID = "ses_rows_open_follow_left";
+    const topic = "notifications.team.rows-open-follow-left";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 94 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const holding = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+      "before-apply"
+    );
+    await act(scheduler, first, "follow", () => first.tool("envoy_subscribe", { topics: [topic] }));
+    await holding.reached;
+    await act(scheduler, first, "leave", () => first.visit(`${sessionID}_other`, "new"));
+    const saved = savedIn(entries).state?.topics.includes(topic);
+    processes.kill(first.process);
+    const host = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      holding.release();
+      await scheduler.settle();
+      const landed = registered(listener, sessionID, topic);
+      for (let beat = 0; beat < 2; beat += 1) {
+        await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+        await takeDueTimers(scheduler, "p2");
+      }
+      const followed = await scheduler.settled("p2's followed topics", host.followed());
+
+      expect({
+        saved,
+        landed,
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: false, landed: true, followed: false, row: false });
+    } finally {
+      await scheduler.settled("p2's shutdown", host.shutdown());
+    }
+  });
+});
+
+describe("the saved time of a follow", () => {
+  const topic = "notifications.dispatch.issue.INFRA-97";
+  const other = "notifications.team.rows-waiting-time";
+
+  test("a follow whose registration waits behind another one's is saved with the time it was asked for, so an older removal does not end it after a kill and a restart", async () => {
+    const sessionID = "ses_rows_waiting_time";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 92 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const removalAt = first.process.now();
+    await scheduler.advance(30_000);
+    const holding = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(other),
+      "before-apply"
+    );
+    const follow = (what: string, named: string) =>
+      act(scheduler, first, what, () => first.tool("envoy_subscribe", { topics: [named] }));
+    await follow("follow-other", other);
+    await holding.reached;
+    const askedAt = first.process.now();
+    await follow("follow", topic);
+    const { state, position } = savedIn(entries);
+    processes.kill(first.process);
+    const host = await opened(processes, processes.start("p2", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      const restored = await scheduler.settled("p2's restored topics", host.followed());
+      await scheduler.inject("p2:removal", () =>
+        dispatchRemoval(host, "rows-older-removal", 9, removalAt, [topic])
+      );
+      await takeEveryFrame(scheduler, host);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p2");
+      const followed = await scheduler.settled("p2's followed topics", host.followed());
+
+      expect({
+        saved: [state?.topics.includes(topic), position?.follows[topic]],
+        restored: restored.includes(topic),
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: [true, askedAt], restored: true, followed: true, row: true });
+    } finally {
+      await scheduler.settled("p2's shutdown", host.shutdown());
+    }
+  });
+
+  test("a follow keeps its own saved time when the process comes back to its session, so an older removal does not end it", async () => {
+    const sessionID = "ses_rows_returned_time";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 93 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      const removalAt = host.process.now();
+      await scheduler.advance(30_000);
+      const askedAt = host.process.now();
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      for (const [what, id, reason] of [
+        ["leave", `${sessionID}_other`, "new"],
+        ["return", sessionID, "resume"],
+      ] as const) {
+        await scheduler.advance(30_000);
+        const { pending } = await act(scheduler, host, what, () => host.visit(id, reason));
+        await onItsClock(scheduler, host, what, pending);
+      }
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(host, "rows-older-removal", 9, removalAt, [topic])
+      );
+      await takeEveryFrame(scheduler, host);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+      const followed = await scheduler.settled("p1's followed topics", host.followed());
+
+      expect({
+        saved: savedIn(entries).position?.follows[topic],
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: askedAt, followed: true, row: true });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+});
+
 describe("a follow after a move to another session and back", () => {
   test.each([
     ["the other session never followed it", false],

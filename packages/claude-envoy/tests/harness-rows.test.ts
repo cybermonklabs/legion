@@ -572,6 +572,66 @@ describe("what a Claude session follows, at the listener and across a restart", 
   })
 })
 
+describe("a follow whose registration waits behind another one's", () => {
+  test.each(["a kill and a restart", "a move to another session and back"] as const)(
+    "it is saved with the time it was asked for, so an older removal does not end it after %s",
+    async (end) => {
+      const isKilled = end === "a kill and a restart"
+      const sessionID = `ses_rows_waiting_time_${isKilled}`
+      const topic = "notifications.dispatch.issue.INFRA-97"
+      const other = "notifications.team.rows-waiting-time"
+      const stateDirectory = scratchState()
+      const listener = createListenerModel()
+      const { scheduler, start, kill, saved } = scheduledClaude(listener, { seed: 92, product })
+      const first = start("p1", { offset: 1_000 })
+      const session = await started(scheduler, first, stateDirectory, sessionID, {
+        handoffPid: first.pid,
+      })
+      const removalAt = first.process.now()
+      await scheduler.advance(30_000)
+      const holding = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(other),
+        "before-apply",
+      )
+      await act(scheduler, first, "follow-other", () => session.follow([other]))
+      await holding.reached
+      const askedAt = first.process.now()
+      await act(scheduler, first, "follow", () => session.follow([topic]))
+      const { state, position } = saved(sessionID)
+      let [claude, current] = [first, session]
+      if (isKilled) {
+        kill(first)
+        claude = start("p2", { offset: 1_000 })
+        current = await started(scheduler, claude, stateDirectory, sessionID)
+      } else {
+        for (const next of [`${sessionID}_other`, sessionID]) {
+          await first.handOff(stateDirectory, next)
+          await scheduler.advance(250)
+          await takeDueTimers(scheduler, "p1")
+          holding.release()
+          await scheduler.settle()
+        }
+      }
+      try {
+        const restored = current.topics().includes(topic)
+        dispatchRemoval(claude, sessionID, "rows-older-removal", removalAt, [topic], 9)
+        await takeFrame(scheduler, claude)
+        await scheduler.advance(HEARTBEAT_MS)
+        await takeDueTimers(scheduler, claude.process.name)
+
+        expect({
+          saved: [state?.topics.includes(topic), position?.follows[topic]],
+          restored,
+          followed: current.topics().includes(topic),
+          row: listener.row(sessionID)?.topics.includes(topic),
+        }).toEqual({ saved: [true, askedAt], restored: true, followed: true, row: true })
+      } finally {
+        await stopped(scheduler, claude, current)
+      }
+    },
+  )
+})
+
 describe("a follow after a move to another session and back", () => {
   test.each([
     ["the other session never followed it", false],
