@@ -6142,7 +6142,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStateEventsTakeTheirSequenceInCommitOrder"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepStandsReadsTheJoinedStepsStandingAndReport"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsItsOwnRowsClaim"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows"]	300	-
@@ -9729,7 +9728,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTwoUploadsAtOnceStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotResultsReadsRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotStagingRuntime"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test	go	["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]]
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestABrowserEditIsAnsweredOnlyOnceItIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestACalloutInsideAnAskAppliesOnBothProcesses"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADeliveryAKilledProcessLeftPendingIsSentByTheOther"]	300	-
@@ -23165,7 +23163,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	go	["TestDropHoldsTheListenerHubsRedialUntilItsRelease"]	300	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate"]	1800	-
-//packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestCopyOfCopiesOnlyATestsDatabaseOfThisServer"]	1800	-
@@ -23698,12 +23695,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAGithubRatePublishIsTheMessageTheIntakePlanDefines"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAHeldInsertsHeldUntilIsNoLaterThanItsRelease"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestSameCaseFollowsRunfilesSymlinksAndNoCopy"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test	go	["TestTheMigrationsApplyBeforeTheCIStreamExists"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test	go	["TestTwoRunnersApplyEachVersionOnceUnderTheKey"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test	go	["TestGithubUseViewsGiveTheHandCount"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_49_test	go	["TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_5_test	go	["TestTheReaderRolesReadTheStoreUnderTheirLimits"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_5_test	go	["TestTheRunnerRecordsWhenItAppliedEachVersion"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_7_test	go	["TestLegionReaderReadsTheTimelineOfAPublicProjectAlone"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_issue_prs_test	go	["TestAnIssuesPullRequestsKeepEveryCreditedPullRequest"]	120	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	go	["TestNoLossControls"]	480	-
