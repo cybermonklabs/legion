@@ -2522,8 +2522,10 @@ If a pod that no reader can read may hold work that you need, stop and ask the L
 
 ## Replay or discard a message the intake gave up
 
-The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the
-controller; [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
+The daemon gives up on a message whose handling keeps failing. Of an event of an issue that no
+Legion tree records it keeps only the log line. It keeps any other message whole, and when the
+message is an event of an issue in a Legion tree, it tells that issue's architect.
+[A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
 says when, how to find the cause, and when to replay and when to discard. From an operator's
 shell, two commands act on those records, as the controller does through its `legion` tool's
 `replay_give_up` and `discard_give_up`:
