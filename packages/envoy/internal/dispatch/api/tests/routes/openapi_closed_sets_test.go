@@ -38,6 +38,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
 	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",
 	"DefinitionAgent.state":           "how a definition's agent stands",
+	"DefinitionAnswerRead.state":      "how a definition's agent stands",
 	"IssueClaimLiveness.holder_state": "a claim holder's liveness",
 	"IssueListItemV2.route_status":    "how far a route reaches",
 	"IssuePullRequestV2.state":        "a pull request's state",
