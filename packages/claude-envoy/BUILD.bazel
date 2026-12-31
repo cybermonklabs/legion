@@ -729,9 +729,16 @@ bun_test(
     )
     for case in [
         "delivered",
+        "ended",
+        "first-prompt",
         "isolated",
         "listed",
+        "resumed",
         "stopped",
+        "stopped-held",
+        "stopped-together",
+        "stopped-together-held",
+        "terminals",
     ]
 ]
 

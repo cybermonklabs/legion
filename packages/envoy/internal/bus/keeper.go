@@ -139,7 +139,7 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 	}
 	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
-	return run(ctx)
+	return run(withReadLimit(context.WithValue(ctx, durableWaitKey{}, RequestTimeout)))
 }
 
 func (c *Client) keepBuckets(ctx context.Context, js servedJetStream, buckets []string, replicas int) {
