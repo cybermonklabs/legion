@@ -178,7 +178,7 @@ type followWorld struct {
 	wrong    string
 
 	changedBeats int
-	isSplit      bool
+	parts        []uint64
 }
 
 func followSearchLimits() followLimits {
@@ -826,7 +826,9 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	}
 	if isLast {
 		w.alone = a.Refusal != nil
-		w.isSplit = w.isSplit || w.alone && len(c.request.Add)+len(c.request.Remove)+len(c.request.Saved) > 1
+		if w.alone {
+			w.parts = append(w.parts, c.numbers...)
+		}
 	}
 	for _, other := range w.out {
 		if w.over && isDefinite && other != c && !c.request.Start && !other.request.Start {
@@ -930,9 +932,9 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 				w.storedHere[t] = true
 			}
 			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool {
-				return !w.settled[c.number] && (w.isSplit || w.overtaken[c.number] > 0 || w.overtook[c.number])
+				return !w.settled[c.number] && (slices.Contains(w.parts, c.number) || w.overtaken[c.number] > 0 || w.overtook[c.number])
 			}) {
-				w.overtakenLists, w.isSplit = 0, false
+				w.overtakenLists, w.parts = 0, nil
 			}
 		}
 		w.isFresh = w.isFresh && held == w.heldRights

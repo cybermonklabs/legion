@@ -106,7 +106,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 	}
 	if c.store != m.store {
 		m.otherStore = true
-		if !c.isGap && c.id != "" {
+		if !c.isGap {
 			m.isTold(c.id, c.store, c.spot, read)
 		}
 		return dropped
@@ -123,7 +123,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 		return alreadyKnown
 	}
 	m.hears(c.Seq)
-	if !c.isGap && c.id != "" {
+	if !c.isGap {
 		m.isTold(c.id, m.store, c.spot, read)
 	}
 	return dropped

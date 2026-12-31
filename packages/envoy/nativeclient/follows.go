@@ -33,6 +33,7 @@ type followChange struct {
 	before []followChange
 
 	wasFollowed bool
+	wasSaved    bool
 	brought     bool
 	word        followWord
 }
@@ -320,6 +321,9 @@ func (f *follows) hostList(changes []followChange, known bool, now time.Time) {
 	var numbers []uint64
 	if known {
 		for _, c := range changes {
+			if f.oneByOne && f.pending(c.topic) == nil {
+				f.pauses.changes = append(f.pauses.changes, c.number)
+			}
 			f.addChange(c)
 			if !c.ends && !f.pending(c.topic).at.After(now) {
 				topics, numbers = append(topics, c.topic), append(numbers, c.number)
@@ -648,6 +652,10 @@ func (f *follows) splits(sent followSent) bool {
 			return true
 		}
 		c := f.changes[at]
+		if len(f.savedTopics()) > 0 {
+			c.at = f.savedPause.until
+			return true
+		}
 		f.changes = slices.Delete(f.changes, at, at+1)
 		n := followNews{}
 		f.answersChange(&n, c, &native.SessionTopicRefusal{Topic: c.topic, Reason: native.SessionCallRefusalListTooLarge})
@@ -660,6 +668,7 @@ func (f *follows) splits(sent followSent) bool {
 
 func (f *follows) isRefused(r native.SessionCallRefusal, isNewest bool, now time.Time) {
 	if r.Code == native.SessionCallRefusalListTooLarge && f.splits(f.sent) {
+		f.pauses.changes = joined(f.pauses.changes, f.sent.changes)
 		f.callEnds(now)
 		return
 	}
@@ -694,7 +703,7 @@ func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.
 	}
 	f.changes = slices.DeleteFunc(f.changes, func(c *followChange) bool {
 		if !c.ends && slices.Contains(later, c.topic) {
-			c.at = again
+			c.at, c.wasSaved = again, c.wasSaved || slices.Contains(f.willHave().topics, c.topic)
 			return false
 		}
 		if !slices.Contains(f.sent.changes, c.number) {
@@ -857,6 +866,13 @@ func (f *follows) tell(n followNews) {
 	f.news = append(f.news, &n)
 }
 
+func (n *followNews) tellsAsOn() map[string]string {
+	if n.prepared {
+		return n.takenOn
+	}
+	return n.brought
+}
+
 func (n *followNews) standsAlone() bool {
 	return n.gap != nil || n.listWasAsked || n.listAskIsOver || n.gone || len(n.restored) > 0
 }
@@ -921,10 +937,14 @@ func (f *follows) judges(n *followNews, r *native.SessionListResult) {
 			has.untold = append(has.untold, t)
 		}
 	}
+	before := was.topics
 	if !isComparable {
-		return
+		before = nil
+		for _, waiting := range f.news {
+			before = joined(before, slices.Sorted(maps.Keys(waiting.tellsAsOn())))
+		}
 	}
-	for _, t := range was.topics {
+	for _, t := range before {
 		follows, isAnswered := answered[t]
 		switch {
 		case slices.Contains(has.topics, t), has.takenOff[t] != "", slices.Contains(n.restored, t), f.isOwnName(t):

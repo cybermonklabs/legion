@@ -2444,3 +2444,226 @@ func TestFollows_FO24_ThePartsOfAListThatWasTooLongShareTheirPauses(t *testing.T
 		t.Fatalf("the first part is stored after one changed, and the lists go after %v, want %v", got, want)
 	}
 }
+
+func TestFollows_FO12_ATopicThatAWaitingSaveTellsAsOnIsToldAsGoneInAnotherStay(t *testing.T) {
+	t.Parallel()
+	const off, on, gone = "off c private_project", "save l1:13 [c]", "off c changed_elsewhere"
+	for name, run := range map[string]struct {
+		saved int
+		gap   *native.SessionMailPageGap
+		want  []string
+	}{
+		"its save has begun":                       {1, nil, []string{off, on, gone}},
+		"its save waits, and the word is taken":    {0, nil, []string{off, ""}},
+		"its save waits, and stands by itself too": {0, &native.SessionMailPageGap{GapID: callID(99), Kind: "lost", Session: me, Since: 17}, []string{off, on, gone}},
+	} {
+		for _, stay := range []uint64{0, 7} {
+			for word, follows := range map[string]func(r *followRun){
+				"no word":              func(*followRun) {},
+				"a follow with a mark": func(r *followRun) { r.follows(topicC, true) },
+				"a new follow":         func(r *followRun) { r.follows(topicC, false) },
+			} {
+				t.Run(fmt.Sprintf("%s, stay %d, %s", name, stay, word), func(t *testing.T) {
+					t.Parallel()
+					r := signedInWith(t, topicC)
+					var told []string
+					saves := func(n int) {
+						for range n {
+							if due := r.f.next(r.now, false); due.news != nil {
+								told = append(told, saveText(due.news))
+							}
+							r.saves()
+						}
+						if due := r.f.next(r.now, false); due.news != nil {
+							told = append(told, saveText(due.news))
+						}
+					}
+					r.beats("l1", 11, wantsNames)
+					r.brings("list start, on l1:11")
+					r.hears(withoutTopic(changedList("l1", 12), topicC))
+					r.brings("save l1:12 [], "+cGone, "list start, on l1:12")
+					told = append(told, cGone)
+					a := changedList("l1", 13, topicC)
+					a.Gap = run.gap
+					r.hears(a)
+					for range run.saved {
+						r.saves()
+						told = append(told, saveText(r.f.next(r.now, false).news))
+					}
+					follows(r)
+					for range 4 {
+						if r.f.call.number != 0 {
+							break
+						}
+						r.now = r.f.wake(r.now)
+						r.f.next(r.now, false)
+					}
+					a = changedList("l1", 14)
+					a.List.CameBy = stay
+					r.hears(a)
+					saves(0)
+					for range 4 {
+						if len(r.f.news) == 0 {
+							break
+						}
+						r.saves()
+						saves(0)
+					}
+					if len(told) != len(run.want) {
+						t.Fatalf("the host hears %q, want %q", told, run.want)
+					}
+					for i, want := range run.want {
+						if !strings.Contains(told[i], want) || want == "" && strings.Contains(told[i], " c ") {
+							t.Fatalf("the host hears %q, want %q", told, run.want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestFollows_FO17_AWholeListSettlesTheWaitingFollowThatItNames(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicB)
+	followed := fmt.Sprintf("followed c #%d", r.follows(topicC, true))
+	r.brings("list add c, on l1:11")
+	r.hears(inLater(storedList("l1", 12, topicB), topicC))
+	r.brings("save l1:12 [b]")
+	r.saves()
+	r.beats("l1", 12, wantsNames)
+	r.brings("list start, on l1:12")
+	r.hears(noList())
+	r.brings("save marked")
+	r.saves()
+	r.brings("list start, whole [b c], on l1:12")
+	r.hears(storedList("l1", 13, topicB, topicC))
+	r.brings("save l1:13 [b c], " + followed)
+	r.saves()
+	r.now = r.now.Add(time.Minute)
+	r.brings()
+}
+
+func TestFollows_FO17_AWholeListNamesNoTopicWhoseRemovalIsBeingTold(t *testing.T) {
+	t.Parallel()
+	r := sendsWhole(t, topicB)
+	r.hears(storedList("l1", 12, topicB))
+	r.brings("save l1:12 [b]")
+	r.saves()
+	number := r.follows(topicC, true)
+	r.brings("list add c, on l1:12")
+	r.hears(inLater(storedList("l1", 13, topicB), topicC))
+	r.brings("save l1:13 [b]")
+	r.saves()
+	r.beats("l1", 13, namesGone(topicC))
+	r.brings(fmt.Sprintf("save l1:13 [b], %s, removed c #%d", cGone, number))
+	r.beats("l1", 13, wantsNames)
+	r.brings("list start, on l1:13")
+	r.hears(noList())
+	r.brings("list start, whole [b], on l1:13")
+}
+
+func TestFollows_FO17_AWholeListNamesATopicInLaterThatAnotherProgramFollows(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicB)
+	number := r.follows(topicC, false)
+	r.brings("list add c, on l1:11")
+	r.hears(inLater(storedList("l1", 12, topicB), topicC))
+	r.brings("save l1:12 [b]")
+	r.saves()
+	r.beats("l1", 13)
+	r.brings("list on l1:12")
+	r.hears(changedList("l1", 13, topicB, topicC))
+	r.f.next(r.now, false)
+	r.saves()
+	r.beats("l2", 0)
+	r.brings("list start")
+	r.hears(noList())
+	r.brings("save marked")
+	r.saves()
+	r.brings("asks the host")
+	r.f.hostList([]followChange{{topic: topicC, number: number, since: r.now}, hostChange(topicB, false, 41)}, true, r.now)
+	r.brings("list start, whole [b c]")
+}
+
+func TestFollows_FO7_AFollowThatIsTooLongBesideAWaitingConfirmationGoesAgainAfterIt(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC, topicB)
+	r.beats("l1", 11, namesGone(topicC))
+	r.f.next(r.now, false)
+	r.saves()
+	r.brings("list saved c, on l1:11")
+	r.hears(withoutTopic(storedList("l1", 12), topicB))
+	r.f.next(r.now, false)
+	r.saves()
+	r.brings()
+	followed := r.wishes(topicA, false)
+	for _, list := range []string{"list add a, saved b, on l1:12", "list add a, on l1:12"} {
+		r.brings(list)
+		r.isRefused(native.SessionCallRefusalListTooLarge, 0)
+	}
+	r.brings()
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list saved b, on l1:12")
+	r.hears(storedList("l1", 13))
+	r.brings("save l1:13 []", "list add a, on l1:13")
+	r.saves()
+	r.hears(storedList("l1", 14, topicA))
+	r.brings("save l1:14 [a], " + followed)
+}
+
+func TestFollows_FO24_AWishThatWasNoPartOfASplitListHasItsOwnFirstChanged(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.wishes(topicB, false)
+	r.brings("list add a b, on l1:11")
+	r.isRefused(native.SessionCallRefusalListTooLarge, 0)
+	r.brings("list add a, on l1:11")
+	r.hears(storedList("l1", 12, topicC, topicA))
+	goes := func(list string) {
+		t.Helper()
+		if due := r.f.next(r.now, false); due.news != nil {
+			r.saves()
+		} else {
+			t.Fatal("the host has nothing to save")
+		}
+		if n := r.f.call.number; n == 0 {
+			r.brings(list)
+		} else if sent := r.f.sent.request; !slices.Equal(append(sent.Add, sent.Remove...), []string{list}) {
+			t.Fatalf("%+v goes, want %s alone", sent, list)
+		}
+	}
+	goes(topicB)
+	r.wishes(topicD, false)
+	r.hears(changedList("l1", 13, topicC, topicA))
+	goes(topicB)
+	r.hears(storedList("l1", 14, topicC, topicA, topicB))
+	goes(topicD)
+	r.hears(changedList("l1", 15, topicC, topicA, topicB))
+	goes(topicD)
+}
+
+func TestFollows_FO24_WhatTheHostGivesBackForASplitListSharesItsPauses(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.wishes(topicB, false)
+	r.brings("list add a b, on l1:11")
+	r.isRefused(native.SessionCallRefusalListTooLarge, 0)
+	var goes, topics []string
+	got := r.contends(6, func(seq uint64, q *native.SessionListRequest) native.SessionListResult {
+		goes = append(goes, shortTopics(q.Add...))
+		switch len(goes) {
+		case 1:
+			return changedList("l1", 5)
+		case 2, 3:
+			topics = append(topics, q.Add...)
+			return storedList("l1", seq, topics...)
+		}
+		return changedList("l1", seq, topics...)
+	})
+	if want := []string{"0s", "0s", "0s", "0s", "5s", "10s"}; !slices.Equal(got, want) || !slices.Equal(goes, []string{"a", "a", "b", "c", "c"}) {
+		t.Fatalf("%q go after %v, want a, a, b, c, c after %v", goes, got, want)
+	}
+}

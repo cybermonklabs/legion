@@ -31,7 +31,10 @@ type message struct {
 	copies []messageCopy
 }
 
-const ownPlaces = 256
+const (
+	ownPlaces = 256
+	withoutID = ""
+)
 
 type messages struct {
 	store   string
@@ -79,6 +82,9 @@ func (m *messages) losesPlace(seq uint64) {
 
 func (m *messages) shows(id string, at spot, read uint64) {
 	m.losesPlace(at.Seq)
+	if k := m.known[withoutID]; k != nil {
+		k.copies = slices.DeleteFunc(k.copies, func(c messageCopy) bool { return c.store == m.store && c.Seq == at.Seq })
+	}
 	c := m.isTold(id, m.store, at, read)
 	c.spot, c.isShown = at, true
 }

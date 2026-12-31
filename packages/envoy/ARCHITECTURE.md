@@ -1537,6 +1537,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The page of a read that names no mailbox does not, since it can come from the other copy.
   A page of another mailbox than its read named, and another mailbox for a read that named none, count as answers that cannot be read, and a page that ends below the number that its read asked for counts like one that says `more`.
   A page that answers a read after a number gives the host none of its copies at or below that number, and its gaps are taken as always.
+  A live copy of which only the mailbox and the number can be read holds the place by its number, until a page shows a message there or a later read has gone over it.
   A receipt that is answered for another mailbox than its own confirms nothing.
   A read, a receipt or a refusal that is sent to the very mailbox that it named has no answer that can be read, and holds no other call.
   A right service sends none of them, and one that is wrong must not be asked as fast as it answers.
@@ -1563,6 +1564,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A change that hears `no_list` again after the recovery's sign-in was stored waits longer each time, or one service that is behind would bring a round without a pause.
   A `changed` that names the very base of its call leaves that call's pause running, since no right service sends it; only a whole list can hear it, where the list of its base is in force again, and the sign-in follows at once.
   The lists into which one was split because it was too long share the pauses after a `changed`, or each part would begin them anew.
+  So do the topics that the host gives back meanwhile for a lower list, but no new wish of the agent.
   `ended` to a list that ends nothing counts as an answer that cannot be read, since otherwise the next list would go as fast as the service answers.
   A refusal that no list should get, such as `no_list`, waits for the next regular heartbeat as `bad_request` does.
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
@@ -1571,16 +1573,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The confirmations of removals (`saved`) of a session of `nativeclient` have a count of their own: a list that goes only for them waits longer after each such call that did not settle them, until a `stored` names no removal and adds no topic.
   They go beside each change of the agent and hold none back, also where a list that was too long is split.
   That count belongs to those calls and to no topic or answer, since a service that is wrong can name another topic each time, or name it in the answer to another list in between.
+  A follow that is too long by itself while a confirmation waits is not refused: the removed topic still takes up room at the service, so the follow goes again after the confirmation.
   The parts of too many confirmations count as one: a right service answers each of them with the removals that are still open, and only a removal that a part had confirmed, or a new one, counts.
-  A `changed` that names another removal each time, in turn with a sign-in that is `stored` under a new log each time, is still answered as fast as it comes: that `stored` names no removal and ends the row.
-  Each new log is a loss of the service's records, as each new stay is, so no count of the library holds over it.
-  The same goes for a `stored` that puts off a topic nobody follows, another one each time, in turn with a `changed` that names a removal: each topic waits the time that the service names, and brings two more.
+  A `stored` that names no removal ends the row, so a wrong service that sends one in turn with a `changed` is still asked as fast as it answers in two cases: the `changed` names two removals at once, or it names another one each time and the `stored` is that of a sign-in under a new log.
+  In a third case the calls double: a `stored` puts off a topic nobody follows, another one each time, in turn with a `changed` that names a removal, and each topic waits the time that the service names and brings two more.
 
 - That the list of a session of `nativeclient` was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
   Where the host does not know what its agent follows either, the save that says so empties the saved list and keeps its number, so a list that the service has after all is told topic by topic.
   The word that the host gives for a lost list, its topics or that it knows none, counts for the stay that the service named with the loss: once the session has moved, the host is asked again.
   The whole list that a loss asks for stands in one value that the next loss replaces, so the answer to a later whole list settles no follow that only an earlier one carried; the mark of the loss and its number live on until the session's mailbox has been read to its end.
+  Behind the other topics it also names one that the service has put off, if the session may have followed it before, since the service notes a gap only for a topic that the whole list names; a new follow waits for its own call.
   A new token counts only as long as the rights of the list stay those that it was fetched for.
   The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
   It waits for a sign-in that is out, since the answer can bring another name, and never sends that sign-in again: a repeat would give the ended session a list.
@@ -1597,9 +1600,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A refusal that no change of the host asked for is told once, by what was told and with which save, not by what still waits.
   After a move the service names topics of the old path that no call carried, and it names them once, so the save of that answer already holds a follow for each one that has to wait and a notice for each refusal.
   A list of another stay is not compared, so the saved list names the topics that came with it without a word (`untold`), until the service says that the move brought them; a record without that field has none.
+  But a topic that a waiting save tells as on again is told as gone where such a list lacks it, else the host would go on believing in it.
   An older wish of the agent explains a difference only while a call that carried it may still have been taken: else the topic comes from another program, and the agent hears of it.
   The session's own names and those of its subagents are told neither as taken on nor as taken off, since the service leaves them out of each list without a word.
-  Where the service takes a topic off the list, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
+
+- Where the service takes a topic off the list of a session of `nativeclient`, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
   The list in that save no longer has the topic either, and no older list brings it back, so a later start still hears it when another program follows the topic again.
   A list is newer than the last answer that named the removal if it answers a try that went out after that answer had come, or if it has a higher number under the same log: once a log has lost its end or is another one, only the order in time tells.
   A heartbeat goes out after the answer whose list still waits for the host, so a removal that it names is newer than that list, whatever their numbers say.

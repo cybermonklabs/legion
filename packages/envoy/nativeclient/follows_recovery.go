@@ -320,7 +320,7 @@ func (f *follows) pausesEndWith(stored followSent) {
 	})
 	saved := f.savedTopics()
 	p.saved = slices.DeleteFunc(p.saved, func(t string) bool { return slices.Contains(stored.request.Saved, t) || !slices.Contains(saved, t) })
-	if len(p.changes)+len(p.saved) == 0 && (len(f.changes) == 0 || !f.oneByOne && f.most == 0) {
+	if len(p.changes)+len(p.saved) == 0 {
 		*p = followPauses{}
 	}
 }
@@ -346,7 +346,18 @@ func (f *follows) recovers(now time.Time) {
 	f.sendsWhole(f.recovery.topics, nil, now)
 }
 
+func (f *follows) mayHaveFollowed(c *followChange) bool {
+	return slices.Contains(f.willHave().topics, c.topic) || slices.ContainsFunc(append(slices.Clone(c.before), *c), func(wish followChange) bool {
+		return !wish.ends && (wish.wasFollowed || wish.wasSaved || wish.number >= madeHere)
+	})
+}
+
 func (f *follows) sendsWhole(topics []string, changes []uint64, now time.Time) {
+	for _, c := range f.changes {
+		if !c.ends && !slices.Contains(topics, c.topic) && !f.isHeld(c) && f.mayHaveFollowed(c) {
+			topics, changes = append(topics, c.topic), append(changes, c.number)
+		}
+	}
 	f.recovery.isWhole, f.recovery.topics, f.recovery.changes = true, topics, changes
 	f.call.at = f.call.earliest(now)
 }
