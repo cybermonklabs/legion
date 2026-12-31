@@ -168,7 +168,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 		if _, ok := r.parked(r.streamEpoch(), seq); !ok {
 			t.Fatal("message not parked")
 		}
-		testwait.Span(t, 3*time.Second, "past MaxAge")
+		r.awaitExpired(seq)
 		r.awaitFetches(2)
 		if gaps := r.gapRows(); len(gaps) != 0 {
 			t.Errorf("parked message produced gaps %+v", gaps)
@@ -351,7 +351,7 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 		return p, ok && p.fetched >= int64(seq) && p.behindSince != nil
 	})
 	stop()
-	testwait.Span(t, 3*time.Second, "pending message to expire")
+	r.awaitExpired(seq)
 	r.start()
 	gap := r.gapPastExpiry(seq)
 	if gap.firstSeq != first+1 || gap.lastSeq < seq || !gap.from.Equal(applied) || r.gapCounter() != 1 {
@@ -361,7 +361,7 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
 	const label = "test"
 	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
@@ -371,10 +371,7 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	r.publishDelivery(ciTestKind, "waiting", `{}`)
 	watched := r.watches.Load()
-	testwait.Until(t, "the blocked message to expire", func() (error, bool) {
-		_, err := r.js.GetMsg(ciRigStream, blocked)
-		return err, errors.Is(err, natsgo.ErrMsgNotFound)
-	})
+	r.awaitExpired(blocked)
 	running := goroutinetest.Labelled(label, t.Name(), "delivery.(*CIIntake).")
 	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })
 	watching := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).deliver.func") })

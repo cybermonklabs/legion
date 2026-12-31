@@ -241,14 +241,10 @@ test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => 
     .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
     .run();
   expect(rig.calls("mail")).toHaveLength(1);
-  rig
-    .event({
-      kind: "heartbeat",
-      regular: true,
-      fence: heartbeatFence(rig.state, rig.now),
-      mail: known(1n),
-    })
-    .run();
+  const fence = heartbeatFence(rig.state, rig.now);
+  rig.event({ kind: "beat" }).run();
+  expect(rig.calls("mail")).toHaveLength(2);
+  rig.event({ kind: "heartbeat", fence, mail: known(1n) }).run();
   expect(rig.calls("mail")).toHaveLength(2);
   expect(
     rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "call-unfit")

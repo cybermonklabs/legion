@@ -176,6 +176,8 @@ func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 			var want error
 			if dedicated {
 				want = bus.ErrNotFromLeader
+			}
+			if dedicated && lane.stream != ciRigStream {
 				makeDedicatedTestStream(t, r.js, lane.stream, subject)
 				makeDedicatedTestConsumer(t, r.js, lane.stream, lane.durable, subject)
 			}
@@ -195,7 +197,7 @@ func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 			}
 			t.Cleanup(client.Close)
 			intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
-			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.heldCount, intake.replayer.Attempts)
+			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
 			if err := errors.Join(intake.ensureCIDurable(ctx), intake.watch(ctx)); err != nil {
 				t.Fatalf("control: the bind and the watch on the leader's answer: %v", err)
 			}
