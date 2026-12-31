@@ -66,6 +66,9 @@ func (s *server) decideHostedCIToken(handler http.HandlerFunc) http.HandlerFunc 
 			s.WriteHandlerError(w, r, hostedCIAdmissionRefusal(err))
 			return
 		}
+		// A write's held credential (trackWriteCredential) dates from here, as a service token's
+		// dates from its verification: a check inside CredentialCheck of it asks nothing again.
+		s.CredentialResolved(r)
 		actor := core.HostedCIActor(caller)
 		core.HoldCaller(r.Context(), actor, false)
 		accesslog.Note(r.Context(), accesslog.KindService, core.HostedCIServicePrefix+caller.Identity())
@@ -75,22 +78,10 @@ func (s *server) decideHostedCIToken(handler http.HandlerFunc) http.HandlerFunc 
 	}
 }
 
-func hostedCIAdmissionRefusal(err error) error {
-	var token *hostedci.TokenRefusal
-	var rule *hostedci.RuleRefusal
-	switch {
-	case errors.As(err, &token):
-		return core.Errorf(apicode.OIDCTokenInvalid, "hosted CI token rejected (%s)", token.Reason)
-	case errors.Is(err, hostedci.ErrIssuerUnavailable):
-		return core.Errorf(apicode.OIDCIssuerUnavailable, "the hosted CI token issuer cannot be reached; try again in a minute")
-	case errors.As(err, &rule):
-		return hostedCIRuleRefusal(rule.Rule, rule.Error())
-	}
-	return err
-}
+func hostedCIAdmissionRefusal(err error) error { return core.HostedCIAdmissionRefusal(err) }
 
 func hostedCIRuleRefusal(rule, why string) *apicode.Refused {
-	return core.Errorf(apicode.HostedCICallerRefused, "hosted CI rule %s refuses this request: %s", rule, why)
+	return core.HostedCIRuleRefusal(rule, why)
 }
 
 func hostedCIRefusal(err error) error {

@@ -88,12 +88,16 @@ const commitAnswerBound = time.Second
 // an outage.
 //
 // A membership confirmation that lapsed during the wait ends no sign-in: the next request renews it.
-// The shared agent token, a trusted header and a sign-in of another kind have no end to find.
+// The shared agent token, a trusted header and a sign-in of another kind have no end to find. A
+// hosted job's Actions token is judged by hosted CI admission alone (HostedCITokenStands).
 func (s *Server) CredentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Request) error {
 	defer AuthTimeOf(r.Context()).Span()()
 	defer accesslog.KeepCaller(r.Context())()
 	asking, cancel := s.Clock().WithTimeout(ctx, commitAnswerBound)
 	defer cancel()
+	if _, hosted := HostedCICallerOf(r.Context()); hosted {
+		return HostedCITokenStands(asking, &s.Deps, r)
+	}
 	presented, token := PresentedCredential(&s.Deps, r)
 	switch presented {
 	case CredentialBrokerToken:

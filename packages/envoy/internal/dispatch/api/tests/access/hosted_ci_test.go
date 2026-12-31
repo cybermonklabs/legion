@@ -3,15 +3,20 @@
 package access_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -392,4 +397,86 @@ func TestEveryHostedCIRouteAnswersItsContract(t *testing.T) {
 	}
 	send("PUT /api/v2/hosted-ci/census/{census_id}/receipt", receiptPath(answer.CensusID, registered.RequestID),
 		hostedCIReceipt(answer.CensusID, []string{registered.RequestID}), producer, http.StatusCreated)
+}
+
+// lapsingHostedVerifier judges lapsed's token in place of the one presented, once lapsed holds one.
+type lapsingHostedVerifier struct {
+	hostedci.Verifier
+	lapsed atomic.Pointer[string]
+}
+
+func (v *lapsingHostedVerifier) VerifyClaims(ctx context.Context, raw string, into ...any) (oidc.Claims, error) {
+	if expired := v.lapsed.Load(); expired != nil {
+		raw = *expired
+	}
+	return v.Verifier.VerifyClaims(ctx, raw, into...)
+}
+
+// lateHostedBody sends all of a body but its last byte, then runs meanwhile and sends that byte.
+type lateHostedBody struct {
+	head, tail *bytes.Reader
+	meanwhile  func()
+}
+
+func (b *lateHostedBody) Read(p []byte) (int, error) {
+	if b.head.Len() > 0 {
+		return b.head.Read(p)
+	}
+	if b.meanwhile != nil {
+		b.meanwhile()
+		b.meanwhile = nil
+	}
+	return b.tail.Read(p)
+}
+
+// A hosted job's write whose body ends late is judged again by hosted CI admission, as a service
+// account's write is by its verifier: a registration whose token admission still admits when its
+// last byte comes is written, and one whose token expired meanwhile is refused as that token's next
+// request is and stores nothing. The service and broker token paths, which know no Actions token,
+// never judge it.
+//
+// Control: the same late registration under a token that is still valid is written (the first
+// case), so the refusal is the expiry's and not the lateness's.
+func TestAHostedJobsWriteWhoseBodyEndsLateIsJudgedAgainByAdmission(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	issuer := oidctest.New(t)
+	rig := hostedCIRig{issuer: issuer, signing: issuer.PublishKey(t, "hosted-ci"), generic: apitest.NewServiceTokenIssuer(t)}
+	grants, err := hostedci.ParseGrants(hostedCIGrants)
+	if err != nil {
+		t.Fatalf("the example grants are refused: %v", err)
+	}
+	verifier := &lapsingHostedVerifier{Verifier: oidc.NewLazyVerifier(issuer.URL(), hostedCIAudience)}
+	identity := testserver.IdentityTestOptions{Oidc: rig.generic.Verifier(t), HostedCI: hostedci.NewAdmission(verifier, grants)}
+	rig.handler, rig.database, _ = testserver.NewTestServer(t, testserver.TestServerOptions{IdentityTestOptions: identity, Clock: fake})
+	token := rig.mint(t, "push", "30000001", nil)
+	expired := rig.mint(t, "push", "30000001", func(claims map[string]any) { claims["exp"] = time.Now().Add(-time.Hour).Unix() })
+	register := func(meanwhile func()) *httptest.ResponseRecorder {
+		t.Helper()
+		sent, err := json.Marshal(map[string]any{"version": 1, "scope": hostedCIScope(hostedCIWorkflow)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := len(sent) - 1
+		request := httptest.NewRequest(http.MethodPost, hostedCIRequestsPath,
+			&lateHostedBody{head: bytes.NewReader(sent[:at]), tail: bytes.NewReader(sent[at:]), meanwhile: meanwhile})
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	const registered = `select count(*) from hosted_ci_census_requests`
+	live := register(func() { fake.Advance(2 * api.DefaultCredentialCheckForTest) })
+	if live.Code != http.StatusCreated || apitest.CountRows(t, rig.database, registered) != 1 {
+		t.Fatalf("the registration as late, its token valid, answered %d %s, want 201 and its row", live.Code, live.Body.String())
+	}
+	late := register(func() {
+		verifier.lapsed.Store(&expired)
+		fake.Advance(2 * api.DefaultCredentialCheckForTest)
+	})
+	requireHostedCIRefusal(t, "the registration whose token expired before its body ended", late, http.StatusUnauthorized, "OIDC_TOKEN_INVALID", "")
+	if n := apitest.CountRows(t, rig.database, registered); n != 1 {
+		t.Errorf("the registration whose token expired before its body ended left %d rows, want the first one alone", n)
+	}
 }

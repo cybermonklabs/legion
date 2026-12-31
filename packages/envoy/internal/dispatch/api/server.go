@@ -722,14 +722,12 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	if route.Caller.Kind == core.CallerHostedCI {
-		// A hosted CI route admits only its token (decideHostedCIToken), which no later check
-		// resolves again, so its writes take no write credential (trackWriteCredential).
 		handler = s.decideHostedCIToken(routeContext(handler))
 	} else {
 		handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
-		if route.Method != http.MethodGet {
-			handler = s.trackWriteCredential(handler)
-		}
+	}
+	if route.Method != http.MethodGet {
+		handler = s.trackWriteCredential(handler)
 	}
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)

@@ -55,11 +55,21 @@ func Register(ctx context.Context, db DB, caller Caller, request CensusRequest, 
 	if err != nil {
 		return "", err
 	}
-	if _, err := db.Exec(ctx, `insert into hosted_ci_census_requests (id, repo, workflow, branch, event, grant_name, principal,
+	// In a transaction of its own, not a statement the pool commits by itself, so a check the caller
+	// puts before a write and before its commit (store.WithBeforeWrite) judges this one.
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("hostedci: begin the census request: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `insert into hosted_ci_census_requests (id, repo, workflow, branch, event, grant_name, principal,
 		caller_repository_id, caller_run_id, caller_run_attempt, registered_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		id, scope.Repository, scope.Workflow, scope.Branch, scope.Event, caller.Grant.Name, caller.Grant.Principal,
 		caller.RepositoryID, caller.RunID, caller.RunAttempt, now); err != nil {
 		return "", fmt.Errorf("hostedci: record the census request: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("hostedci: commit the census request: %w", err)
 	}
 	return id, nil
 }

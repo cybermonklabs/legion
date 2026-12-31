@@ -48,6 +48,14 @@ func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFun
 }
 
 func (s *server) callerResolvesAgain(r *http.Request) error {
+	if _, hosted := core.HostedCICallerOf(r.Context()); hosted {
+		defer core.AuthTimeOf(r.Context()).Span()()
+		if err := core.HostedCITokenStands(r.Context(), &s.Deps, r); err != nil {
+			return err
+		}
+		s.CredentialResolved(r)
+		return nil
+	}
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return s.CallerStillResolves(r)
 	}
