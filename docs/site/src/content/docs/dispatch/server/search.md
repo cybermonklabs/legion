@@ -70,8 +70,6 @@ insert into file_text_search_owed (artifact_id)
 select artifact_id from file_text where state = 'text'
 on conflict (artifact_id) do nothing;
 
-select pg_notify('dispatch_events', '');
-
 insert into search_items_queue (kind, item_id)
 select 'issue', key from issues
 union
