@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "kvwatch",
     srcs = [
@@ -9,6 +11,7 @@ go_library(
         "horizon.go",
         "kvwatch.go",
         "marks.go",
+        "nohooks.go",
         "observation.go",
         "options.go",
         "repair.go",
@@ -17,6 +20,7 @@ go_library(
         "serving.go",
         "shutdown.go",
         "stream.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/kvwatch",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -40,7 +44,9 @@ go_test(
         "caught_up_test.go",
         "create_request_wait_test.go",
         "end_close_test.go",
+        "end_hooks_test.go",
         "end_test.go",
+        "export_hooks_test.go",
         "export_test.go",
         "horizon_test.go",
         "keys_test.go",
@@ -50,6 +56,7 @@ go_test(
         "newest_record_branches_test.go",
         "pending_count_test.go",
         "previous_stop_test.go",
+        "probe_off_hooks_test.go",
         "probe_test.go",
         "read_err_paths_test.go",
         "read_err_wait_test.go",
