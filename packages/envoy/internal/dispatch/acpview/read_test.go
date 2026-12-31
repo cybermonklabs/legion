@@ -574,6 +574,48 @@ func TestCallsThatPrintAgainAfterTheViewForgotThemStayWithinTheirLimit(t *testin
 	}
 }
 
+func TestForgottenCallsThatPrintAgainBringNoOthersBack(t *testing.T) {
+	t.Parallel()
+	f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
+	number := 0
+	add := func(update string) {
+		number++
+		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":1}}`, programSession, update, number)))
+		if !ok {
+			t.Fatalf("a line that does not read: %s", update)
+		}
+		f.add(l)
+	}
+	ends := func(call int, output string) {
+		add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed","rawOutput":%q}`, call, output))
+	}
+	add(turnStarted("t1"))
+	for i := range 800 {
+		add(asked(fmt.Sprint("c", i)))
+		ends(i, strings.Repeat("x", 7900))
+		f.forget(200)
+	}
+	for i := 650; i < 800; i++ {
+		ends(i, "x")
+	}
+	for i := range 400 {
+		ends(i, "y")
+	}
+	f.forget(200)
+	add(turnEnded("t1", "end_turn"))
+	f.forget(200)
+	f.forget(200)
+	hidden := 0
+	for _, c := range f.done {
+		if c.shown == 0 {
+			hidden++
+		}
+	}
+	if hidden != 0 || len(f.done) == 0 || len(f.done) > 400 {
+		t.Errorf("after the turn the view keeps %d calls, %d of them hidden, want at most 400 and none hidden", len(f.done), hidden)
+	}
+}
+
 func TestARowThatIsStillWrittenStaysInTheView(t *testing.T) {
 	t.Parallel()
 	f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
