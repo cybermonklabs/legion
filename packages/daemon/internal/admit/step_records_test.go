@@ -128,22 +128,6 @@ func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// takeMergeAsTheDaemon takes the merge of key's pull request as the daemon's workflow core does: the
-// core's take_merge effect runs workflow Engine.TakeMerge (workflowcore Core.takeMerge), and the same
-// apply then settles the fact in that transaction (corerun Runner.apply calls Core.SettleFact, which
-// calls Engine.SettleFact). The settle ends the open run of the merge step and writes its record;
-// takeMergeOf alone stops before it.
-func takeMergeAsTheDaemon(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, key string, number int, mergeSHA string) {
-	t.Helper()
-	recordMerged(t, pool, number, mergeSHA)
-	inEngineFact(t, pool, engine, fmt.Sprintf("take the merge of #%d for %s", number, key), key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		if err := engine.TakeMerge(ctx, tx, issue, "default", "acme/widgets", number, true); err != nil {
-			return err
-		}
-		return engine.SettleFact(ctx, tx)
-	})
-}
-
 func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -169,7 +153,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		assertStepWrites(t, pool, awaiting)
 		reopenFinishingTree(t, pool, admission, engine)
 	})
-	t.Run("the merge before the promotion", func(t *testing.T) {
+	t.Run("a close with no merge before the promotion", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
 		closeFinishingTree(t, pool, admission, engine)
@@ -180,13 +164,14 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if architectStarts(t, pool, finishedRoot) != 0 {
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
-		takeMergeAsTheDaemon(t, pool, engine.(*workflow.Engine), awaiting, 5, "merge-5")
-		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
+		apply(t, pool, admission, "closed-with-no-merge", intake.DispatchIssue{Key: awaiting, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed", Status: "done",
+			StatusChanged: true, Title: awaiting, Parent: finishedRoot, Rank: "B", HandedOver: true}, engine)
+		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1))
 		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {
 			t.Fatalf("the reopened root was not promoted once a slot was free")
 		}
-		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
+		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1))
 	})
 	t.Run("a hand-over of a member held from merging", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
