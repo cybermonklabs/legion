@@ -36,3 +36,4 @@ DOCS_REFERENCE_BINARIES="$test_runfiles/$BUN_RUNNER_RUNFILE_ONLY_DOCS_REFERENCE_
   DOCS_BROKER_REFERENCE="$test_runfiles/$BUN_RUNNER_RUNFILE_ONLY_DOCS_BROKER_REFERENCE" \
   bun run docs:build
 test -s docs/site/dist/THIRD_PARTY_NOTICES.txt
+rm -rf docs/site/public/media/legion
