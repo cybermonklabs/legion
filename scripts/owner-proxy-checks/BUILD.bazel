@@ -9,7 +9,13 @@ bun_test(
     size = "small",
     srcs = _TESTS,
     bun_args = ["scripts/owner-proxy-checks"],
-    data = _DATA,
+    data = _DATA + [
+        "//packages/contracts:dispatch_openapi_paths",
+        "//packages/envoy/cmd/dispatch:mounted_paths.go",
+        "//packages/envoy/internal/cipher/api:routes_table.go",
+        "//packages/envoy/internal/dispatch/api:mounted_paths.go",
+        "//packages/envoy/internal/dispatch/routes:mounted_paths.go",
+    ],
     directory = "",
     script = None,
 )

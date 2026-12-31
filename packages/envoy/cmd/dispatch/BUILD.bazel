@@ -1720,6 +1720,12 @@ exports_files(
 )
 
 # keep
+exports_files(
+    ["mounted_paths.go"],
+    visibility = ["//scripts/owner-proxy-checks:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "files_all_any_go_but_all_any_test_go_all_testdata_all",
     srcs = glob(

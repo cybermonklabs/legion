@@ -328,3 +328,9 @@ exports_files(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:__pkg__",
     ],
 )
+
+# keep
+exports_files(
+    ["routes_table.go"],
+    visibility = ["//scripts/owner-proxy-checks:__pkg__"],
+)

@@ -85,6 +85,60 @@ const dispatchCredentialIdRoutes = [
   /^(\/api\/v[12]\/me\/agent-tokens)\/[^/]+$/,
 ];
 
+const brokerCredentialPaths = new Set([
+  "/approve",
+  "/oauth/token",
+  "/signin/callback",
+  "/signin/logout",
+  "/signin/status",
+  "/v1/enrollments",
+  "/v1/enrollments/carried",
+  "/v1/enrollments/self",
+  "/v1/github/app-operations",
+  "/v1/grant-log",
+  "/v1/grants",
+  "/v1/launcher-credentials",
+  "/v1/launcher-credentials/token",
+  "/v1/machine-logins/lookup",
+  "/v1/oauth/device_authorization",
+  "/v1/oauth/exchange/actor-bindings",
+  "/v1/oauth/exchange/actor-bindings/end",
+  "/v1/oauth/exchange/pane-sessions",
+  "/v1/oauth/exchange/pane-sessions/release",
+  "/v1/oauth/exchange/pod-sessions",
+  "/v1/oauth/exchange/pod-sessions/release",
+  "/v1/oauth/introspect",
+  "/v1/oauth/introspect/batch",
+  "/v1/oauth/revoke",
+  "/v1/oauth/token",
+  "/v1/operator/grants",
+  "/v1/operator/machines",
+  "/v1/pending",
+  "/v1/person-signins",
+  "/v1/person-subjects/revoke",
+  "/v1/requests",
+  "/v1/settings",
+]);
+
+const brokerCredentialTemplates = [
+  "/approve/{record}",
+  "/v1/credential-requests/{record}/approve",
+  "/v1/credential-requests/{record}/deny",
+  "/v1/credential-requests/{record}/dismiss",
+  "/v1/enrollments/{id}",
+  "/v1/enrollments/{id}/renew",
+  "/v1/grants/{id}/revoke",
+  "/v1/grants/{id}/revoke-by-approver",
+  "/v1/launcher-credentials/{id}/revoke-by-approver",
+  "/v1/oauth/exchange/actor-bindings/{id}/renew",
+  "/v1/operator/containers/{name}",
+  "/v1/operator/grants/{id}/revoke",
+  "/v1/operator/machines/{id}/retire",
+  "/v1/operator/machines/{id}/revoke",
+  "/v1/person-signins/{id}/revoke",
+  "/v1/secrets/{name}/reread",
+].map((route) => ({ route, segments: route.split("/") }));
+
 function pathLiterals(path: string) {
   return path.replace(/%([0-9a-f]{2})/gi, (encoded: string, hex: string) => {
     const literal = String.fromCharCode(Number.parseInt(hex, 16));
@@ -163,26 +217,20 @@ export function routeFor(service: Service, path: string, names: EvidenceNames): 
   }
   if (service === "broker") {
     const normalized = pathLiterals(path);
-    if (
-      [
-        "/v1/requests",
-        "/v1/enrollments/self",
-        "/v1/settings",
-        "/v1/oauth/token",
-        "/oauth/token",
-        "/signin/callback",
-        "/signin/logout",
-        "/signin/status",
-      ].includes(normalized)
-    )
-      return { path: normalized };
+    if (brokerCredentialPaths.has(normalized)) return { path: normalized };
     const request = /^\/v1\/requests\/([^/]+)(\/cancel)?$/.exec(normalized);
     if (request) return { path: `/v1/requests/{id}${request[2] ?? ""}`, item: id(request[1]) };
     const grant = /^\/v1\/grants\/([^/]+)\/values$/.exec(normalized);
     if (grant) return { path: "/v1/grants/{id}/values", item: id(grant[1]) };
-    if (/^\/v1\/grants\/[^/]+\/revoke$/.test(normalized)) return { path: "/v1/grants/{id}/revoke" };
-    if (/^\/v1\/enrollments\/[^/]+\/renew$/.test(normalized))
-      return { path: "/v1/enrollments/{id}/renew" };
+    const parts = normalized.split("/");
+    const credential = brokerCredentialTemplates.find(
+      ({ segments }) =>
+        segments.length === parts.length &&
+        segments.every(
+          (segment, i) => segment === parts[i] || (segment.startsWith("{") && parts[i] !== "")
+        )
+    );
+    if (credential) return { path: credential.route };
   }
   return { path: "other" };
 }

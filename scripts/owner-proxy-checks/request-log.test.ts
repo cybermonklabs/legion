@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { watch } from "node:fs";
+import { readFileSync, watch } from "node:fs";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { declaredOperations } from "./declared-operations";
 import { requestLogFetch } from "./request-log";
 
 const keyA = "fixture-private-ingress-a";
@@ -89,133 +90,119 @@ function through(url: string, key: string, path: string, init: RequestInit = {})
 }
 
 const credentialId = "00c6ea02-7b5b-4c32-a782-25f49ccbdadd";
-const dispatchCredentialRoutes = [
-  ["GET", "/auth/callback", "/auth/callback"],
-  ["GET", "/auth/github/%63allback", "/auth/github/callback"],
-  ["GET", "/auth/github/complete", "/auth/github/complete"],
-  ["POST", "/auth/github/complete", "/auth/github/complete"],
-  ["POST", "/auth/github/start", "/auth/github/start"],
-  ["GET", "/auth/start", "/auth/start"],
-  ["POST", "/auth/logout", "/auth/logout"],
-  ["GET", "/auth/_dev/signin", "/auth/_dev/signin"],
-  ["GET", "/api/v1/credential-requests", "/api/v1/credential-requests"],
-  [
-    "POST",
-    "/api/v1/credential-requests/machine-lookup",
-    "/api/v1/credential-requests/machine-lookup",
+const credentialOwner = "fixture-private-owner";
+const credentialRepo = "fixture-private-repo";
+const opaqueBrokerId = "fixture-private-broker-resource";
+const nonCredentialOperations = {
+  dispatch: readFileSync(
+    new URL("./non-credential-dispatch-operations.txt", import.meta.url),
+    "utf8"
+  )
+    .trim()
+    .split("\n"),
+  broker: [
+    "GET /.well-known/oauth-authorization-server",
+    "GET /approve/assets/approve.css",
+    "GET /healthz",
+    "GET /v1/project-repositories",
+    "GET /v1/nats-hold",
+    "PUT /v1/nats-hold",
+    "POST /v1/nats-hold/restore",
+    "PUT /v1/nats-hold/records",
+    "GET /v1/nats-hold/records",
+    "DELETE /v1/nats-hold/records",
+    "PUT /v1/nats-hold/cutover",
+    "GET /v1/nats-hold/cutover",
+    "GET /v1/nats/sessions/{session}/path",
+    "PUT /v1/nats/sessions/{session}/path",
+    "GET /v1/nats/sessions",
   ],
-  [
-    "POST",
-    `/api/v1/credential-requests/${credentialId}/approve`,
-    "/api/v1/credential-requests/{id}/approve",
-  ],
-  [
-    "POST",
-    `/api/v1/credential-requests/${credentialId}/deny`,
-    "/api/v1/credential-requests/{id}/deny",
-  ],
-  [
-    "POST",
-    `/api/v1/credential-requests/${credentialId}/dismiss`,
-    "/api/v1/credential-requests/{id}/dismiss",
-  ],
-  ["GET", "/api/v1/credential-grants", "/api/v1/credential-grants"],
-  [
-    "POST",
-    `/api/v1/credential-grants/${credentialId}/revoke`,
-    "/api/v1/credential-grants/{id}/revoke",
-  ],
-  ["GET", "/api/v1/machine-logins", "/api/v1/machine-logins"],
-  ["POST", `/api/v1/machine-logins/${credentialId}/revoke`, "/api/v1/machine-logins/{id}/revoke"],
-  ["GET", "/api/v1/signins", "/api/v1/signins"],
-  ["POST", `/api/v1/signins/${credentialId}/revoke`, "/api/v1/signins/{id}/revoke"],
-  ["GET", "/api/v1/credentials/capabilities", "/api/v1/credentials/capabilities"],
-  ["GET", "/api/v1/me/agent-tokens", "/api/v1/me/agent-tokens"],
-  ["POST", "/api/v1/me/agent-tokens", "/api/v1/me/agent-tokens"],
-  ["PATCH", `/api/v1/me/agent-tokens/${credentialId}`, "/api/v1/me/agent-tokens/{id}"],
-  ["DELETE", `/api/v1/me/agent-tokens/${credentialId}`, "/api/v1/me/agent-tokens/{id}"],
-  ["GET", "/api/v1/me/github-account", "/api/v1/me/github-account"],
-  ["DELETE", "/api/v1/me/github-account", "/api/v1/me/github-account"],
-  [
-    "GET",
-    "/api/v1/repositories/fixture-private-owner/fixture-private-repo/snippet",
-    "/api/v1/repositories/{owner}/{repo}/snippet",
-  ],
-  ["GET", "/api/v2/credential-requests", "/api/v2/credential-requests"],
-  [
-    "PUT",
-    `/api/v2/credential-requests/${credentialId}/state`,
-    "/api/v2/credential-requests/{id}/state",
-  ],
-  ["GET", "/api/v2/credential-grants", "/api/v2/credential-grants"],
-  ["DELETE", `/api/v2/credential-grants/${credentialId}`, "/api/v2/credential-grants/{id}"],
-  ["GET", "/api/v2/machine-logins", "/api/v2/machine-logins"],
-  ["DELETE", `/api/v2/machine-logins/${credentialId}`, "/api/v2/machine-logins/{id}"],
-  ["POST", "/api/v2/machine-login-lookups", "/api/v2/machine-login-lookups"],
-  ["GET", "/api/v2/me/signins", "/api/v2/me/signins"],
-  ["DELETE", `/api/v2/me/signins/${credentialId}`, "/api/v2/me/signins/{id}"],
-  ["GET", "/api/v2/settings/credential-broker", "/api/v2/settings/credential-broker"],
-  ["GET", "/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens"],
-  ["POST", "/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens"],
-  ["PATCH", `/api/v2/me/agent-tokens/${credentialId}`, "/api/v2/me/agent-tokens/{id}"],
-  ["DELETE", `/api/v2/me/agent-tokens/${credentialId}`, "/api/v2/me/agent-tokens/{id}"],
-  ["GET", "/api/v2/me/github-account", "/api/v2/me/github-account"],
-  ["DELETE", "/api/v2/me/github-account", "/api/v2/me/github-account"],
-  [
-    "GET",
-    "/api/v2/repositories/fixture-private-owner/fixture-private-repo/snippet",
-    "/api/v2/repositories/{owner}/{repo}/snippet",
-  ],
-] as const;
+};
 
-const brokerCredentialRoutes = [
-  ["GET", "/signin/callback", "/signin/callback"],
-  ["POST", "/signin/logout", "/signin/logout"],
-  ["GET", "/signin/status", "/signin/status"],
-  ["GET", "/v1/settings", "/v1/settings"],
-  ["POST", "/v1/oauth/token", "/v1/oauth/token"],
-  ["POST", `/v1/grants/${credentialId}/revoke`, "/v1/grants/{id}/revoke"],
-  ["POST", `/v1/enrollments/${credentialId}/renew`, "/v1/enrollments/{id}/renew"],
-] as const;
+function credentialCases(service: "dispatch" | "broker") {
+  const ordinary = new Set(nonCredentialOperations[service]);
+  const declared = declaredOperations(service);
+  const operations = new Set(declared.map(({ method, route }) => `${method} ${route}`));
+  expect([...ordinary].filter((operation) => !operations.has(operation))).toEqual([]);
+  const credentials = declared.filter(({ method, route }) => !ordinary.has(`${method} ${route}`));
+  expect(credentials.length).toBeGreaterThan(0);
+  return credentials.flatMap(({ method, route }) => {
+    const carriesReceiptId =
+      service === "broker" &&
+      (route.startsWith("/v1/requests/{id}") || route === "/v1/grants/{id}/values");
+    const inputs: Record<string, string> = {
+      "{owner}": credentialOwner,
+      "{repo}": credentialRepo,
+    };
+    return [false, true].map((encoded) => {
+      const path = route
+        .split("/")
+        .map((segment) => {
+          if (segment.startsWith("{")) {
+            return inputs[segment] ?? (carriesReceiptId ? opaqueBrokerId : credentialId);
+          }
+          return encoded
+            ? segment.replace(/[a-z]/i, (letter) => `%${letter.charCodeAt(0).toString(16)}`)
+            : segment;
+        })
+        .join("/");
+      return { method, path, route };
+    });
+  });
+}
 
-test.each([
-  ["dispatch", dispatchCredentialRoutes],
-  ["broker", brokerCredentialRoutes],
-] as const)(
+test.each(["dispatch", "broker"] as const)(
   "CLI names %s credential routes without retaining their inputs",
-  async (service, cases) => {
-    const upstream = Bun.serve({ ...loopback, fetch: () => new Response(responsePayload) });
-    let run: RunningRecorder | undefined;
+  async (service) => {
+    const cases = credentialCases(service);
     const numericCode = "97412345678913";
+    const query = `?code=${queryToken}&after=${numericCode}`;
+    const responseBody = JSON.stringify({ state: "pending", private: responsePayload });
+    const pending = new Set(cases.map(({ method, path }) => `${method} ${path}${query}`));
+    const ordinaryPath = "/unrelated-fixture-path";
+    pending.add(`GET ${ordinaryPath}`);
+    const upstream = Bun.serve({
+      ...loopback,
+      fetch(request) {
+        const { pathname, search } = new URL(request.url);
+        return pending.delete(`${request.method} ${pathname}${search}`)
+          ? new Response(responseBody)
+          : new Response(null, { status: 404 });
+      },
+    });
+    let run: RunningRecorder | undefined;
     try {
       run = await launch({ [service]: { origin: upstream.url.origin } }, { credentials: [] });
       const { url, log } = run;
       const receipts = await Promise.all(
-        cases.map(async ([method, path]) => {
-          const response = await through(
-            url,
-            keyA,
-            `/${service}${path}?code=${queryToken}&after=${numericCode}`,
-            {
-              method,
-              ...(method === "GET" ? {} : { body: requestPayload }),
-            }
-          );
-          expect(response.status).toBe(200);
-          await response.text();
+        cases.map(async ({ method, path }) => {
+          const read = method === "GET" || method === "HEAD";
+          const response = await through(url, keyA, `/${service}${path}${query}`, {
+            method,
+            ...(read ? {} : { body: requestPayload }),
+          });
+          expect(response.status, `${method} ${path}`).toBe(200);
+          expect(await response.text()).toBe(method === "HEAD" ? "" : responseBody);
           return response.headers.get("x-request-log-id");
         })
       );
-      const ordinary = await through(url, keyA, `/${service}/unrelated-fixture-path`);
+      const ordinary = await through(url, keyA, `/${service}${ordinaryPath}`);
       expect(ordinary.status).toBe(200);
       await ordinary.text();
       const ordinaryReceipt = ordinary.headers.get("x-request-log-id");
+      expect([...pending]).toEqual([]);
       const evidence = await readFile(log, "utf8");
       const rows = evidence
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-      for (const [index, [method, , route]] of cases.entries()) {
+      const names = cases.map(({ method, path, route }, index) => ({
+        operation: `${method} ${path}`,
+        expected: route,
+        actual: rows.find((row) => row.phase === "response" && row.id === receipts[index])?.route,
+      }));
+      expect(names.filter(({ expected, actual }) => expected !== actual)).toEqual([]);
+      for (const [index, { method, route }] of cases.entries()) {
         const recorded = rows.filter((row) => row.id === receipts[index]);
         expect(recorded.map((row) => row.phase)).toEqual([
           "attempt",
@@ -235,7 +222,18 @@ test.each([
           expect(row.params).toEqual({});
           expect(row.item).toBeUndefined();
         }
-        expect(recorded.at(-1)?.reply).toEqual({ schema: "uninspected" });
+        const brokerRequest =
+          service === "broker" && (route === "/v1/requests" || route === "/v1/requests/{id}");
+        if (brokerRequest) {
+          expect(recorded.at(-1)?.reply).toMatchObject({
+            schema: "broker-request",
+            state: "pending",
+          });
+        } else {
+          expect(recorded.at(-1)?.reply).toEqual({
+            schema: method === "HEAD" ? "no-body" : "uninspected",
+          });
+        }
       }
       expect(
         rows.find((row) => row.phase === "response" && row.id === ordinaryReceipt)
@@ -245,6 +243,9 @@ test.each([
       });
       for (const secret of [
         credentialId,
+        credentialOwner,
+        credentialRepo,
+        opaqueBrokerId,
         queryToken,
         numericCode,
         requestPayload,
