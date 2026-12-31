@@ -464,7 +464,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   const isUnquoted = ({ quote, wakes = 0 }: WatchedRow, isAgain: boolean): boolean =>
-    quote === undefined || (isAgain && quote === "dropped" && wakes < WAKES_MAX)
+    quote === undefined || (isAgain && quote === "dropped" && (process.env["LEGION_CONTROL"] === "wake-most" || wakes < WAKES_MAX))
 
   const pointAtUnread = (
     leaves: (uuid: string, row: WatchedRow) => boolean,
@@ -484,7 +484,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (![...watched.values()].some(({ quote }) => quote === "dropped")) return
     const epoch = promptEpoch
     await sleep(WAKE_PAUSE_MS)
-    if (promptEpoch !== epoch || prompting || !isIdleByItself()) return
+    if (process.env["LEGION_CONTROL"] === "wake-timer" || promptEpoch !== epoch || prompting || (!(process.env["LEGION_CONTROL"] === "wake-idle") && !isIdleByItself())) return
     pointAtUnread((_, row) => row.turnId === undefined, true)
   }
 
@@ -507,7 +507,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const turns = turnsStarted
     void (async () => {
       await sleep(TURN_START_MS)
-      if (turnsStarted !== turns) return
+      if (process.env["LEGION_CONTROL"] === "wake-taken" || turnsStarted !== turns) return
       dropQuote(quoted)
       if (promptEpoch === epoch && prompting) stopPrompting()
       else void wakeAgain()
@@ -663,12 +663,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const placeOf = (
     during: string | undefined,
   ): Pick<WatchedRow, "isHeld" | "isLeft" | "turnId"> => {
-    const turnId = turn ?? (prompting ? undefined : ending)
+    const turnId = turn ?? (process.env["LEGION_CONTROL"] === "end-row" || prompting ? undefined : ending)
     const mayBeGone = during !== undefined && during !== turn && during === aborted
     const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
     return {
-      isHeld: mayBeGone && !isNoted && answerRow === undefined,
-      isLeft: mayBeGone && isNoted,
+      isHeld: (process.env["LEGION_CONTROL"] === "late-held" && during !== undefined && during !== turn) || mayBeGone && !isNoted && answerRow === undefined,
+      isLeft: !(process.env["LEGION_CONTROL"] === "late-gone") && mayBeGone && isNoted,
       ...(turnId === undefined ? {} : { turnId }),
     }
   }
@@ -708,9 +708,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             id: answer.uuid,
             isStored: turn === undefined,
             awaitsAnswer: turn !== undefined && !isAnswered,
-            isBelowPrompt: turn === undefined && (prompting || isPromptOut()),
+            isBelowPrompt: turn === undefined && (prompting || (!(process.env["LEGION_CONTROL"] === "prompt-out") && isPromptOut())),
           })
-          const mayWake = place.turnId === undefined && isIdleByItself() && !prompting
+          const mayWake = place.turnId === undefined && (process.env["LEGION_CONTROL"] === "late-wake" || isIdleByItself()) && !prompting
           if (mayWake && dropped === undefined) {
             pointAtUnread((uuid) => uuid === answer.uuid)
           }
@@ -1184,7 +1184,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             row.name?.isRecorded !== true &&
             isAnswered &&
             row.isCarried === true &&
-            (isNoted ? await isAboveAnswer(engine, uuid, answerRow) : row.isStored)
+            (isNoted ? (process.env["LEGION_CONTROL"] === "above-escape" && stands === true) || (await isAboveAnswer(engine, uuid, answerRow)) : row.isStored)
           row.isStored = true
           if (isRead) {
             readRows([row])
@@ -1193,7 +1193,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           row.isLeft = true
         } else hold(row)
       }
-      if (!mayWake) delete row.turnId
+      if (process.env["LEGION_CONTROL"] === "abort-wake" || !mayWake) delete row.turnId
     }
   }
 
@@ -1224,7 +1224,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const answer = answerRow
     for (const [uuid, row] of [...watched]) {
       if (row.turnId !== turnId || !hasAnswer(row)) continue
-      if (isNoted ? await isAboveAnswer(engine, uuid, answer) : row.isStored) readRows([row])
+      if (isNoted ? (process.env["LEGION_CONTROL"] === "above-end" && (await engine?.rowStands(uuid)) === true) || (await isAboveAnswer(engine, uuid, answer)) : row.isStored) readRows([row])
     }
   }
 
@@ -1310,7 +1310,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     turnEnded,
     pointAtTurnEnd: (turnId): void => {
       if (ending === turnId) ending = undefined
-      if (!interrupted && !isPromptOut()) {
+      if ((process.env["LEGION_CONTROL"] === "end-escape" || !interrupted) && !isPromptOut()) {
         pointAtUnread((_, row) => row.turnId === turnId, true)
         return
       }
@@ -1370,7 +1370,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     rowStored({ name, prompt, quoted = [], settle }, uuid) {
       if (name !== undefined) enteredKeys.delete(name.key)
-      for (const row of rowsOf(quoted)) row.quote = "stands"
+      if (!(process.env["LEGION_CONTROL"] === "quote-stands")) for (const row of rowsOf(quoted)) row.quote = "stands"
       if (prompt?.session === sessionsEnded) storePrompt(uuid, prompt, name)
       settle?.({ uuid })
     },
@@ -1379,7 +1379,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       settle?.(refusal)
     },
     isNeeded: ({ quoted }) =>
-      quoted === undefined || rowsOf(quoted).some(({ quote }) => quote !== "stands"),
+      process.env["LEGION_CONTROL"] === "quote-needed" || quoted === undefined || rowsOf(quoted).some(({ quote }) => quote !== "stands"),
     appends: (content) => [...appendedRows].some(({ text }) => text === contentText(content)),
     claimForeignRow: (content) => claimAwaited(content, true) !== undefined,
     abortsTurn: () => {

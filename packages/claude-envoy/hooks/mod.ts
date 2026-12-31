@@ -885,13 +885,13 @@ function createLink(): SessionLink {
   const appended: SessionLink["appended"] = async (e, door, next) => {
     const { content } = e.message
     if (door === "note" && isOwn(e.origin) && writer.appends(content)) return await next(e)
-    if (door === "response") writer.responded(e.uuid)
+    if (door === "response") writer.responded(process.env["LEGION_CONTROL"] === "above-answer" ? "another row" : e.uuid)
     if (isOwnPrompt(door, e.origin) && writer.claimForeignRow(content)) {
       return await neutralized(e, door, next)
     }
     const arrived: AppendedRow = { uuid: e.uuid, door, origin: e.origin, message: e.message }
     const claim = claimAppended(arrived)
-    if (claim !== undefined && !writer.isNeeded(claim)) {
+    if (claim !== undefined && !(process.env["LEGION_CONTROL"] === "quote-deny") && !writer.isNeeded(claim)) {
       writer.rowRefused(claim, "refused")
       return { deny: "the session has already read the messages that this prompt quotes" }
     }
@@ -1036,7 +1036,7 @@ export function register(on: On): void {
               $.session.messages({ after: other }),
             ])
             if (!Array.isArray(below)) return false
-            return Array.isArray(belowOther) ? below.length > belowOther.length : undefined
+            return Array.isArray(belowOther) ? process.env["LEGION_CONTROL"] === "above-order" || below.length > belowOther.length : undefined
           } catch {
             return undefined
           }
