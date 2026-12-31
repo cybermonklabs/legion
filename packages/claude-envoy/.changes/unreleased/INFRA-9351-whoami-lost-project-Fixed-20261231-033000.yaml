@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `dispatch whoami` says when the token lost the one project that it named, and which writes Dispatch
+  refuses it. It said that such a token may write wherever a token that names no project may.
+time: 2026-12-31T03:30:00Z
+custom:
+    Issue: INFRA-9351
