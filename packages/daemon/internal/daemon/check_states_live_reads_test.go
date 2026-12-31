@@ -48,7 +48,6 @@ type statesSettlement struct {
 	runs     []statesSettledRun
 }
 
-// statesSettledRun is a check run a settlement's summary names (cistore.CheckRunRef).
 type statesSettledRun struct {
 	Name       string `json:"name"`
 	ID         int64  `json:"id"`

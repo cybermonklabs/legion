@@ -20,16 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rename-filters case group drives the listener's and Dispatch's filters of the checks Dispatch's
-// and Legion's own processes post. The window's check is Legion merge order (spec R40); the filter
-// row reads a run of the old name, merge-window, beside it and compares the two verdicts.
 const statesRenameFiltersGroup = "rename-filters"
 
 var statesRenameFiltersRows = []string{"filter", "reconcile-mark", "cyclic", "status-name"}
 
-// statesVerificationAppID is the App the run names as the poster of Dispatch's own check run,
-// Dispatch verification, to the listener and to Dispatch (ENVOY_VERIFICATION_APP_ID), and
-// statesOtherAppID an App no setting names.
 const (
 	statesVerificationAppID = 5341307
 	statesOtherAppID        = 5341308
@@ -41,13 +35,10 @@ const (
 	statesMergeWindowCheck     = "merge-window"
 )
 
-// statesDispatchWritten are the names of the checks that Dispatch's or Legion's own processes post.
 var statesDispatchWritten = []string{
 	statesDispatchVerification, "Legion verification", "legion-verdict", statesMergeOrderCheck, statesMergeWindowCheck, "merge-bot",
 }
 
-// statesReservedStatuses are the commit status contexts the status-name row posts: the names of
-// checks Dispatch or a role writes, none of which a commit status may stand in for.
 var statesReservedStatuses = []string{statesDispatchVerification, "Legion verification", "legion-verdict", "tester", "architect"}
 
 const statesRenameFiltersStack = "rename-filters"
@@ -74,9 +65,6 @@ func init() {
 	})
 }
 
-// startStatesRenameFilters names Dispatch's verification App to Dispatch, so the writer of its CI
-// reconcile marks that App's Dispatch verification runs and drops another App's, and runs the
-// reconcile every two seconds once the reconcile-mark row selects legacy CI serving.
 func startStatesRenameFilters(r *statesProof) {
 	r.dispatchEnv = append(r.dispatchEnv,
 		"ENVOY_VERIFICATION_APP_ID="+strconv.Itoa(statesVerificationAppID),
@@ -117,7 +105,6 @@ func completed(run statesRun, conclusion string) statesRun {
 	return run
 }
 
-// statesRecordCheck is a check of the listener's CI record (cistore.Check) as the bucket holds it.
 type statesRecordCheck struct {
 	Name         string          `json:"name"`
 	CheckRunID   json.RawMessage `json:"check_run_id"`
@@ -136,7 +123,6 @@ type statesRecordAppRun struct {
 	Verification bool            `json:"verification"`
 }
 
-// statesRecord is the listener's CI record of a head (cistore.State) as the bucket holds it.
 type statesRecord struct {
 	Checks      map[string]statesRecordCheck             `json:"checks"`
 	ChecksByApp map[string]map[string]statesRecordAppRun `json:"checks_by_app"`
@@ -161,7 +147,6 @@ func (r *statesProof) ciRecord(number int, head string) (statesRecord, bool) {
 	return record, true
 }
 
-// holding names each place of the record that holds the run id.
 func (rec statesRecord) holding(id int64) []string {
 	want := strconv.FormatInt(id, 10)
 	var places []string
@@ -198,7 +183,6 @@ func (rec statesRecord) String() string {
 	return strings.Join(parts, "; ")
 }
 
-// awaitRecord waits until the listener's CI record of the head holds what want asks for.
 func (r *statesProof) awaitRecord(number int, head, assertion, what string, want func(statesRecord) bool) statesRecord {
 	r.t.Helper()
 	var record statesRecord
@@ -212,7 +196,6 @@ func (r *statesProof) awaitRecord(number int, head, assertion, what string, want
 	return record
 }
 
-// awaitSettlement waits for a settlement of the head published after from that want accepts.
 func (r *statesProof) awaitSettlement(number int, head string, from time.Time, assertion, after string, want func(statesSettlement) bool) statesSettlement {
 	r.t.Helper()
 	var seen []statesSettlement
@@ -339,14 +322,8 @@ func (r *statesProof) renameFilter() {
 	r.noSettlerRequests(from)
 }
 
-// statesWindowPlace stands for the window's check's name where the filter row compares the verdicts
-// that a failed run of each name gives.
 const statesWindowPlace = "<window>"
 
-// statesWindowVerdict is what the window sub-rows read back after the window's run failed: the
-// failed group and the failing checks of the settlement the listener published, which a merger
-// that waits on the head reads, each with the window's check's name read as statesWindowPlace and
-// sorted. The daemon applies no settlement to its record since #13801, so it holds no verdict.
 type statesWindowVerdict struct {
 	failed, failing []string
 }
@@ -367,8 +344,6 @@ func windowPlaced(names []string, name string) []string {
 	return placed
 }
 
-// windowSubRows posts a run of the window's App named name at the head, in progress and then
-// failed, beside the runs the head already holds, and reads back what the listener makes of it.
 func (r *statesProof) windowSubRows(pull statesPull, head, name string, first statesSettlement, held ...statesRun) statesWindowVerdict {
 	window := ownRun(name, "in_progress", "", statesWindowAppID, time.Now())
 	r.github.holds(head, append(slices.Clone(held), window)...)
@@ -402,8 +377,6 @@ func (r *statesProof) windowSubRows(pull statesPull, head, name string, first st
 	return statesWindowVerdict{failed: windowPlaced(verdict.failed, name), failing: windowPlaced(verdict.failing, name)}
 }
 
-// setCIServing selects event or legacy CI serving for the lane's current activation and wakes
-// Dispatch's CI polling, which starts its CI reconcile under legacy serving and stops it under event.
 func (r *statesProof) setCIServing(event bool) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -486,8 +459,6 @@ func statesCheckDocument(ciCheck string) string {
 	return fmt.Sprintf(":::check{#k9 when=\"before_merge\" ci_check=%q negative_control=\"A head whose check has not passed.\"}\nThe check passes at the head.\n:::\n", ciCheck)
 }
 
-// postVerification writes the issue's Verification document as the person the proof signs in as,
-// and answers Dispatch's status and body.
 func (r *statesProof) postVerification(key, content string) (int, string) {
 	r.t.Helper()
 	body, err := json.Marshal(map[string]any{"name": "verification.md", "content": content})
@@ -535,8 +506,6 @@ func (r *statesProof) statusName() {
 	first := r.awaitState(issue, head, from, "the opened delivery", "head-state", func(statesEvent) bool { return true })
 	r.note("opened #%d at %.12s: k3, whose ci_check names tester, is %s there", pull.number, head, first)
 
-	// A status delivery folds onto the listener's records of the commit and creates none, so the
-	// head needs a record before the statuses come, or no-check-run would read nothing.
 	unit := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(head, unit)
 	r.listener.post("check_run", checkRunHook("completed", pull, head, unit))

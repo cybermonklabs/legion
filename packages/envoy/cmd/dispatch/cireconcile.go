@@ -35,9 +35,6 @@ func (r *registeredInstance) get() string {
 	return ""
 }
 
-// ciReconcileUserAgent marks every request of the CI reconcile (ciReconciler), as ciRepairUserAgent
-// and ciBackfillUserAgent mark theirs, so a fake GitHub that serves several of Dispatch's readers
-// at once tells the reconcile's reads of a head's check runs from the others'.
 const ciReconcileUserAgent = "envoy-dispatch-ci-reconcile"
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string, verificationApps []string,

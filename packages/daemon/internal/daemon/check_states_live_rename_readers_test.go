@@ -11,16 +11,10 @@ import (
 	"time"
 )
 
-// The rename-readers case group reads what a merger pane loads of the window's check, which is
-// Legion merge order (spec R40): where the base requires the check, the merger reads the newest
-// Legion merge order run and waits while the read fails or the check has not passed. The check is
-// first decidable at the final head: main's role texts read merge-window, so the case fails there.
 const statesRenameReadersGroup = "rename-readers"
 
 var statesRenameReadersRows = []string{"window-read", "every-reader"}
 
-// statesRenameReadersIssues files one issue, which no row drives, so the rig starts as it does for
-// the other case groups.
 var statesRenameReadersIssues = []statesIssueSpec{
 	{row: "window-read", title: "The merger's texts read the window's check as Legion merge order"},
 }
@@ -37,10 +31,6 @@ const (
 	statesWindowName = "`merge-window`"
 )
 
-// statesMergerWindowRead is the window read of roles/merger.md, each clause in the order the one line
-// that holds the read gives it. The fourth clause is the rule for a head with no passing run: a head
-// with no run of either name has not passed, so its merger waits. Between the clauses the line may
-// read a fallback to merge-window, which v-rename-fallback-gate judges and this case does not.
 var statesMergerWindowRead = []string{
 	"If the base requires " + statesOrderName + ",",
 	"read the newest",
@@ -49,8 +39,6 @@ var statesMergerWindowRead = []string{
 	"An advisory check adds no gate.",
 }
 
-// statesMergeChecksLine is the start of pod.md's line that names the merge checks, and
-// statesMergeChecks the names it holds.
 const statesMergeChecksLine = "- **Merge checks.**"
 
 var statesMergeChecks = []string{statesOrderName, "`merge-bot`", "`Dispatch verification`"}
@@ -82,9 +70,6 @@ func (r *statesProof) statesRolesDir() string {
 
 const statesMergerComposed = "composed/merger+pod+common.md"
 
-// statesMergerTexts are the files the rig's daemon wrote at its boot that a merger pane is launched
-// with: the composed role prompt of a merger's claim, and the role parts that a merge step of a task
-// plan names one by one.
 func (r *statesProof) statesMergerTexts(assertion string) map[string]string {
 	r.t.Helper()
 	dir := r.statesRolesDir()
@@ -102,7 +87,6 @@ func (r *statesProof) statesMergerTexts(assertion string) map[string]string {
 	return texts
 }
 
-// statesLineWith answers the one line of text that holds start, or why there is not exactly one.
 func statesLineWith(text, start string) (string, error) {
 	var found []string
 	for _, line := range strings.Split(text, "\n") {
@@ -116,7 +100,6 @@ func statesLineWith(text, start string) (string, error) {
 	return found[0], nil
 }
 
-// statesInOrder answers the first clause that text does not hold after the clauses before it.
 func statesInOrder(text string, clauses []string) (string, bool) {
 	rest := text
 	for _, clause := range clauses {
@@ -129,8 +112,6 @@ func statesInOrder(text string, clauses []string) (string, bool) {
 	return "", true
 }
 
-// statesOldNameFirst reports whether text names merge-window before it names Legion merge order, or
-// names merge-window and not Legion merge order.
 func statesOldNameFirst(text, window, order string) bool {
 	old := strings.Index(text, window)
 	if old < 0 {

@@ -53,9 +53,6 @@ var statesInstallationGrant = map[string]string{
 
 var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
 
-// statesCIResultsWorkflow is the CI-results repair's read of a CI-results workflow's state, which it
-// makes before it lists the workflow's runs: a workflow GitHub does not find, or names not active, it
-// does not list for CIResultsMissingWorkflowWait.
 var statesCIResultsWorkflow = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)(ci-results(-push)?\.yaml)$`)
 
 var statesCIEvidence = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(commits/[^/]+/(check-runs|check-suites|status|statuses)|statuses/[^/]+|check-runs/[^/]+|check-suites/[^/]+(/check-runs)?)$`)
@@ -71,8 +68,6 @@ type statesGitHubRequest struct {
 	status       int
 }
 
-// statesRun is a check run the stand-in holds and a row posts. app is the GitHub App that posts
-// it; 0 is GitHub Actions (statesActionsApp), whose runs belong to a suite and a workflow run.
 type statesRun struct {
 	id                       int64
 	name, status, conclusion string
@@ -89,7 +84,6 @@ func (run statesRun) appID() int64 {
 	return run.app
 }
 
-// actions reports whether GitHub Actions posts the run, so a suite and a workflow run hold it.
 func (run statesRun) actions() bool { return run.appID() == statesActionsApp }
 
 func (run statesRun) appObject() map[string]any {
