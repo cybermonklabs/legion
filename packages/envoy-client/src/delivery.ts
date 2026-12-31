@@ -1589,6 +1589,7 @@ export function renderDispatchPayload(
   const frame = parseDispatchFrame(payload, wholeBody);
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
   const { sessionID, topic, skipNothing } = context;
+  if (checkInChanged(frame.event.type)) return { kind: "skip" };
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
   const notice = dispatchNotice(frame.event, sessionID, topic);
   if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;

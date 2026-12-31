@@ -2408,7 +2408,7 @@ func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
-	if event.Type == model.ControllerFeedEventType {
+	if event.Type == model.ControllerFeedEventType || event.Type == model.CheckInChanged {
 		return nil
 	}
 	if event.Type == model.RoleUndeliveredEventType &&

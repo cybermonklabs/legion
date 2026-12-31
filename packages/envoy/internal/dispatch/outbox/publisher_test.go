@@ -553,7 +553,7 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 	}
 }
 
-func TestACheckInChangeReachesTheNamedAndThePreviousSession(t *testing.T) {
+func TestACheckInChangeReachesTheNamedAndThePreviousSessionAlone(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	named := model.Actor{Kind: "session", ID: "s-new"}
@@ -592,7 +592,18 @@ func TestACheckInChangeReachesTheNamedAndThePreviousSession(t *testing.T) {
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
-			checkSessionRecipients(t, database, tc.arrange(t, database, broker))
+			checks := tc.arrange(t, database, broker)
+			checkSessionRecipients(t, database, checks)
+			for _, check := range checks {
+				topics := readEventRow(t, database, check.event.ID).destinations
+				others := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, contracts.AgentTopicPrefix) })
+				switch {
+				case check.event.Type == model.CheckInChanged && len(others) != 0:
+					t.Fatalf("the check-in change was published to %v beside its sessions' topics, want its sessions' topics alone", others)
+				case check.event.Type != model.CheckInChanged && len(others) == 0:
+					t.Fatalf("the %s event was published to %v, want its issue's topics too", check.event.Type, topics)
+				}
+			}
 		})
 	}
 }
