@@ -123,10 +123,10 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		t.Helper()
 		node, found, err := refs.Node(context.Background(), database.Pool, apitest.ResolvedReader(t, database.Pool, model.BrowserActor(login)),
 			graphstore.KindInteraction, run, false)
-		if err != nil || !found {
-			t.Fatalf("read %s's run: found %t, %v", login, found, err)
+		if err != nil {
+			t.Fatalf("read %s's run: %v", login, err)
 		}
-		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
+		return found && slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
 	}
 	counts := func(who, given, want string) {
 		t.Helper()

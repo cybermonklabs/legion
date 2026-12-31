@@ -10,11 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestEachRouteThatNamesAVersionWritesTheNodesOfItsNewBlocks(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "The issue's notes.\n")
@@ -23,6 +24,9 @@ func TestEachRouteThatNamesAVersionWritesTheNodesOfItsNewBlocks(t *testing.T) {
 	writers := map[string]*apitest.SyncedPeer{
 		notes.ID: apitest.ConnectBrowserPeer(t, documents, notes.ID),
 		guide.ID: apitest.ConnectBrowserPeer(t, documents, guide.ID),
+	}
+	for _, writer := range writers {
+		testcleanup.Add(t, writer.Close)
 	}
 	for _, named := range []struct{ route, path, document, block string }{
 		{"POST /api/v1/artifacts/{id}/versions", "/api/v1/artifacts/" + notes.ID + "/versions", notes.ID, "by-id-v1"},
