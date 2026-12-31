@@ -45,21 +45,26 @@ func (c onConn) RequestWithContext(ctx context.Context, subject string, data []b
 
 func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
 	info, err := atLeader(ctx, func(ctx context.Context) (jetstream.StreamInfo, error) {
-		reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
-		if err != nil {
-			return jetstream.StreamInfo{}, err
-		}
-		var answer struct {
-			jetstream.StreamInfo
-			Error *jetstream.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(reply.Data, &answer); err != nil {
-			return jetstream.StreamInfo{}, err
-		}
-		if answer.Error != nil {
-			return jetstream.StreamInfo{}, answer.Error
-		}
-		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
+		return bus.AskTwice(func() (jetstream.StreamInfo, error) {
+			reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+			if err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			var answer struct {
+				jetstream.StreamInfo
+				Error *jetstream.APIError `json:"error"`
+			}
+			if err := json.Unmarshal(reply.Data, &answer); err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			if answer.Error != nil {
+				return jetstream.StreamInfo{}, answer.Error
+			}
+			if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			return answer.StreamInfo, bus.RefuseCrossed(stream, answer.Config.Name)
+		})
 	})
 	if err != nil {
 		return jetstream.StreamInfo{}, fmt.Errorf("read stream %s: %w", stream, err)

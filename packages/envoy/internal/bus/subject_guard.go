@@ -189,23 +189,23 @@ type subjectReads struct {
 }
 
 func (r *subjectReads) once(ctx context.Context) (StreamValue, error) {
-	listed, err := r.listed(ctx)
+	listed, err := AskTwice(func() (bool, error) { return r.listed(ctx) })
 	if err != nil || !listed {
 		return StreamValue{}, err
 	}
-	if r.left == 0 {
-		return StreamValue{}, r.noLeaderAnswer()
-	}
-	r.left--
-	return lastStored(ctx, r.api, r.stream, r.subject)
+	return AskTwice(func() (StreamValue, error) {
+		if r.left == 0 {
+			return StreamValue{}, r.noLeaderAnswer()
+		}
+		r.left--
+		return lastStored(ctx, r.api, r.stream, r.subject)
+	})
 }
 
 func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 	for r.left > 0 {
 		r.left--
-		info, err := leaderInfo(ctx, r.api, r.stream, struct {
-			SubjectsFilter string `json:"subjects_filter"`
-		}{r.subject})
+		info, err := leaderInfo(ctx, r.api, r.stream, r.subject, 0)
 		if errors.Is(err, errNotLeader) {
 			continue
 		}

@@ -217,6 +217,7 @@ go_test(
         "credential_printed_test.go",
         "credential_test.go",
         "credential_wait_test.go",
+        "crossed_answer_test.go",
         "default_logger_test.go",
         "dial_reach_test.go",
         "dispatch_ci_durable_test.go",

@@ -22,7 +22,7 @@ type StreamSummary struct {
 
 // ReadStreamSummary reads the summary of stream from its leader.
 func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (StreamSummary, error) {
-	info, err := leaderInfo(ctx, api, stream, nil)
+	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, "", 0) })
 	if err != nil {
 		return StreamSummary{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
 	}
@@ -50,7 +50,7 @@ type StreamValue struct {
 // StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
 // the leader goes on listing a message that it does not return.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
-	stored, err := lastStored(ctx, api, stream, subject)
+	stored, err := askTwiceWithin(ctx, func(ctx context.Context) (StreamValue, error) { return lastStored(ctx, api, stream, subject) })
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return listedValue(ctx, api, stream, subject, writer)
 	}
@@ -58,7 +58,7 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 }
 
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
-	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
+	stored, err := storedValue(ctx, api, stream, subject, lastStoredMessageRequest{LastFor: subject})
 	if err != nil {
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
@@ -69,10 +69,16 @@ func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (
 // stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a value that the
 // server cannot read hides all behind it. A caller settles that by ListSubjects.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
-	stored, err := storedValue(ctx, api, stream, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{seq, filter})
+	stored, err := askTwiceWithin(ctx, func(ctx context.Context) (StreamValue, error) {
+		next, err := storedValue(ctx, api, stream, filter, struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{seq, filter})
+		if err != nil {
+			return StreamValue{}, err
+		}
+		return next, refuseOlder(seq, next.Seq)
+	})
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
 	}
@@ -87,10 +93,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) ([]string, error) {
 	subjects := map[string]struct{}{}
 	for offset := 0; ; {
-		info, err := leaderInfo(ctx, api, stream, struct {
-			SubjectsFilter string `json:"subjects_filter"`
-			Offset         int    `json:"offset,omitempty"`
-		}{filter, offset})
+		info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, filter, offset) })
 		if err != nil {
 			return nil, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
 		}
@@ -102,6 +105,12 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 			return slices.Sorted(maps.Keys(subjects)), nil
 		}
 	}
+}
+
+func askTwiceWithin[A any](ctx context.Context, ask func(context.Context) (A, error)) (A, error) {
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+	return AskTwice(func() (A, error) { return ask(ctx) })
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
@@ -118,11 +127,14 @@ type leaderAnswer struct {
 
 var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
 
-func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
+func leaderInfo(ctx context.Context, api JetStreamAPI, stream, filter string, offset int) (leaderAnswer, error) {
 	var body []byte
-	if request != nil {
+	if filter != "" {
 		var err error
-		if body, err = json.Marshal(request); err != nil {
+		if body, err = json.Marshal(struct {
+			SubjectsFilter string `json:"subjects_filter"`
+			Offset         int    `json:"offset,omitempty"`
+		}{filter, offset}); err != nil {
 			return leaderAnswer{}, err
 		}
 	}
@@ -138,10 +150,13 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if AnsweredByLeader(page.Cluster, page.Config.Replicas) != nil {
 		return leaderAnswer{}, errNotLeader
 	}
+	if err := page.refuseCrossed(stream, filter); err != nil {
+		return leaderAnswer{}, err
+	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
 }
 
-func storedValue(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {
+func storedValue(ctx context.Context, api JetStreamAPI, stream, filter string, request any) (StreamValue, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return StreamValue{}, err
@@ -168,6 +183,9 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	}
 	if got.Message == nil {
 		return StreamValue{}, errors.New("the stream's answer holds no message")
+	}
+	if err := RefuseCrossed(filter, got.Message.Subject); err != nil {
+		return StreamValue{}, err
 	}
 	value := StreamValue{Subject: got.Message.Subject, Seq: got.Message.Sequence}
 	if len(got.Message.Header) > 0 {

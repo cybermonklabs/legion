@@ -394,6 +394,28 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	}
 }
 
+func TestAnUpdateWithinRefusesACrossedAcknowledgement(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_crossed_write"
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "asked")
+	last := put(t, kv.Legacy(), "asked")
+	relay := testnats.StartUnansweredRelayOn(t, uri, "$KV."+bucket+".asked")
+	through := openThrough(t, relay.URL(), bucket)
+	for _, acknowledged := range []uint64{last, last - 1} {
+		answer := fmt.Sprintf("crossed.write.%d", acknowledged)
+		testnats.RespondOn(t, kv.Conn(), answer, fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, acknowledged))
+		relay.Misdirect(0, 1, answer)
+		got, err := through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last)
+		if !errors.Is(err, ErrCrossed) || IsCASConflict(err) || got != 0 || relay.Sent() != 1 {
+			t.Errorf("an update of revision %d acknowledged at %d gives %d, %v after %d sends; want %v after 1", last, acknowledged, got, err, relay.Sent(), ErrCrossed)
+		}
+	}
+	if got, err := through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last); err != nil || got != last+1 {
+		t.Errorf("the same update with its own acknowledgement gives %d, %v; want %d", got, err, last+1)
+	}
+}
+
 func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStored(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_delayed_ack"

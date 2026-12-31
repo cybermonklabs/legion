@@ -401,6 +401,91 @@ func TestAReadWhoseTimeIsUpIsAskedAgain(t *testing.T) {
 	}
 }
 
+// Each case changes the key after it was read, so the write's own answer is a refusal.
+func TestACrossedAcknowledgementIsNoAnswer(t *testing.T) {
+	const key = "ACME.reviewer"
+	r := start(t)
+	for bucket, of := range map[string]func(roleservice.Stores) roleservice.Bucket{
+		bus.RoleLeasesBucket:     func(s roleservice.Stores) roleservice.Bucket { return s.Leases },
+		bus.RoleSuccessionBucket: func(s roleservice.Stores) roleservice.Bucket { return s.Links },
+		bus.RoleOutcomesBucket:   func(s roleservice.Stores) roleservice.Bucket { return s.Outcomes },
+	} {
+		t.Run(bucket, func(t *testing.T) {
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+bucket+"."+key)
+			store := of(r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))))
+			r.put(t, bucket, "filler", storetest.Record("filler"))
+			r.put(t, bucket, key, storetest.Record("read"))
+			read, err := store.Read(testwait.Context(t), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testnats.RespondOn(t, r.conn, "crossed."+bucket, fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, read.Revision))
+			r.put(t, bucket, key, storetest.Record("newer"))
+			if landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision); landed || err != nil {
+				t.Fatalf("the write with its own answer: %t, %v, want refused", landed, err)
+			}
+			relay.Misdirect(0, 1, "crossed."+bucket)
+			landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision)
+			if landed || !errors.Is(err, bus.ErrCrossed) || relay.Sent() != 1 {
+				t.Errorf("the write is %t, %v after %d sends, want %v after 1: nobody knows whether it landed", landed, err, relay.Sent(), bus.ErrCrossed)
+			}
+		})
+	}
+}
+
+func TestANoticeIsNotStoredByACrossedAcknowledgement(t *testing.T) {
+	r := start(t)
+	testnats.RespondOn(t, r.conn, "crossed.notice", `{"stream":"OTHER","seq":9}`)
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), storetest.NoticeSubject)
+	stores := r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
+	relay.Misdirect(0, 1, "crossed.notice")
+	if err := stores.Notices.Store(testwait.Context(t), storetest.NoticeSubject, "notice.role.1", nil); !errors.Is(err, bus.ErrCrossed) || relay.Sent() != 1 {
+		t.Errorf("a notice that hears of another stream: %v after %d sends, want %v after 1", err, relay.Sent(), bus.ErrCrossed)
+	}
+}
+
+func TestACrossedAnswerOpensNoStore(t *testing.T) {
+	r := start(t)
+	for name, row := range map[string]struct {
+		stream, other string
+		pass          int
+	}{
+		"the bucket":              {leasesStream, linksStream, 0},
+		"the handle of its watch": {leasesStream, linksStream, 1},
+		"the bucket's settings":   {leasesStream, linksStream, 2},
+		"the mail's settings":     {native.RoleMailboxStream, bus.Stream, 0},
+	} {
+		for others, fails := range map[int]error{1: nil, 2: bus.ErrCrossed} {
+			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
+				relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+row.stream)
+				relay.Misdirect(row.pass, others, "$JS.API.STREAM.INFO."+row.other)
+				client := testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))
+				_, end, err := rolestore.Open(testwait.Context(t), client, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+				if err == nil {
+					end()
+				}
+				if !errors.Is(err, fails) {
+					t.Errorf("after %d answers of %s Open says %v, want %v", others, row.other, err, fails)
+				}
+			})
+		}
+	}
+}
+
+func TestACrossedBucketIsRefusedAlsoBesideItsOwnWatch(t *testing.T) {
+	const key, info = "ACME.reviewer", "$JS.API.STREAM.INFO."
+	r := start(t)
+	r.put(t, bus.RoleLeasesBucket, key, storetest.Record("held"))
+	bucket := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), info+leasesStream)
+	bucket.Misdirect(0, 1, info+linksStream)
+	watch := testnats.StartUnansweredRelayOn(t, bucket.URL(), info+linksStream)
+	watch.Misdirect(0, 1, info+leasesStream)
+	stores := r.open(t, testnats.Connect(t, watch.URL(), nats.ReconnectBufSize(-1)))
+	if err := isHeld(testwait.Context(t), stores, key); err != nil {
+		t.Errorf("after a crossed answer for the bucket and one for its watch: %v", err)
+	}
+}
+
 // One wrong answer ends the read of the copy, and leaves no error behind.
 func TestTheCopyOfTheLeasesIsReadAgain(t *testing.T) {
 	r := start(t)
