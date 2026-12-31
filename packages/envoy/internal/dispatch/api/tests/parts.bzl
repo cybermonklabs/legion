@@ -256,6 +256,10 @@ _PARTS = {
         ["personal_tokens"],
         check = _SKIPS_CHECK,
     ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
