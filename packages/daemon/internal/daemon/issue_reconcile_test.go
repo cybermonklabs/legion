@@ -319,7 +319,7 @@ func (r *issueReconcileRig) useTaskIssueWorker(t *testing.T) {
 	t.Cleanup(cancel)
 	w.life = life
 	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
