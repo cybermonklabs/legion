@@ -383,32 +383,71 @@ func TestAJobThatEndsInATurnThatTakesNoMessageWaitsForItsEnd(t *testing.T) {
 	})
 }
 
+// A person who stops the agent wants it to rest. So the launcher starts no turn for the end of a job then, and the
+// next turn gets it. The cancel by the controller is no such wish.
 func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 	t.Parallel()
-	for name, during := range map[string]bool{"after the stop": false, "in the turn, before the stop": true} {
+	for name, tc := range map[string]struct{ during, dies, steers, cancel bool }{
+		"after the stop": {steers: true},
+		"after the stop, and the next turn takes no message": {},
+		"in the turn, before the stop":                       {during: true},
+		"after the stop, and the launcher dies":              {dies: true, steers: true},
+		"after the cancel":                                   {steers: true, cancel: true},
+		"in the turn, before the cancel":                     {during: true, cancel: true},
+		"after the cancel, and the launcher dies":            {dies: true, steers: true, cancel: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := withJobs(t)
+				r.agent.Steering = tc.steers
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() == "Do it." {
 						turn.Show()
 						return turn.Hold()
 					}
-					return turn.Reply("BGW7A3F")
+					outcome := turn.Reply("BGW7A3F")
+					time.Sleep(time.Second)
+					return outcome
 				}
 				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-				if during {
+				if tc.during {
 					r.jobEnds("job:call_1", result)
 				}
-				wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
-				if !during {
+				if tc.cancel {
+					if ok, err := r.daemon.orders().CancelTurn(t.Context(), r.opened, turn); !ok || err != nil {
+						t.Fatalf("the cancel of the turn gave %v and the error %v", ok, err)
+					}
+				} else {
+					wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+				}
+				if !tc.during {
 					r.jobEnds("job:call_1", result)
 				}
-				pass(time.Second)
-				wantPrompts(t, r, "Do it.", result)
-				wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted)
+				told := result
+				if tc.dies {
+					told = "- command `job:call_1`"
+					r.dies()
+				}
+				pass(time.Hour)
+				if tc.cancel {
+					wantPrompts(t, r, "Do it.", told)
+					return
+				}
+				wantPrompts(t, r, "Do it.")
+				wantHeld(t, r, "job:call_1")
+				r.turn("m-2", "Go on.").next()
+				pass(time.Hour)
+				if tc.steers {
+					wantPrompts(t, r, "Do it.", "Go on.")
+				} else {
+					wantPrompts(t, r, "Do it.", "Go on.", told)
+				}
+				if shown := strings.Join(r.agent.Shown(r.opened), "\n"); strings.Count(shown, told) != 1 {
+					t.Errorf("the agent wants the end of the job once, and its conversation is %q", shown)
+				}
+				wantHeld(t, r)
 			})
 		})
 	}
