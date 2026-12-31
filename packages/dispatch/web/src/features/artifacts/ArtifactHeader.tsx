@@ -156,7 +156,11 @@ export function ArtifactHeader({
             >
               {artifact.name}
             </h2>
-            <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
+            <CopyRefButton
+              // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
+              className="-my-2 md:-my-0.5"
+              route={documentRoute(artifact, version)}
+            />
           </div>
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
@@ -213,7 +217,7 @@ export function ArtifactHeader({
                   }
                   options={["", ...versions.map((item) => String(item.number))]}
                   searchLabel="Search versions"
-                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
+                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
                   value={shown}
                 />
               </div>

@@ -71,6 +71,7 @@ import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
   capabilitiesForTarget,
   RoleTarget,
+  TargetedMessage,
   TargetedMessageCard,
 } from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
@@ -267,78 +268,73 @@ function AgentTargetedMessage({
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
-    <TargetedMessageCard
-      answeredBy={answer?.author}
-      body={
-        <>
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
-            <AgentName actor={read.message.author} className="font-semibold" inline />
-            <RoleTarget target={read.message.target} />
-            <span>
-              <Timestamp at={read.message.created_at} />
-              <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
-            </span>
-          </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(read.message) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
-            }
-          >
-            <div className={textPrimaryOnCanvas}>
-              <PostBody
-                taskComments={WHOLE_TEXT}
-                deleted={postDeletion(read.message)}
-                markdown={read.message.body}
-                source={textSourceOf(
-                  "message",
-                  read.message.id,
-                  read.message.issue_key,
-                  read.message.question_document
-                )}
-                surface="agents-row-message"
-                tree={read.message.body_tree}
-                wholeText
-              />
-            </div>
-          </QuotableText>
-        </>
-      }
-      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
-      deleted={postDeletion(read.message)}
-      deliveries={deliveryAttempts(
-        read.message.deliveries ?? [],
-        rowTarget(agent),
-        read.message.target
+    <TargetedMessageCard turnID={`message:${read.message.id}`}>
+      <TargetedMessage
+        answeredBy={answer?.author}
+        capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
+        deleted={postDeletion(read.message)}
+        deliveries={deliveryAttempts(
+          read.message.deliveries ?? [],
+          rowTarget(agent),
+          read.message.target
+        )}
+        onReply={() => onReply(agentReplyTo(agent, read, read.message))}
+        onRetry={retry.mutate}
+        replyDisabled={replyDisabled}
+        retrying={retry.isPending}
+        targetName={rowTarget(agent)}
+      >
+        <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
+          <AgentName actor={read.message.author} className="font-semibold" inline />
+          <RoleTarget target={read.message.target} />
+          <span>
+            <Timestamp at={read.message.created_at} />
+            <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+          </span>
+        </p>
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(read.message) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+          }
+        >
+          <div className={textPrimaryOnCanvas}>
+            <PostBody
+              taskComments={WHOLE_TEXT}
+              deleted={postDeletion(read.message)}
+              markdown={read.message.body}
+              source={textSourceOf(
+                "message",
+                read.message.id,
+                read.message.issue_key,
+                read.message.question_document
+              )}
+              surface="agents-row-message"
+              tree={read.message.body_tree}
+              wholeText
+            />
+          </div>
+        </QuotableText>
+      </TargetedMessage>
+      {replies.length === 0 ? null : (
+        <ThreadReplies>
+          {replies.map((reply) => (
+            <AgentExchangeReply
+              agent={agent}
+              holdThroughRead={holdThroughRead}
+              key={reply.id}
+              liveAgents={liveAgents}
+              onQuoteReply={onQuoteReply}
+              onReply={onReply}
+              read={read}
+              reply={reply}
+              replyDisabled={replyDisabled}
+            />
+          ))}
+        </ThreadReplies>
       )}
-      header={null}
-      onReply={() => onReply(agentReplyTo(agent, read, read.message))}
-      onRetry={retry.mutate}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={rowTarget(agent)}
-      thread={
-        replies.length === 0 ? null : (
-          <ThreadReplies>
-            {replies.map((reply) => (
-              <AgentExchangeReply
-                agent={agent}
-                holdThroughRead={holdThroughRead}
-                key={reply.id}
-                liveAgents={liveAgents}
-                onQuoteReply={onQuoteReply}
-                onReply={onReply}
-                read={read}
-                reply={reply}
-                replyDisabled={replyDisabled}
-              />
-            ))}
-          </ThreadReplies>
-        )
-      }
-      turnID={`message:${read.message.id}`}
-    />
+    </TargetedMessageCard>
   );
 }
 

@@ -153,7 +153,7 @@ export function headerLabels(page: Page): Locator {
 }
 
 export function labelsLeft(page: Page): Locator {
-  return issueHeader(page).getByTestId("issue-labels-left");
+  return issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
 }
 
 export function timesDrawn(scope: Locator, words: string): Promise<number> {

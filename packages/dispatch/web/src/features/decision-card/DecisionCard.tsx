@@ -147,16 +147,12 @@ export interface CardChangeAct {
   readonly quote: string;
 }
 
-export interface CardHeading {
-  readonly node: ReactNode;
-  readonly words: string;
-}
-
 export interface DecisionCardProps {
   readonly authorLine: boolean;
   readonly change?: CardChangeAct;
+  readonly children: ReactNode;
   readonly decision: CardDecision;
-  readonly heading: CardHeading;
+  readonly heading: string;
   readonly issueKey?: string;
   readonly keep?: CardKeepAct;
   readonly marks?: Pick<PageWords, "authorText" | "pageChrome">;
@@ -217,6 +213,7 @@ function StatementLink({
 export function DecisionCard({
   authorLine,
   change,
+  children,
   decision,
   heading,
   issueKey,
@@ -265,18 +262,20 @@ export function DecisionCard({
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
+            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
             className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
           >
             {paths.decision === undefined ? (
-              heading.node
+              children
             ) : (
               <Link className={tones.link} to={paths.decision} {...marks?.authorText}>
                 {}
-                {heading.words}
+                {heading}
               </Link>
             )}
           </h3>
           <p
+            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
             className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
           >
             <span
@@ -369,7 +368,7 @@ export function DecisionCard({
             issueKey={issueKey}
             keep={keep}
             marks={marks}
-            name={heading.words}
+            name={heading}
             palette={palette}
           />
         ) : null}
