@@ -6,6 +6,7 @@ The default stream is `ENVOY_MAILBOXES`, `QuietOpen` defaults to one, and each r
 
 Call `Known(session, seq, at)` before queuing that session's copies.
 `at` is nanoseconds since 1970; zero means that the row does not know the time.
+`Known` answers whether it took effect: it changes nothing while a copy of the session has no result yet.
 `Send` retains immutable copy inputs and calls its callback once for each settled request.
 A session's next copy waits for its callback to return.
 Copies of different sessions can proceed together.
@@ -53,7 +54,6 @@ Before its first gap or `project_removed` word the writer therefore reads down f
 No message is written late, so what one log entry owes stands above all earlier messages.
 No gap and no word ends the read: a word that was written once more can stand above what a later entry owed.
 A read that ended at the proof of one copy goes on from there for the next gap or word; one that ended at an earlier entry is the last for this `Known`.
-A message starts this read only where `Known` is called for a session with copies already in its queue, and then for the first of them: the caller cannot take those back, and the entry that it names can be one of them.
 A word that stands only in an earlier stay, below the entry that ended the last read, is written once more for the present stay, under the same `message_id`.
 
 A copy whose session already holds an entry of a later stay is not written: another process has moved the session on.
@@ -71,16 +71,19 @@ A `Stored` result can name a copy at or below one already returned for that sess
 A row writer ignores such a result for its row and history, but still settles the queued source message.
 
 A server that answers with an error other than a wrong last number or a missing answer has decided: the copy ends with `Refused` and that error.
-Each outcome but `Stored` holds the session: its queue waits until `Known` is called for it, which its callback may do.
+Each outcome but `Stored` holds the session.
+Each copy that waits behind the failed one then ends after it, unwritten, with `Unknown`, and so does each copy sent before `Known` takes effect: written behind a copy that does not stand, a later message would prove it.
+`Known` ends the hold, from a callback too where no other copy of the session waits for its result.
+Before that the caller establishes what stands, and after it sends again each copy that its row does not name, in order.
 Unreadable copies, a broken chain, a lower number and a header that does not read end the copy with `Unknown`.
 So does a refusal that names number 0 for a write to an empty mailbox: the server could not read whether the mailbox is empty, and each further write would get the same answer.
 The server answers "not found" for an entry that it let go and for one that it holds and cannot read.
-So after such an answer the writer asks for the stream's state: a number below the stream's first entry, or in its list of removed ones, is the mailbox's end, and any other one ends the copy with `Unknown`.
+So after such an answer the writer asks the stream's leader for its state (`bus.HoldsSequence`): a number outside the stream, or in its list of removed ones, is the mailbox's end, and any other one is read once more and then ends the copy with `Unknown`.
+The state that another server gives counts as no answer, and the writer asks again: a server that has just come back can lack the newest entries.
 Where a stream cannot read its own first entry, that entry stays the first one, and everything behind it that ends by its age comes into the list.
-With more than 100,000 removed entries the writer asks for no list and takes the entry as gone: the worst is a notice that stands twice, and the other answer would hold every session with old mail.
-The caller must establish the session's state before it calls `Known` again.
+With more than 100,000 removed entries the writer asks for no list, and an entry below the first one that the server can read is gone: the worst is a notice that stands twice, and the other answer would hold every session with old mail.
 This package does not infer that mail it cannot read was delivered.
-`Close` stops new admission and waits for queued work within its context, including the work of held sessions.
+`Close` stops new admission and waits for queued work within its context.
 
 A session with no known time, or a newest copy older than two minutes, is quiet.
 Quiet copies wait in encounter order once `QuietOpen` is reached; nonquiet sessions pass them.
@@ -126,8 +129,12 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`written-behind-another-log`: asks nothing where another log's entry stands|`TestOnlyTheSessionsProcessWritesBehindAnotherLog`|
 |`another-log-asked-once`: asks only after the read that finds another log's entry|`TestAnotherLogsEntryIsAskedAboutUntilTheSessionIsKnownAnew`|
 |`known-entry-read-again`: keeps the entry that `Known` named once more after each write that was not accepted|`TestAWriteThatIsTriedAgainKeepsNoEntryTwice`|
-|`queue-not-looked-for`: reads nothing for a queue that stood before `Known`|`TestKnownReadsForTheQueueOfAHeldSession`|
+|`queue-goes-on-behind-a-failed-copy`: writes the copy that waits behind a failed one|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
+|`held-session-writes`: writes a copy that is sent while its session is held|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
+|`known-before-the-last-result`: `Known` takes effect while a copy waits for its result|`TestKnownTakesEffectOnceNoCopyOfTheSessionIsWithoutAResult`|
 |`unread-entry-counts-as-gone`: takes each "not found" for the mailbox's end|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
 |`removed-entry-counts-as-held`: takes an entry that was removed inside the stream for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
+|`missed-entry-read-once`: takes an entry that one read misses for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
+|`another-server-counts-as-the-leader`: takes the state that another server gives for the leader's|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
 |`refusal-at-zero-tried-again`: takes a refusal that names 0 for an empty mailbox|`TestARefusalAtZeroEndsTheCopyAndHoldsItsSession`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
