@@ -51,9 +51,9 @@ func startUnopenedList(t *testing.T, markerInTheBlock bool) unopenedList {
 	testwait.Eventually(t, "the writer's connection", writer.Connected)
 	list.writer = writer
 	list.requirePass(t, map[string]ProjectPrivacy{"OPEN": privateSince(1), "PRIV": privateSince(1)},
-		PrivateProjectsSync{Compared: true, Marked: true, Put: []string{"OPEN", "PRIV"}}, "OPEN", "PRIV", PrivateProjectsSyncedKey)
+		PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Put: []string{"OPEN", "PRIV"}}, "OPEN", "PRIV", PrivateProjectsSyncedKey)
 	list.requirePass(t, map[string]ProjectPrivacy{"OPEN": publicSince(2), "PRIV": privateSince(1)},
-		PrivateProjectsSync{Compared: true, Marked: true, Deleted: []string{"OPEN"}}, "OPEN", PrivateProjectsSyncedKey)
+		PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Deleted: []string{"OPEN"}}, "OPEN", PrivateProjectsSyncedKey)
 
 	rollPastFirstBlock(t, list.kv)
 	if _, err := list.kv.Put("NEXT", []byte("1 committed")); err != nil {
@@ -158,7 +158,7 @@ func TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys(t *testing.T) {
 	}{
 		{"no completion marker and only keys of public projects refused",
 			map[string]ProjectPrivacy{"NEXT": privateSince(1), "OPEN": publicSince(2), "PRIV": publicSince(3)},
-			PrivateProjectsSync{Compared: true, Marked: true, Refused: []string{"PRIV", "OPEN"}}, []string{PrivateProjectsSyncedKey}},
+			PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Refused: []string{"PRIV", "OPEN"}}, []string{PrivateProjectsSyncedKey}},
 		{"no completion marker and the key of a private project refused",
 			map[string]ProjectPrivacy{"NEXT": privateSince(1), "OPEN": publicSince(2), "PRIV": privateSince(1)},
 			PrivateProjectsSync{Compared: true, Refused: []string{"OPEN", "PRIV"}}, nil},
@@ -199,7 +199,7 @@ func TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys(t *testing.T) {
 		list.requireAnswer(t, before, got.synced, got.err, PrivateProjectsSync{Overtaken: true, Refused: []string{"PRIV", "OPEN"}}, PrivateProjectsSyncedKey)
 	})
 	t.Run("the list is remembered with its refused keys", func(t *testing.T) {
-		refused := PrivateProjectsSync{Compared: true, Marked: true, Refused: []string{"PRIV", "OPEN"}}
+		refused := PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Refused: []string{"PRIV", "OPEN"}}
 		list.requirePass(t, says, refused, PrivateProjectsSyncedKey)
 		for range 2 {
 			list.requirePass(t, says, refused)
@@ -214,7 +214,7 @@ func TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys(t *testing.T) {
 
 	restorePermissions(t, list.block)
 	list.requirePass(t, map[string]ProjectPrivacy{"NEXT": privateSince(1), "OPEN": privateSince(5), "PRIV": publicSince(4)},
-		PrivateProjectsSync{Compared: true, Marked: true, Put: []string{"OPEN"}, Deleted: []string{"PRIV"}}, "OPEN", "PRIV", PrivateProjectsSyncedKey)
+		PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Put: []string{"OPEN"}, Deleted: []string{"PRIV"}}, "OPEN", "PRIV", PrivateProjectsSyncedKey)
 }
 
 func TestAProjectIsMadePrivateAgainWhereTheLeaderCannotOpenItsDeletion(t *testing.T) {

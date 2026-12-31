@@ -114,7 +114,9 @@ type PrivateProjectsSync struct {
 	Compared     bool
 	Overtaken    bool
 	Marked       bool
+	Complete     bool
 	Put, Deleted []string
+	NoProject    []string
 	Foreign      []ForeignEntry
 	Rewritten    []string
 	Refused      []string
@@ -161,8 +163,8 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 //
 // A key that the leader lists and does not give, and that another copy gave, is written again over its own
 // number, since a reader that asks the leader goes on failing there: a deletion as a deletion where the
-// database says that the project is public, and a key that no switch explains with the bytes that it holds. A
-// key without a readable switch, which stands for the time at which NATS stored it, stays as it is until a
+// database says that the project is public, and a key that no switch changes with the bytes that it holds,
+// whether a switch explains it or not. A key without a readable switch, which stands for the time at which NATS stored it, stays as it is until a
 // switch explains it. The keys that the leader gave are written first, then those that only a copy gave and a
 // switch changes, then these: all of them share one limit.
 //
@@ -219,7 +221,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			return pass, err
 		}
 		if maps.Equal(projects, last.projects) && state.Unchanged(last.state) {
-			pass.Compared, pass.Marked, pass.Refused = true, true, last.refused
+			pass.Compared, pass.Marked, pass.Complete, pass.Refused = true, true, true, last.refused
 			return pass, nil
 		}
 	}
@@ -259,7 +261,9 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		switch standing.act(project) {
 		case restoreKey:
 			says = ProjectPrivacy{Newest: began.UnixMicro(), NewestState: switchCommitted}
-			fallthrough
+			if err = p.write(ctx, project, key.at, standing.deleted[project], says); err == nil {
+				pass.NoProject = append(pass.NoProject, project)
+			}
 		case writeKey:
 			if err = p.write(ctx, project, key.at, standing.deleted[project], says); err == nil {
 				pass.Put = append(pass.Put, project)
@@ -299,7 +303,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	if !complete {
 		return pass, nil
 	}
-	if !standing.marked || len(pass.Put)+len(pass.Deleted)+len(pass.Rewritten)+len(pass.Foreign) > 0 {
+	if !standing.marked || len(pass.Put)+len(pass.Deleted)+len(pass.NoProject)+len(pass.Rewritten)+len(pass.Foreign) > 0 {
 		if _, err := p.kv.UpdateWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)), standing.marker); err != nil {
 			if WrongLastSequenceAtZero(err) {
 				pass.Refused = append(pass.Refused, PrivateProjectsSyncedKey)
@@ -311,12 +315,13 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			}
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
-		pass.Marked = true
+		pass.Marked, pass.Complete = true, true
 		if standing.foreignMarker != "" {
 			pass.Foreign = append(pass.Foreign, ForeignEntry{Key: PrivateProjectsSyncedKey, Found: standing.foreignMarker})
 		}
 		return pass, nil
 	}
+	pass.Complete = true
 	if len(pass.Unexplained) == 0 {
 		p.listed = &privateProjectsListed{began: began, named: standing.named(), projects: standing.projects, refused: pass.Refused, state: standing.state}
 	}

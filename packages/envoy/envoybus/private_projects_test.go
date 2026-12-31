@@ -195,7 +195,7 @@ func requireSync(t *testing.T, writer *envoybus.PrivateProjects, want envoybus.P
 	t.Helper()
 	synced, reads, err := syncReading(t, writer, always(stands))
 	require.NoError(t, err)
-	want.Compared, want.Marked = true, true
+	want.Compared, want.Marked, want.Complete = true, true, true
 	require.Equal(t, want, synced)
 	return reads
 }
@@ -289,7 +289,7 @@ func TestASyncLeavesAnUnexplainedProjectsKeyAndAnswersItsRevision(t *testing.T) 
 				}
 				synced, _, err := syncReading(t, hub.writer(t, "writer"), always(stands))
 				require.NoError(t, err)
-				require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: row.key != "", Unexplained: []envoybus.UnexplainedProject{want}}, synced)
+				require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: row.key != "", Complete: row.key != "", Unexplained: []envoybus.UnexplainedProject{want}}, synced)
 				require.Equal(t, row.key, hub.value(t, "X1"), "a project %s lost or changed its key", what)
 			}
 		})
@@ -720,7 +720,7 @@ func TestASyncPutsBackAKeyTakenBetweenItsListAndItsRead(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, 2, reads, "a bucket that moved during the read must be listed again")
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Put: []string{"PRIV"}}, synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Put: []string{"PRIV"}}, synced)
 			require.Equal(t, []string{"PRIV"}, hub.keys(t))
 		})
 	}
@@ -743,7 +743,7 @@ func TestASyncReadsTheDatabaseAfterTheKeys(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 2, reads, "a key written after the list must be listed before it is judged")
-	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true}, synced)
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Complete: true}, synced)
 	require.Equal(t, "3 committed", hub.value(t, "XX"))
 }
 
@@ -819,7 +819,7 @@ func TestASyncWritesOverADeletionThatItListed(t *testing.T) {
 		return database{"XX": at(5, committed)}, nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Put: []string{"XX"}}, synced)
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Put: []string{"XX"}}, synced)
 	require.Equal(t, "5 committed", hub.value(t, "XX"))
 }
 
@@ -1179,7 +1179,7 @@ func TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase(t *testing.T) {
 				envoybus.PrivateProjectsSync{Unexplained: []envoybus.UnexplainedProject{{Project: "PRIV"}}},
 				envoybus.PrivateProjectsSync{Unexplained: []envoybus.UnexplainedProject{{Project: "PRIV"}}}},
 			{"no project of the database", database{},
-				envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, envoybus.PrivateProjectsSync{Foreign: foreign}},
+				envoybus.PrivateProjectsSync{NoProject: []string{"PRIV"}}, envoybus.PrivateProjectsSync{Foreign: foreign}},
 		} {
 			want := row.want
 			if origin.byTheServer && !origin.fromCopy {
@@ -1217,7 +1217,7 @@ func TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase(t *testing.T) {
 				after := stored()
 				require.Equal(t, strconv.FormatUint(deletion.Sequence, 10), after.Header.Get(nats.ExpectedLastSubjSeqHdr), "the message that the new one replaces")
 				require.Less(t, after.Sequence, hub.marked(t), "the marker was not written after the key")
-				if want.Put == nil {
+				if want.Put == nil && want.NoProject == nil {
 					require.Equal(t, "DEL", after.Header.Get("KV-Operation"))
 					require.Len(t, after.Header, 2)
 					requireSync(t, hub.writer(t, "at the leader"), envoybus.PrivateProjectsSync{}, row.stands)

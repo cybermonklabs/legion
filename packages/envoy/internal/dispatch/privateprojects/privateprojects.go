@@ -110,6 +110,7 @@ const (
 	missing
 	refused
 	failed
+	incomplete
 )
 
 // Run runs passes until ctx ends: one at once, one at each wake, and one each Interval with no
@@ -155,10 +156,10 @@ func (w *Writer) pass(ctx context.Context) {
 	}
 	err = errors.Join(err, unrepaired)
 	if repaired && err == nil {
-		_, err = w.sync(ctx)
+		synced, err = w.sync(ctx)
 	}
 	if ctx.Err() == nil {
-		w.report(outcomeOf(err), err)
+		w.report(outcomeOf(synced, err), err)
 	}
 }
 
@@ -195,6 +196,9 @@ func (w *Writer) logKeys(result envoybus.PrivateProjectsSync) {
 	}
 	for _, key := range result.Put {
 		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
+	}
+	for _, key := range result.NoProject {
+		w.logger().Warn("dispatch: wrote a project's key in the private-projects bucket again, since its deletion is not Dispatch's and the database does not have the project; the next pass makes the project as a private one", "project", key)
 	}
 	for _, key := range result.Deleted {
 		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
@@ -377,7 +381,7 @@ func (w *Writer) report(state outcome, err error) {
 	} else {
 		w.missingLine.End()
 	}
-	if state == w.state && !repeat {
+	if state == unreported || state == w.state && !repeat {
 		return
 	}
 	w.state = state
@@ -392,15 +396,21 @@ func (w *Writer) report(state outcome, err error) {
 		w.logger().Info("dispatch: the private-projects bucket waits for topology provisioning", "error", err)
 	case failed:
 		w.logger().Warn("dispatch: the private-projects bucket was not brought up to date; the next pass tries again", "error", err)
+	case incomplete:
+		w.logger().Warn("dispatch: the private-projects bucket does not hold the whole list of private projects; the next pass tries again")
 	}
 }
 
 func (w *Writer) logger() *slog.Logger { return cmp.Or(w.Logger, slog.Default()) }
 
-func outcomeOf(err error) outcome {
+func outcomeOf(result envoybus.PrivateProjectsSync, err error) outcome {
 	switch {
-	case err == nil:
+	case err == nil && result.Complete:
 		return synced
+	case err == nil && result.Overtaken:
+		return unreported
+	case err == nil:
+		return incomplete
 	case errors.Is(err, envoybus.ErrReconnecting):
 		return waitingForNATS
 	case errors.Is(err, envoybus.ErrRefused):
