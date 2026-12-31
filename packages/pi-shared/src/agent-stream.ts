@@ -2290,13 +2290,13 @@ export class AgentStreamPublisher {
       const noteSource = stringField(slot.message.host, "sourceEntryId");
       const previousNote = candidate?.noteSource ?? held?.body?.noteSource;
       const firstCommit = candidate === undefined && held?.committed !== true;
-      if (slot.message.role === "toolResult") this.#noteEnd(slot.message.toolCallId);
       if (
         !firstCommit &&
         (id === undefined || id === priorId) &&
         (noteSource === undefined || noteSource === previousNote)
       )
         continue;
+      if (slot.message.role === "toolResult") this.#noteEnd(slot.message.toolCallId);
       const at = this.#position(
         slot,
         "counted",

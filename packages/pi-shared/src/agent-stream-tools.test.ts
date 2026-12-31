@@ -471,6 +471,24 @@ describe("a call the runtime says has started", () => {
     expect(toolCall(publisher.replay("s1").frames)).not.toHaveProperty("status");
   });
 
+  test("stays in progress when a result committed before its start arrives again, alone or in a batch", () => {
+    for (const batch of [false, true]) {
+      const { publisher } = harness(execute);
+      const repeat = result();
+      expect(publisher.record(SUBJECT, repeat, false, undefined, "journal")).toBe(true);
+      expect(publisher.record(SUBJECT, call, false, undefined, "journal")).toBe(true);
+      publisher.toolStarted(SUBJECT, "call-1");
+      expect(toolCall(publisher.replay("s1").frames), `batch: ${batch}`).toMatchObject({
+        status: "in_progress",
+      });
+      if (batch) publisher.commitBatch(SUBJECT, [repeat], () => undefined);
+      else expect(publisher.record(SUBJECT, repeat, false, undefined, "journal")).toBe(false);
+      expect(toolCall(publisher.replay("s1").frames), `batch: ${batch}`).toMatchObject({
+        status: "in_progress",
+      });
+    }
+  });
+
   test("past the number of starts kept forgets the oldest start", () => {
     const ids = Array.from({ length: TOOL_STARTS_KEPT + 1 }, (_, index) => `call-${index}`);
     const many = {
