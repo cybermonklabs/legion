@@ -924,7 +924,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

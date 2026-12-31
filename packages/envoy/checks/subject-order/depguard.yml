@@ -1030,6 +1030,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "asks/rows stands below issues"}
@@ -2165,6 +2167,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
@@ -2259,6 +2262,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"

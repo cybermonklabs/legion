@@ -750,7 +750,8 @@ export class HeldSends {
     mutationKey: MutationKey,
     request: SentRequest,
     visibleDraft = request.draft,
-    focus: WritePress = pressOfWrite()
+    focus: WritePress = pressOfWrite(),
+    refused?: () => void
   ): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && held.status !== "refused") return false;
@@ -801,6 +802,7 @@ export class HeldSends {
         made: SEND_KIND_WORDS[sendKind(request)].made,
         presentation: "composer",
         press: focus,
+        refused,
         takesPlaceOf,
         target:
           owner.kind === "session" && request.edit === undefined
