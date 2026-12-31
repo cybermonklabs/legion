@@ -336,15 +336,13 @@ export function IssueHistory({
     }
   });
   const anchorRoot = useRef<HTMLElement | null>(null);
-  const scroller = useRef<HTMLElement | null>(null);
+  const [scroller] = useState(() => scrollerOf(anchorRoot));
   useLayoutEffect(() => {
-    if (listDrawn) scroller.current = scrollingAncestor(anchorRoot.current);
-  }, [listDrawn]);
-  useLayoutEffect(() => {
-    if (!listDrawn) return;
-    bodies.band.observeIn(scroller.current);
-    return () => bodies.band.stop();
+    if (listDrawn) return () => bodies.band.stop();
   }, [bodies.band, listDrawn]);
+  useLayoutEffect(() => {
+    if (listDrawn) bodies.band.observeIn(scroller.current);
+  });
   const holdsPlace = () => {
     const active = document.activeElement;
     const box = scroller.current;
@@ -640,6 +638,16 @@ export function IssueHistory({
       ) : null}
     </section>
   );
+}
+
+function scrollerOf(list: RefObject<HTMLElement | null>): RefObject<HTMLElement | null> {
+  let found: HTMLElement | null = null;
+  return {
+    get current() {
+      if (found === null || !found.contains(list.current)) found = scrollingAncestor(list.current);
+      return found;
+    },
+  };
 }
 
 interface HeldParts {
