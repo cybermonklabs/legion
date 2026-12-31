@@ -105,10 +105,6 @@ const GoingCallTimeForTest = GoingCallTime
 
 var GoingEndReasonForTest = GoingEndReason
 
-type GoingFilingFailedFieldsForTest struct {
-	Code string
-}
-
 type GoingGrantEndedForTest = GoingGrantEnded
 
 const GoingGrantSessionEndedForTest = goingGrantSessionEnded
@@ -134,14 +130,6 @@ func GoingNodeRuleUnknownForTest(v *goingNodeRule) string { return v.unknown }
 var GoingNodeRulesForTest = goingNodeRules
 
 var GoingOneOfArgumentsForTest = goingOneOfArguments
-
-const GoingNewIssueDuplicateForTest = goingNewIssueDuplicate
-
-const GoingNewIssueNotFiledForTest = goingNewIssueNotFiled
-
-const GoingNewIssueSourceGoneForTest = goingNewIssueSourceGone
-
-const GoingNewIssueToolForTest = goingNewIssueTool
 
 const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
 

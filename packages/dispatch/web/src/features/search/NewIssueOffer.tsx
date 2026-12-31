@@ -5,7 +5,7 @@ import { type ReactNode, useEffect } from "react";
 import { newSendKey } from "../../lib/send-key";
 import type { RunContext } from "../going/plan-card/run-api";
 import { useRun } from "../going/plan-card/useRun";
-import { filedIssue, filedTitle, fileNewIssue, leftOut } from "./new-issue";
+import { filedIssue, filedTitle, fileNewIssue, leftOut, unfiledReason } from "./new-issue";
 import {
   barNoteClassName,
   type Offer,
@@ -46,7 +46,7 @@ export function useNewIssueOffer({
   const [here, setState] = useWordsState<OfferState>(words);
   const run = here?.kind === "filing" ? here.run : undefined;
   const live = useRun(run, login);
-  const issue = filedIssue(live.run, live.local.filed);
+  const issue = filedIssue(live.run);
   const undone = live.local.undo !== undefined;
   useEffect(() => {
     if (issue === "") return;
@@ -57,7 +57,7 @@ export function useNewIssueOffer({
       issue={issue}
       notes={leftOut(live.local.steps)}
       onUndo={live.run?.undoable === true && !undone ? live.undoRun : undefined}
-      reason={live.run?.stop_reason ?? undefined}
+      reason={unfiledReason(live.run)}
       state={here}
       title={filedTitle(live.run)}
       undone={undone}

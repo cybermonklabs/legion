@@ -45,10 +45,12 @@ const STORED = "dispatch.going-panel";
 const placeShape = shape.record({
   context: shape.record({
     block: shape.string,
+    blocks: shape.array(shape.string),
     issue: shape.string,
     issues: shape.array(shape.string),
     path: shape.string,
     project: shape.string,
+    selection: shape.string,
     session: shape.string,
   }),
   scope: shape.optional(shape.record({ lead: shape.string, name: shape.string })),

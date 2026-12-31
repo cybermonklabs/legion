@@ -304,13 +304,18 @@ type ClaimedRun struct {
 
 // RunPage is the page the person had open when they asked: its path, the issue and project it
 // resolves to, the block selected on it and the agent session it shows, which the planner reads as
-// what words such as "this block" and "this agent" name.
+// what words such as "this block" and "this agent" name. Issues are the issues ticked in a list on
+// the page. Selection is the text the person selected in a document, and Blocks the references of
+// the blocks it touches, in document order, with Block the first of them.
 type RunPage struct {
-	Path    string `json:"path,omitempty"`
-	Issue   string `json:"issue,omitempty"`
-	Project string `json:"project,omitempty"`
-	Block   string `json:"block,omitempty"`
-	Session string `json:"session,omitempty"`
+	Path      string   `json:"path,omitempty"`
+	Issue     string   `json:"issue,omitempty"`
+	Project   string   `json:"project,omitempty"`
+	Block     string   `json:"block,omitempty"`
+	Blocks    []string `json:"blocks,omitempty"`
+	Selection string   `json:"selection,omitempty"`
+	Issues    []string `json:"issues,omitempty"`
+	Session   string   `json:"session,omitempty"`
 }
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
@@ -497,7 +502,6 @@ type EndRequest struct {
 	Reason     string   `json:"reason,omitempty"`
 	Used       Budget   `json:"used"`
 	Offers     []string `json:"offers,omitempty"`
-	Issue      string   `json:"issue,omitempty"`
 }
 
 const OfferContinue = "continue"

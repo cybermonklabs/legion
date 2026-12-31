@@ -217,6 +217,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			if l.Answer.Status == http.StatusFailedDependency {
 				return none, goingAgentRefusal(agentwire.CodeRowSkipped, "a required change did not land")
 			}
+			if refusal := a.routeFiled(ctx, request, caller, try, l); refusal != nil {
+				return none, refusal
+			}
 			return l.Answer, nil
 		}
 		if sameRow || sameKey {
@@ -396,6 +399,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	for _, l := range landings {
 		if l.Plan == landing.Plan && l.Row == landing.Row {
+			if refusal := a.routeFiled(ctx, request, caller, try, l); refusal != nil {
+				return none, refusal
+			}
 			return l.Answer, nil
 		}
 	}

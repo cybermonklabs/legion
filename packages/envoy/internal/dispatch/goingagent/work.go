@@ -146,6 +146,9 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	if w.run.Replied {
 		return agentwire.StateDone, nil
 	}
+	if w.run.Kind == agentwire.RunNewIssue {
+		return w.file(ctx)
+	}
 	switch w.run.Line {
 	case agentwire.LineAsk:
 		return w.answerQuestion(ctx)
@@ -229,13 +232,29 @@ func passing(refusal *agentwire.Error) bool {
 	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
 }
 
-func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
+func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
 		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
+		asked.Selected = page.Issues
+		selection, err := w.selection(ctx, page)
+		if err != nil {
+			return changeplan.Request{}, err
+		}
+		if selection != "" {
+			asked.Selection, asked.Blocks = selection, page.Blocks
+		}
 	}
 	for _, turn := range w.run.Earlier {
 		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside})
+	}
+	return asked, nil
+}
+
+func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
+	asked, err := w.asked(ctx)
+	if err != nil {
+		return "", err
 	}
 	var catalogue goingapi.Catalogue
 	if w.a.Catalogue != nil {
@@ -245,10 +264,26 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case outcome.Proposal == nil && outcome.NoChange && answered:
+	if outcome.Proposal == nil && outcome.NoChange && answered {
 		return agentwire.StateDone, nil
-	case outcome.Proposal == nil:
+	}
+	return w.keep(ctx, outcome)
+}
+
+func (w *Work) file(ctx context.Context) (string, error) {
+	asked, err := w.asked(ctx)
+	if err != nil {
+		return "", err
+	}
+	outcome, err := changeplan.File(ctx, w, asked)
+	if err != nil {
+		return "", err
+	}
+	return w.keep(ctx, outcome)
+}
+
+func (w *Work) keep(ctx context.Context, outcome changeplan.Outcome) (string, error) {
+	if outcome.Proposal == nil {
 		return agentwire.StateDone, w.Reply(ctx, outcome.Question)
 	}
 	if err := w.saveSources(ctx); err != nil {

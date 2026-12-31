@@ -22,10 +22,15 @@ export function fileNewIssue({
   );
 }
 
-export function filedIssue(run: ChangeRun | undefined, said: string): string {
-  if (said !== "") return said;
+export function filedIssue(run: ChangeRun | undefined): string {
   const made = (run?.plan?.rows ?? []).find((row) => row.class === "create_plain")?.created;
   return made ?? run?.issues?.[0] ?? "";
+}
+
+export function unfiledReason(run: ChangeRun | undefined): string | undefined {
+  const row = (run?.plan?.rows ?? []).find((plan) => plan.class === "create_plain");
+  const said = row?.reason ?? run?.stop_reason ?? undefined;
+  return said === null || said === "" ? undefined : said;
 }
 
 export function filedTitle(run: ChangeRun | undefined): string {

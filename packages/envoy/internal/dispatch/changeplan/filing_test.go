@@ -1,9 +1,13 @@
 package changeplan
 
 import (
+	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
 )
 
 func filedOrAsked(t *testing.T, outcome Outcome) string {
@@ -11,10 +15,29 @@ func filedOrAsked(t *testing.T, outcome Outcome) string {
 	if outcome.Proposal == nil {
 		return outcome.Question
 	}
-	if len(outcome.Proposal.Changes) != 1 {
-		t.Fatalf("outcome = %+v, want one create", outcome)
+	if len(outcome.Proposal.Changes) != 1 || outcome.Proposal.Changes[0].Tool != agentwire.ToolDispatch || len(outcome.Proposal.Changes[0].Needs) != 0 {
+		t.Fatalf("outcome = %+v, want one call", outcome)
 	}
-	return string(outcome.Proposal.Changes[0].Arguments)
+	var call struct {
+		Method, Path string
+		Body         json.RawMessage
+	}
+	if err := json.Unmarshal(outcome.Proposal.Changes[0].Arguments, &call); err != nil {
+		t.Fatal(err)
+	}
+	if call.Method != http.MethodPost || call.Path != "/api/v2/issues" {
+		t.Fatalf("the call is %s %s, want POST /api/v2/issues", call.Method, call.Path)
+	}
+	return string(call.Body)
+}
+
+func filedSpec(t *testing.T, outcome Outcome) string {
+	t.Helper()
+	var body struct{ Spec string }
+	if err := json.Unmarshal([]byte(filedOrAsked(t, outcome)), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Spec
 }
 
 func TestAFiledIssueGoesUnderThePagesIssueWhenTheWordsNameNoOtherParent(t *testing.T) {
@@ -50,15 +73,12 @@ func TestAFiledIssueGoesUnderThePagesIssueWhenTheWordsNameNoOtherParent(t *testi
 	} {
 		source := scripted{issues: board(demo("DEMO-24", nil), demo("DEMO-16", nil)), titles: written,
 			choices: tc.choices, unsure: tc.unsure, leans: tc.leans}
-		outcome, filing, err := File(t.Context(), source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO"})
+		outcome, err := File(t.Context(), source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO"})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if got := filedOrAsked(t, outcome); got != tc.want {
 			t.Errorf("%s: filed or asked %s, want %s", name, got, tc.want)
-		}
-		if filing.Spec != "" {
-			t.Errorf("%s: spec = %q, want none", name, filing.Spec)
 		}
 	}
 }
@@ -74,7 +94,7 @@ func TestFilingAsksForTheProjectUnlessTheAnswerIsClear(t *testing.T) {
 	} {
 		source := scripted{titles: `{"title":"Write down the rota","spec":""}`,
 			choices: map[string]string{"project:$0": "OPS"}, unsure: tc.unsure, leans: tc.leans}
-		outcome, _, err := File(t.Context(), source, Request{Words: "the rota for DEMO or OPS is nowhere written down"})
+		outcome, err := File(t.Context(), source, Request{Words: "the rota for DEMO or OPS is nowhere written down"})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -122,7 +142,7 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		var notes []string
 		source := scripted{issues: board(page), notes: &notes, yes: map[string]bool{tc.judged: tc.judged != ""},
 			titles: string(encoded(map[string]string{"title": tc.title, "spec": tc.spec}))}
-		outcome, filing, err := File(t.Context(), source, Request{Words: words, Issue: "DEMO-24", Project: "DEMO",
+		outcome, err := File(t.Context(), source, Request{Words: words, Issue: "DEMO-24", Project: "DEMO",
 			Selection: paragraph, Blocks: []string{ref}})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -140,14 +160,12 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		if got := filedOrAsked(t, outcome); !strings.Contains(got, `"title":"`+tc.title+`"`) {
 			t.Errorf("%s: create = %s, want the title %q", name, got, tc.title)
 		}
-		if tc.keeps && (filing.Spec != tc.spec || slices.Contains(notes, leftOut)) {
-			t.Errorf("%s: spec = %q, notes %q; want the written spec kept", name, filing.Spec, notes)
+		filed := filedSpec(t, outcome)
+		if tc.keeps && (filed != tc.spec || slices.Contains(notes, leftOut)) {
+			t.Errorf("%s: spec = %q, notes %q; want the written spec kept in the create", name, filed, notes)
 		}
-		if !tc.keeps && (filing.Spec != "" || !slices.Contains(notes, leftOut)) {
-			t.Errorf("%s: spec = %q, notes %q; want the spec left out with %q", name, filing.Spec, notes, leftOut)
-		}
-		if want := []string{"DEMO-24", ref}; !slices.Equal(filing.Sources, want) {
-			t.Errorf("%s: the filing was written from %v, want %v", name, filing.Sources, want)
+		if !tc.keeps && (filed != "" || !slices.Contains(notes, leftOut)) {
+			t.Errorf("%s: spec = %q, notes %q; want the spec left out with %q", name, filed, notes, leftOut)
 		}
 	}
 }

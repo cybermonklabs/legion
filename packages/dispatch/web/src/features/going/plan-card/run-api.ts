@@ -91,12 +91,7 @@ export type RunEvent =
   | { readonly kind: "replace"; readonly blocks: boolean }
   | { readonly kind: "plan" }
   | { readonly kind: "row" }
-  | {
-      readonly kind: "end";
-      readonly issue: string;
-      readonly reason: string;
-      readonly state: string;
-    };
+  | { readonly kind: "end"; readonly reason: string; readonly state: string };
 
 const REPLY_BEFORE_PLAN = "plan";
 
@@ -287,12 +282,7 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
     case "row":
       return { kind: "row" };
     case "end":
-      return {
-        issue: textOf(data, "issue"),
-        kind: "end",
-        reason: textOf(data, "reason"),
-        state: textOf(data, "state"),
-      };
+      return { kind: "end", reason: textOf(data, "reason"), state: textOf(data, "state") };
     default:
       return undefined;
   }

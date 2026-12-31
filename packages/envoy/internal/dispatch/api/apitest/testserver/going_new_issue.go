@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -104,21 +103,6 @@ func (w CommandWitness) Requeue(t *testing.T, path string) {
 	apitest.SeedExec(t, w.Db, "give the run back to the queue", `update going_runs set state = 'queued', finished_at = null,
 		lease_owner = null, lease_token = null, lease_ends_at = null where id = $1::uuid`, id)
 	apitest.SeedExec(t, w.Db, "wake the planner", `select pg_notify('going_runs', $1)`, id)
-}
-
-func (w CommandWitness) FileByHand(t *testing.T, input api.GoingRunInputForTest) string {
-	t.Helper()
-	path := w.Ask(t, input)
-	planner, claim := w.PlannerClaims(t, time.Minute)
-	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: claim})
-	if state, err := core.ChangeWorkProposeFilingForTest(work, t.Context(), apitest.CommandWitnessAlice); state != "" || err != nil {
-		t.Fatalf("propose the filing: state %q, %v", state, err)
-	}
-	if err := core.ChangeWorkCarryFilingForTest(work, t.Context(), apitest.CommandWitnessAlice); err != nil {
-		t.Fatalf("create the filed issue: %v", err)
-	}
-	w.Requeue(t, path)
-	return path
 }
 
 func (w CommandWitness) FailWrites(fails func(*http.Request) bool) {

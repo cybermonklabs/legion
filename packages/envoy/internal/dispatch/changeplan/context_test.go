@@ -29,7 +29,7 @@ func TestTheTickedIssuesAreWhatTheseMeans(t *testing.T) {
 	closed := func(keys ...string) []string {
 		var rows []string
 		for _, key := range keys {
-			rows = append(rows, fmt.Sprintf(`{"issue":%q,"status":"done"}`, key))
+			rows = append(rows, fmt.Sprintf(`PATCH %s {"status":"done"}`, key))
 		}
 		return rows
 	}
@@ -104,7 +104,7 @@ func TestTheSubIssuesOfTheTickedIssuesAreTheirs(t *testing.T) {
 		yes:     map[string]bool{"op:status": true, "this": true, "selected": true, "children": true, "children:DEMO-1": true, "DEMO-11": true, "DEMO-12": true},
 		choices: map[string]string{"status:" + group: "done"}}
 	got := planned(t, source, Request{Words: "close the sub-issues of these", Project: "DEMO", Selected: []string{"DEMO-1"}})
-	if want := []string{`{"issue":"DEMO-11","status":"done"}`, `{"issue":"DEMO-12","status":"done"}`}; !slices.Equal(got, want) {
+	if want := []string{`PATCH DEMO-11 {"status":"done"}`, `PATCH DEMO-12 {"status":"done"}`}; !slices.Equal(got, want) {
 		t.Fatalf("planned %q, want %q", got, want)
 	}
 }
@@ -129,7 +129,7 @@ func TestTheSelectedTextAloneReachesEveryModel(t *testing.T) {
 		source := everyState{scripted: scripted{issues: board(demo("DEMO-24", nil)), yes: tc.yes, choices: tc.choices,
 			titles: tc.written, wrote: &wrote}, states: &states, asked: &asked}
 		got := planned(t, source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO", Selection: selection})
-		if len(got) != 1 || !strings.HasPrefix(got[0], "{") {
+		if len(got) != 1 || !strings.HasPrefix(got[0], "POST issues {") {
 			t.Fatalf("%s: planned %q, want one change", name, got)
 		}
 		for _, input := range append([]string{wrote}, states...) {

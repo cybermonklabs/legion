@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -35,60 +36,47 @@ type filedIssue struct {
 	Spec  string `json:"spec"`
 }
 
-// Filing is what File gives back beside its outcome: the spec written for the new issue, which the
-// create itself does not carry, and Sources, the issue keys and block references of the records
-// that the title and the spec were written from.
-type Filing struct {
-	Spec    string
-	Sources []string
-}
-
-// File plans the one issue that the command bar's File line creates from the person's words. The
-// writing model gives the title and a short spec of what the words and the page say; typed
-// decisions choose the project, the parent and the priority. It asks a question, as Plan does, when
-// no project can be found.
-func File(ctx context.Context, source Source, request Request) (Outcome, Filing, error) {
+// File plans the one issue that the command bar's File line creates from the person's words: one
+// call of POST /api/v2/issues, whose body carries the title, the project, the parent, the priority
+// and the spec. The writing model gives the title and a short spec of what the words and the page
+// say; typed decisions choose the project, the parent and the priority. It asks a question, as
+// Plan does, when no project can be found.
+func File(ctx context.Context, source Source, request Request) (Outcome, error) {
 	latest, typed := issueKeys(request.Words), request.Words
 	words, said, done := request.whole()
 	request.Words = words
 	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done,
 		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{}}
-	proposal, filing, err := p.file()
+	proposal, err := p.file()
 	var asked askError
 	if errors.As(err, &asked) {
-		return Outcome{Question: asked.question}, Filing{}, nil
+		return Outcome{Question: asked.question}, nil
 	}
 	if err != nil {
-		return Outcome{}, Filing{}, err
+		return Outcome{}, err
 	}
-	return Outcome{Proposal: proposal}, filing, nil
+	return Outcome{Proposal: proposal}, nil
 }
 
-func (p *planner) file() (*agentwire.PlanProposal, Filing, error) {
+func (p *planner) file() (*agentwire.PlanProposal, error) {
 	if err := p.read(); err != nil {
-		return nil, Filing{}, err
+		return nil, err
 	}
 	written, err := p.write()
 	if err != nil {
-		return nil, Filing{}, err
+		return nil, err
 	}
 	arguments, err := p.fileValues(&written)
 	if err != nil {
-		return nil, Filing{}, err
+		return nil, err
 	}
-	if err := p.change("dispatch_issue", arguments); err != nil {
-		return nil, Filing{}, err
+	if written.Spec != "" {
+		arguments["spec"] = written.Spec
 	}
-	return &agentwire.PlanProposal{Summary: p.summary(), Changes: p.changes}, Filing{Spec: written.Spec, Sources: p.fileSources()}, nil
-}
-
-func (p *planner) fileSources() []string {
-	var sources []string
-	if p.issues[p.request.Issue] != nil {
-		sources = append(sources, p.request.Issue)
+	if err := p.call(http.MethodPost, issuesPath, arguments); err != nil {
+		return nil, err
 	}
-	sources = append(sources, p.request.Blocks...)
-	return append(sources, p.selected...)
+	return &agentwire.PlanProposal{Summary: p.summary(), Changes: p.changes}, nil
 }
 
 func (p *planner) write() (filedIssue, error) {
@@ -259,11 +247,4 @@ func (p *planner) filedProject(projects map[string]string, found answers) (strin
 		return answer.Choice, nil
 	}
 	return "", ask("Which project should hold the new issue: %s?", either(slices.Sorted(maps.Keys(projects))))
-}
-
-func either(keys []string) string {
-	if len(keys) < 2 {
-		return strings.Join(keys, "")
-	}
-	return strings.Join(keys[:len(keys)-1], ", ") + " or " + keys[len(keys)-1]
 }

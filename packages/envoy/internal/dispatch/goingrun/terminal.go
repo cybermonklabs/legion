@@ -17,7 +17,6 @@ import (
 
 const (
 	offerContinue   = "continue"
-	offerUndo       = "undo"
 	planRejected    = "PLAN_REJECTED"
 	timeBudgetWords = "TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a %s run may work"
 	timeBudgetNext  = "; Continue starts a follow-up with a new budget"
@@ -37,12 +36,10 @@ func DispatchReason(reason string) bool {
 	return dispatchReasons.MatchString(reason)
 }
 
-// End is the worker's terminal result and the budget it spent under its lease. Issue is the issue
-// a new-issue run filed, which its end names.
+// End is the worker's terminal result and the budget it spent under its lease.
 type End struct {
 	State, Reason string
 	Offers        []string
-	Issue         string
 	Used          Used
 }
 
@@ -91,7 +88,7 @@ func Finish(ctx context.Context, pool *store.Pool, id, token string, end End) er
 		return fmt.Errorf("invalid terminal state %q", end.State)
 	}
 	for _, offer := range end.Offers {
-		if offer != offerContinue && offer != offerUndo {
+		if offer != offerContinue {
 			return fmt.Errorf("invalid terminal offer %q", offer)
 		}
 	}
@@ -154,8 +151,7 @@ func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record
 		State  string   `json:"state"`
 		Reason string   `json:"reason,omitempty"`
 		Offers []string `json:"offers"`
-		Issue  string   `json:"issue,omitempty"`
-	}{end.State, end.Reason, end.Offers, end.Issue})
+	}{end.State, end.Reason, end.Offers})
 	if err != nil {
 		return modelrun.Record{}, err
 	}
