@@ -3,11 +3,11 @@
 # must fail: TestEveryDoorHoldsItsCounts
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -66,9 +66,6 @@
+@@ -68,9 +68,6 @@
  		return err
  	}
  	defer func() { _ = s.Rollback(ctx) }()
--	if err := s.HoldAccess(ctx, claims.Person, claims.Projects); err != nil {
+-	if err := s.HoldAccess(ctx, claims); err != nil {
 -		return err
 -	}
  	if err := write(ctx); err != nil {

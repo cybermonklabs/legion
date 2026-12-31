@@ -55,6 +55,10 @@ func serviceIn(projects ...string) oauthwire.Claims {
 	return oauthwire.Claims{Session: "session-of-a-service", Service: "example-service", ProjectScope: oauthwire.ProjectScopeNamed, Projects: projects}
 }
 
+func machineIn(heldFor string, projects ...string) oauthwire.Claims {
+	return oauthwire.Claims{Session: "session-of-a-machine", HeldFor: heldFor, ProjectScope: oauthwire.ProjectScopeNamed, Projects: projects}
+}
+
 func (l *lossTokens) token(t *testing.T, name, scope string, claims oauthwire.Claims) string {
 	t.Helper()
 	client, err := l.sessions.GetClient(l.pinned, oauthwire.ExchangeClientID)
@@ -138,9 +142,11 @@ func TestANoteEndsWhatItNamesOnce(t *testing.T) {
 	}{
 		{"a person in a project", newLoss(signInAda, "ACME"), []string{"ada in ACME", "ada in ACME and OTHER", "ada reads ACME"},
 			[]string{"ada's result in ACME"}, accesscount.Person(signInAda)},
-		{"a person who is limited", limited, []string{"ada in ACME", "ada in ACME and OTHER", "ada in OTHER", "ada without a project", "ada reads ACME"},
+		{"a person who is limited", limited, []string{"ada in ACME", "ada in ACME and OTHER", "ada in OTHER", "ada without a project", "ada reads ACME",
+			"a machine held for ada in ACME", "a machine held for ada in capitals", "a machine held for ada reads OTHER"},
 			[]string{"ada's result in ACME", "ada's approval"}, accesscount.Person(signInAda)},
-		{"a project", newLoss("", "ACME"), []string{"ada in ACME", "ada in ACME and OTHER", "ada reads ACME", "bob in ACME", "a service in ACME"},
+		{"a project", newLoss("", "ACME"), []string{"ada in ACME", "ada in ACME and OTHER", "ada reads ACME", "bob in ACME", "a service in ACME",
+			"a machine held for ada in ACME", "a machine held for bob in ACME"},
 			[]string{"ada's result in ACME"}, accesscount.Project("ACME")},
 	} {
 		t.Run(form.name, func(t *testing.T) {
@@ -156,6 +162,10 @@ func TestANoteEndsWhatItNamesOnce(t *testing.T) {
 			l.token(t, "bob reads OTHER", oauthwire.ScopeRead, personIn(lossBob, "OTHER"))
 			l.token(t, "a service in ACME", oauthwire.Scope, serviceIn("ACME"))
 			l.token(t, "a service in OTHER", oauthwire.Scope, serviceIn("OTHER"))
+			l.token(t, "a machine held for ada in ACME", oauthwire.Scope, machineIn(signInAda, "ACME"))
+			l.token(t, "a machine held for ada in capitals", oauthwire.Scope, machineIn("Ada@Example.com", "OTHER"))
+			l.token(t, "a machine held for ada reads OTHER", oauthwire.ScopeRead, machineIn(signInAda, "OTHER"))
+			l.token(t, "a machine held for bob in ACME", oauthwire.Scope, machineIn(lossBob, "ACME"))
 			before := l.token(t, endedBefore, oauthwire.Scope, personIn(signInAda, "ACME"))
 			expired := l.token(t, "ada in ACME, expired", oauthwire.Scope, personIn(signInAda, "ACME"))
 			l.grant(t, "ada's result in ACME", personIn(signInAda, "ACME"))

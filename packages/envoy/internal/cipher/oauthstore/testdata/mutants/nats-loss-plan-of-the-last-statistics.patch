@@ -3,7 +3,7 @@
 # must fail: TestALossReadsNoExpiredToken
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -178,7 +178,7 @@
+@@ -180,7 +180,7 @@
  
  // lossPlans makes PostgreSQL find the tokens of a loss by their expiry. Its own choice rests on the
  // last statistics, and those of a time before many tokens expired make it read each of them.

@@ -17,20 +17,22 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// HoldAccess keeps each loss of person and projects waiting until the transaction of ctx ends, and
+// HoldAccess keeps each loss that names claims waiting until the transaction of ctx ends, and
 // answers accesscount.ErrMoved where the decision of ctx rests on access that has been lost. A trade
 // calls it before every other statement of its transaction, since a loss takes these locks before
 // those of the tokens. A name that the transaction holds already is not locked again.
-func (s *Store) HoldAccess(ctx context.Context, person string, projects []string) error {
+func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 	state, err := txOf(ctx)
 	if err != nil {
 		return err
 	}
 	var names []accesscount.Name
-	if person != "" {
-		names = append(names, accesscount.Person(person))
+	for _, person := range []string{claims.Person, claims.HeldFor} {
+		if person != "" {
+			names = append(names, accesscount.Person(person))
+		}
 	}
-	for _, project := range projects {
+	for _, project := range claims.Projects {
 		names = append(names, accesscount.Project(project))
 	}
 	names = slices.DeleteFunc(names, func(name accesscount.Name) bool { return state.held[name] })
@@ -56,7 +58,7 @@ func (s *Store) holdTokenAccess(ctx context.Context, request oauth2.Requester) e
 	if err != nil {
 		return err
 	}
-	return s.HoldAccess(ctx, claims.Person, claims.Projects)
+	return s.HoldAccess(ctx, claims)
 }
 
 // storeGrant runs write in the transaction of ctx, or in one of its own, once it holds what claims name.
@@ -66,7 +68,7 @@ func (s *Store) storeGrant(ctx context.Context, claims oauthwire.Claims, write f
 		return err
 	}
 	defer func() { _ = s.Rollback(ctx) }()
-	if err := s.HoldAccess(ctx, claims.Person, claims.Projects); err != nil {
+	if err := s.HoldAccess(ctx, claims); err != nil {
 		return err
 	}
 	if err := write(ctx); err != nil {
@@ -207,12 +209,18 @@ func deleteLostGrants(table string) string {
 
 // endLostTokens also names a token that had ended before, since its connection can still stand. An
 // expired one opens nothing, and its login at the hub has ended with it at the latest
-// (natscallout.loginEnd). The minute is for the hub's clock.
+// (natscallout.loginEnd). The minute is for the hub's clock. A machine's token that is held for
+// somebody (oauthwire.Claims.HeldFor) ends as they are limited, and stays as they lose one project: a
+// machine has its projects by the operator's entry.
 func endLostTokens(table string) string {
 	return `with live as materialized (
-			select signature, request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects
+			select signature, request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects,
+				lower((request #>> '{session,extra,held_for}') collate "C") as holder
 			from ` + table + ` where expires_at > now() - interval '1 minute'),
-		named as materialized (select distinct on (live.signature) live.signature, live.request_id, loss.id from ` + lossOfEach + ` order by live.signature),
+		fits as (select live.signature, live.request_id, loss.id from ` + lossOfEach + `
+			union all select live.signature, live.request_id, loss.id from live
+				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''),
+		named as materialized (select distinct on (signature) signature, request_id, id from fits order by signature),
 		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
 		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)
 		update access_losses l set tokens = l.tokens || names.tokens

@@ -3,7 +3,7 @@
 # must fail: TestALateNoteIsStillCut
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -228,7 +228,7 @@
+@@ -236,7 +236,7 @@
  // unwrittenEnds goes by the time at which the broker received the loss. No token lives for two hours, so
  // an older row has no connection left to cut. A note can arrive hours after Dispatch recorded it, and
  // still names tokens that were good until then.

@@ -3,7 +3,7 @@
 # must fail: TestLossesAndSignInsNeverBlockEachOther
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -80,7 +80,7 @@
+@@ -82,7 +82,7 @@
  // end the same tokens never wait for each other.
  func EndTokensSQL(where string) string {
  	return `with named as materialized (select signature from oauth_access_tokens
