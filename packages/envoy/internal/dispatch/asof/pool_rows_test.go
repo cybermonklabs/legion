@@ -123,14 +123,16 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"health": {serves: migrated, refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
 			return pool.HealthyWithin(ctx, testwait.Margin())
 		}},
-		"background index builds":    {refusal: "Acquire from the background index builds pool", count: counting(t, pool.IndexBuilds)},
-		"GitHub bulk GraphQL":        {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
-		"GitHub targeted GraphQL":    {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
-		"listener: hub":              {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
-		"listener: room-sync sender": {refusal: "Dedicated", count: listener(store.RoomSyncSenderApplicationPrefix + "cut")},
-		"listener: event relay":      {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
-		"listener: delivery hub":     {refusal: "Dedicated", count: listener(store.DeliveryHubListenerApplicationName)},
-		"listener: outbox LISTEN":    {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
+		"background index builds":        {refusal: "Acquire from the background index builds pool", count: counting(t, pool.IndexBuilds)},
+		"GitHub bulk GraphQL":            {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
+		"GitHub targeted GraphQL":        {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
+		"listener: hub":                  {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
+		"listener: room-sync sender":     {refusal: "Dedicated", count: listener(store.RoomSyncSenderApplicationPrefix + "cut")},
+		"listener: event relay":          {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
+		"listener: delivery hub":         {refusal: "Dedicated", count: listener(store.DeliveryHubListenerApplicationName)},
+		"listener: outbox LISTEN":        {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
+		"listener: commit stamps":        {refusal: "Dedicated", count: listener(store.CommitStampsListenerApplicationName)},
+		"listener: commit stamps sender": {refusal: "Dedicated", count: listener(store.CommitStampsSenderApplicationName)},
 	}
 	for _, listed := range store.PoolTable() {
 		if _, held := rows[listed.Name]; !held && listed.Name != "health retirement" && listed.Name != "HNSW freeze" {
