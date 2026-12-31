@@ -210,16 +210,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		if refusal == nil && len(part.indexes) == 0 && !settle && !ownFinding {
 			continue
 		}
-		start := int(statement.GetStmtLocation())
-		end := start + int(statement.GetStmtLen())
-		if end <= start || end > len(sql) {
-			end = len(sql)
-		}
-		if end < len(sql) && sql[end] == ';' {
-			end++
-		}
-		// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
-		text := strings.Trim(sql[start:end], " \t\n\r\f\v")
+		text := statementText(sql, statement)
 		finding := statementFinding(stmt, text)
 		for i := first; i < len(result.changes); i++ {
 			if result.changes[i].statementFinding {
@@ -269,6 +260,20 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		}
 	}
 	return result, errors.Join(problems...)
+}
+
+// statementText returns a statement's exact text in its migration, with its semicolon.
+func statementText(sql string, statement *pgquery.RawStmt) string {
+	start := int(statement.GetStmtLocation())
+	end := start + int(statement.GetStmtLen())
+	if end <= start || end > len(sql) {
+		end = len(sql)
+	}
+	if end < len(sql) && sql[end] == ';' {
+		end++
+	}
+	// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
+	return strings.Trim(sql[start:end], " \t\n\r\f\v")
 }
 
 // addedCheck is a column that an ALTER TABLE adds with a CHECK constraint, and the column's type

@@ -106,6 +106,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var accepted strings.Builder
 	var lasting string
 	var checked map[column]string
+	var sqls []string
 	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
@@ -130,11 +131,21 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
+		sqls = append(sqls, string(sql))
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
 			index.Migration = filename
 			indexes = append(indexes, index)
 		}
+	}
+	// A previous release's function can write a new column's name without a table name.
+	named, err := functionNameChanges(previous, sqls)
+	if err != nil {
+		return err
+	}
+	for i, changes := range named {
+		loaded[i].changes = append(loaded[i].changes, changes...)
+		targets = append(targets, changes...)
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	fmt.Fprint(out, accepted.String())

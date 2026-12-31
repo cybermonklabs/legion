@@ -197,6 +197,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `ALTER TYPE … ADD`, `DROP` or `ALTER ATTRIBUTE` refuses with its statement's finding, since a previous release can cast a row to the composite type.
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
+- The static check refuses, with no finding a record can list, a column that a new migration adds, or a column it renames, when a PL/pgSQL or SQL function of the schema writes the column's name without a table name where PostgreSQL then reads it differently.
+  PostgreSQL parses such a function's queries each time the function runs, so a new column of a table that a query reads is found there first: a PL/pgSQL parameter or variable of that name becomes ambiguous, an SQL function's parameter gives way to the column, and another table's column of that name becomes ambiguous.
+  The rule refuses a name written without a table name in a query level whose `FROM`, or whose `UPDATE`, `DELETE` or `MERGE` target, reads the table, by its name or through a subquery or `WITH` query that selects `*` from it, and a parameter or variable of that name in a level inside one; an `INSERT`'s `SELECT` or `VALUES` cannot see the target's columns.
+  The schema's functions are those that the previous release's migrations create and do not drop, as the candidate's migrations then create, replace or drop them; an SQL-standard body (`BEGIN ATOMIC` or `RETURN`) holds names that PostgreSQL resolved when it created the function.
+  The author qualifies the name in the function, by a table alias or the function's name, in a replacement that a record accepts, or names the column otherwise.
+  A function whose body runs `EXECUTE`, does not parse, or is in another language refuses each new column, with the finding `FUNCTION <function> UNREAD FOR <column>`, which a record can accept after an audit of the body.
+
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
   It reports identical failures on both schemas as uncovered cases.
