@@ -178,7 +178,7 @@ type sessionDelivery struct {
 // session it admitted none of. A registration and a role-claim refresh each record the admission
 // of their own token so the relay they start here has it before the session's next registration.
 // It records nothing on every other listener, whose relay reads the session's replicated entry
-// (privateWithholds), and nothing for a nil delivery (a listener built without one).
+// (privateCheckedWithholds), and nothing for a nil delivery (a listener built without one).
 func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
 	if d == nil {
 		return

@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -55,14 +56,22 @@ func (m *sessionRelays) frontAnswered(sessionID string, key session.ExpiryKey) b
 	return false
 }
 
-func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.SessionMessage) {
+func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string) {
+	if unchecked := checked.Refusal(); unchecked != "" {
+		refusal = unchecked
+	}
 	if m.cfg.known == nil {
 		return
 	}
 	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
 		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
-	message := m.expiryCandidate(run.sessionID, streamID, stored)
-	untold := m.expiryNeverTold(stored, time.Duration(m.expiry.maxAge.Load()))
+	message := session.ExpiryCandidate{StreamID: streamID, Sequence: msg.StreamSeq, StoredAt: msg.StoredAt.UnixMilli()}
+	untold := refusal != ""
+	if !untold {
+		stored.Data = checked.Data()
+		message = m.expiryCandidate(run.sessionID, streamID, stored, checked)
+		untold = m.expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load()))
+	}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record := run.relay

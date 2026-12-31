@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -469,7 +468,7 @@ func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
 			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
 			verdictCase{frame.name + ", with the command that answers it", own, directPost(t, frame.frame, directPostReplyWith), framePasses()},
 			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
-			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), withTopic(t, directPost(t, frame.frame), contracts.AgentSubject("INFRA", other)), unread},
 			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},
 			verdictCase{frame.name + ", whose delivery line is aimed at another session", own, directPost(t, frame.frame, deliverySet("target", "session:"+other)), unread},
 			verdictCase{frame.name + ", with a payload key no such frame carries", own, directPost(t, frame.frame, payloadSet("thread_logins", []string{"alice"})), unread})
@@ -936,15 +935,19 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 	eventLines := eventlinetest.Install(t, eventline.Listener, "private-role-messages", time.Hour)
 	with, without := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	for index, row := range []struct {
-		name                    string
-		projects                []string
-		subject                 string
-		topic, key              string
-		reaches, withheld, ends bool
-		sentTo                  []string
+		name                            string
+		projects                        []string
+		subject                         string
+		topic, key                      string
+		reaches, withheld, ends, forged bool
+		sentTo                          []string
 	}{
-		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true, sentTo: []string{role}},
-		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true, sentTo: []string{role}},
+		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true, forged: true, sentTo: []string{role}},
+		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, forged: true, sentTo: []string{role}},
+		{name: "genuine bare claim (control)", projects: without, subject: role, reaches: true, sentTo: []string{role}},
+		{name: "genuine project form of the same claim (control)", projects: without, subject: "_." + role, reaches: true, sentTo: []string{role}},
+		{name: "a role subject with an agent topic", projects: without, subject: role, topic: contracts.LegacyAgentSubject(privIntruder), forged: true},
+		{name: "a role subject with an event topic", projects: without, subject: role, topic: privEvent, forged: true},
 		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true, sentTo: []string{role}},
 		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true, sentTo: []string{role}},
 		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true, sentTo: []string{role}},
@@ -982,6 +985,20 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				return max(int64(count), 0)
 			}
 			before := skipped()
+			if row.forged {
+				genuine := listenerCopy(role, sender, "for the holder of PRIV's role")
+				genuine.Topic = contracts.RoleTopicPrefix + row.subject
+				scope := messageScope(privIntruder, bus.SessionMessage{Subject: genuine.Topic, Data: marshalListenerEnvelope(t, genuine)})
+				verdict := privateFrameVerdict(sessionScope{known: true, projects: row.projects},
+					func() ([]string, bool) { return []string{"PRIV"}, true }, func() bool { return true }, scope)
+				want := framePass
+				if row.withheld {
+					want = frameDrop
+				}
+				if verdict.action != want {
+					t.Fatalf("private verdict of a genuine message on the subject: action %d, want %d", verdict.action, want)
+				}
+			}
 			item := publish(row.subject, row.topic, row.key, "for the holder of PRIV's role")
 			next := publish(role, "", "", "for the holder of the role")
 
@@ -996,15 +1013,19 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 			if !slices.Equal(got, want) {
 				t.Errorf("the holder received %v, want %v", got, want)
 			}
-			if row.withheld {
-				if count := rig.withheld(t, withheldPrivateProject); count != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, count)
+			if row.forged {
+				lines := linesIn(rig.harness.logs.String(), forgedTopicRefusedLine, map[string]any{
+					"event_id": item.EventID, "subject": contracts.RoleTopicPrefix + row.subject, "reason": "forged_topic",
+				})
+				if len(lines) != 1 || skipped()-before != 1 {
+					t.Fatalf("forged role topic logged %d refusals, skipped %d; want one each", len(lines), skipped()-before)
 				}
-			}
-			lines, ended := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": item.EventID,
-				"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before
-			if wantLines := map[bool]int{true: 1}[row.ends]; len(lines) != wantLines || ended != int64(wantLines) {
-				t.Errorf("the lane wrote %d lines of an ended message and counted %d, want %d", len(lines), ended, wantLines)
+			} else {
+				lines, ended := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": item.EventID,
+					"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before
+				if wantLines := map[bool]int{true: 1}[row.ends]; len(lines) != wantLines || ended != int64(wantLines) {
+					t.Errorf("the lane wrote %d lines of an ended message and counted %d, want %d", len(lines), ended, wantLines)
+				}
 			}
 			var sentTo []string
 			for _, entry := range eventLines.Entries(t) {
@@ -1040,13 +1061,14 @@ func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobody
 			t.Errorf("the lane counts %d messages skipped after the one on %q, want %d", skipped, subject, i+1)
 		}
 	}
-	want := []string{deliver("PRIV." + role), deliver(role)}
+	forged := deliver("PRIV." + role)
+	want := []string{deliver("_." + role), deliver(role)}
 	var kept []string
 	for _, stored := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
 		kept = append(kept, stored.item.EventID)
 	}
 	if !slices.Equal(kept, want) {
-		t.Errorf("the role's kept lane holds %v, want only the two messages on well-formed subjects with no wildcard, %v", kept, want)
+		t.Errorf("the role's kept lane holds %v, want only the two messages whose subject and topic name one claim, %v, and not %s, whose subject names PRIV's claim and whose topic the bare one", kept, want, forged)
 	}
 }
 
@@ -1073,7 +1095,7 @@ func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
 		rig.makePrivate(t, "PRIV")
 		deliver := func(subject string) contracts.Envelope {
 			item := listenerCopy(role, "ses_priv_role_sender", "a stored message for the role")
-			listenerDeliveryHandler(rig.harness.config)(deliveryMessage{data: marshalListenerEnvelope(t, item), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
+			listenerDeliveryHandler(rig.harness.config)(deliveryMessage{frame: checkedStoredFrame(t, subject, marshalListenerEnvelope(t, item)), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
 			return item
 		}
 		wildcard, concrete := deliver(wild), deliver(named)
@@ -1110,7 +1132,6 @@ func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
 
 func judgedFrame(t *testing.T, relays *sessionRelays, session string, msg bus.SessionMessage) frameVerdict {
 	t.Helper()
-	read, _ := roleframe.Read(msg.Data)
-	verdict, _ := relays.judgeFrame(t.Context(), session, "", msg, read, framePasses(), nil)
+	verdict, _ := relays.judgeCheckedFrame(t.Context(), session, "", msg, checkedStoredFrame(t, msg.Subject, msg.Data), framePasses(), nil)
 	return verdict
 }

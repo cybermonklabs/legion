@@ -3,17 +3,21 @@ package main
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
-	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
+func (m *sessionRelays) expiryCheckedAccessFacts(sessionID, origin string, frame copyrules.StoredFrame) session.ExpiryAccessFacts {
+	if refusal := frame.Refusal(); refusal != "" {
+		return session.ExpiryAccessFacts{Unread: refusal, EdgeRules: []session.ExpiryAccessRule{{Reason: refusal}}}
+	}
+	scope := checkedCopyScope(sessionID, origin, frame)
 	named, text, err := privateFrameProjects(scope)
 	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 	facts := session.ExpiryAccessFacts{
-		Projects: slices.Compact(slices.Sorted(slices.Values(named))), EdgeRules: slices.Concat(event, place), Asks: &session.ExpiryAsks{},
+		Projects: slices.Compact(slices.Sorted(slices.Values(named))), EdgeRules: slices.Concat(event, place),
+		Asks: &session.ExpiryAsks{}, OriginFamily: privateOriginFamily(scope.origin),
 	}
 	read, edge := readEventAsks(sessionID, text)
 	facts.EdgeRules = append(facts.EdgeRules, edge...)
@@ -104,6 +108,9 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	held, service := m.privateScope(sessionID)
 	if service {
 		return framePasses()
+	}
+	if verdict := privateListVerdict(facts.OriginFamily, m.private.present); verdict.action != framePass {
+		return verdict
 	}
 	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(reader *privateReader) frameVerdict {
 		asks := facts.Asks

@@ -524,7 +524,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 	if item.Source == "dispatch" || item.Role != "" {
 		tooLarge = d.client.SessionCopyTooLarge
 	}
-	err := tooLarge(item, msgID)
+	err := d.tooLargeToPublish(item, msgID, tooLarge)
 	if err == nil {
 		return false
 	}
@@ -535,6 +535,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -761,7 +762,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if !hasEntry {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+				checkFinishedBody: d.stampedTooLarge,
+				optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
 				hold: hold, unseen: sought.unseen,
 			}, record, sender, &item)
 			if errors.Is(handoffErr, errLegionEntryUnread) {
@@ -821,6 +823,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			stampSession = senderSession
 		}
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
+		if err := d.stampedTooLarge(item); err != nil {
+			wake()
+			record.refuseBusUnavailable(w, err)
+			return
+		}
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, sought.known)
@@ -1097,6 +1104,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1227,8 +1235,8 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 		return
 	}
-	if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
-		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+	if strings.HasPrefix(request.DedupeKey, contracts.TakeoverKeyPrefix) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+contracts.TakeoverKeyPrefix, "dedupe_key")
 		return
 	}
 	if contracts.IsLegionDaemonKey(request.DedupeKey) {
@@ -1326,6 +1334,10 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
 	}
 	item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+	if err := d.stampedTooLarge(item); err != nil {
+		record.refuseBusUnavailable(w, err)
+		return
+	}
 	if reportsPublishBusCalls() {
 		logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 	}

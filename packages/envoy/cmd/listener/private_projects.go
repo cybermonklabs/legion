@@ -66,9 +66,9 @@ import (
 // record its consumer consequences here, not decide them from another read of the session.
 // Only an admitted registration stores the row again, so answering 503 for a hold would answer
 // every retry alike. Each listener's relay reads that entry through its session cache
-// (privateWithholds), so the refused project's frames are withheld once the cache holds the write,
-// although the held filter still matches them. A service entry names no projects to narrow and
-// keeps receiving every frame. A stored row instead has its refused topics removed from the
+// (privateCheckedWithholds), so the refused project's frames are withheld once the cache holds the
+// write, although the held filter still matches them. A service entry names no projects to narrow
+// and keeps receiving every frame. A stored row instead has its refused topics removed from the
 // filter; its entry's projects wait for the session's next admitted registration.
 //
 // The narrowing ends before the answer, so a registration the session sends after that answer
@@ -181,7 +181,7 @@ const privateProjectsUnknownLogEvery = 30 * time.Second
 
 const privateProjectsUnknownLine = "listener holds no list of private projects it may act on"
 
-const privateProjectsAbsentLine = "listener finds no synced list of private projects: it reads no project as private until Dispatch writes one"
+const privateProjectsAbsentLine = "listener finds no synced list of private projects: until Dispatch writes one, it reads no project as private and holds Slack messages"
 
 const privateProjectsFoundLine = "listener found the bucket of private projects: it holds each broker token to the private projects it names"
 
@@ -270,6 +270,11 @@ func (p *privateProjects) absent() int64 {
 	return 0
 }
 
+func (p *privateProjects) present() bool {
+	view := p.fresh()
+	return view != nil && !view.absent
+}
+
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
@@ -345,7 +350,7 @@ func (p *privateProjects) recordAbsent(err error) {
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
 			slog.String("bucket", bus.PrivateProjectsBucket),
-			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
+			slog.String("effect", "until Dispatch writes a synced list, no project is private on this listener and Slack messages for sessions with a broker token wait; the stream drops one that still waits after 72 hours, and its session is not told; envoy_private_projects_absent reads 1"),
 			slog.String("error", err.Error()))
 	}
 }

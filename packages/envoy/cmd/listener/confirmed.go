@@ -275,6 +275,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	retention := s.retention
 	if keeps {
+		if err := s.d.keptForwardTooLarge(s.item); err != nil {
+			s.refused(err)
+			return
+		}
 		retention = keepForDirectController(s.role, s.item, s.sender, retention)
 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, retention.For); refusal != nil {
 			s.keepFailed(refusal)
@@ -560,7 +564,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	if vouched == nil {
 		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 	}
-	if err := d.client.TooLargeToPublish(send.item); err != nil {
+	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return
 	}
@@ -630,6 +634,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				if receiptProject != "" {
 					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
 				}
+			}
+			if err := d.stampedTooLarge(attempt); err != nil {
+				send.refused(err)
+				return
 			}
 			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
 				send.refused(err)

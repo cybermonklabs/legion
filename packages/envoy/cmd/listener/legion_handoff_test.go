@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -235,6 +237,70 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	}
 	if count, _ := handoffs(t, rig.client, handoffArchitect); count != 1 {
 		t.Fatalf("the stream holds %d hand-offs for the architect, want 1", count)
+	}
+}
+
+func TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ENVOY_LISTENER_FINISHED_BODY_LIMIT on: %t", limit), func(t *testing.T) {
+			t.Parallel()
+			rig := newHandoffRig(t, 0)
+			rig.deps.finishedBodyLimit = limit
+			const sender = "ses_handoff_body_sender"
+			if err := rig.sessions.Put(sender, session.SessionEntry{MachineID: "test-machine", Dir: "/work/sender"}); err != nil {
+				t.Fatal(err)
+			}
+			stamp := senderStamp(context.Background(), rig.deps.clk(), rig.deps.registry, rig.sessions, sender)
+			if stamp == nil {
+				t.Fatal("sender has no stamp")
+			}
+			rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
+			rig.beat(t, true, time.Now())
+			item := func(key, payload string) contracts.Envelope {
+				envelope := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "agent."+handoffAgent+"."+key, "agent")
+				envelope.Payload = payload
+				envelope.SourceSession = sender
+				return envelope
+			}
+			handOff := func(envelope contracts.Envelope) (*legionHandedOff, error) {
+				return rig.handoff.handOffToLegion(context.Background(), legionHandoffTarget{envelope: envelope, session: handoffAgent, stampSender: true, checkFinishedBody: rig.deps.stampedTooLarge})
+			}
+
+			quoted := item("quoted", strings.Repeat(`"`, 300_000))
+			if stored, read := len(marshalListenerEnvelope(t, quoted)), readersFormSize(t, marshalListenerEnvelope(t, quoted)); stored > copyrules.MaxFinishedBody || read <= copyrules.MaxFinishedBody {
+				t.Fatalf("UNKNOWN: the quoted message is stored in %d bytes and read in %d, want the first within %d and the second past it", stored, read, copyrules.MaxFinishedBody)
+			}
+			handed, err := handOff(quoted)
+			count, _ := handoffs(t, rig.client, handoffAgent)
+			if !limit {
+				if err != nil || handed == nil || count != 1 {
+					t.Fatalf("with the limit off, the hand-off of a message the server takes = %v, %v, and %d stored; want it handed off once", handed, err, count)
+				}
+				return
+			}
+			if handed != nil || !errors.Is(err, bus.ErrTooLarge) || count != 0 {
+				t.Fatalf("the hand-off of a message whose stored form fits and whose reader's form does not = %v, %v, and %d stored; want it refused as too large with nothing stored", handed, err, count)
+			}
+			stamped := func(text string) contracts.Envelope {
+				envelope := item("exact", text)
+				envelope.Sender = stamp
+				return envelope
+			}
+			exact := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, stamped(text))) }, copyrules.MaxFinishedBody)
+			if size := readersFormSize(t, marshalListenerEnvelope(t, item("exact", exact+"m"))); size >= copyrules.MaxFinishedBody {
+				t.Fatalf("unstamped handoff is already too large: %d", size)
+			}
+			if handed, err := handOff(item("exact", exact+"m")); handed != nil || !errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("handoff over the bound only with its stamp: %v, %v; want too large", handed, err)
+			}
+			if handed, err := handOff(item("exact", exact)); err != nil || handed == nil {
+				t.Fatalf("the hand-off of a message of exactly %d bytes in a reader's form = %v, %v; want it handed off", copyrules.MaxFinishedBody, handed, err)
+			}
+			if count, _ := handoffs(t, rig.client, handoffAgent); count != 1 {
+				t.Fatalf("the stream holds %d hand-offs for %s, want 1", count, handoffAgent)
+			}
+		})
 	}
 }
 

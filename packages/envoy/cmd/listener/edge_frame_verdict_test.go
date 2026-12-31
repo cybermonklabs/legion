@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -47,13 +48,21 @@ func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
 
 func requireRecordedVerdict(t *testing.T, rule string, relays *sessionRelays, sessionID string, msg bus.SessionMessage, live frameVerdict) {
 	t.Helper()
-	stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		if live.action != frameDrop || live.reason != refusal {
+			t.Errorf("%s judges a frame the door refuses as %s {action %d, reason %q}, want a drop under the refusal", rule, refusal, live.action, live.reason)
+		}
+		return
+	}
+	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
 	var facts session.ExpiryAccessFacts
-	if err := json.Unmarshal(mustJSON(t, relays.expiryAccessFacts(sessionID, stored)), &facts); err != nil {
+	if err := json.Unmarshal(mustJSON(t, relays.expiryCheckedAccessFacts(sessionID, origin, frame)), &facts); err != nil {
 		t.Fatalf("read the recorded facts: %v", err)
 	}
 	if sessionNamedBy(msg.Subject) == "" {
-		walked := relays.recipientCandidate(sessionID, relays.expiryCandidate("", "", stored), stored).AccessFacts
+		stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+		walked := relays.recipientCandidate(sessionID, relays.expiryCandidate("", "", stored, frame), stored, frame).AccessFacts
 		if !walked.Equal(facts) {
 			t.Errorf("%s: the walk reads the facts %s of a message on %s for %s, and the search of the session reads %s",
 				rule, mustJSON(t, walked), msg.Subject, sessionID, mustJSON(t, facts))
@@ -260,7 +269,7 @@ func TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing(t *testing.T)
 			[]string{"PRIV"}, []string{"PRIV"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			written := (&sessionRelays{}).expiryAccessFacts(reader, bus.StoredMessage{Subject: row.subject, Data: row.data, Keep: bus.KeepOf(row.subject, nil)})
+			written := (&sessionRelays{}).expiryCheckedAccessFacts(reader, bus.KeepOf(row.subject, nil).Origin, checkedStoredFrame(t, row.subject, row.data))
 			var before factsBefore
 			if err := json.Unmarshal(mustJSON(t, written), &before); err != nil {
 				t.Fatalf("an earlier build cannot read the facts: %v", err)
@@ -415,7 +424,7 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"the session's own list is withheld", native.SessionListPrefix + session, own, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is its agent subject of no project is withheld", own, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is another session's agent subject of no project is withheld", own, contracts.AgentSubject(contracts.NoProject, "ses_other"), "", frameDrops(withheldProjectNotHeld)},
-		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(withheldProjectNotHeld)},
+		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(copyrules.ForgedTopic)},
 		{"a frame stored on the session's agent subject of no project is withheld", ownNoProject, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame stored on the session's agent subject of no project whose topic is its agent subject is withheld", ownNoProject, own, "", frameDrops(withheldProjectNotHeld)},
 	} {

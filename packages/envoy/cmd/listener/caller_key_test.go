@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -992,8 +993,8 @@ func TestAMessageOnAProgramsTopicThatNamesAnotherTopicReachesNobody(t *testing.T
 					t.Errorf("the listener's records hold the message for %s: %t", sessionID, seen)
 				}
 			}
-			if ended := linesIn(harness.logs.String(), "listener ended a message on a program's topic whose envelope names another topic", map[string]any{
-				"level": "WARN", "event_id": item.EventID, "source": "program", "subject": subject, "topic": row.topic,
+			if ended := linesIn(harness.logs.String(), forgedTopicRefusedLine, map[string]any{
+				"level": "WARN", "event_id": item.EventID, "reason": copyrules.ForgedTopic, "subject": subject, "topic": row.topic,
 			}); len(ended) != lines {
 				t.Errorf("the listener wrote %d lines naming %s and %s, want %d", len(ended), subject, row.topic, lines)
 			}

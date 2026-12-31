@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -1334,7 +1334,7 @@
+ 		recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
+ 	}
+ 	item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+-	if err := d.stampedTooLarge(item); err != nil {
++	if err := error(nil); err != nil {
+ 		record.refuseBusUnavailable(w, err)
+ 		return
+ 	}

@@ -116,7 +116,7 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	}{
 		{"the private-project rule", []agreementBody{text}, func(scope copyScope) bool {
 			private := func() ([]string, bool) { return []string{"PRIV"}, true }
-			return privateFrameVerdict(sessionScope{projects: projects, known: true}, private, scope).action != framePass
+			return privateFrameVerdict(sessionScope{projects: projects, known: true}, private, func() bool { return true }, scope).action != framePass
 		}},
 		{"the edge rule", []agreementBody{text, {"github", `{"kind":"merge_state","repo":"acme/pub"}`}, {"github", `{"kind":"merge_state","repo":"acme/secret"}`}}, func(scope copyScope) bool {
 			return edgeFrameVerdict(repositories, projects, scope).action != framePass

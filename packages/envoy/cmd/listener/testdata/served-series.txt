@@ -18,6 +18,7 @@
 # TYPE envoy_listener_ci_copy_stale_epoch_answers_total counter
 # TYPE envoy_listener_direct_refusals_total counter
 # TYPE envoy_listener_durable_outcomes_total counter
+# TYPE envoy_listener_finished_body_refused_total counter
 # TYPE envoy_listener_full_registration_writes_total counter
 # TYPE envoy_listener_handovers_pending_total counter
 # TYPE envoy_listener_interest_row_held_total counter

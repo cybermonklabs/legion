@@ -1215,7 +1215,7 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 // the projects the token of a registration cmd/listener refused for a private project's topic
 // lists while the session's interest row is missing (dropRefusedStored), so the relay of every
 // listener withholds a project that token does not name from the moment its session cache holds
-// the write (cmd/listener's privateWithholds). It answers the projects it wrote and true, and false
+// the write (cmd/listener's privateCheckedWithholds). It answers the projects it wrote and true, and false
 // where it wrote nothing. It never adds a project, and it writes no other field but one: the
 // broker-token mark, the machine, the delivery, the registration time and the admission token stand
 // as read, so the session's state and the listener that relays it read as before. Where none of

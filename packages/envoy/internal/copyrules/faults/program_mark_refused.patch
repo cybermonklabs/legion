@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/copyrules/topic.go
++++ b/packages/envoy/internal/copyrules/topic.go
+@@ -4,7 +4,6 @@
+ 	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/contracts"
+-	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+ 
+ // ForgedTopic is the refusal of a stored message whose envelope names, by its topic or its role
+@@ -35,7 +34,7 @@
+ 		return lane, false, ""
+ 	}
+ 	if publishedBySender(storedSubject) {
+-		forgedMark := roleMark != "" && !strings.HasPrefix(storedSubject, native.ProgramTopicPrefix)
++		forgedMark := roleMark != ""
+ 		if forgedMark || !sameSender(storedSubject, envelopeTopic) {
+ 			return "", false, ForgedTopic
+ 		}

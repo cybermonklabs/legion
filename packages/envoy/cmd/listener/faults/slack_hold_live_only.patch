@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/expiry_access.go
++++ b/packages/envoy/cmd/listener/expiry_access.go
+@@ -109,9 +109,6 @@
+ 	if service {
+ 		return framePasses()
+ 	}
+-	if verdict := privateListVerdict(facts.OriginFamily, m.private.present); verdict.action != framePass {
+-		return verdict
+-	}
+ 	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(reader *privateReader) frameVerdict {
+ 		asks := facts.Asks
+ 		if asks == nil {
