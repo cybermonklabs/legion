@@ -1,0 +1,38 @@
+diff --git a/packages/envoy/internal/dispatch/docs/anchor_refresh.go b/packages/envoy/internal/dispatch/docs/anchor_refresh.go
+index 258dfe899dd..1f855768999 100644
+--- a/packages/envoy/internal/dispatch/docs/anchor_refresh.go
++++ b/packages/envoy/internal/dispatch/docs/anchor_refresh.go
+@@ -108,7 +108,6 @@ func (s *Service) anchoredMarks(ctx context.Context, tx pgx.Tx, artifactID strin
+ 	var closedRows, clearedRows []anchoredMark
+ 	b := &pgx.Batch{}
+ 	queueOpenAnchoredMarks(b, artifactID, openRows)
+-	b.Queue(closedAnchoredRowsQuery, artifactID, closing, reopening).Query(scanAnchoredRows("closed", true, &closedRows))
+ 	if len(surviving) > 0 {
+ 		b.Queue(clearedClosedRowsQuery, artifactID, surviving).Query(scanAnchoredRows("unplaced closed", true, &clearedRows))
+ 	}
+diff --git a/packages/envoy/internal/dispatch/docs/edits.go b/packages/envoy/internal/dispatch/docs/edits.go
+index e7f714596e8..e06aa79e63b 100644
+--- a/packages/envoy/internal/dispatch/docs/edits.go
++++ b/packages/envoy/internal/dispatch/docs/edits.go
+@@ -1856,7 +1856,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
+ 	if tellOperationsApart {
+ 		blockText = pmdoc.BlockText(tree.node)
+ 	}
+-	markedBefore := anchoredMarkSplits(tree.node)
++	var markedBefore map[pmdoc.MarkRef]bool
+ 	var removedMarks map[pmdoc.MarkRef]markRecord
+ 	deferredAt, deferredField := -1, ""
+ 	for index, op := range ops {
+diff --git a/packages/envoy/internal/dispatch/docs/mutation.go b/packages/envoy/internal/dispatch/docs/mutation.go
+index 9a6906de0ac..4a56b025616 100644
+--- a/packages/envoy/internal/dispatch/docs/mutation.go
++++ b/packages/envoy/internal/dispatch/docs/mutation.go
+@@ -339,7 +339,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
+ 	if contentChanged {
+ 		added = addedAskBlockIDs(before.Node(), tree.Node())
+ 	}
+-	if was := anchoredMarkSplits(before.Node()); len(was) > 0 {
++	if was := map[pmdoc.MarkRef]bool(nil); len(was) > 0 {
+ 		removed, err := recordRemovedMarkBlocks(nil, before.Node(), was, anchoredMarkSplits(tree.Node()))
+ 		if err != nil {
+ 			return writtenOperation{}, err

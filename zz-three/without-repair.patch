@@ -1,0 +1,126 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_nodes.go b/packages/envoy/internal/dispatch/refs/block_nodes.go
+index 501517484f9..5b8f164a580 100644
+--- a/packages/envoy/internal/dispatch/refs/block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/block_nodes.go
+@@ -670,7 +670,7 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+ 		update block_refs r
+ 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
+ 		from p
+-		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
++		where `+isNamedLink+` and r.node_kind is null
+ 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
+ 		  and octet_length(r.to_id) <= $8
+ 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+@@ -693,7 +693,7 @@ func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
+ 		`+namedLinks(", $6::bigint[]", ", source_seq")+`
+ 		update block_refs r set source_seq = p.source_seq
+ 		from p
+-		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
++		where `+isNamedLink+` and r.source_seq is null
+ 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/refs/excerpts.go b/packages/envoy/internal/dispatch/refs/excerpts.go
+index e176399e5eb..80958a9d7a4 100644
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go
+@@ -148,11 +148,11 @@ var recordRuleWrites = `
+ 	),
+ 	written as (
+ 		update refs r
+-		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+-		from cut p
+-		where ` + isNamedReference + `
+-		  and ` + excerptNeedsWrite("p") + `
+-		returning r.to_kind, r.to_id, p.served_block, p.served_text, r.excerpt_text as text_after,
++		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
++		from cut c
++		where r.from_kind = c.from_kind and r.from_id = c.from_id and r.to_kind = c.to_kind and r.to_id = c.to_id
++		  and ` + excerptNeedsWrite("c") + `
++		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+ 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
+ 	),
+ 	checked as (
+@@ -183,17 +183,17 @@ var queueRecordExcerptsStatement = `
+ 	),` + recordRuleWrites
+ 
+ var recordDifferingExcerptsStatement = `
+-	with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized (
+-		select 'artifact', $1::text, s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
++	with e(source, kind, id, block_id, text) as materialized (
++		select $1::text, s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
+ 		from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bool[]) as s(kind, id, block_id, text, cleared)
+ 	),
+ 	document as (select ` + freshnessBelowVersion + ` as unchecked),
+ 	written as (
+ 		update refs r
+-		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+-		from p
+-		where ` + isNamedReference + `
+-		  and ` + excerptNeedsWrite("p") + `
++		set excerpt_version = $2, excerpt_block_id = e.block_id, excerpt_text = e.text
++		from e
++		where r.from_kind = 'artifact' and r.from_id = e.source and r.to_kind = e.kind and r.to_id = e.id
++		  and ` + excerptNeedsWrite("e") + `
+ 	)
+ 	insert into reference_excerpt_freshness as f (artifact_id, version)
+ 	select $1::text::uuid, $2 from document where unchecked
+diff --git a/packages/envoy/internal/dispatch/refs/item_blocks.go b/packages/envoy/internal/dispatch/refs/item_blocks.go
+index bed22ebd339..3aacdd83f87 100644
+--- a/packages/envoy/internal/dispatch/refs/item_blocks.go
++++ b/packages/envoy/internal/dispatch/refs/item_blocks.go
+@@ -1363,7 +1363,8 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
+ 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
+ 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
+ 		from p
+-		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
++		left join refs r on r.from_kind = $6 and r.from_id = p.owner_id::text
++		                and r.to_kind = p.to_kind and r.to_id = p.to_id
+ 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
+ 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
+ }
+diff --git a/packages/envoy/internal/dispatch/refs/refs.go b/packages/envoy/internal/dispatch/refs/refs.go
+index c9524dfc11c..c179dd9e27d 100644
+--- a/packages/envoy/internal/dispatch/refs/refs.go
++++ b/packages/envoy/internal/dispatch/refs/refs.go
+@@ -190,27 +190,21 @@ const insertReferencesWithExcerptsStatement = `
+ 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
+ `
+ 
+-const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
+-		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
+-		  and (r.to_id || '') = p.to_id`
+-
+-const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
+-
+ func (r Replacement) queueDropped(b *store.WriteBatch) {
+-	if len(r.dropped) == 0 {
+-		return
++	var kinds []string
++	ids := make(map[string][]string)
++	for _, target := range r.dropped {
++		if _, listed := ids[target.Kind]; !listed {
++			kinds = append(kinds, target.Kind)
++		}
++		ids[target.Kind] = append(ids[target.Kind], target.ID)
++	}
++	for _, kind := range kinds {
++		b.Queue("clear references", `
++			delete from refs
++			where from_kind = $1 and from_id = $2 and to_kind = $3 and to_id = any($4::text[])
++		`, r.fromKind, r.fromID, kind, ids[kind])
+ 	}
+-	kinds, ids := make([]string, len(r.dropped)), make([]string, len(r.dropped))
+-	for index, target := range r.dropped {
+-		kinds[index], ids[index] = target.Kind, target.ID
+-	}
+-	b.Queue("clear references", `
+-		with p as materialized (
+-			select $1::text as from_kind, $2::text as from_id, named.*
+-			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
+-		)
+-		delete from refs r using p where `+isNamedReference+`
+-	`, r.fromKind, r.fromID, kinds, ids)
+ }
+ 
+ func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
