@@ -109,7 +109,7 @@ def plan(packages):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
-    if server and ENVOY in packages:
+    if ENVOY in packages and (server or (plugins and parts == ['layout', 'web', 'client'])):
         parts.append('vets')
     return parts + ['other'] if parts else []
 
