@@ -19,6 +19,18 @@ import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
+async function cursorIndexes(): Promise<unknown> {
+  return JSON.parse(await sql(`
+    select json_agg(row_to_json(s) order by s.indexrelname)
+    from (
+      select t.relname, t.indexrelname, i.indisvalid, i.indisready,
+             t.idx_scan, t.idx_tup_read, t.idx_tup_fetch,
+             pg_get_indexdef(t.indexrelid) as definition
+      from pg_stat_user_indexes t join pg_index i on i.indexrelid = t.indexrelid
+      where t.relname in ('comments', 'user_threads', 'asks', 'graph_tuples')
+    ) s`));
+}
+
 async function expectEmptyInbox(login: string): Promise<void> {
   const [{ total }, asks] = await Promise.all([
     listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }, { login }),
@@ -31,14 +43,64 @@ async function expectEmptyInbox(login: string): Promise<void> {
 // SLOW(>=2s): 5,000 threads seeded and dismissed, three more pages and 30 selection steps.
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
-}) => {
+}, testInfo) => {
   test.setTimeout(300_000);
+  const profiling = process.env.DISPATCH_E2E_LEG_NAME === "full-shard-1048";
+  if (profiling) await sql("create extension if not exists pg_stat_statements");
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
   await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
+  const beforeTables = profiling ? await sql(`select json_agg(row_to_json(t) order by relname)
+    from (select relname, n_live_tup, n_dead_tup, n_mod_since_analyze,
+                 last_analyze, last_autoanalyze, analyze_count, autoanalyze_count
+          from pg_stat_user_tables
+          where relname in ('user_threads', 'comments', 'comment_list_marks', 'issue_facts',
+                            'artifact_approval_requests', 'asks', 'graph_nodes', 'graph_tuples')) t`) : null;
   await sql("vacuum (analyze) public.comments, public.comment_list_marks, public.user_threads");
+  const beforeIndexes = profiling ? await cursorIndexes() : null;
+  if (profiling) {
+    await sql(`select pg_stat_statements_reset(0,
+      (select oid from pg_database where datname = current_database()), 0)`);
+  }
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
+  if (profiling) {
+    const profile = JSON.parse(await sql(`
+  with statements as materialized (
+    select queryid::text, toplevel, userid::regrole::text as role, calls, plans, rows,
+           round(total_plan_time::numeric, 3) as plan_ms,
+           round(total_exec_time::numeric, 3) as exec_ms, shared_blks_hit, shared_blks_read,
+           btrim(regexp_replace(query, '[[:space:]]+', ' ', 'g')) as statement
+    from pg_stat_statements
+    where dbid = (select oid from pg_database where datname = current_database()) and calls > 0
+  ), ranked as (
+    select *, row_number() over (
+      partition by toplevel order by plan_ms + exec_ms desc, queryid
+    ) as rank
+    from statements
+  )
+  select json_build_object(
+    'observedQueries', (select count(*) from statements),
+    'statements', (select json_agg(ranked order by toplevel desc, rank) from ranked where rank <= 25),
+    'afterTables', (select json_agg(row_to_json(t) order by relname)
+    from (select relname, n_live_tup, n_dead_tup, n_mod_since_analyze,
+                 last_analyze, last_autoanalyze, analyze_count, autoanalyze_count
+          from pg_stat_user_tables
+          where relname in ('user_threads', 'comments', 'comment_list_marks', 'issue_facts',
+                            'artifact_approval_requests', 'asks', 'graph_nodes', 'graph_tuples')) t)
+  )
+    `));
+    await testInfo.attach("dismissed cursor SQL profile", {
+      body: JSON.stringify({
+        beforeTables: JSON.parse(beforeTables ?? "null"),
+        beforeIndexes,
+        afterIndexes: await cursorIndexes(),
+        ...profile,
+      }),
+      contentType: "application/json",
+    });
+    expect(profile.observedQueries, "the profile covered the cursor database").toBeGreaterThan(0);
+  }
   await expectEmptyInbox("alice");
 
   const alice = await asUser(browser, "alice");
