@@ -27,7 +27,7 @@ export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-hei
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
 export const READING_PANE_QUERY = "(min-width: 80rem)";
 export const INBOX_SPLIT_WIDTH = 1024;
-export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1024px)";
+export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1000px)";
 export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
 
 function isTextField(element: HTMLElement): boolean {
