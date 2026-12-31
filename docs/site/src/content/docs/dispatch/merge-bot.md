@@ -892,9 +892,9 @@ in a later group, before which no success stands on its head.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
-success (spec R21). The list leaves out `Dispatch verification`, and leaves out `merge-bot` and the
-deployment's approval check unless the rules also take them from an App other than the one
-Dispatch posts them with: Dispatch posts these on pull request heads alone. Where a check is
+success (spec R21). The list leaves out the window's checks and `Dispatch verification`, and leaves
+out `merge-bot` unless the rules also take it from an App other than the bot's own: Dispatch posts
+these on pull request heads alone. Every other check keeps each App the rules name. Where a check is
 missing, still running or pending, failed or cancelled, or none ended with success, the landing
 stops with a reason that names the check and the staging commit. The staging then ends `stalled`,
 not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes
