@@ -859,6 +859,13 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
+/** `SearchResponse.degraded` when a search ran its meaning half without one of its
+ *  slices: a document or comment slice whose project's graph was missing or not yet read into
+ *  memory, a slice whose walk outran its share of the search's time, a reach read that failed, or
+ *  a graph that a rebuild swapped in while the search ran. The search record's `degraded_cause`
+ *  names which. Every other part of the search ran. Takes precedence over `indexes_building`. */
+export const SEARCH_DEGRADED_MEANING_PARTIAL = "meaning_partial";
+
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
  *  into Go as `contracts.SearchOperatorPhrase`, `SearchOperatorOr` and `SearchOperatorExclude`,
