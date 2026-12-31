@@ -116,6 +116,19 @@ impl Hidden {
             format!("{WITH_KEY}{}:{}", self.name, hex(self.key.code(&parts)))
         }
     }
+
+    /// Whether this text is already what stands for a value of this variable ([`Hidden::value`]): with this key, or as the
+    /// digest of a variable that holds no secret. A host that carries a run's answer into a record gives that form, and it
+    /// is noted as it is ([`crate::world::World::hide`]); hidden again, it would never equal the answer of now.
+    pub fn stands_for_a_value(&self, variable: &str, text: &str) -> bool {
+        let is_digest =
+            |rest: &str| rest.len() == 64 && rest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        if self.is_plain(variable) {
+            return text.strip_prefix(WITHOUT).is_some_and(is_digest);
+        }
+        let of_this_key = text.strip_prefix(WITH_KEY).and_then(|rest| rest.strip_prefix(self.name.as_str()));
+        of_this_key.and_then(|rest| rest.strip_prefix(':')).is_some_and(is_digest)
+    }
 }
 
 /// Whether both answers about a variable stand for values that nobody can compare, since they were noted with two keys.
@@ -175,5 +188,21 @@ mod tests {
             assert!(!are_of_two_keys(&value(1, plain, "a"), &value(2, plain, "b")), "{plain}");
         }
         assert_ne!(value(1, "TZ_TOKEN", "a"), value(2, "TZ_TOKEN", "a"), "only the whole name counts");
+    }
+
+    #[test]
+    fn what_stands_for_a_value_is_told_from_a_value() {
+        let hidden = |key: u8| Hidden::new(Key([key; 32]), vec!["MINE_*".to_owned()]);
+        let (one, other) = (hidden(1), hidden(2));
+        for variable in ["TOKEN", "TZ", "MINE_1"] {
+            let noted = one.value(variable, "a");
+            assert!(one.stands_for_a_value(variable, &noted), "{variable}");
+            assert!(!one.stands_for_a_value(variable, "a"), "a value is no such form: {variable}");
+            assert!(!one.stands_for_a_value(variable, &noted[..noted.len() - 1]), "{variable}");
+        }
+        let of_the_other_key = other.value("TOKEN", "a");
+        assert!(!one.stands_for_a_value("TOKEN", &of_the_other_key), "another key's form is hidden again");
+        let plain_form = one.value("TZ", "a");
+        assert!(!one.stands_for_a_value("TOKEN", &plain_form), "a secret's value in the plain form is hidden");
     }
 }

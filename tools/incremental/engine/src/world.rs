@@ -1292,12 +1292,15 @@ impl World {
         Ok(())
     }
 
-    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments.
+    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments. An
+    /// answer that already stands for a value with this key, as a host carries a run's answer into a record, stays as it is.
     pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
         let (Some(name), Answer::Found(value)) = (hidden::name_of(question), &answer) else { return Ok(answer) };
         // Without an engine there is no store to have a key of, and nothing that it could be the same as.
         self.hide_with(Key::random)?;
-        let hidden = self.hidden.get().map(|hidden| hidden.value(name, value));
+        let hidden = self.hidden.get().map(|hidden| {
+            if hidden.stands_for_a_value(name, value) { value.clone() } else { hidden.value(name, value) }
+        });
         Ok(hidden.map_or(Answer::Unknown, Answer::Found))
     }
 
