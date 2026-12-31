@@ -3235,6 +3235,7 @@ function installPersonTurns(
         async () =>
           (await sendCommandOutcome(delivery, owner.sessionID, {
             body: COMMAND_NOT_KNOWN_REPLY,
+            followUp: true,
           })) ?? {
             kind: "answered-command",
             shown: false,
