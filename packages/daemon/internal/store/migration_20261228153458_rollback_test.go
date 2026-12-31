@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
@@ -39,6 +40,17 @@ const takeAfterTheUpgrade = `insert into task_take_requests (issue, task_key, te
 const launchAfterTheUpgrade = `insert into task_agent_launches (issue, task_key, team_run, attempt, launch, claim_token)
 	select issue, 'change', team_run, '7a1d4c52-5d8e-4f0b-9c1e-2b6f3a9d8e10', 1, 'claim-legion-310' from task_issue_custody where issue = 'LEGION-310'`
 
+// liveTesterRun is the tester that the earlier release runs on the second step of legacyGroupSeed's
+// change when the upgrade comes: its live claim, which serves that step, and the step's open run.
+const liveTesterRun = `
+	insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry)
+	values ('legion-legion-legion-209-tester', 'LEGION', 'LEGION-209', 'LEGION-209', 'tester', 3,
+		'session-0123456789abcdef', '', 'working', 0, 0, 0, 0, 1, 1);
+	insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role, started_at)
+	values ('LEGION-209', 1, 'change', 'step', 2, 1, 'legion-legion-legion-209-tester', 'open', 1, 'legion/LEGION-209', 'tester', now());
+`
+
 // TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWork runs the ways back of a
 // rollback from this release to the release before 20261228153458_task_workflow_imports, in the one
 // grouped transaction that the header of 20261228153509_issue_stopped_by asks for, from each state a
@@ -60,6 +72,9 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 		{name: "the daemon saved the request and lost the answer", seed: legacyGroupSeed, refused: true, state: func(t *testing.T, st *Store) {
 			execAll(t, st, savedRequest)
 		}},
+		{name: "a worker's report was staged before the import request was saved", seed: legacyGroupSeed + liveTesterRun, refused: true, state: func(t *testing.T, st *Store) {
+			stageTheTesterReport(t, st)
+		}},
 		{name: "a task was taken after the upgrade", seed: legacyGroupSeed, refused: true, state: func(t *testing.T, st *Store) {
 			execAll(t, st, taskTeamAfterTheUpgrade, takeAfterTheUpgrade)
 		}},
@@ -78,6 +93,8 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 			execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
 			recordIssue(t, st, "LEGION-310", "LEGION")
 		}},
+		// register_plan refuses while an import is pending (api's TestRegisterPlanWaitsForThePendingTaskImport), so
+		// Dispatch holds no plan that this state does not show; a plan registered in it would leave no row here.
 		{name: "the import is only prepared", seed: legacyGroupSeed, state: func(*testing.T, *Store) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,6 +189,23 @@ func completeTheEmptyImport(t *testing.T, st *Store) {
 	}
 	if err := CompleteTaskWorkflowImport(t.Context(), st.Pool(), issue, staged[0], nil, nil); err != nil {
 		t.Fatalf("complete the empty import of %s: %v", issue, err)
+	}
+}
+
+// stageTheTesterReport stages the completion of liveTesterRun's tester as api's stageLegacyCompletion
+// does, while the daemon has not yet saved the import request of its issue.
+func stageTheTesterReport(t *testing.T, st *Store) {
+	t.Helper()
+	facts := report.Facts{Summary: "The change passes its tests", Verdict: "pass", Commit: strings.Repeat("a", 40), Body: "{}"}
+	scoped, err := StageLegacyTaskWorkflowReport(t.Context(), st.Pool(), "LEGION-209", "legion-legion-legion-209-tester",
+		"session-0123456789abcdef", 3, facts)
+	if err != nil || !scoped {
+		t.Fatalf("stage the live tester's report before the import request is saved: staged %t, error %v", scoped, err)
+	}
+	got := rowsAsText(t, st, `select (i.payload is null and i.imported_at is null)::text
+		from task_workflow_imports i join task_workflow_import_reports r using (issue)`)
+	if len(got) != 1 || got[0] != "true" {
+		t.Fatalf("the staged reports stand on imports %v, want one report on an import with no saved request", got)
 	}
 }
 
