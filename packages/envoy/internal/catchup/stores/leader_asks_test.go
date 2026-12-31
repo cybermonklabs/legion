@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,7 +61,7 @@ func playStream(t *testing.T) *playedStream {
 			if p.takes(answers.how, msg.Subject+string(msg.Data)) {
 				answer = answers.others
 			}
-			_ = msg.Respond([]byte(answer))
+			_ = msg.Respond(bustest.NamedInfo(subject, []byte(answer)))
 		})
 		require.NoError(t, err)
 	}

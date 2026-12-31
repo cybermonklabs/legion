@@ -172,7 +172,7 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 		{
 			name: "leaderless", err: bus.ErrNoLeaderAnswer, reads: 4,
 			answers: map[string][]string{
-				claimStreamInfo: {`{"config":{"name":"` + stream + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`},
+				claimStreamInfo: {`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`},
 			},
 		},
 		{
@@ -379,7 +379,7 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 								case "read error":
 									wrapped.readErr = errors.New("the cleanup value read failed")
 								case "leaderless guard":
-									fixture.answers[claimStreamInfo] = []string{`{"config":{"name":"` + stream + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`}
+									fixture.answers[claimStreamInfo] = []string{`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`}
 									cleanupInfoBefore = fixture.askedFor(claimStreamInfo)
 									cleanupGetBefore = fixture.askedFor(claimMessageGet)
 								}
