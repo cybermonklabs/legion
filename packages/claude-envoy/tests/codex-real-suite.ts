@@ -702,23 +702,35 @@ function codexTests(group: "exec" | "terminal"): void {
 
     function typist({
       running,
+      screen,
       terminal,
       withScreen,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal" | "withScreen">) {
+    }: Pick<
+      Awaited<ReturnType<typeof terminalSession>>,
+      "running" | "screen" | "terminal" | "withScreen"
+    >) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
+        const before = screen().length
+        const began = performance.now()
+        let enters = 0
         terminal.write(words)
         let enterAt = performance.now() + PASTE_ENDS_MS
-        return withScreen(
+        const got = await withScreen(
           until(what, async () => {
             running()
             const found = await read()
             if (found === undefined && performance.now() >= enterAt) {
               terminal.write("\r")
+              enters++
               enterAt = performance.now() + ENTER_AGAIN_MS
             }
             return found
           }),
         )
+        console.log(
+          `TYPED ${JSON.stringify({ end: "found", words, ms: Math.round(performance.now() - began), enters, seen: [], before: "", after: screen().slice(before, before + 5000) })}`,
+        )
+        return got
       }
     }
 
