@@ -43,7 +43,7 @@ func (g gate) hub(ctx context.Context) (*appsv1.StatefulSet, error) {
 		return nil, fmt.Errorf("the file of %s: %w", g.name(), err)
 	}
 	if file != g.request.FileConfigMap {
-		return nil, fmt.Errorf("%s %w: its pod template names the ConfigMap %q, and this deploy's is %q. A deploy that was killed can have written it, and Pulumi's record does not know that. Run `pulumi refresh --target` with the URN of this StatefulSet, which `pulumi stack --show-urns` lists, and then deploy again", g.name(), errAnotherFile, file, g.request.FileConfigMap)
+		return nil, fmt.Errorf("%s %w: its pod template names the ConfigMap %q, and this deploy's is %q. Run `pulumi refresh --target` with the URN of this StatefulSet, which `pulumi stack --show-urns` lists, and then deploy again", g.name(), errAnotherFile, file, g.request.FileConfigMap)
 	}
 	return hub, nil
 }

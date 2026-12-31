@@ -2333,7 +2333,7 @@ After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
 **It fails where the StatefulSet names another file than this deploy gave it,** also on a hub without accounts and where nothing is due.
-A deploy that was killed can have written that file, and Pulumi's record does not know it, so a deploy back to the file before changes no server.
+A deploy that did not end can have written that file, and Pulumi's record does not show it, so a deploy back to the file before changes no server.
 The error names the refresh that comes first ("Going back" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 
 **It waits for the servers that start.**

@@ -295,8 +295,8 @@ func TestAccountGateCompareWaitsForAServerThatStillStarts(t *testing.T) {
 	<-started
 }
 
-// A deploy that was killed after it had written the StatefulSet leaves a Pulumi record that does not know
-// the file of now. The way back then writes nothing. So the deploy fails where the StatefulSet names
+// A deploy that did not end after it had written the StatefulSet can leave a Pulumi record that does not
+// know the file of now. The way back then writes nothing. So the deploy fails where the StatefulSet names
 // another file than its own, also where both files declare the same accounts, where this one declares none
 // and where nothing is due. No proof stands after it.
 func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
@@ -306,7 +306,7 @@ func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 	right := s.FileWithRight(accountgatetest.Accounts, "example.project-7.>")
 	require.Equal(t, s.Digest(accounts), s.Digest(right))
 	none := s.WithoutAccounts(natslevel.MetadataKey, "1")
-	requireAnotherFile := func(name, back, killed string) {
+	requireAnotherFile := func(name, back, other string) {
 		t.Helper()
 		s.SetProof(natsproof.LayoutKey, s.Digest(back))
 		s.SetProof(natsproof.ApartKey, "example")
@@ -314,7 +314,7 @@ func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 			err := s.gate(back, partition)
 			require.ErrorContains(t, err, accountgatetest.Namespace+"/"+accountgatetest.StatefulSet+" has another file", name)
 			require.ErrorContains(t, err, "pulumi refresh --target", name)
-			require.ErrorContains(t, err, s.FileConfigMap(killed), name)
+			require.ErrorContains(t, err, s.FileConfigMap(other), name)
 			require.Zero(t, s.Jobs(), name)
 			require.Empty(t, s.lines, name)
 			require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace), name)
@@ -323,15 +323,15 @@ func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 		require.ErrorContains(t, s.gate(back, 0), "has another file", name)
 		s.SetProofs(accountgatetest.Namespace, map[string]string{"other": "kept"})
 	}
-	for _, row := range []struct{ name, back, killed string }{
+	for _, row := range []struct{ name, back, other string }{
 		{"other accounts", accounts, s.File(moreAccounts)},
 		{"the same accounts and another right", accounts, right},
 		{"no accounts", none, accounts},
 	} {
-		s.Roll(row.killed, 0)
-		require.NoError(t, s.gate(row.killed, 0), row.name)
+		s.Roll(row.other, 0)
+		require.NoError(t, s.gate(row.other, 0), row.name)
 		s.Jobs()
-		requireAnotherFile(row.name, row.back, row.killed)
+		requireAnotherFile(row.name, row.back, row.other)
 		s.Roll(row.back, 0)
 		require.NoError(t, s.gate(row.back, 0), row.name)
 		s.Jobs()

@@ -92,7 +92,7 @@ type gate struct {
 // beside an error. say gets each line that is for the person who deploys.
 //
 // It fails, and takes the proofs away, where the StatefulSet's pod template names another file than
-// r.FileConfigMap: a deploy that was killed wrote it, and the program that deploys does not know that.
+// r.FileConfigMap: a deploy that did not end can have written it, and Pulumi's record does not show that.
 //
 // It compares, by a Job, where natsproof.LayoutKey is missing or is not r.Accounts, where the StatefulSet
 // is not the one of last, and where the Job that makes stores is another or has not succeeded. The key is

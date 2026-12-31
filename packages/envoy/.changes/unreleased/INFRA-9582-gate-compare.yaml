@@ -9,7 +9,7 @@ body: |-
   entry in `envoy-lacking-servers` holds the roll half way, it passes, compares nothing and names the servers
   that wait. The Job that makes the stores still runs then. It waits, ten minutes at most, for servers that
   still restart and that nothing holds. It fails where the StatefulSet names another file than this deploy
-  gave it, on a hub without accounts too: a deploy that was killed can have written it, and a refresh of the
+  gave it, on a hub without accounts too: a deploy that did not end can have written it, and a refresh of the
   StatefulSet brings Pulumi's record back in line. The comparison's Job runs the new command
   `envoy-infra accounts-compare`, which reads the servers' monitoring ports and signs in nowhere. Give
   `AccountGate` the new outputs of `gcp:ClusteredNatsHub`: `accounts`, which is `none` for a hub whose file
