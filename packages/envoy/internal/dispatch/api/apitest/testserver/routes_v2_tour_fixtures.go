@@ -123,7 +123,17 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	return newRouteTourOn(t, nil, queryTracer)
 }
 
+func NewRouteTourServingUnrecorded(t *testing.T, register RegisterServer) *RouteTour {
+	t.Helper()
+	return newRouteTourOnWithRecorder(t, register, nil, nil)
+}
+
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
+	t.Helper()
+	return newRouteTourOnWithRecorder(t, register, queryTracer, &apitest.StatementCounter{})
+}
+
+func newRouteTourOnWithRecorder(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, statements *apitest.StatementCounter) *RouteTour {
 	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
@@ -145,10 +155,12 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
-	statements := &apitest.StatementCounter{}
-	var tracer pgx.QueryTracer = statements
-	if queryTracer != nil {
-		tracer = multitracer.New(statements, queryTracer)
+	tracer := queryTracer
+	if statements != nil {
+		tracer = statements
+		if queryTracer != nil {
+			tracer = multitracer.New(statements, queryTracer)
+		}
 	}
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}

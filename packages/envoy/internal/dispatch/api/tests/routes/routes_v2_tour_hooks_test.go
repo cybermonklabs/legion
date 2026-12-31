@@ -25,7 +25,7 @@ import (
 
 func witnessedTour(t *testing.T) *testserver.RouteTour {
 	t.Helper()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	tour := testserver.NewRouteTourServingUnrecorded(t, apptest.RegisterModules)
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
 	return tour
 }
