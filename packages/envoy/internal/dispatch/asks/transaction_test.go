@@ -147,6 +147,7 @@ func requireStored(t *testing.T, database *store.Store, returned Ask) {
 	if got, want := encode(storedAsk(t, database, returned.ID)), encode(returned); got != want {
 		t.Errorf("the tables hold\n%s\nand the write returned\n%s", got, want)
 	}
+	requireAnswerOfGraph(t, database, returned.ID)
 }
 
 func eventTypes(t *testing.T, database *store.Store, id string) []string {
