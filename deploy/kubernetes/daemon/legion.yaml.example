@@ -549,14 +549,17 @@ runtime:
         PI_CONFIG_FILES: /etc/legion-operator/overlay.yml
         CLAUDE_CODE_USE_FOUNDRY: "0"
         # Your own OpenTelemetry resource attributes, the ones this deployment's spend is
-        # billed under: Legion keeps them and appends the launch's legion.issue and
-        # legion.role, so a pod's attributes name the issue it serves (the controller's pod,
+        # billed under: Legion keeps them and appends the launch's legion.issue,
+        # legion.role and, for an issue's role, legion.repository (the owner/name of the launch's
+        # task's repository, or the issue's for a launch without a task, in lower case), so
+        # a pod's attributes name the issue it serves and its repository (the controller's pod,
         # which serves no issue, carries the role alone). A deployment's spend collector may
-        # keep a fixed list of attributes: include legion.issue, legion.role and legion.arms
-        # in that list to group spend by issue, role or experiment arm.
+        # keep a fixed list of attributes: include legion.issue, legion.role, legion.repository
+        # and legion.arms in that list to group spend by issue, role, repository or experiment arm.
         # The loader refuses a member the agent's parser would
         # throw on — one that is no single key=value, an empty key, a side that does not
-        # percent-decode or runs past 255 characters, or one naming legion.issue or legion.role
+        # percent-decode or runs past 255 characters, or one naming legion.issue, legion.role,
+        # legion.repository or legion.arms
         # — since one such member costs the pod every attribute of the variable:
         # OTEL_RESOURCE_ATTRIBUTES: acme.project=widgets,acme.lane=widgets-platform
       service_account: legion-worker
