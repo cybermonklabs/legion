@@ -199,29 +199,42 @@ func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedP
 func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProject, wait time.Duration) (access.Restoration, error) {
 	ctx, cancel := context.WithTimeout(ctx, wait+repairTimeout)
 	defer cancel()
+	waiting, giveUp := context.WithCancelCause(ctx)
+	defer giveUp(nil)
+	bound, owner := max(wait, tryWait), store.ProjectOwner(project.Project)
+	var patience *time.Timer
 	var restored access.Restored
-	err := pgx.BeginFunc(ctx, w.DB, func(tx pgx.Tx) error {
-		if wait == 0 {
-			held, err := store.TryLockOwners(ctx, tx, store.ProjectOwner(project.Project))
-			if err != nil {
-				return err
+	err := w.DB.InBackground(waiting, store.BackgroundStep{
+		Name: "private-projects", Subject: project.Project, GiveWay: -1, OutsidePlaces: true,
+		Options: pgx.TxOptions{BeginQuery: fmt.Sprintf("begin; set local lock_timeout = %d", (bound - bound/10).Milliseconds())},
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if wait == 0 {
+				held, err := store.TryLockOwners(ctx, tx, owner)
+				if err != nil {
+					return err
+				}
+				if len(held) == 0 {
+					return errLocked
+				}
 			}
-			if len(held) == 0 {
+			err := store.LockOwner(ctx, tx, owner)
+			if err != nil && patience == nil {
+				patience = time.AfterFunc(bound, func() { giveUp(errLocked) })
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if patience != nil && !patience.Stop() {
 				return errLocked
 			}
-		}
-		bound := fmt.Sprintf("%dms", max(wait, tryWait).Milliseconds())
-		if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, bound); err != nil {
-			return fmt.Errorf("bound the waits for its locks: %w", err)
-		}
-		var err error
-		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.Admins)
-		if err == nil && restored.Did == access.PrivacyRestored {
-			w.logger().Warn("dispatch: restored a private project in the database", "project", project.Project, "found", found(restored.Found))
-		}
-		return err
+			restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.Admins)
+			if err == nil && restored.Did == access.PrivacyRestored {
+				w.logger().Warn("dispatch: restored a private project in the database", "project", project.Project, "found", found(restored.Found))
+			}
+			return err
+		},
 	})
-	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || err != nil && errors.Is(context.Cause(waiting), errLocked) {
 		err = fmt.Errorf("%w: %w", errLocked, err)
 	}
 	if err == nil && restored.Event.ID != 0 {

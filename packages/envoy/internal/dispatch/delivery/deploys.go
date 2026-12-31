@@ -116,27 +116,65 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 }
 
 func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, error) {
-	tx, err := pool.Begin(ctx)
+	var recorded model.Deploy
+	var found bool
+	var projects []string
+	tx, err := pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+			return err
+		}
+		if recorded, found, err = recordedDeploy(ctx, tx, deploy); err != nil || found {
+			return err
+		}
+		projects, err = events.LockRepositoryProjects(ctx, tx, deploy.Repo)
+		return err
+	})
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
-		return model.Deploy{}, false, err
+	if found {
+		return recorded, false, nil
 	}
-	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
+	actor, err := json.Marshal(deploy.RecordedBy)
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
-	if repeated {
-		return stored, false, nil
+	deploy, err = scanDeploy(tx.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by,
+			generation, image_digest, config_fingerprint, fanned_out_at)
+		values ($1, $2, $3, $4, 'route', $5, $6, $7, $8, $9, null) returning `+deployColumns,
+		deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.URL, actor,
+		deploy.Generation, deploy.ImageDigest, deploy.ConfigFingerprint))
+	if err != nil {
+		return model.Deploy{}, false, err
+	}
+	written, err := appendDeployWritten(ctx, tx, broker, projects, deploy)
+	if err != nil {
+		return model.Deploy{}, false, err
+	}
+	if err := notifyDeployFanOut(ctx, tx); err != nil {
+		return model.Deploy{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.Deploy{}, false, err
+	}
+	for _, event := range written {
+		broker.Publish(event)
+	}
+	return deploy, true, nil
+}
+
+func recordedDeploy(ctx context.Context, tx pgx.Tx, deploy model.Deploy) (model.Deploy, bool, error) {
+	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
+	if err != nil || repeated {
+		return stored, repeated, err
 	}
 	if deploy.Generation != nil {
 		recorded, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys
 			where repo = $1 and program = $2 and generation = $3`, deploy.Repo, deploy.Program, *deploy.Generation))
 		switch {
 		case err == nil:
-			return recorded, false, nil
+			return recorded, true, nil
 		case !errors.Is(err, pgx.ErrNoRows):
 			return model.Deploy{}, false, err
 		}
@@ -156,36 +194,7 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if current.ID != 0 && deploy.DeployedAt.Before(current.DeployedAt) {
 		return model.Deploy{}, false, &DeployNotNewest{Current: current}
 	}
-	actor, err := json.Marshal(deploy.RecordedBy)
-	if err != nil {
-		return model.Deploy{}, false, err
-	}
-	deploy, err = scanDeploy(tx.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by,
-			generation, image_digest, config_fingerprint, fanned_out_at)
-		values ($1, $2, $3, $4, 'route', $5, $6, $7, $8, $9, null) returning `+deployColumns,
-		deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.URL, actor,
-		deploy.Generation, deploy.ImageDigest, deploy.ConfigFingerprint))
-	if err != nil {
-		return model.Deploy{}, false, err
-	}
-	projects, err := events.RepositoryProjects(ctx, tx, deploy.Repo)
-	if err != nil {
-		return model.Deploy{}, false, err
-	}
-	written, err := appendDeployWritten(ctx, tx, broker, projects, deploy)
-	if err != nil {
-		return model.Deploy{}, false, err
-	}
-	if err := notifyDeployFanOut(ctx, tx); err != nil {
-		return model.Deploy{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.Deploy{}, false, err
-	}
-	for _, event := range written {
-		broker.Publish(event)
-	}
-	return deploy, true, nil
+	return model.Deploy{}, false, nil
 }
 
 func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy model.Deploy) (model.Deploy, bool, error) {
@@ -222,63 +231,90 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 		order by job.completed_at, r.run_id`
 
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	var boot bool
+	var candidates []model.Deploy
+	var projects []string
+	var written []model.Event
+	err := pool.InBackground(ctx, store.BackgroundStep{
+		Name: "production-deploys", Subject: settings.DeployRepo,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
+				return err
+			}
+			if candidates, boot, err = productionDeployCandidates(ctx, tx, settings); err != nil || len(candidates) == 0 {
+				return err
+			}
+			projects, err = events.LockRepositoryProjects(ctx, tx, settings.DeployRepo)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if len(candidates) == 0 {
+				return tx.Rollback(ctx)
+			}
+			stored, owed, err := storeProductionDeploys(ctx, tx, candidates, boot)
+			if err != nil {
+				return err
+			}
+			if written, err = appendDeployWritten(ctx, tx, broker, projects, stored...); err != nil {
+				return err
+			}
+			if owed {
+				return notifyDeployFanOut(ctx, tx)
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
-		return 0, err
+	for _, event := range written {
+		broker.Publish(event)
+	}
+	return len(candidates), nil
+}
+
+func productionDeployCandidates(ctx context.Context, tx pgx.Tx, settings DeliverySettings) (candidates []model.Deploy, boot bool, err error) {
+	if _, err := store.LockRows(ctx, tx, `select from delivery_settings where singleton for share`); err != nil {
+		return nil, false, err
 	}
 	production := settings.Production()
 	var current bool
 	if err := tx.QueryRow(ctx, `select coalesce((select deploy_repo = $1 and production_job_names = $2::text[]
 			and production_apply_step_name is not distinct from $3::text
-		from delivery_settings where singleton for share), false)`,
-		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
-		return 0, err
-	}
-	if !current {
-		return 0, nil
+		from delivery_settings where singleton), false)`,
+		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil || !current {
+		return nil, false, err
 	}
 	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
-		return 0, err
+		return nil, false, err
 	}
-	var boot bool
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
-		return 0, err
+		return nil, false, err
 	}
 	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
-		return 0, err
+		return nil, false, err
 	}
-	var candidates []model.Deploy
-	for rows.Next() {
+	candidates, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Deploy, error) {
 		deploy := model.Deploy{Repo: settings.DeployRepo, Program: "delivery", Source: "delivery_run", RecordedBy: DeployedEventActor}
-		if err := rows.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		candidates = append(candidates, deploy)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return 0, err
-	}
-	if len(candidates) == 0 {
-		return 0, nil
-	}
+		err := row.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt)
+		return deploy, err
+	})
+	return candidates, boot, err
+}
+
+func storeProductionDeploys(ctx context.Context, tx pgx.Tx, candidates []model.Deploy, boot bool) (stored []model.Deploy, owed bool, err error) {
 	actor, err := json.Marshal(DeployedEventActor)
 	if err != nil {
-		return 0, err
+		return nil, false, err
 	}
-	owed := false
-	stored := make([]model.Deploy, 0, len(candidates))
 	for _, deploy := range candidates {
 		current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
 		if err != nil {
-			return 0, err
+			return nil, false, err
 		}
 		completed := deploy.DeployedAt
 		same := current.ID != 0 && current.Commit == deploy.Commit
@@ -298,28 +334,9 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 			returning `+deployColumns,
 			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed, owes))
 		if err != nil {
-			return 0, err
+			return nil, false, err
 		}
 		stored = append(stored, row)
 	}
-	projects, err := events.RepositoryProjects(ctx, tx, settings.DeployRepo)
-	if err != nil {
-		return 0, err
-	}
-	written, err := appendDeployWritten(ctx, tx, broker, projects, stored...)
-	if err != nil {
-		return 0, err
-	}
-	if owed {
-		if err := notifyDeployFanOut(ctx, tx); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
-	}
-	for _, event := range written {
-		broker.Publish(event)
-	}
-	return len(candidates), nil
+	return stored, owed, nil
 }
