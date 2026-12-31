@@ -358,7 +358,10 @@ func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 	read("HIDDEN private", false)
 }
 
-const searchOriginAskQuestion = "- [ ] <!-- -->\n\n# zqorigin follows the question task"
+const (
+	searchOriginAskQuestion       = "- [ ] <!-- -->\n\n# zqorigin follows the question task"
+	searchOriginHiddenAskQuestion = "- [ ] <!-- -->\n\n# zqorigin zqorigin follows the question task"
+)
 
 func searchAnswerOf(t *testing.T, handler http.Handler, ctx context.Context, login string) map[string]json.RawMessage {
 	t.Helper()
@@ -394,6 +397,15 @@ func searchHitID(t *testing.T, hit map[string]json.RawMessage) string {
 		t.Fatalf("decode the id of %v: %v", hit, err)
 	}
 	return id
+}
+
+func searchHitIDs(t *testing.T, answer map[string]json.RawMessage) []string {
+	t.Helper()
+	ids := []string{}
+	for _, hit := range searchHitsOf(t, answer) {
+		ids = append(ids, searchHitID(t, hit))
+	}
+	return ids
 }
 
 func encodedJSON(t *testing.T, value any) string {
@@ -442,31 +454,27 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	for _, person := range []string{"alice", "bob"} {
 		testserver.SeedMember(t, database, deps, person, "full", "")
 	}
-	ask := func(issue string) string {
+	ask := func(issue, question string) string {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
-			"question": searchOriginAskQuestion, "options": []map[string]any{{"label": "Keep"}, {"label": "Drop"}},
+			"question": question, "options": []map[string]any{{"label": "Keep"}, {"label": "Drop"}},
 		}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("ask on %s: %d %s", issue, response.Code, response.Body.String())
 		}
 		return apitest.DecodeBody[model.Ask](t, response).ID
 	}
-	seenAsk, hiddenAsk := ask(seenIssue), ask(hiddenIssue)
+	seenAsk, hiddenAsk, laterAsk := ask(seenIssue, searchOriginAskQuestion), ask(hiddenIssue, searchOriginHiddenAskQuestion), ask(seenIssue, searchOriginAskQuestion)
 
 	public := map[string]map[string]json.RawMessage{}
 	for _, login := range []string{"alice", "bob"} {
 		public[login] = searchAnswerOf(t, handler, t.Context(), login)
 		hits := searchHitsOf(t, public[login])
-		found := []string{}
-		for _, hit := range hits {
-			found = append(found, searchHitID(t, hit))
-		}
-		slices.Sort(found)
-		want := []string{seenAsk, hiddenAsk}
+		found := searchHitIDs(t, public[login])
+		sorted, want := slices.Sorted(slices.Values(found)), []string{seenAsk, hiddenAsk, laterAsk}
 		slices.Sort(want)
-		if !slices.Equal(found, want) {
-			t.Fatalf("every project public, the policies off: %s finds %v, want both asks %v", login, found, want)
+		if !slices.Equal(sorted, want) || found[0] != hiddenAsk {
+			t.Fatalf("every project public, the policies off: %s finds %v, want the three asks %v, the ask of HIDDEN first, since it holds the word twice", login, found, want)
 		}
 		for _, hit := range hits {
 			if len(hit["snippet_tree"]) == 0 || string(hit["snippet_tree"]) == "null" {
@@ -495,31 +503,51 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 	}
 
-	bobs := searchAnswerOf(t, requests, searchesJudgedByTheSearchTests, "bob")
-	requests.require(t, "HIDDEN private", store.RequestRole)
 	withoutRank := func(hit map[string]json.RawMessage) string {
 		kept := maps.Clone(hit)
 		delete(kept, "rank")
 		return encodedJSON(t, kept)
 	}
+	visible := slices.DeleteFunc(searchHitIDs(t, public["bob"]), func(id string) bool { return id == hiddenAsk })
 	var wantHits []string
 	for _, hit := range searchHitsOf(t, public["bob"]) {
-		if searchHitID(t, hit) == seenAsk {
+		if searchHitID(t, hit) != hiddenAsk {
 			wantHits = append(wantHits, withoutRank(hit))
 		}
 	}
-	var gotHits []string
-	for _, hit := range searchHitsOf(t, bobs) {
-		gotHits = append(gotHits, withoutRank(hit))
-	}
-	if !slices.Equal(gotHits, wantHits) {
-		t.Errorf("HIDDEN private: bob finds %v, want the ask of SEEN alone, as he found it while every project was public: %v", gotHits, wantHits)
-	}
-	for _, count := range []string{"total", "reachable"} {
-		if string(bobs[count]) != "1" {
-			t.Errorf("HIDDEN private: bob's search counts %s %s, want 1: the ask of HIDDEN is not counted", count, bobs[count])
+	bobs := map[string]map[string]json.RawMessage{}
+	for _, pool := range pools {
+		bobs[pool.name] = searchAnswerOf(t, pool.on, searchesJudgedByTheSearchTests, "bob")
+		var gotHits []string
+		for _, hit := range searchHitsOf(t, bobs[pool.name]) {
+			gotHits = append(gotHits, withoutRank(hit))
+		}
+		if !slices.Equal(gotHits, wantHits) {
+			t.Errorf("HIDDEN private, on %s: bob finds %v, want the asks of SEEN, in their order and with the snippets he found while every project was public: %v", pool.name, gotHits, wantHits)
 		}
 	}
+	requests.require(t, "HIDDEN private", store.RequestRole)
+
+	apitest.SeedExec(t, database, "remove the ask of HIDDEN", `delete from asks where id = $1::uuid`, hiddenAsk)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	for _, pool := range pools {
+		if found := searchHitIDs(t, searchAnswerOf(t, pool.on, searchesJudgedByTheSearchTests, "alice")); !slices.Equal(found, visible) {
+			t.Errorf("the ask of HIDDEN removed, on %s: alice, who sees every project, finds %v, want the asks of SEEN alone, %v", pool.name, found, visible)
+		}
+		gone := searchAnswerOf(t, pool.on, searchesJudgedByTheSearchTests, "bob")
+		if found := searchHitIDs(t, gone); !slices.Equal(found, visible) {
+			t.Errorf("the ask of HIDDEN removed, on %s: bob finds %v, want the asks of SEEN, %v", pool.name, found, visible)
+		}
+		for _, count := range []string{"total", "reachable"} {
+			if got, want := string(gone[count]), fmt.Sprint(len(visible)); got != want {
+				t.Errorf("the ask of HIDDEN removed, on %s: bob's search counts %s %s, want %s", pool.name, count, got, want)
+			}
+		}
+		if got, want := encodedJSON(t, bobs[pool.name]), encodedJSON(t, gone); got != want {
+			t.Errorf("HIDDEN private, on %s: bob's search answers %s, want the hits, ranks, order, total and reachable it answers once the ask of HIDDEN is removed, %s", pool.name, got, want)
+		}
+	}
+	requests.require(t, "the ask of HIDDEN removed", store.RequestRole)
 
 	built, fenced, leaky := searchOriginControls(t)
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Trees: true, Viewer: apitest.EveryProjectViewer})
