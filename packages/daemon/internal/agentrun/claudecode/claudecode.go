@@ -85,7 +85,7 @@ func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
 		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
 	})
-	env = append(claudelaunch.HoldModelRoute(env), claudelaunch.Environment(c.settings.ConfigDir)...)
+	env = append(claudelaunch.HoldModelRoute(claudelaunch.WithSpendTags(env)), claudelaunch.Environment(c.settings.ConfigDir)...)
 	return agentrun.Command{
 		Argv: c.settings.Adapter,
 		Environment: append(env,

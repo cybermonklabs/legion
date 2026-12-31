@@ -63,5 +63,5 @@ func (l codexLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile stri
 		}
 		writableRoots = []string{filepath.Join(located.Clone, ".git"), filepath.Join(located.Clone, ".jj")}
 	}
-	return shellprefix.Command(l.install.Argv(host.Legion, l.base, model, promptFile, l.tokenFile, writableRoots...)), pairs, nil
+	return shellprefix.Command(l.install.Argv(host.Legion, l.base, model, spec.Issue, promptFile, l.tokenFile, writableRoots...)), pairs, nil
 }

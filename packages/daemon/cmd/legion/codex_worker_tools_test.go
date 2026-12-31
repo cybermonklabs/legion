@@ -80,7 +80,7 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	install := runtime.CodexInstall{Binary: binary, Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugin")}
-	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway)
+	argv := install.Argv(launch, model.URL+"/v1", selection, "", prompt, gateway)
 	worker := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	worker.Dir = root
 	worker.Env = append([]string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp", testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot},

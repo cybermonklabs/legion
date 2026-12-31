@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -265,5 +267,96 @@ func TestSpendAttributesRefusalNamesOnlyTheMemberItRefuses(t *testing.T) {
 		if strings.Contains(got, other) {
 			t.Errorf("SpendAttributesRefusal = %q, which repeats %q from another member", got, other)
 		}
+	}
+}
+
+// spendTagCases are launches of the spend tag tests: the issue that a launch runs, and the project
+// that its tags must name, or "" where the launch must report no issue.
+var spendTagCases = []struct{ name, issue, project string }{
+	{"an issue of ABC", "ABC-12", "ABC"},
+	{"an issue of INFRA", "INFRA-9380", "INFRA"},
+	{"a project in lower case", "abc-12", ""},
+	{"no number", "ABC-", ""},
+	{"no project", "-12", ""},
+	{"two keys on two lines", "ABC-12\nDEF-3", ""},
+	{"a key and a line end", "ABC-12\n", ""},
+	{"a key and a space", "ABC-12 ", ""},
+	{"no issue", "", ""},
+}
+
+// codexProviderHeaders reads the static headers of the table [model_providers.legion] in a Codex
+// config: the inline table of its key http_headers, whose keys and values are basic strings.
+func codexProviderHeaders(t *testing.T, config string) map[string]string {
+	t.Helper()
+	headers := map[string]string{}
+	table, read := "", 0
+	for _, line := range strings.Split(config, "\n") {
+		if strings.HasPrefix(line, "[") {
+			table = strings.Trim(line, "[]")
+			continue
+		}
+		inline, ok := strings.CutPrefix(line, "http_headers = {")
+		if !ok || table != "model_providers.legion" {
+			continue
+		}
+		read++
+		rest, ok := strings.CutSuffix(inline, "}")
+		if !ok {
+			t.Fatalf("the line %q holds no whole inline table", line)
+		}
+		for rest = strings.TrimSpace(rest); rest != ""; rest = strings.TrimSpace(strings.TrimPrefix(rest, ",")) {
+			var pair [2]string
+			for i := range pair {
+				quoted, err := strconv.QuotedPrefix(rest)
+				if err != nil {
+					t.Fatalf("the line %q holds no basic string at %q: %v", line, rest, err)
+				}
+				pair[i], _ = strconv.Unquote(quoted)
+				rest = strings.TrimSpace(rest[len(quoted):])
+				if i == 0 {
+					if rest, ok = strings.CutPrefix(rest, "="); !ok {
+						t.Fatalf("the line %q has a key with no =", line)
+					}
+					rest = strings.TrimSpace(rest)
+				}
+			}
+			headers[pair[0]] = pair[1]
+		}
+	}
+	if read != strings.Count(config, "http_headers") {
+		t.Fatalf("the config names http_headers outside the inline table of [model_providers.legion]:\n%s", config)
+	}
+	return headers
+}
+
+func TestCodexReportsTheLaunchsIssueToTheGateway(t *testing.T) {
+	t.Parallel()
+	const base = "https://models.example/v1"
+	model, err := ResolveCodexModel(base, "openai/codex-example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := CodexInstall{Binary: "/opt/codex/bin/codex", Bun: "/opt/bun/bin/bun", Plugin: "/opt/codex-envoy", RoleEntry: "/opt/" + CodexRoleEntry}
+	for _, tc := range spendTagCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			argv := install.Argv("/opt/legion/bin/legion", base, model, tc.issue, "/state/system-prompt.md", CodexPodTokenFile)
+			at := slices.Index(argv, "legion-codex") + 1
+			if at == 0 || at >= len(argv) {
+				t.Fatalf("the launch %q passes the startup script no config", argv)
+			}
+			headers := codexProviderHeaders(t, argv[at])
+			if tc.project == "" {
+				if len(headers) != 0 {
+					t.Errorf("a launch of %q sends the headers %q, want none", tc.issue, headers)
+				}
+				return
+			}
+			tags, sent := headers["x-litellm-tags"]
+			want := []string{"legion-project:" + tc.project, "legion-issue:" + tc.issue}
+			if !sent || len(headers) != 1 || !slices.Equal(strings.Split(tags, ","), want) {
+				t.Errorf("a launch of %q sends the headers %q, want x-litellm-tags alone with the tags %q", tc.issue, headers, want)
+			}
+		})
 	}
 }

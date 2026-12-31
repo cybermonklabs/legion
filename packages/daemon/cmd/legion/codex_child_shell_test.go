@@ -239,7 +239,7 @@ if (mode === "register" && args.length === 1) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway, proofDir)
+	argv := install.Argv(launch, model.URL+"/v1", selection, "", prompt, gateway, proofDir)
 	worker := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	worker.Dir = workspace
 	worker.Env = append(append(env, testMainEnv+"=1", "LEGION_BOOT_TOKEN_FILE="+boot), install.Environment(home, prompt, runtime.SpawnSpec{Generation: 1})...)

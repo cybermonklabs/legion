@@ -109,6 +109,9 @@ printf '%s\n' "$CODEX_HOME"
 	if strings.Contains(string(cfg), "/fixture/") || strings.Contains(string(cfg), `"GIT_CONFIG_KEY_2"`) {
 		t.Fatal("the MCP allowlist contains a role environment value or an undeclared Git pair")
 	}
+	if !strings.Contains(string(cfg), "legion-issue:"+spec.Issue+`"`) || strings.Contains(string(cfg), "legion-issue:"+spec.Tree) {
+		t.Fatalf("the configuration does not report the launch's issue %s, and no other, to the gateway", spec.Issue)
+	}
 	invalid := spec
 	invalid.Model = "anthropic/claude:xhigh"
 	if _, _, err := launcher.Launch(invalid, host, prompt); err == nil || !strings.Contains(err.Error(), "openai/") {

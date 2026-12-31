@@ -668,7 +668,7 @@ func (l launch) agentArgv(agent []string) []string {
 		return l.claudeArgv()
 	}
 	if l.runsCodex() {
-		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, systemPromptPath(l.spec.Generation), runtime.CodexPodTokenFile, l.codex.writableRoots...)
+		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, l.spec.Issue, systemPromptPath(l.spec.Generation), runtime.CodexPodTokenFile, l.codex.writableRoots...)
 	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {

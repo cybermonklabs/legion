@@ -6,6 +6,8 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 const SpendAttributesVariable = "OTEL_RESOURCE_ATTRIBUTES"
@@ -17,6 +19,21 @@ const (
 )
 
 const SpendAttributeLimit = 255
+
+// SpendTagsHeader is the header in which a model call reports the issue that its spend row books it
+// to. The gateway, LiteLLM, reads its value as a comma-separated list of request tags, unless the
+// call's body holds a root tags list.
+const SpendTagsHeader = "x-litellm-tags"
+
+// SpendTags is the value of SpendTagsHeader for a launch of issue: the tags legion-project and
+// legion-issue, as the Oh My Pi provider block of a Legion pod sends them from LEGION_ISSUE. A value
+// that is not one issue key, such as an empty one, gives "", and the call then reports no issue.
+func SpendTags(issue string) string {
+	if !claim.IsIssueKey(issue) {
+		return ""
+	}
+	return "legion-project:" + claim.ProjectOfKey(issue) + ",legion-issue:" + issue
+}
 
 func SpendArmsValue(variants []Variant) string {
 	var b strings.Builder

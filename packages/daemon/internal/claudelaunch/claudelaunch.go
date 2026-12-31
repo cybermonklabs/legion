@@ -158,6 +158,30 @@ func HoldModelRoute(env []string) []string {
 	return append(slices.Clone(env), providerManagedByHost+"=1")
 }
 
+const customHeaders = "ANTHROPIC_CUSTOM_HEADERS"
+
+// WithSpendTags returns env with a line of the header runtime.SpendTagsHeader for the launch's
+// LEGION_ISSUE in ANTHROPIC_CUSTOM_HEADERS, whose lines Claude Code sends with each model call. The
+// line goes in the environment, as Claude Code reads that variable from there alone where the host
+// holds its model route: it ignores the variable in each settings file then, the launch's own
+// --settings among them. It keeps every other line and drops an earlier line of the same header, so
+// a call reports one issue. An env whose LEGION_ISSUE is not one issue key stays as it is.
+func WithSpendTags(env []string) []string {
+	tags := runtime.SpendTags(shimwire.EnvValue(env, "LEGION_ISSUE"))
+	if tags == "" {
+		return env
+	}
+	var lines []string
+	for _, line := range strings.Split(shimwire.EnvValue(env, customHeaders), "\n") {
+		name, _, _ := strings.Cut(line, ":")
+		if strings.TrimSpace(line) != "" && !strings.EqualFold(strings.TrimSpace(name), runtime.SpendTagsHeader) {
+			lines = append(lines, line)
+		}
+	}
+	lines = append(lines, runtime.SpendTagsHeader+": "+tags)
+	return append(shimwire.WithoutEnv(env, customHeaders), customHeaders+"="+strings.Join(lines, "\n"))
+}
+
 // ModelRouteSettings carries either an inline settings argument or a launch-owned file.
 type ModelRouteSettings struct {
 	Inline string
@@ -171,6 +195,8 @@ type ModelRouteSettings struct {
 // When system CA paths are absent, empty SSL paths block repository overrides and Claude Code still loads its bundled roots.
 // An absent proxy alias takes the host's other spelling so clients that prefer lowercase use the host proxy.
 // The helper subprocess receives the original host proxy and trust environment.
+// Each route's environment, the environment key's, the helper's and the role's own, reports the
+// launch's issue to the model gateway (WithSpendTags).
 func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, []string, error) {
 	caFiles := []string{
 		"/etc/ssl/cert.pem", "/usr/lib/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
@@ -181,6 +207,7 @@ func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, [
 }
 
 func prepareModelRoute(ctx context.Context, env, caFiles, caDirectories []string) (ModelRouteSettings, []string, error) {
+	env = WithSpendTags(env)
 	path := shimwire.EnvValue(env, runtime.ClaudeModelKeyCommandFileVariable)
 	if path != "" {
 		env = shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable)

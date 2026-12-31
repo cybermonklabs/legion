@@ -28,6 +28,7 @@ type modelStandIn struct {
 	*httptest.Server
 	mu         sync.Mutex
 	keys       []string
+	headers    []http.Header
 	said       strings.Builder
 	handshakes atomic.Int64
 }
@@ -39,6 +40,9 @@ func newModelStandIn(t *testing.T, secure bool) *modelStandIn {
 		body, _ := io.ReadAll(r.Body)
 		m.mu.Lock()
 		m.keys = append(m.keys, r.Header.Get("X-Api-Key"))
+		if strings.HasSuffix(r.URL.Path, "/messages") {
+			m.headers = append(m.headers, r.Header.Clone())
+		}
 		m.said.Write(body)
 		m.mu.Unlock()
 		if !strings.HasSuffix(r.URL.Path, "/messages") {
@@ -75,6 +79,13 @@ func (m *modelStandIn) received() (keys []string, said string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.keys), m.said.String()
+}
+
+// messageHeaders are the headers of each model call that the stand-in received.
+func (m *modelStandIn) messageHeaders() []http.Header {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.headers)
 }
 
 func pinnedClaude(t *testing.T) string {
@@ -344,5 +355,152 @@ func TestClaudeModelKeyCommandPreservesTheHostsUppercaseProxy(t *testing.T) {
 				t.Log("the host proxy carried the authenticated model request")
 			}
 		})
+	}
+}
+
+// spendTagCases are launches of the spend tag tests: the LEGION_ISSUE of a launch, whether it has one,
+// and the project that its tags must name, or "" where the launch must report no issue.
+var spendTagCases = []struct {
+	name, issue string
+	set         bool
+	project     string
+}{
+	{"an issue of ABC", "ABC-12", true, "ABC"},
+	{"an issue of INFRA", "INFRA-9380", true, "INFRA"},
+	{"a project in lower case", "abc-12", true, ""},
+	{"no number", "ABC-", true, ""},
+	{"no project", "-12", true, ""},
+	{"two keys on two lines", "ABC-12\nDEF-3", true, ""},
+	{"a key and a line end", "ABC-12\n", true, ""},
+	{"a key and a space", "ABC-12 ", true, ""},
+	{"an empty LEGION_ISSUE", "", true, ""},
+	{"no LEGION_ISSUE", "", false, ""},
+}
+
+// lastCustomHeaders is the last ANTHROPIC_CUSTOM_HEADERS of env, the one that a started process gets.
+func lastCustomHeaders(env []string) (value string, set bool) {
+	for _, entry := range env {
+		if v, ok := strings.CutPrefix(entry, "ANTHROPIC_CUSTOM_HEADERS="); ok {
+			value, set = v, true
+		}
+	}
+	return value, set
+}
+
+// isTagLine is whether a line of ANTHROPIC_CUSTOM_HEADERS names the header x-litellm-tags, as
+// Claude Code reads a line: a header name, a colon and its value.
+func isTagLine(line string) bool {
+	name, _, _ := strings.Cut(line, ":")
+	return strings.EqualFold(strings.TrimSpace(name), "x-litellm-tags")
+}
+
+func TestEachClaudeCodeRouteReportsTheLaunchsIssueToTheGateway(t *testing.T) {
+	t.Parallel()
+	keyCommand := filepath.Join(t.TempDir(), "model-key")
+	writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+	routes := map[string][]string{
+		"the environment key":  {"ANTHROPIC_API_KEY=synthetic-key"},
+		"the key command":      {runtime.ClaudeModelKeyCommandFileVariable + "=" + keyCommand},
+		"the role's own route": nil,
+	}
+	roleHeaders := map[string]string{
+		"no header of the role":    "",
+		"a header of the role":     "X-Route-Probe: kept",
+		"a tag header of the role": "X-Route-Probe: kept\nX-LiteLLM-Tags: legion-issue:OLD-1",
+	}
+	for route, routeEnv := range routes {
+		for held, headers := range roleHeaders {
+			for _, tc := range spendTagCases {
+				t.Run(route+"/"+held+"/"+tc.name, func(t *testing.T) {
+					t.Parallel()
+					env := append([]string{"PATH=/usr/bin:/bin", runtime.ClaudeConfigDirVariable + "=" + t.TempDir()}, routeEnv...)
+					if headers != "" {
+						env = append(env, "ANTHROPIC_CUSTOM_HEADERS="+headers)
+					}
+					if tc.set {
+						env = append(env, "LEGION_ISSUE="+tc.issue)
+					}
+					settings, got, err := PrepareModelRoute(testwait.Context(t), env)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if settings.File != "" {
+						t.Cleanup(func() { _ = os.Remove(settings.File) })
+					}
+					value, set := lastCustomHeaders(got)
+					if tc.project == "" {
+						if value != headers || set != (headers != "") {
+							t.Errorf("a launch of %q gives ANTHROPIC_CUSTOM_HEADERS %q (set %t), want the role's %q", tc.issue, value, set, headers)
+						}
+						return
+					}
+					var tags [][]string
+					var others []string
+					for _, line := range strings.Split(value, "\n") {
+						if _, field, _ := strings.Cut(line, ":"); isTagLine(line) {
+							tags = append(tags, strings.Split(strings.TrimSpace(field), ","))
+						} else {
+							others = append(others, line)
+						}
+					}
+					want := []string{"legion-project:" + tc.project, "legion-issue:" + tc.issue}
+					if len(tags) != 1 || !slices.Equal(tags[0], want) {
+						t.Errorf("a launch of %q gives ANTHROPIC_CUSTOM_HEADERS %q, want one x-litellm-tags line with the tags %q", tc.issue, value, want)
+					}
+					for _, line := range strings.Split(headers, "\n") {
+						if line != "" && !isTagLine(line) && !slices.Contains(others, line) {
+							t.Errorf("a launch of %q gives ANTHROPIC_CUSTOM_HEADERS %q, which lost the role's line %q", tc.issue, value, line)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestClaudeCodeSendsTheLaunchsIssueToTheGateway(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"the environment key", "the key command"} {
+		for _, issue := range []string{"ABC-12", ""} {
+			t.Run(fmt.Sprintf("%s, LEGION_ISSUE=%q", route, issue), func(t *testing.T) {
+				t.Parallel()
+				r := newRole(t)
+				env := r.environment("ANTHROPIC_CUSTOM_HEADERS=X-Route-Probe: kept", "LEGION_ISSUE="+issue)
+				if route == "the environment key" {
+					env = append(env, "ANTHROPIC_API_KEY=synthetic-key")
+				} else {
+					keyCommand := filepath.Join(r.root, "model-key")
+					writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+					env = append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand)
+				}
+				settings, env, err := PrepareModelRoute(testwait.Context(t), env)
+				if err != nil {
+					t.Fatal(err)
+				}
+				arg := settings.Inline
+				if settings.File != "" {
+					t.Cleanup(func() { _ = os.Remove(settings.File) })
+					arg = settings.File
+				}
+				r.takesOneTurn(t, env, "--settings", arg)
+				calls := r.gateway.messageHeaders()
+				if len(calls) == 0 {
+					t.Fatal("the gateway got no model call")
+				}
+				var want []string
+				if issue != "" {
+					project, _, _ := strings.Cut(issue, "-")
+					want = []string{"legion-project:" + project + ",legion-issue:" + issue}
+				}
+				for _, call := range calls {
+					if got := call.Values("X-Litellm-Tags"); !slices.Equal(got, want) {
+						t.Errorf("a model call carried x-litellm-tags %q, want %q", got, want)
+					}
+					if got := call.Get("X-Route-Probe"); got != "kept" {
+						t.Errorf("a model call carried X-Route-Probe %q, want the role's own value", got)
+					}
+				}
+			})
+		}
 	}
 }

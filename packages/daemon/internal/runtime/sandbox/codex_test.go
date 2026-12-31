@@ -69,6 +69,9 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	}) {
 		t.Fatal("Codex did not render the gateway model and native reasoning effort separately")
 	}
+	if !slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, "legion-issue:"+spec.Issue) }) {
+		t.Fatalf("Codex does not report the launch's issue %s to the gateway", spec.Issue)
+	}
 	invalid := spec
 	invalid.Model = "gpt-6.2-sol-daybreak:unknown"
 	if _, err := r.prepare(invalid); err == nil || !strings.Contains(err.Error(), "reasoning effort") {

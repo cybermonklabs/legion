@@ -1511,6 +1511,10 @@ A role can supply its own route with `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN` wh
 Every Claude bridge launch defaults `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` to `65536` so Claude Code can include long Model Context Protocol (MCP) tool descriptions.
 A value supplied in the role's environment takes precedence.
 
+Each Claude Code launch reports its issue to the model gateway. Where the role's `LEGION_ISSUE` is an issue key, Legion adds the line `x-litellm-tags: legion-project:<project>,legion-issue:<issue>` to `ANTHROPIC_CUSTOM_HEADERS` in Claude Code's environment, on each of the routes above and for a role that the pod's launcher runs itself.
+Legion keeps the role's other lines of that variable and replaces a line of the same header.
+The gateway writes the tags into the call's spend row, unless the call's body holds its own `tags` list.
+
 ### How a harness plugs in
 
 Every harness runs behind `legion worker-shim`, which speaks Oh My Pi's RPC frames to it
@@ -1560,6 +1564,7 @@ The Codex launcher refuses a different provider prefix or unknown effort.
 The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
 Enable `dispatch_token_broker: true` and configure the role pod's broker exchange identity. The Codex role launch checks that the running pod holds both projections.
 Its native provider reloads the token on refresh and after a gateway authentication refusal.
+Each of its model calls sends the header `x-litellm-tags` with `legion-project:<project>,legion-issue:<issue>` for the launch's issue, so the gateway's spend row names the issue. A launch whose issue is not an issue key sends no tag.
 
 On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH`.
 Set the tmux pane's `LEGION_CODEX_TOKEN_FILE` to the absolute path of its gateway credential file.

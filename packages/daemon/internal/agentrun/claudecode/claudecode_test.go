@@ -29,7 +29,7 @@ func prepare(t *testing.T) (*claudecode.Claude, claudecode.Settings) {
 	settings := claudecode.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/adapter/dist/index.js"},
 		Claude:      "/opt/claude/bin/claude",
-		Environment: []string{"HOME=/home/legion", "ANTHROPIC_API_KEY=x", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
+		Environment: []string{"HOME=/home/legion", "ANTHROPIC_API_KEY=x", "LEGION_CLAUDE_INBOX=/run/inbox.sock", "LEGION_ISSUE=ABC-12"},
 		Directory:   filepath.Join(dir, "work"),
 		ConfigDir:   filepath.Join(dir, "config"),
 		Temporary:   "/tmp/a7",
@@ -72,6 +72,9 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 		if strings.HasPrefix(entry, "LEGION_CLAUDE_INBOX=") {
 			t.Error("the environment has the inbox of the old way beside the launcher's socket")
 		}
+	}
+	if want := "ANTHROPIC_CUSTOM_HEADERS=x-litellm-tags: legion-project:ABC,legion-issue:ABC-12"; !slices.Contains(command.Environment, want) {
+		t.Errorf("the environment lacks %s, which reports the role's issue in each model call", want)
 	}
 }
 
