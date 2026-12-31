@@ -222,16 +222,23 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 		if s.older == nil {
 			s.older = &olderKept{err: err}
 		}
+		if errors.As(err, new(*keptWalkAwaited)) {
+			s.handOverOlder()
+		}
 		return true
 	case older == nil:
 		s.older = nil
 		return false
 	}
 	s.older = older
+	s.handOverOlder()
+	return true
+}
+
+func (s *roleSend) handOverOlder() {
 	if !s.handingOver {
 		s.handingOver = startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
 	}
-	return true
 }
 
 func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
