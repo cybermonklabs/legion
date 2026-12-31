@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,7 +72,10 @@ func TestAMessageHeldAtTheMoveToCodexGoesOverEnvoy(t *testing.T) {
 				return cmp.Or(tc.before, runtime.BackendOmp)
 			}
 			r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: typed, commandPrompts: command, appOwners: noAppOwners,
-				agentRole: acp, backendFor: backend, agentRun: runs.ordered}
+				agentRole: acp, backendFor: backend, agentRun: runs.ordered,
+				repository: func(context.Context, string) (launchRepository, error) {
+					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
+				}}
 			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
 				return taskByCommand(c, heldGoesByEnvoy(backend(c.Role)), moved.Load(), runs.ordered(c.Token, c.Generation))
 			}
@@ -188,7 +192,7 @@ func TestAHeldMessageThatGoesOverEnvoyTellsItsNewsOnce(t *testing.T) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	runner := &outbox{pool: st.Pool(), records: record.NewStore(), now: time.Now, log: quietLogger()}
-	news := []byte(`{"task": "Keep these exact words.", "items": [{"issue": "` + custodyTestIssue + `", "audience": "holder", "step": "spec", "from": null, "to": 5}]}`)
+	news := []byte(`{"task": "Keep these exact words.", "items": [{"issue": "` + custodyTestIssue + `", "audience": "holder", "step": "spec", "from": null, "to": 5, "generation": 1, "tree_generation": 1}]}`)
 	c := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Role: claim.RoleImplementer}
 	if err := runner.tellHeld(ctx, c, supervise.Delivery{ID: "held-with-news", News: news}, "Keep these exact words."); err != nil {
 		t.Fatal(err)
