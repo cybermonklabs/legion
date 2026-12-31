@@ -4,10 +4,13 @@ package main
 
 import (
 	"crypto/ecdsa"
+	_ "embed"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -34,8 +37,19 @@ const (
 	endedToken    = "token_not_live"
 )
 
+//go:embed loss_notes_live_test.go
+var thisFile string
+
 func init() {
 	runCases = func(m *testing.M) int {
+		if listed := strings.Fields(os.Getenv("CIPHERD_LOSS_TESTS")); len(listed) > 0 {
+			for _, test := range regexp.MustCompile(`(?m)^func ((?:Test|Fuzz|Example)\w*)\(`).FindAllStringSubmatch(thisFile, -1) {
+				if !slices.Contains(listed, test[1]) {
+					fmt.Fprintf(os.Stderr, "%s runs nowhere: no list of BUILD.bazel for loss_notes_live_test.go names it\n", test[1])
+					return 1
+				}
+			}
+		}
 		return dispatchstoretest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false)
 	}
 }

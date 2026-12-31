@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 var ErrBrokerRefused = errors.New("dispatchread: the broker's own account token was refused or could not be read")
@@ -42,9 +43,7 @@ func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Acco
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	direct := *httpClient
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: &direct, clock: clk, timeout: timeout, limit: limit}
+	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: redirects.Refused(httpClient), clock: clk, timeout: timeout, limit: limit}
 }
 
 func (r Reader) timeouts() clock.Timeouts {

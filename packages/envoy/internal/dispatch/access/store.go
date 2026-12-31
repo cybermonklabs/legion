@@ -83,9 +83,9 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 // takes no lock finds that the removal owes the revocation of the person's machine logins
 // (RemovalOwes), since the person's approve does not wait for the lock and is refused while
 // another holds it; a removal that finds it owes only under the project's lock takes it then
-// without waiting (store.RecordMachineLoginRevocation). A write of a group (PutGroup, DeleteGroup)
-// takes the name and then the projects its delete sweeps; a write of a project's list that names a
-// group takes the same name before the project (LockForAccessWrite), so a delete of that group and
+// without waiting (store.RecordMachineLoginRevocation). A write of a group (PutGroup and DeleteGroup,
+// which only test builds hold) takes the name and then the projects its delete sweeps; a write of a
+// project's list that names a group takes the same name before the project (LockForAccessWrite), so a delete of that group and
 // the write are ordered by the name: the delete waits for the write and then sweeps its row, or the
 // write, seeing the delete committed, finds no group. Each advisory lock this package takes itself
 // lifts the session's default statement_timeout while keeping any bound the transaction set of its
@@ -217,8 +217,8 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // OwnerAllowed answers owner's stored form, the canonical login, when owner may own a project or a
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
-// transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
-// the insert trigger stores as its owner (projects_owner_from_default; createProject). It
+// transfer (SetOwner), a group's write (PutGroup, in test builds alone), and a project's create,
+// whose default assignee the insert trigger stores as its owner (projects_owner_from_default; createProject). It
 // reads the person's row for share, held until q's transaction ends, so a change of their kind
 // (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
 // that makes them an owner and refuses them, or commits first and is read here. The access
