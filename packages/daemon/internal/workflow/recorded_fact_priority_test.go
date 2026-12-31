@@ -56,15 +56,15 @@ func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 		seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 		parent := "LEGION-208"
 		child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
-			Title: "LEGION-209", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1, Resolved: inherited}
+			Title: "LEGION-209", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 9, PrioritySeq: 7, Resolved: inherited}
 		seedAt(t, pool, child, phase.Implementing)
 		child.Status, child.TodoMoveSeq = "todo", child.LastDispatchSeq
 		engine := stepEngine(nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.ReenterChild(ctx, tx, child, RecordedFact(child))
 		})
-		if got := issueRecord(t, pool, "LEGION-209"); got == nil || got.Generation != 4 || got.Priority != record.NoPriority || got.Resolved != inherited {
-			t.Fatalf("the re-entered child = %+v, want generation 4 with no own priority and the inherited %+v its record held", got, inherited)
+		if got := issueRecord(t, pool, "LEGION-209"); got == nil || got.Generation != 4 || got.Priority != record.NoPriority || got.Resolved != inherited || got.PrioritySeq != 7 {
+			t.Fatalf("the re-entered child = %+v, want generation 4 with no own priority and the inherited %+v at sequence 7 its record held", got, inherited)
 		}
 	})
 	t.Run("an adopted todo member", func(t *testing.T) {
@@ -73,14 +73,14 @@ func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 		root := stepRoot(t, pool, phase.Implementing)
 		seedAt(t, pool, root, phase.Implementing)
 		queued := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
-			Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Resolved: inherited}
+			Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 9, PrioritySeq: 7, Resolved: inherited}
 		seedIssue(t, pool, queued)
 		engine := stepEngine(nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.Adopt(ctx, tx, queued, root, intake.AdoptedChild{Issue: queued.Key, Parent: root.Key})
 		})
-		if got := issueRecord(t, pool, "LEGION-300"); got == nil || got.Tree != root.Tree || got.Resolved != inherited {
-			t.Fatalf("the adopted member = %+v, want it in %s with the inherited %+v its record held", got, root.Tree, inherited)
+		if got := issueRecord(t, pool, "LEGION-300"); got == nil || got.Tree != root.Tree || got.Resolved != inherited || got.PrioritySeq != 7 {
+			t.Fatalf("the adopted member = %+v, want it in %s with the inherited %+v at sequence 7 its record held", got, root.Tree, inherited)
 		}
 	})
 }
