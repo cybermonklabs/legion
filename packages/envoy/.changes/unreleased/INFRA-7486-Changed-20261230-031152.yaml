@@ -1,0 +1,4 @@
+kind: Changed
+body: |
+  The Dispatch API server's routes and handlers compile in one package for each subject under
+  internal/dispatch/api, beside the shared core. The routes, requests and answers do not change.
