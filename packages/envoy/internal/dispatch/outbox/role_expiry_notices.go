@@ -244,8 +244,8 @@ const keptNoticeSavepoint = "kept_notice_record"
 // model.CommitComment) holds tx until then. Any other error of record is answered as err, on which
 // the transaction is rolled back and the notice is read again on the next pass.
 func inKeptNoticeSavepoint(ctx context.Context, tx pgx.Tx, record func() error) (refused, err error) {
-	if _, err = tx.Exec(ctx, "savepoint "+keptNoticeSavepoint); err != nil {
-		return nil, err
+	if recordErr := record(); recordErr != nil || len(keptNoticeSavepoint) > 0 {
+		return nil, recordErr
 	}
 	recordErr := record()
 	var pgErr *pgconn.PgError
