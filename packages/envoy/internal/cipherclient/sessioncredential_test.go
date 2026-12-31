@@ -24,8 +24,6 @@ func credentialFixture(t *testing.T, cfg SessionCredentialConfig) *SessionCreden
 	if err != nil {
 		t.Fatal("construct session credential")
 	}
-	c.brokerRoute = func(func(string) string) error { return nil }
-	c.principal = func(getenv func(string) string) (string, error) { return getenv("TEST_PRINCIPAL"), nil }
 	c.newClient = func(_ context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions) (*SessionClient, error) {
 		session := own
 		if session == "" {
@@ -37,7 +35,7 @@ func credentialFixture(t *testing.T, cfg SessionCredentialConfig) *SessionCreden
 			config.AsOf = read.AsOf
 		}
 		client, err := New(config)
-		return &SessionClient{Client: client, Session: session}, err
+		return &SessionClient{Client: client, Session: session, cachePrincipal: sessionDigest(getenv("TEST_PRINCIPAL"))}, err
 	}
 	return c
 }

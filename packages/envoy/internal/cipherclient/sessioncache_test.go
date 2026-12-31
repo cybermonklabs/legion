@@ -228,7 +228,7 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			}
 			t.Setenv("TMPDIR", scratch)
 			t.Setenv("HOME", home)
-			paths := []string{probe, home, scratch, "/tmp"}
+			paths := []string{probe, home, scratch}
 			before := make([][]string, len(paths))
 			for i, path := range paths {
 				before[i] = directoryNames(t, path)

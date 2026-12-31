@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/net/idna"
 
@@ -34,17 +35,16 @@ type SessionCredentialConfig struct {
 
 // SessionCredential obtains a broker token and its proof key for one HTTP origin.
 type SessionCredential struct {
-	cfg         SessionCredentialConfig
-	read        *ReadTrade
-	newClient   func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error)
-	principal   func(func(string) string) (string, error)
-	brokerRoute func(func(string) string) error
+	cfg       SessionCredentialConfig
+	read      *ReadTrade
+	newClient func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error)
 
 	mu        ctxlock.Mutex
 	client    *SessionClient
 	clientKey sessionCacheKey
 	held      *sessionAccess
 	refused   string
+	deviceKey string
 }
 
 // NewSessionCredential checks the config and defers file reads and network calls to the first
@@ -64,7 +64,7 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 	}
 	cfg.Origin = origin
 	cfg.Session = strings.TrimSpace(cfg.Session)
-	c := &SessionCredential{cfg: cfg, newClient: NewSessionClient, principal: SessionPrincipal, brokerRoute: BrokerRoute}
+	c := &SessionCredential{cfg: cfg}
 	if cfg.Read {
 		c.read = &ReadTrade{AsOf: cfg.AsOf}
 	}
@@ -80,10 +80,24 @@ func (c *SessionCredential) Transport(base http.RoundTripper) http.RoundTripper 
 	return &sessionCredentialTransport{credential: c, base: base}
 }
 
-func (c *SessionCredential) makeClient(ctx context.Context) (*SessionClient, error) {
-	return c.newClient(ctx, c.cfg.Getenv, c.cfg.Session, c.read, SessionClientOptions{
-		UserAgent: c.cfg.UserAgent, Log: c.cfg.Log,
-	})
+func (c *SessionCredential) makeClient(ctx context.Context, getenv func(string) string) (*SessionClient, error) {
+	opts := SessionClientOptions{UserAgent: c.cfg.UserAgent, Log: c.cfg.Log}
+	if c.newClient != nil {
+		return c.newClient(ctx, getenv, c.cfg.Session, c.read, opts)
+	}
+	return newSessionClient(ctx, getenv, c.cfg.Session, c.read, opts, true)
+}
+
+func sessionEnvironment(getenv func(string) string) func(string) string {
+	values := make(map[string]string)
+	return func(name string) string {
+		if value, read := values[name]; read {
+			return value
+		}
+		value := getenv(name)
+		values[name] = value
+		return value
+	}
 }
 
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
@@ -94,51 +108,44 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	getenv := c.cfg.Getenv
-	if err := c.brokerRoute(getenv); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(getenv(IdentityVar)) == IdentityTokenFile {
-		client, err := c.makeClient(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return sessionClientAccess(ctx, client, sessionCacheLookup{})
-	}
-	principal, err := c.principal(getenv)
+	getenv := sessionEnvironment(c.cfg.Getenv)
+	client, err := c.makeClient(ctx, getenv)
 	if err != nil {
 		return nil, err
 	}
+	if c.deviceKey != "" && client.deviceKey != "" && c.deviceKey != client.deviceKey {
+		return nil, ErrDeviceLoginReplaced
+	}
+	if client.TokenFile {
+		return sessionClientAccess(ctx, client, sessionCacheLookup{})
+	}
 	key := sessionCacheKey{
-		Version: sessionCacheVersion, Broker: WithoutTrailingSlashes(strings.TrimSpace(getenv(BrokerURLVar))),
-		Origin: c.cfg.Origin, Principal: principal, Session: c.cfg.Session, Cut: c.cfg.AsOf,
+		Version: sessionCacheVersion, Broker: sessionDigest(client.Client.brokerURL.Raw()),
+		Origin: c.cfg.Origin, Principal: client.cachePrincipal, Session: client.Session, Cut: c.cfg.AsOf,
 	}
 	if c.read != nil {
 		key.Scope = oauthwire.ScopeRead
 	}
 	if c.client == nil || c.clientKey != key {
-		client, err := c.makeClient(ctx)
-		if err != nil {
-			return nil, err
-		}
 		c.client, c.clientKey, c.held, c.refused = client, key, nil, ""
-	}
-	if c.client.TokenFile {
-		return sessionClientAccess(ctx, c.client, sessionCacheLookup{})
 	}
 	now := c.client.Client.Now()
 	if c.held != nil && sessionTokenFresh(c.held.token, key.Scope, now) {
 		return c.held, nil
 	}
-	lookup := sessionCacheLookup{dir: getenv("XDG_RUNTIME_DIR"), key: key}
+	lookup := sessionCacheLookup{dir: getenv("XDG_RUNTIME_DIR"), key: key, log: c.cfg.Log}
 	cache, err := lockSessionCache(ctx, lookup, true)
 	if err != nil {
 		return nil, err
 	}
 	if cache != nil {
 		defer cache.close()
+		cache.reclaim(now)
 		if kept := cache.live(c.client.Client.Now(), c.refused); kept != nil {
 			c.held = kept
+			if client.deviceKey != "" {
+				c.deviceKey = client.deviceKey
+			}
 			return kept, nil
 		}
 	}
@@ -153,6 +160,9 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		return nil, err
 	}
 	c.held = access
+	if client.deviceKey != "" {
+		c.deviceKey = client.deviceKey
+	}
 	if cache != nil && sessionTokenFresh(access.token, key.Scope, c.client.Client.Now()) {
 		cache.store(access)
 	}
@@ -171,7 +181,10 @@ func sessionClientAccess(ctx context.Context, client *SessionClient, lookup sess
 }
 
 func (c *SessionCredential) drop(ctx context.Context, access *sessionAccess) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
 	if err := c.mu.LockContext(ctx); err != nil {
+		access.cache.failed("drop rejected credential", err)
 		return
 	}
 	defer c.mu.Unlock()
@@ -184,7 +197,10 @@ func (c *SessionCredential) drop(ctx context.Context, access *sessionAccess) {
 		c.client.Client.drop(ctx, access.token)
 	}
 	cache, err := lockSessionCache(ctx, access.cache, false)
-	if err == nil && cache != nil {
+	if err != nil {
+		access.cache.failed("lock cache to drop rejected credential", err)
+	}
+	if cache != nil {
 		defer cache.close()
 		cache.drop(token)
 	}
@@ -211,7 +227,8 @@ func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response,
 	if r.Body != nil && r.Body != http.NoBody {
 		body, err := r.GetBody()
 		if err != nil {
-			return resp, nil
+			_ = resp.Body.Close()
+			return nil, errors.New("could not reopen the request body for credential replay")
 		}
 		retry.Body = body
 	}
@@ -234,9 +251,8 @@ func (t *sessionCredentialTransport) send(r *http.Request) (*http.Response, bool
 	signer := t.signed
 	t.mu.Unlock()
 	resp, err := signer.RoundTrip(authorizedCredentialRequest(r, access.token.AccessToken))
-	inactive := !access.tokenFile && err == nil && resp.StatusCode == http.StatusUnauthorized &&
-		resp.Body != nil && refusedAsNotActive(resp)
-	if inactive {
+	inactive := err == nil && refusedAsNotActive(resp)
+	if inactive && !access.tokenFile {
 		t.credential.drop(r.Context(), access)
 	}
 	return resp, inactive, err
