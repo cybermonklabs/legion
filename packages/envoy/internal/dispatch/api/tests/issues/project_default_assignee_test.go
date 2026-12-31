@@ -53,7 +53,7 @@ func TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing(t *testing.T) {
 		t.Fatalf("changed = %#v, want alice", changed)
 	}
 	cleared := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/CORE",
-		map[string]any{"default_assignee": nil}, "alice")
+		map[string]any{"default_assignee": ""}, "alice")
 	if cleared.Code != http.StatusBadRequest || !strings.Contains(cleared.Body.String(), `"code":"INVALID_PROJECT"`) {
 		t.Fatalf("clearing the default: status=%d body=%s, want 400 INVALID_PROJECT", cleared.Code, cleared.Body.String())
 	}
@@ -77,7 +77,7 @@ func TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin(t *testing.T) {
 
 	missing := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/NOPE",
 		map[string]any{"default_assignee": "bob"}, "alice")
-	if missing.Code != http.StatusNotFound {
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"PROJECT_NOT_FOUND"`) {
 		t.Fatalf("unknown project: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 	unlisted := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/CORE",
@@ -91,23 +91,22 @@ func TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin(t *testing.T) {
 	}
 }
 
-// A patch that names no member at all is refused and stores nothing, as one whose default_assignee
-// is null is: a project always names the person its unowned work lands on, so neither `{}` nor
-// `{"default_assignee": null}` may wipe it.
-func TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee(t *testing.T) {
+// A patch whose default_assignee is null names no assignee and leaves the stored one as it is, also
+// where the patch writes another member: a project always names the person its unowned work lands on.
+func TestAPatchWithANullDefaultAssigneeKeepsTheStoredOne(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateDefaultAssigneeProject(t, handler, "CORE", "Core")
 	apitest.PutDefaultAssignee(t, handler, "CORE", "bob")
 
-	absent := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/CORE",
-		map[string]any{}, "alice")
-	if absent.Code != http.StatusBadRequest {
-		t.Fatalf("a body without default_assignee: status=%d body=%s, want 400", absent.Code, absent.Body.String())
+	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/CORE",
+		map[string]any{"default_assignee": nil, "proven_sessions": true}, "alice")
+	if patched.Code != http.StatusOK || !strings.Contains(patched.Body.String(), `"proven_sessions":true`) {
+		t.Fatalf("a patch with a null default_assignee: status=%d body=%s, want 200 with proven_sessions on", patched.Code, patched.Body.String())
 	}
 	defaults := listedDefaultAssignees(t, apitest.DispatchRequest(t, handler, http.MethodGet, defaultAssigneesPath, nil, "alice"))
 	if len(defaults) != 1 || defaults[0].Project != "CORE" || defaults[0].Assignee != "bob" {
-		t.Fatalf("a refused patch changed the stored default: %#v, want CORE/bob", defaults)
+		t.Fatalf("a patch with a null default_assignee changed the stored default: %#v, want CORE/bob", defaults)
 	}
 }
 

@@ -98,7 +98,7 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 	}
 
 	cleared := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/NAMED",
-		map[string]any{"default_assignee": nil}, "alice")
+		map[string]any{"default_assignee": ""}, "alice")
 	if cleared.Code != http.StatusBadRequest || !strings.Contains(cleared.Body.String(), `"code":"INVALID_PROJECT"`) {
 		t.Fatalf("clearing a stored default: status=%d body=%s, want 400 INVALID_PROJECT", cleared.Code, cleared.Body.String())
 	}
@@ -254,7 +254,7 @@ func TestAnInvalidProjectIsRefusedForABearerAndAPerson(t *testing.T) {
 				response *httptest.ResponseRecorder
 			}{
 				{"bearer", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
-					"key": input.key, "name": input.projectName, "actor": apitest.SessionActor(),
+					"key": input.key, "name": input.projectName, "default_assignee": "alice", "actor": apitest.SessionActor(),
 				})},
 				{"person", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 					"key": input.key, "name": input.projectName,
