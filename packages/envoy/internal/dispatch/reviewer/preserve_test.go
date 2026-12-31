@@ -93,6 +93,38 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 	}
 }
 
+// The address of a badge's link often begins its picture's address, so the longer address does not
+// stand for the link.
+func TestARewriteKeepsALinkWhoseAddressBeginsAnotherInTheText(t *testing.T) {
+	const (
+		link    = "https://ci.test/workflows/ci.yml"
+		picture = "![ci](" + link + "/badge.svg)"
+		badge   = "[" + picture + "](" + link + ")"
+	)
+	for name, test := range map[string]struct {
+		was, now string
+		kept     bool
+	}{
+		"the picture without its link":        {was: "The run is red " + badge + ".", now: "The run fails " + picture + "."},
+		"a text link beside a longer address": {was: "See [the run](" + link + ") and " + link + "/logs.", now: "See the run and " + link + "/logs."},
+		"the picture with its link":           {was: "The run is red " + badge + ".", now: "The run fails " + badge + ".", kept: true},
+		"a bare link in bold":                 {was: "The run is red: " + link, now: "The run fails: **" + link + "**", kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			question := func(body string) Text { return Text{Kind: KindAsk, Body: body} }
+			option := func(description string) Text {
+				return Text{Kind: KindAsk, Body: "Ship?", Options: []model.AskOption{{Label: "Hold", Description: description}}}
+			}
+			for place, textOf := range map[string]func(string) Text{"question": question, "option": option} {
+				got := Preserve(Record{Text: textOf(test.was)}, "", textOf(test.now))
+				if (got == nil) != test.kept || (got != nil && got.Rule != KeepLinks) {
+					t.Errorf("in the %s: Preserve = %+v, want the rewrite applied: %t, and refused only for %s", place, got, test.kept, KeepLinks)
+				}
+			}
+		})
+	}
+}
+
 // The first line is kept only where the question has more than one line and that line has 12
 // words or fewer; a comment keeps its first line by the same rule.
 func TestTheFirstLineIsKeptWhereItIsShortAndNotAlone(t *testing.T) {

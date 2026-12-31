@@ -404,8 +404,9 @@ func keepLines(was, now string, first Keep) *NotApplied {
 			return &NotApplied{KeepPictureLines, "the rewrite drops or changes the picture line " + strconv.Quote(line)}
 		}
 	}
+	kept := links(now)
 	for _, link := range links(was) {
-		if !strings.Contains(now, link) {
+		if !slices.Contains(kept, link) {
 			return &NotApplied{KeepLinks, "the rewrite drops the link " + strconv.Quote(link)}
 		}
 	}
@@ -414,8 +415,9 @@ func keepLines(was, now string, first Keep) *NotApplied {
 
 func keepOptionLinks(was, now []model.AskOption) *NotApplied {
 	for i, option := range was {
+		kept := links(now[i].Description)
 		for _, link := range links(option.Description) {
-			if !strings.Contains(now[i].Description, link) {
+			if !slices.Contains(kept, link) {
 				return &NotApplied{KeepLinks, fmt.Sprintf("the rewrite drops the link %s of option %d's description", strconv.Quote(link), i+1)}
 			}
 		}
@@ -475,7 +477,7 @@ var (
 func links(text string) []string {
 	var found []string
 	add := func(link string) {
-		if link = strings.TrimRight(link, ".,;:!?"); link != "" && !slices.Contains(found, link) {
+		if link = strings.TrimRight(link, ".,;:!?*_~"); link != "" && !slices.Contains(found, link) {
 			found = append(found, link)
 		}
 	}
