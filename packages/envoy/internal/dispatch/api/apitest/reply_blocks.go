@@ -49,9 +49,9 @@ type CommentThreadRead struct {
 
 func ReadCommentThread(t *testing.T, handler http.Handler, id string) CommentThreadRead {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+id, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read comment %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
-	return DecodeBody[CommentThreadRead](t, response)
+	return DecodeThread(t, response.Body.Bytes(), func(read *CommentThreadRead) any { return &read.Comment })
 }

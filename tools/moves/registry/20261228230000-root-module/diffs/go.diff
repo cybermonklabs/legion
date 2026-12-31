@@ -1044,10 +1044,10 @@ index 4442e9633aa045ff250faad3d8dfa9cb71163eb4..18b5d07f43ad81a309eb0995d1dea790
  	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
  		args = append(args, "-overlay", overlay)
 diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
-index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede96c8e492 100644
+index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de14a6a3fc 100644
 --- a/packages/envoy/internal/contracts/generated.go
 +++ b/packages/envoy/internal/contracts/generated.go
-@@ -612,7 +612,7 @@ var DispatchTextEventTypes = []string{
+@@ -589,7 +589,7 @@ var DispatchEventTypes = []string{
  // which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
  // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
  // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
@@ -1056,7 +1056,7 @@ index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede
  // a case is of.
  const CheckCICaseJobRecorded = "job_recorded"
  
-@@ -686,7 +686,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
+@@ -663,7 +663,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
  // counted as Unicode code points, the rating's reason holds. Generated from
  // LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST and LEGION_PLAN_REASON_MAX in
  // packages/contracts, so Dispatch's record of the retro and the Legion daemon's completion route,
@@ -1065,7 +1065,7 @@ index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede
  // and the plugins' tools hold one scale.
  const PlanRatingLeast = 1
  const PlanRatingMost = 5
-@@ -707,7 +707,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
+@@ -684,7 +684,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
  // and the merge, which no plan names, at the place 0. The results of a run that ended. The codes of
  // the step write's refusals that no retry changes. Generated from STEP_KINDS, STEP_RESULTS and the
  // STEP_*_CODE constants in packages/contracts: Dispatch's store and route use them, and the Legion
@@ -1074,7 +1074,7 @@ index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede
  const (
  	StepKindStep       = "step"
  	StepKindRetro      = "retro"
-@@ -740,7 +740,7 @@ const (
+@@ -717,7 +717,7 @@ const (
  // whose plan is the plan of another issue (a writer that is not the daemon's session is refused
  // StepWriterCode). Generated from PLAN_INPUT_CODE and PLAN_OTHER_ISSUE_CODE in packages/contracts:
  // Dispatch's plan route answers them, and the Legion daemon reads them through
@@ -1083,7 +1083,7 @@ index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede
  const (
  	PlanInputCode      = "PLAN_INPUT"
  	PlanOtherIssueCode = "PLAN_OTHER_ISSUE"
-@@ -749,7 +749,7 @@ const (
+@@ -726,7 +726,7 @@ const (
  // StepAgentTextPattern is the form of the agent, the session and the model a step record names:
  // printable ASCII with no space, from 1 to 128 characters. Generated from STEP_AGENT_TEXT_PATTERN in
  // packages/contracts: Dispatch's step write refuses text outside it, and the Legion daemon, through
@@ -1092,7 +1092,7 @@ index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede
  const StepAgentTextPattern = "^[!-~]{1,128}$"
  
  // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
-@@ -758,7 +758,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
+@@ -735,7 +735,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
  
  // StepAnswersMax is the most models a step record's answers names, each with its count of calls.
  // Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
@@ -1101,7 +1101,7 @@ index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede
  const StepAnswersMax = 16
  
  // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
-@@ -766,7 +766,7 @@ const StepAnswersMax = 16
+@@ -743,7 +743,7 @@ const StepAnswersMax = 16
  // a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either
  // side gives. Generated from STEP_TASK_PATTERN, STEP_TASK_MAX and STEP_TASK_RULE_WORDS in
  // packages/contracts: Dispatch's step write and plan write refuse a task outside it, and the
@@ -1110,6 +1110,19 @@ index 593311f9edaf66705a8915e8d0f90cfe4f06713f..73e05cb6ed850eca175175e9f7be4ede
  // such an id, whose steps Dispatch could record none of.
  const StepTaskPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
  const StepTaskMax = 64
+diff --git a/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go b/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
+index 171d7d05fcd3d131fc782b59b64d71ebe692d2b6..868e561806fdd790d8bab054ea73eebece9d3ef7 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
++++ b/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
+@@ -151,7 +151,7 @@ func (p *PoolStatements) Drive(t *testing.T, what string, send func()) {
+ }
+ 
+ func goroutinesOfWindow(window string) string {
+-	return strings.Join(goroutinetest.Labelled(driveWindowLabel, window, "github.com/sjawhar/envoy/"), "\n\n")
++	return strings.Join(goroutinetest.Labelled(driveWindowLabel, window, "github.com/cybermonklabs/legion/packages/envoy/"), "\n\n")
+ }
+ 
+ func (p *PoolStatements) Settle(t *testing.T, what string) {
 diff --git a/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go b/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
 index 560efbd64debee356800c131ae489263578c3176..8af1303a83fa46f7117bfb7e78b02dfea4ae7797 100644
 --- a/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
@@ -1152,7 +1165,7 @@ index 77b74c1e7a44c09ca4ec9a9d187abd75d60057b2..23daaa36db963bb1c26ff5b409a27c6a
  
  func ciResultsModelsCheck(id, property, thing string) string {
 diff --git a/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go b/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go
-index ac48723a695e4aea2f3bbf257a4f166d80c81859..bdf431fabec9a6bd517b1c53a99030796f4e11b4 100644
+index 83678c2f9866eafd558da960dde6b9fea1e9e890..c20d2976edeaaf37e9fae2f44c45b1d61f9f730f 100644
 --- a/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go
 +++ b/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go
 @@ -793,7 +793,7 @@ var (

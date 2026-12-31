@@ -304,7 +304,7 @@ index c2517f260284c71feb184e30c3c37c7f0ee43e2d..8937fb6e89acc6af242999204ef32800
  Remove a label from `KNOWN_FAILURES` with its repair.
  The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 diff --git a/packages/atefake/ARCHITECTURE.md b/packages/atefake/ARCHITECTURE.md
-index 52789cf270581fca3d7ba4e19de90454802d4cff..58b8efc972642a995e79308d63e42a22d45c26d8 100644
+index d97b2e60777a628570aece938c8d0f16dd3d1371..4bd318cc918baa40856556dcea0a631ab74c1297 100644
 --- a/packages/atefake/ARCHITECTURE.md
 +++ b/packages/atefake/ARCHITECTURE.md
 @@ -84,10 +84,10 @@ Inside them, four differences remain:
@@ -320,7 +320,7 @@ index 52789cf270581fca3d7ba4e19de90454802d4cff..58b8efc972642a995e79308d63e42a22
 +Each module that the fixture's packages and tests compile, and that the root module also uses, has the same version in both, so Bazel and the go command build it from the same code.
 +The one exception is `k8s.io/utils`: the fixture's `go.mod` selects `v0.0.0-20260626114624-be93311217bd`, and the root module, which Bazel builds from, selects `v0.0.0-20260707023825-cf1189d6abe3`.
  
- This test-only package has no note in `.dispatch/architecture/`.
+ `.dispatch/architecture/daemon-supervision.md` at the repository root is the note that lists this package.
 diff --git a/packages/contracts/README.md b/packages/contracts/README.md
 index 0eaf5752ee4cc1f61493e116a8ecf00aa6c7aead..a18937275d7becc61e8d72cbdd5f901b6ba064f7 100644
 --- a/packages/contracts/README.md
@@ -521,7 +521,7 @@ index bf2b32e65799fc2ce7568754fd980be216b1ca64..f0abbcbd30b110e0b70bfeff1fbe1118
  - Without `DISPATCH_TEST_DATABASE_URL` for Dispatch or `BROKER_TEST_DATABASE_URL` for the broker, most Postgres-backed tests skip, and `go test` still prints `ok`.
    `scripts/database-skips.sh` fails a run on any skip.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 68bbe85798805f772e74e3179c652557baa2850a..97b072bf36b76b7f4efd667a2ef7879493168d82 100644
+index 371c917984d23c2cdfd7823c1d5e5fc9db2b8899..01b3290f4014f4077f91004808fc3a0aba2feda8 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
 @@ -1,12 +1,12 @@
@@ -548,7 +548,7 @@ index 68bbe85798805f772e74e3179c652557baa2850a..97b072bf36b76b7f4efd667a2ef78794
    The measurement's query files, which read those lines, are in `docs/queries/`.
  
  - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
-@@ -1228,7 +1228,7 @@ The four share one module, which pins their dependency versions, and one image;
+@@ -1235,7 +1235,7 @@ The four share one module, which pins their dependency versions, and one image;
  
  - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
  
@@ -557,7 +557,7 @@ index 68bbe85798805f772e74e3179c652557baa2850a..97b072bf36b76b7f4efd667a2ef78794
  
  The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the separately released Pulumi components, their dependency rules and the `envoy-infra` command.
  
-@@ -1998,7 +1998,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -2005,7 +2005,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
    It stores the ids of a kept message's letter and of a pending hand-over's notice before the first publish, so that a repeat, also by another listener or once the lane changed, is the same message.
    `docs/architecture.md`, "Listener notices", has the lanes, the ids and the sizes.
  
@@ -566,7 +566,7 @@ index 68bbe85798805f772e74e3179c652557baa2850a..97b072bf36b76b7f4efd667a2ef78794
    Every Go client of the listener's `/v1` API uses the bodies in `listenerwire`, and Dispatch and its load test call the listener through `listenerclient`.
    Nearly every package imports `listenerwire` and few call the listener, so the client stands apart: a change of it builds and tests its callers alone.
    The listener, Dispatch, the webhook intake receiver and the daemon write their lines through `eventline` (`docs/architecture.md`, "Event lines").
-@@ -2234,7 +2234,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -2241,7 +2241,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
    `deadcode` reads each package of the server that a program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) imports, and names each function there that none of those programs can reach.
    It does not find a package that none of them imports.
    It also does not find an exported method of a type whose values go into an interface, since reflection could call that method.
@@ -575,7 +575,7 @@ index 68bbe85798805f772e74e3179c652557baa2850a..97b072bf36b76b7f4efd667a2ef78794
    A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
    golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
    Both leave out generated files.
-@@ -2402,7 +2402,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -2409,7 +2409,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
    The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
  
  - One value stamps nats-server's `gitCommit` in every Go binary and test that links the nats-server `go.mod` names: `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, which Bazel's build of the server takes through `//patches:nats-server-stamp.patch` and a build outside Bazel through `scripts/nats-server-stamp.sh`.
@@ -584,7 +584,7 @@ index 68bbe85798805f772e74e3179c652557baa2850a..97b072bf36b76b7f4efd667a2ef78794
    The value moves with the linked source in the same pull request, and `internal/testnats`'s `testnats_bazel_test` holds the server every `//bazel/nats` service runs to that commit and release.
    A hooked build of `scripts/forced-order.sh` links a patched copy of the server and takes no stamp.
  
-@@ -2642,7 +2642,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -2649,7 +2649,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
  
  ## Component notes
  

@@ -184,13 +184,15 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-9", role: claim.RoleReviewer, state: supervise.StateIdle},
 		{issue: cfg.Project + "-10", role: claim.RoleImplementer, state: supervise.StateIdle,
 			shape: func(c *supervise.Claim) { c.Session = "" }},
+		{issue: cfg.Project + "-11", role: claim.RoleImplementer, state: supervise.StateIdle,
+			shape: func(c *supervise.Claim) { c.Pending = nil }},
 	}
 
 	run := previousRun{}
 	want := 0
 	for _, seed := range seeds {
 		c := previousClaim(t, cfg, seed.issue, seed.issue, seed.role, seed.state)
-		c.PluginContract = stale
+		c.PluginContract, c.Pending = stale, owedTask(c.Token)
 		if seed.shape != nil {
 			seed.shape(&c)
 		}
@@ -264,7 +266,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateReady, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
-		PluginContract: 1, Locator: pluginTestLocator(token),
+		PluginContract: 1, Locator: pluginTestLocator(token), Pending: owedTask(token),
 	})
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))

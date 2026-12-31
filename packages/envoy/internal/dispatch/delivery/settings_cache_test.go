@@ -94,7 +94,7 @@ func recordSettingsWaits[S any](t *testing.T, wake <-chan struct{}, read func() 
 		defer r.mu.Unlock()
 		r.waits = append(r.waits, settingsWait[S]{retrying: retrying, pending: len(wake), seen: seen})
 	}
-	tuningFor(t).settingsWaiting.Store(&waiting)
+	setSettingsWaiting(t, tuningFor(t), &waiting)
 	return r
 }
 
@@ -222,7 +222,7 @@ func (l *settingsLoop) run(t *testing.T) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	loop := l.cache.loop()
-	loop.Waiting = func(at time.Time, ok bool) {
+	setLoopWaiting(t, &loop, func(at time.Time, ok bool) {
 		select {
 		case l.waits <- settingsLoopWait{at: at, ok: ok}:
 		case <-ctx.Done():
@@ -232,7 +232,7 @@ func (l *settingsLoop) run(t *testing.T) {
 		case <-l.resume:
 		case <-ctx.Done():
 		}
-	}
+	})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

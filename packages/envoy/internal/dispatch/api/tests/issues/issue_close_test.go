@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
@@ -402,6 +403,115 @@ func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t
 				t.Fatalf("%s after the refused close stands %s, want it open while %s is %s", rig.Issue, status, child.Key, tc.status)
 			}
 		})
+	}
+}
+
+// TestAReopenedTreeClosesFromTheBottomUpByVerifiedClose: in a project the parent-status rule
+// lists, a person's reopen of the closed C under the closed B and A moves B and A to in_progress.
+// While C is open, the daemon's verified close of B is refused for C, and that of A for B, though
+// A's own check already passes. C closes once its next change has merged and its check passes.
+// B's close then waits for B's own check, and A's close waits for B's close. Each status write of
+// B and A after the reopen is the rule's move to in_progress and then the daemon's verified close,
+// and the closes come C, then B, then A.
+func TestAReopenedTreeClosesFromTheBottomUpByVerifiedClose(t *testing.T) {
+	t.Parallel()
+	leaf := testserver.NewRuledCloseRig(t, "VCLTU")
+	middle, root := leaf, leaf
+	file := func(title, parent string) string {
+		t.Helper()
+		body := map[string]any{"project": leaf.Project, "title": title, "spec": "A spec\n", "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		created := apitest.DispatchRequest(t, leaf.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		return apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create "+title, created, http.StatusCreated)).Key
+	}
+	root.Issue = file("A: the root", "")
+	middle.Issue = file("B: the middle", root.Issue)
+	apitest.WantStatus(t, "put C under B", apitest.DispatchRequest(t, leaf.Handler, http.MethodPatch, "/api/v1/issues/"+leaf.Issue,
+		map[string]any{"parent": middle.Issue}, "alice"), http.StatusOK)
+	for _, key := range []string{leaf.Issue, middle.Issue, root.Issue} {
+		leaf.PatchDone(t, key)
+	}
+	var reopenedAfter int64
+	if err := leaf.Database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&reopenedAfter); err != nil {
+		t.Fatalf("read the last event: %v", err)
+	}
+	apitest.WantStatus(t, "reopen C", apitest.DispatchRequest(t, leaf.Handler, http.MethodPatch, "/api/v1/issues/"+leaf.Issue,
+		map[string]any{"status": "todo"}, "alice"), http.StatusOK)
+	for _, rig := range []testserver.CloseRig{middle, root} {
+		if status := rig.Status(t); status != "in_progress" {
+			t.Fatalf("premise: %s after the reopen of %s stands %s, want in_progress", rig.Issue, leaf.Issue, status)
+		}
+	}
+
+	apitest.PublishGatedSteps(t, leaf.Handler, leaf.Project, []string{model.GatedStepCriteria})
+	leaf.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+	middle.ApproveVerification(t, ":::check{#b1 when=\"default_branch\"}\nThe trunk carries the middle's document.\n:::\n")
+	root.ApproveVerification(t, ":::check{#a1 when=\"default_branch\"}\nThe trunk carries the root's document.\n:::\n")
+	root.Record(t, "a1", "pass", apitest.MergeCommit)
+	root.PassStands(t, "a1", model.PassStandsYes)
+	closeOf := func(rig testserver.CloseRig) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+	}
+	testserver.WantCloseRefused(t, closeOf(root), apicode.CloseChildOpen, middle.Issue)
+	testserver.WantCloseRefused(t, closeOf(middle), apicode.CloseChildOpen, leaf.Issue)
+
+	leaf.ProtectedMerge(t, 70)
+	leaf.Record(t, "k1", "pass", apitest.HeadCommit)
+	leaf.PassStands(t, "k1", model.PassStandsYes)
+	testserver.WantClosed(t, closeOf(leaf), core.CloseOutcomeClosedForTest)
+	testserver.WantCloseRefused(t, closeOf(middle), apicode.CloseCheckPending, "b1")
+	testserver.WantCloseRefused(t, closeOf(root), apicode.CloseChildOpen, middle.Issue)
+
+	middle.Record(t, "b1", "pass", apitest.MergeCommit)
+	middle.PassStands(t, "b1", model.PassStandsYes)
+	testserver.WantClosed(t, closeOf(middle), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, closeOf(root), core.CloseOutcomeClosedForTest)
+
+	rows, err := leaf.Database.Pool.Query(t.Context(), `
+		select issue_key, type, coalesce(payload ->> 'status', ''), actor ->> 'id', coalesce(payload -> 'close' ->> 'disposition', '')
+		from events
+		where id > $1 and issue_key = any($2) and (type = 'issue.closed' or (type = 'issue.updated' and payload -> 'changed' ? 'status'))
+		order by id
+	`, reopenedAfter, []string{leaf.Issue, middle.Issue, root.Issue})
+	if err != nil {
+		t.Fatalf("read the status writes: %v", err)
+	}
+	type statusWrite struct{ issue, kind, status, writer, disposition string }
+	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (statusWrite, error) {
+		var write statusWrite
+		err := row.Scan(&write.issue, &write.kind, &write.status, &write.writer, &write.disposition)
+		return write, err
+	})
+	if err != nil {
+		t.Fatalf("read the status writes: %v", err)
+	}
+	daemon := core.LegionDaemonSessionPrefixForTest + leaf.Project
+	var closes []string
+	for _, rig := range []testserver.CloseRig{middle, root} {
+		var got []string
+		for _, write := range writes {
+			if write.issue == rig.Issue {
+				got = append(got, strings.Join([]string{write.kind, write.status, write.writer, write.disposition}, " "))
+			}
+		}
+		want := []string{
+			strings.Join([]string{"issue.updated", "in_progress", core.ParentStatusRuleActorForTest.ID, ""}, " "),
+			strings.Join([]string{"issue.closed", "done", daemon, string(model.IssueCloseVerified)}, " "),
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the status writes of %s since the reopen are %q, want %q", rig.Issue, got, want)
+		}
+	}
+	for _, write := range writes {
+		if write.kind == "issue.closed" {
+			closes = append(closes, write.issue)
+		}
+	}
+	if want := []string{leaf.Issue, middle.Issue, root.Issue}; !slices.Equal(closes, want) {
+		t.Errorf("the closes since the reopen came in the order %v, want %v", closes, want)
 	}
 }
 
@@ -1343,6 +1453,30 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 	}
 	rig.Record(t, "whole", "pass", apitest.NearHeadCommit)
 	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+}
+
+// Check c names the issue's own branch, where task a works. a does not merge separately: b needs
+// and attests it, and only b merges, from its own branch. No pull request is ever on c's branch, so
+// after b merges with the other check passing, the close still waits for c.
+func TestABranchCheckWhoseBranchDoesNotMergeHoldsTheClose(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLBE")
+	rig.ApproveVerification(t, apitest.CiCheckBlock("c", `branches="legion/`+rig.Issue+`"`)+"\n"+apitest.CiCheckBlock("whole", apitest.CiCheckOrdinary))
+	plan := map[string]any{"tasks": []any{
+		apitest.CloseTask("a", nil),
+		apitest.CloseTask("b", map[string]any{"needs": []string{"a"}, "attests": []string{"a"}, "merges": true}),
+	}}
+	apitest.WantStatus(t, "select b as a's only merge", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.SeedAttempt(t, "b", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
+	apitest.SeedExec(t, rig.Database, "name b's branch", `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		apitest.CloseRepo, 70, "legion/"+rig.Issue+".b")
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 70)
+	rig.Record(t, "whole", "pass", apitest.HeadCommit)
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "c")
+	if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 1 || !slices.Equal(state.Blockers[0].Keys, []string{"c"}) {
+		t.Fatalf("verified close blockers = %+v; want only c, whose branch no pull request is on", state.Blockers)
+	}
 }
 
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {

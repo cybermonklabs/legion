@@ -89,8 +89,15 @@ func (w *window) completionIndex() completionIndex {
 	}
 	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue) > w.s.QueueCap
 	var mutable = make([]bool, len(w.prs))
+	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
 		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
+		stacksMove = stacksMove || w.stackFact(i)
+		for _, layer := range w.chain[i] {
+			if layer != i {
+				stackedOn[layer] = append(stackedOn[layer], i)
+			}
+		}
 	}
 	for i := range w.prs {
 		if !w.subject(i) || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
@@ -113,6 +120,9 @@ func (w *window) completionIndex() completionIndex {
 				if !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q) && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
 					continue
 				}
+				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
+					continue
+				}
 				key := ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[layer].Head, Protected: p.Head}
 				if peer := (peerQuestion{key, q}); !seen[peer] {
 					seen[peer] = true
@@ -128,6 +138,18 @@ func (w *window) completionIndex() completionIndex {
 type peerQuestion struct {
 	key ConflictKey
 	q   int
+}
+
+// couldRankAbove is whether q could rank above i's run once the facts that are unread now are
+// read. The run is always judged at the rank of one of its own layers, whatever ranks upper layers
+// lend it beside that one (layerRanks), and q ranks by itself or by a pull request stacked on it.
+// Where none of those counts against any layer of the run, no reading lets q hold i by rank. Only a
+// stack fact changes which pull requests stand on which.
+func (w *window) couldRankAbove(i, q int, stackedOnQ []int) bool {
+	countsAgainstALayer := func(source int) bool {
+		return slices.ContainsFunc(w.chain[i], func(layer int) bool { return counts(w.prs[source].Rank, w.prs[layer].Rank) })
+	}
+	return countsAgainstALayer(q) || slices.ContainsFunc(stackedOnQ, countsAgainstALayer)
 }
 
 func (w *window) capContends(x completionIndex, members []int, contender int) bool {

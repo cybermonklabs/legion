@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,10 +36,30 @@ import (
 
 const reviewerSessionID = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 
-const refusedViewWhy = "a view the kind refused yet started would send from a goroutine of its own, which no state the test reads " +
-	"reports before it runs, no later frame of the page is ordered after (the socket answers a page's frame on the hub's queue, " +
-	"which its writer sends ahead of the stream's, and another view's frames come from a goroutine of their own), " +
-	"and synctest cannot wait for, since the socket's server does real network I/O"
+func requireNothingBeforeTheNextRefusal(t *testing.T, client *testserver.SocketClient, after string) {
+	t.Helper()
+	client.Send(t, testserver.LiveSubscribe("the next", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: "no view of this name"}}, ""))
+	client.Refusal(t, "the next", "INVALID_FRAME")
+	client.SentNothingUnread(t, after)
+}
+
+func requireRefusalStartsNothing(t *testing.T, rig *testserver.LiveSocketRig, admitted *core.LiveSocketForTest, view core.LiveView, code, what string) {
+	t.Helper()
+	testwait.Bubble(t, func(t testing.TB) {
+		socket := access.NewLiveSocketForTest(context.Background(), nil, admitted.Credential, nil)
+		defer socket.Cancel()
+		socket.Caller = admitted.Caller
+		stream := core.NewLiveSubscriptionStreamForTest(core.LiveSubscriptionStreamFieldsForTest{Socket: socket})
+		running, refusal := api.ServerLiveKindsForTest(rig.Served)[access.LiveAgentViewForTest].Start(socket.Ctx, stream, "agent", view, nil)
+		if running != nil || refusal == nil || refusal.Code != code {
+			t.Errorf("the agent view of %s started %v and was refused %+v, want %s and nothing started", what, running, refusal, code)
+		}
+		testwait.Idle(t, time.Hour, "a view that runs re-arms its session on the server's clock every few seconds, so whatever a refused view left running has acted within the hour")
+		if sent := len(socket.Queue) + len(socket.Stream); sent != 0 {
+			t.Errorf("the refused agent view of %s sent %d frames, want none", what, sent)
+		}
+	})
+}
 
 func TestAgentStreamRelayOnlyMeasuresValidLiveTiming(t *testing.T) {
 	t.Parallel()
@@ -381,13 +403,20 @@ func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
 		if !strings.Contains(refusal.Message, model.ScopePerson) {
 			t.Fatalf("%s was refused %q, which does not name the %s scope", name, refusal.Message, model.ScopePerson)
 		}
-		client.Quiet(t, 300*time.Millisecond, refusedViewWhy, "after the agent view of "+name+" was refused")
+		requireNothingBeforeTheNextRefusal(t, client, "after the agent view of "+name+" was refused")
+		admitted := rig.Sockets(t, 2)
+		socket := admitted[slices.IndexFunc(admitted, func(socket *core.LiveSocketForTest) bool { return !socket.Credential.Holds(model.ScopePerson) })]
+		requireRefusalStartsNothing(t, rig, socket, testserver.AgentView(reviewerSessionID), apicode.OAuthScopeRequired.V1Name(), name)
 		if got := source.Watches(reviewerSessionID); got != 0 {
 			t.Fatalf("%s armed the session %d times, want 0", name, got)
 		}
 		if got := source.Viewers(reviewerSessionID); got != 0 {
 			t.Fatalf("%s holds %d subscriptions to the session's frames, want 0", name, got)
 		}
+		if err := client.Conn.Close(); err != nil {
+			t.Fatalf("close the socket of %s: %v", name, err)
+		}
+		rig.Sockets(t, 1)
 	}
 }
 
@@ -405,8 +434,11 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 	}
 	client.Send(t, testserver.LiveSubscribe("no-session", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest}}, ""))
 	client.Refusal(t, "no-session", "SESSION_ID_INPUT")
-	client.Quiet(t, 300*time.Millisecond, refusedViewWhy, "after every refused session id")
+	requireNothingBeforeTheNextRefusal(t, client, "after every refused session id")
+	admitted := rig.Sockets(t, 1)[0]
+	requireRefusalStartsNothing(t, rig, admitted, core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest}}, "SESSION_ID_INPUT", "no session")
 	for _, id := range ids {
+		requireRefusalStartsNothing(t, rig, admitted, testserver.AgentView(id), "SESSION_ID_INPUT", strconv.Quote(id))
 		if got := source.Watches(id); got != 0 {
 			t.Fatalf("a refused session id %q reached the bus %d times, want 0", id, got)
 		}

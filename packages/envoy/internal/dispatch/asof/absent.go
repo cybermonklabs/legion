@@ -111,6 +111,20 @@ const (
 	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
+// StillRequiring is fields with why as the StillRequired of each member that pointers name. It panics
+// where fields hold no member of that pointer, so a row that names one stands for what it leaves out.
+func StillRequiring(why string, fields []AbsentField, pointers ...string) []AbsentField {
+	marked := slices.Clone(fields)
+	for _, pointer := range pointers {
+		at := slices.IndexFunc(marked, func(field AbsentField) bool { return field.Pointer == pointer })
+		if at < 0 {
+			panic("asof.StillRequiring: no member " + pointer + " is left out")
+		}
+		marked[at].StillRequired = why
+	}
+	return marked
+}
+
 // IssueListingFields are the fields of an issue in the listing, each issue at prefix.
 func IssueListingFields(prefix string) []AbsentField {
 	return []AbsentField{

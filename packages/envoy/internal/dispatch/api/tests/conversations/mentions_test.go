@@ -51,7 +51,7 @@ func newMentionFixture(t *testing.T) mentionFixture {
 }
 
 func (f mentionFixture) issuePath(collection string) string {
-	return "/api/v1/issues/" + f.issue + "/" + collection
+	return "/api/v2/issues/" + f.issue + "/" + collection
 }
 
 func (f mentionFixture) Request(t *testing.T, login, method, path string, input any, status int) *httptest.ResponseRecorder {
@@ -70,7 +70,7 @@ func (f mentionFixture) Comment(t *testing.T, login string, input map[string]any
 
 func (f mentionFixture) Ask(t *testing.T, question string) *httptest.ResponseRecorder {
 	t.Helper()
-	return f.Request(t, mentionAlice, http.MethodPost, f.issuePath("asks"), map[string]any{
+	return f.Request(t, mentionAlice, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
 		"question": question, "asked_of": apitest.MentionBob,
 	}, http.StatusCreated)
 }
@@ -722,7 +722,7 @@ func TestASessionCanMentionItsPerson(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[model.Issue](t, created)
-	response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token,
+	response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", token,
 		map[string]any{"body": "Ready for " + aliceLink}))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("session comment returned %d: %s", response.Code, response.Body.String())

@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const GitHubReconnectRequired = "reconnect_required"
+
 type heldProvider struct {
 	mu        sync.Mutex
 	refreshes []string

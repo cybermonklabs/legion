@@ -451,16 +451,6 @@ func TaskTakeOwners(issue, teamIssue string) []store.Owner {
 	return owners
 }
 
-func TaskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask) string {
-	if task.Repository != "" {
-		return task.Repository
-	}
-	if workflow.Repository != nil {
-		return *workflow.Repository
-	}
-	return ""
-}
-
 func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string, attempt *workflowstore.TaskAttempt) error {
 	issue, expected := attempt.TeamIssue, attempt.Authority.TeamPlanAttempt
 	if issue == "" && attempt.TaskKey == workflowstore.PlanningTaskKey {

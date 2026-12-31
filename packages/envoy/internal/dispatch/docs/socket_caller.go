@@ -20,8 +20,6 @@ type SocketCaller struct {
 
 type SocketWriteCheck func(context.Context, store.Queryer, string) (bool, error)
 
-type socketCallerKey struct{}
-
 type decidedSocketCallerKey struct{}
 
 type decidedSocketCaller struct {
@@ -30,17 +28,10 @@ type decidedSocketCaller struct {
 }
 
 // WithDecidedSocketCaller records the credential the Dispatch API selected and the check that
-// reads that credential's current project access in the append transaction. A later caller
-// handoff cannot replace either. The document service, not the API, decides whether to let
-// the socket send updates at all.
+// reads that credential's current project access in the append transaction. The document service,
+// not the API, decides whether to let the socket send updates at all.
 func WithDecidedSocketCaller(ctx context.Context, caller SocketCaller, check SocketWriteCheck) context.Context {
 	return context.WithValue(ctx, decidedSocketCallerKey{}, decidedSocketCaller{caller: caller, canWrite: check})
-}
-
-// WithSocketCaller names a caller for a document socket served outside the Dispatch API. That
-// caller needs neither a sign-in cookie nor the API's project check.
-func WithSocketCaller(ctx context.Context, caller SocketCaller) context.Context {
-	return context.WithValue(ctx, socketCallerKey{}, caller)
 }
 
 // PersonCaller is a document socket caller whose sign-in proved the person's login.
@@ -51,9 +42,6 @@ func PersonCaller(login string) SocketCaller {
 func (s *Service) resolveSocketCaller(r *http.Request) (SocketCaller, SocketWriteCheck, error) {
 	if decided, ok := r.Context().Value(decidedSocketCallerKey{}).(decidedSocketCaller); ok {
 		return decided.caller, decided.canWrite, nil
-	}
-	if caller, ok := r.Context().Value(socketCallerKey{}).(SocketCaller); ok {
-		return caller, nil, nil
 	}
 	if s.identity == nil {
 		return SocketCaller{}, nil, errors.New("document identity required")

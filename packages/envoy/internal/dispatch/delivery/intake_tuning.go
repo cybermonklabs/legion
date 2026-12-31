@@ -14,13 +14,14 @@ import (
 )
 
 type intakeTuning struct {
+	intakeHooks
+
 	repository              string
 	messageTimeout          time.Duration
 	maxAckPending           int
 	ackLanding              time.Duration
 	stopBudget              time.Duration
 	takeDeadline            clock.Deadline
-	hooks                   intakeHooks
 	clock                   intakeClock
 	callClock               intakeClock
 	mergedHeadClock         clock.Clock
@@ -30,14 +31,6 @@ type intakeTuning struct {
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
 	drainWait               atomic.Int64
-	stopArmed               atomic.Pointer[func()]
-	beforeRelease           atomic.Pointer[func()]
-	attempted               atomic.Pointer[func(d *heldDurable)]
-	retrying                atomic.Pointer[func(d *heldDurable, wait time.Duration)]
-	checked                 atomic.Pointer[func()]
-	awaitingSettings        atomic.Pointer[func()]
-	settingsWaiting         atomic.Pointer[func(retrying bool)]
-	recordWatchAttached     atomic.Pointer[func()]
 	log                     *slog.Logger
 }
 
@@ -102,21 +95,10 @@ func WithIntakeLimits(limits IntakeLimits) IntakeOption {
 	}
 }
 
-// WithMergedHeadClock sets the clock that the merged-head reader's settler key scan, bounded by
-// cistore.RecordWait, runs on: clock.Real() unless a test gives one, and when c is nil.
-func WithMergedHeadClock(c clock.Clock) IntakeOption {
-	return func(tuning *intakeTuning) {
-		if c != nil {
-			tuning.mergedHeadClock = c
-		}
-	}
-}
-
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
-	if ttl, renew, poll, short := t.hooks.shortSchedule(); short {
-		return ttl, renew, poll
-	}
-	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
+	ttl, renew, poll = intakeHoldTTL, intakeHoldRenew, durableBindInterval
+	t.runAfterHoldSchedule(&ttl, &renew, &poll)
+	return ttl, renew, poll
 }
 
 func tunedBy(options []IntakeOption) *intakeTuning {

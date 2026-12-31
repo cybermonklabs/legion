@@ -44,6 +44,7 @@ go_test(
         "build_whole_read_test.go",
         "catch_up_prune_test.go",
         "changes_test.go",
+        "consumer_hooks_test.go",
         "consumer_test.go",
         "event_log_reset_test.go",
         "facts_test.go",

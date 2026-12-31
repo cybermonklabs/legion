@@ -272,18 +272,7 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string
 	if err := refuseUpdateItemCap(update); err != nil {
 		return 0, err
 	}
-	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived, !isUnowedAppend(ctx))
-}
-
-type unowedAppendContextKey struct{}
-
-func withUnowedAppend(ctx context.Context) context.Context {
-	return context.WithValue(ctx, unowedAppendContextKey{}, true)
-}
-
-func isUnowedAppend(ctx context.Context) bool {
-	unowed, _ := ctx.Value(unowedAppendContextKey{}).(bool)
-	return unowed
+	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived)
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {

@@ -32,7 +32,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	later := rig.Cut(t)
@@ -74,6 +74,9 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 					{"an as_of before the cut", testserver.WithAsOf(t, read.Target, earlier)},
 					{"an as_of after the cut", testserver.WithAsOf(t, read.Target, later)},
 					{"an as_of that is no time", testserver.WithAsOfValue(t, read.Target, apitest.MalformedAsOf)},
+					{"an as_of sent twice", withRawPair(read.Target, "as_of=now&as%5Fof=then")},
+					{"an as_of that does not decode", withRawPair(read.Target, "as_of=%zz")},
+					{"an as_of that holds a semicolon", withRawPair(read.Target, "as_of="+later.String()+";x")},
 				} {
 					got := rig.Read(t, token, sent.target, false)
 					if difference := cutTokenAnswerDifference(want, got); difference != "" {
@@ -86,6 +89,13 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	if answers == 0 {
 		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
 	}
+}
+
+func withRawPair(target, pair string) string {
+	if strings.Contains(target, "?") {
+		return target + "&" + pair
+	}
+	return target + "?" + pair
 }
 
 func answeredAsOfTheCut(read apitest.AsOfRead, want apitest.AsOfAnswer, cut asof.Cut) string {

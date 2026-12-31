@@ -68,7 +68,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	commented := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		routes.ServeHTTP(response, caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", token,
+		routes.ServeHTTP(response, caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token,
 			map[string]any{"body": "The session answers in the ask's thread.", "ask_id": ask}))
 		commented <- response
 	}()

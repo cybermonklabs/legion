@@ -102,14 +102,14 @@ const (
 		contracts.DispatchAsOfAbsentHeader + "."
 )
 
-const asOfRemovedDocumentAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; " +
+const AsOfRemovedDocumentAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one whose delete kept no row of it, as the delete of a document that nobody wrote in does; " +
 	"a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood."
 
-const AsOfRemovedDocumentNotListed = "A document deleted at the cut is not listed, and one deleted after the cut, or restored by then, is listed as it stood; " +
-	"a document that an earlier build removed kept no row and is not listed."
+const AsOfRemovedDocumentNotListed = "A document deleted at the cut is listed only with include_deleted=true, with its deleted_at, and one deleted after the cut, or restored by then, is listed as it stood; " +
+	"a document whose delete kept no row of it, as the delete of a document that nobody wrote in does, is not listed."
 
 const AsOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then, its approval at the cut, and " +
-	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + asOfRemovedDocumentAtACut
+	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + AsOfRemovedDocumentAtACut
 
 const DocumentRetiredText = "A retired document answers as any other, with " + contracts.DispatchDocumentRetiredHeader + ": " +
 	contracts.DispatchDocumentRetiredValue + " beside the same body, read from its retirement record: no list of its owner's documents names it, " +
@@ -123,12 +123,16 @@ const AsOfBlocksAtACut = "At a cut the route answers the blocks of the document'
 const AsOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
 	"The answer goes out under an ETag over the cut and its own bytes. " + AsOfDeletedCommentAtACut
 
-// present only, and refuseThreadPageAtCut refuses it at a cut before the list reads anything.
 const AsOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400 " + contracts.DispatchAsOfNotServed + " whatever its value, because a page of threads is answered at the present only."
 
-// Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
-
 var ReadNoHistory = ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI}
+
+// AnswersAtACut is read for an /api/v2 row that answers a past time, and atACut is what the row
+// answers then.
+func AnswersAtACut(read ReadEntry, atACut string) ReadEntry {
+	read.AsOf, read.AtACut = AsOfAnswersForAPI, atACut
+	return read
+}
 
 func ReadNoHistoryNoted(note string) ReadEntry {
 	return ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI, WriteNote: note}
@@ -147,7 +151,6 @@ func (s *Server) DeclaredRead(name string) ReadEntry {
 	return v2AsOf(entry)
 }
 
-// (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route
 func v2AsOf(entry ReadEntry) ReadEntry {
 	if entry.AsOf != AsOfCallerForAPI && entry.AsOf != AsOfMemberReadsForAPI {
 		entry.AsOf, entry.AtACut = AsOfNoHistoryForAPI, ""

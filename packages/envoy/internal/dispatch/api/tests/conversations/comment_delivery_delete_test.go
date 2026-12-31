@@ -66,7 +66,7 @@ func (m mentionRetryBehindADelete) retry(t *testing.T) <-chan *httptest.Response
 	t.Helper()
 	retried := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		retried <- apitest.DispatchRequest(t, m.handler, http.MethodPost, "/api/v1/comments/"+m.comment.ID+"/deliveries",
+		retried <- apitest.DispatchRequest(t, m.handler, http.MethodPost, "/api/v2/comments/"+m.comment.ID+"/deliveries",
 			map[string]any{"delivery": "steer"}, "alice")
 	}()
 	return retried

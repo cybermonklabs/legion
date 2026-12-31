@@ -323,7 +323,7 @@ func TestTheEndpointsReadThePrivateListWithNoSessionConsumerGrant(t *testing.T) 
 	}
 	hub.requireHandoffs(t, "before the list is finished", agent, 0)
 
-	if _, err := hub.privateProjects.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+	if _, err := hub.privateProjects.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatalf("finish the list: %v", err)
 	}
 	testwait.Eventually(t, "the listener to read the finished list", func() bool {

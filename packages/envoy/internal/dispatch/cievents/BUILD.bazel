@@ -121,6 +121,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_github_jackc_pgerrcode//:pgerrcode",

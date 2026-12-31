@@ -45,24 +45,12 @@ import (
 // (socketCheckBound) is an hour, so a held read ends only with its answer.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
-	testDocumentSocketProjectLoss(t, false, false)
+	testDocumentSocketProjectLoss(t, false)
 }
 
 func TestADocumentSocketRefusesUpdatesBeforeItsNextProjectRead(t *testing.T) {
 	t.Parallel()
-	testDocumentSocketProjectLoss(t, true, false)
-}
-
-func TestADocumentSocketKeepsItsSaveGateAcrossCallerHandoff(t *testing.T) {
-	t.Parallel()
-	testDocumentSocketProjectLoss(t, true, true)
-}
-
-type reissuedDocumentCaller struct{ *docs.Service }
-
-func (socket reissuedDocumentCaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	reader := r.Context().Value(apiMoveDocuments.DocumentSocketReaderKeyForTest{}).(apiMoveDocuments.DocumentSocketReaderForTest)
-	socket.Service.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller(apiMoveDocuments.DocumentSocketReaderActorForTest(&reader).ID))))
+	testDocumentSocketProjectLoss(t, true)
 }
 
 func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
@@ -87,20 +75,14 @@ func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
 	t.Logf("the failed project read logged one ERROR: %s", bytes.TrimSpace(log.Bytes()))
 }
 
-func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
+func testDocumentSocketProjectLoss(t *testing.T, write bool) {
 	t.Helper()
 	const check = api.RoomReadIntervalForTest
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check})
 	(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
-	handler := rig.Handler
-	if reissue {
-		mux := http.NewServeMux()
-		api.DocumentSocketPathForTest.Handle(mux, api.ServerDocumentSocketHandlerForTest(rig.Served, reissuedDocumentCaller{testserver.RoutedDocuments(t, rig.Served)}))
-		handler = mux
-	}
-	server := httptest.NewServer(handler)
+	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
 	open := func(login, room string) *docstest.Peer {

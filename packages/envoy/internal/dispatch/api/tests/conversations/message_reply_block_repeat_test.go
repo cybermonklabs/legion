@@ -29,7 +29,7 @@ func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 			Text:    "Two.",
 		}
 		input := map[string]any{"body": "On two.", "in_reply_to": root.ID, "in_reply_to_block": "b2"}
-		path := "/api/v1/issues/" + issue + "/messages"
+		path := "/api/v2/issues/" + issue + "/messages"
 		first := apitest.KeyedRequest(t, handler, http.MethodPost, path, input, "bob", "issue-reply-1")
 		if first.Code != http.StatusCreated || apitest.Replayed(first) {
 			t.Fatalf("the first press: status=%d replayed=%v body=%s", first.Code, apitest.Replayed(first), first.Body.String())

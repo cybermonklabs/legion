@@ -60,7 +60,8 @@ func (a retainedTaskPlan) storedPlan(generation uint64) *record.StoredPlan {
 		if t.Generation == generation {
 			stored.Tasks = append(stored.Tasks, record.PlanTask{Task: t.ID, BlockID: t.BlockID, Needs: t.Needs,
 				Merges: t.Merges, DoesNotMerge: t.DoesNotMerge, State: t.State, Place: record.TaskPlace{Kind: t.Kind, Position: t.Position},
-				JoinAttempt: t.JoinAttempt, StepWait: t.StepWait, PassedHead: t.PassedHead, JoinedHead: t.JoinedHead, JoinedInputs: t.JoinedInputs})
+				JoinAttempt: t.JoinAttempt, StepWait: t.StepWait, PassedHead: t.PassedHead, JoinedHead: t.JoinedHead,
+				JoinedInputs: t.JoinedInputs, EndedUnmerged: t.EndedUnmerged})
 		}
 	}
 	for _, s := range a.Steps {
@@ -74,6 +75,7 @@ func (a retainedTaskPlan) storedPlan(generation uint64) *record.StoredPlan {
 type preparedImportBasis struct {
 	retainedTaskPlan
 	Issue struct {
+		Generation uint64 `json:"generation"`
 		Repo       string `json:"repo"`
 		GitHubRepo string `json:"github_repo"`
 	} `json:"issue"`
@@ -113,13 +115,9 @@ func (w *workflowRuntime) keepPreparedTaskBranches(ctx context.Context, issue, t
 		return fmt.Errorf("read durable prepared inputs of %s: %w", issue, err)
 	}
 	plan := live.storedPlan(generation)
-	for i := range plan.Tasks {
-		for _, task := range live.Tasks {
-			if task.ID == plan.Tasks[i].Task {
-				plan.Tasks[i].EndedUnmerged = task.EndedUnmerged
-				break
-			}
-		}
+	var carried *record.StoredPlan
+	if live.Issue.Generation != generation {
+		carried = live.storedPlan(live.Issue.Generation)
 	}
 	var definitions []legacyTaskDefinition
 	if err := json.Unmarshal(stage.Tasks, &definitions); err != nil {
@@ -147,6 +145,9 @@ func (w *workflowRuntime) keepPreparedTaskBranches(ctx context.Context, issue, t
 		}
 		current := live.Tasks[actual]
 		resolved, ready := plan.JoinInputs(current.ID)
+		if carried != nil && !live.matchesCarriedStart(current, plan, carried, resolved, ready) {
+			return fmt.Errorf("%w: stale_inputs for carried task %s of %s", store.ErrTaskWorkflowImportSourceChanged, saved.ID, issue)
+		}
 		if !ready && len(current.JoinedInputs) == 0 && preparedInputsStillOwed(plan, current.ID) {
 			continue
 		}
@@ -197,6 +198,28 @@ func samePreparedStart(saved, current retainedAncestryTask) bool {
 		slices.Equal(saved.Needs, current.Needs) && saved.Branch == current.Branch && saved.JoinedHead == current.JoinedHead &&
 		saved.StartPullKnown == current.StartPullKnown && saved.StartPullNumber == current.StartPullNumber &&
 		saved.StartPullRepository == current.StartPullRepository
+}
+
+func (l preparedImportBasis) matchesCarriedStart(original retainedAncestryTask, history, carried *record.StoredPlan, inputs map[string]string, ready bool) bool {
+	index := slices.IndexFunc(l.Tasks, func(task retainedAncestryTask) bool {
+		return task.ID == original.ID && task.Generation == l.Issue.Generation
+	})
+	if index < 0 {
+		return false
+	}
+	next := l.Tasks[index]
+	next.Generation = original.Generation
+	if original.StepWait == record.StepWaitJoin && next.StepWait == record.StepWaitNone {
+		next.StepWait = record.StepWaitJoin
+	}
+	steps := history.Steps[original.ID]
+	if !samePreparedStart(original, next) || !maps.Equal(original.JoinedInputs, next.JoinedInputs) ||
+		!slices.ContainsFunc(steps, func(step record.PlanStep) bool { return step.Position == original.Position }) ||
+		!slices.Equal(steps, carried.Steps[original.ID]) {
+		return false
+	}
+	carriedInputs, carriedReady := carried.JoinInputs(original.ID)
+	return ready == carriedReady && maps.Equal(inputs, carriedInputs)
 }
 
 func preparedInputsStillOwed(plan *record.StoredPlan, task string) bool {

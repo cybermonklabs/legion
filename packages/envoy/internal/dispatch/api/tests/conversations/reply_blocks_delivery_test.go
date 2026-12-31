@@ -73,7 +73,7 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	testserver.AwaitIntentsSettled(t, database, mentioned.ID)
 	oweCommentIndex(t, database, mentioned.ID)
 
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned.ID+"/replies", map[string]any{
 		"actor":          map[string]any{"kind": "session", "id": "s1"},
 		"attempt":        1,
 		"body":           "It should wait.",
@@ -113,7 +113,7 @@ func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	}, "alice")
 	oweMessageIndex(t, database, targeted.ID)
 
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+targeted.ID+"/reply", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+targeted.ID+"/replies", map[string]any{
 		"actor":             map[string]any{"kind": "session", "id": "s1"},
 		"attempt":           1,
 		"body":              "Tomorrow.",

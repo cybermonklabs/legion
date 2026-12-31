@@ -113,6 +113,47 @@ func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) 
 	return st, launch
 }
 
+// An earlier release queued this attempt's start for its own claim, and that claim has failed since. Only
+// the first launch of an attempt the daemon took itself queues a failed claim again, so the imported start
+// leaves it failed and starts no process.
+func TestAnImportedQueuedStartLeavesItsFailedClaimFailed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	queued := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	recordImportedQueuedStart(t, st, queued, claim.RoleImplementer, take.TeamRun)
+	failed := supervise.Claim{Token: queued, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
+		Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+		Failure: "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: time.Now().UTC()}
+	if _, err := st.PutClaim(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{bootStore: st, dispatch: &taskConfirmationTestClient{team: take.TeamRun}, dispatchProject: "LEGION",
+		projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	launchErr := w.launchSelectedTask(ctx, snapshot, slot)
+	after, found, err := st.ReadClaim(ctx, queued)
+	if err != nil || !found || after.State != supervise.StateFailed || after.Failure != failed.Failure {
+		t.Fatalf("after the imported start (launch error %v) the claim is %s failing with %q, found %t, %v; want it failed as it was",
+			launchErr, after.State, after.Failure, found, err)
+	}
+	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 0 {
+		t.Fatalf("the imported start of a failed claim started %d processes, want none", spawns)
+	}
+}
+
 func recordImportedQueuedStart(t *testing.T, st *store.Store, queued claim.Token, role claim.Role, team string) {
 	t.Helper()
 	queuedAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)

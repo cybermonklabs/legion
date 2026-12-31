@@ -2190,7 +2190,7 @@ index 27fe5ead9027ec8c0aa2f1bc26d7751a39b76d1d..32ac62ae47a73b2efe8ecbff6246a69d
  load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
  
 diff --git a/bazel/test-inventory.sh b/bazel/test-inventory.sh
-index 9008ca072c188551750be1d1b0d9351d50006efd..92cfb8f82598da7033efde818bae9d0fce968d8a 100755
+index 06b5c0f7f687fe8db3116799f78f06a855d7e24d..8f0f9139c7e217c9aa2a0e871655d8aa3df102eb 100755
 --- a/bazel/test-inventory.sh
 +++ b/bazel/test-inventory.sh
 @@ -31,10 +31,10 @@ while read -r pattern _; do
@@ -2204,7 +2204,7 @@ index 9008ca072c188551750be1d1b0d9351d50006efd..92cfb8f82598da7033efde818bae9d0f
 -packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 +packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
  packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
- packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh builds with go test -c -tags farm,testhooks by hand
+ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm && testhooks, which r7.sh builds with go test -c -tags farm,testhooks by hand
  packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
 diff --git a/bazel/tools/BUILD.bazel b/bazel/tools/BUILD.bazel
 index d2662e5ffe0a249914a7337c1f453905a6f49d0a..38d9003bf7cb886e49ab768f1064164e2be8cb7d 100644
@@ -2699,7 +2699,7 @@ index 44d19147a6a5f809d45a96af90e90f5695447d03..953a81ef79d59e7644b17fa9b4ee1b2f
  def _hooked_test_binaries_resources(_os, _inputs_size):
      return {"cpu": 1, "memory": 3300}
 diff --git a/packages/pi-legion/BUILD.bazel b/packages/pi-legion/BUILD.bazel
-index 70f0ee193a9a95d949382efc3718daa61aae6584..d20a7520f5f7912864399ba2d1857d95d01015f2 100644
+index d6cac71c4dd1b4a9883e0df49b8f8f312a23f44e..b8ee9612b5c99280eae84bb9e1142d5cc71166e6 100644
 --- a/packages/pi-legion/BUILD.bazel
 +++ b/packages/pi-legion/BUILD.bazel
 @@ -155,8 +155,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES +

@@ -77,7 +77,7 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 		child = exec.CommandContext(ctx, filepath.Join(root, filepath.FromSlash(rel)),
 			"-test.count=1", "-test.timeout="+timeout, "-test.run", run, "-test.coverprofile="+profile)
 	} else {
-		child = exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", run,
+		child = exec.CommandContext(ctx, "go", "test", "-tags", testcheckout.Tags, "-count=1", "-timeout="+timeout, "-run", run,
 			"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
 		child.Dir = testcheckout.Dir(t)
 	}

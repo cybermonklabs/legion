@@ -69,6 +69,8 @@ type podUpdateRole struct {
 	serving    uint64
 	given      int64
 	agent      claim.Role
+	// owes gives the claim a task its process has not taken.
+	owes bool
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -157,6 +159,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 				signalled := podUpdateStart
 				c.UpdateSignalledAt = &signalled
 			}
+		}
+		if role.owes {
+			c.Pending = owedTask(token)
 		}
 		claims = append(claims, c)
 	}
@@ -1683,9 +1688,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 		t.Run(tc.runtimeName, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
 				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1},
+					contract: podUpdateContract - 1, owes: true},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1},
+					contract: podUpdateContract - 1, owes: true},
 			)
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}

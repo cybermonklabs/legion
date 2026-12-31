@@ -48,7 +48,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 			}
 		}
 	}()
-	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
+	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Hooks: r.readinessLoopHooks(),
 		Pass: func(ctx context.Context) time.Time {
 			var more bool
 			served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {

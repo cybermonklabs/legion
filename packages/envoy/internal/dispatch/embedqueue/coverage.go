@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +33,6 @@ func contentHash(expr string) string {
 }
 
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
-
-func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
 
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")

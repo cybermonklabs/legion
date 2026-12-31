@@ -526,6 +526,20 @@ func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
 	return "checks_complete", nil
 }
 
+// reviewAwaitsChecks reports whether a review passed and its decision waits only for its checks.
+func (w *TaskWorkflow) reviewAwaitsChecks(a *TaskAttempt) bool {
+	return PlanTask(a.Definition).ReviewsWork() && w.byAttempt[a.ID].decision == report.TaskWaiting &&
+		a.Report != nil && a.Report.Verdict == "pass"
+}
+
+// keptWaitingReview reports whether an open slot keeps a released review that waits for its checks
+// as its result (OpenTask): its launch is retired, and its checks still decide it.
+func (w *TaskWorkflow) keptWaitingReview(a *TaskAttempt) bool {
+	slot := w.Slot(a.TaskKey)
+	return slot != nil && !slot.Cancelled && slot.ClosedAt == nil && slot.Attempt == "" &&
+		w.byTaskKey[slot.Key].resultAttempt == a.ID && w.reviewAwaitsChecks(a)
+}
+
 func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, evidence ReviewCIEvidenceReader) ([]string, error) {
 	var changed []string
 	if !w.Open {
@@ -534,8 +548,9 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		launch := a.LatestLaunch()
-		if !a.Current || !PlanTask(a.Definition).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
-			a.Report.Verdict != "pass" || launch == nil || launch.Retired || launch.Placement == nil ||
+		kept := w.keptWaitingReview(a)
+		if !a.Current && !kept || !PlanTask(a.Definition).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
+			a.Report.Verdict != "pass" || launch == nil || launch.Retired && !kept || launch.Placement == nil ||
 			a.Report.Commit != launch.Placement.Revision ||
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {
 			continue
