@@ -1781,6 +1781,11 @@ func renderAgain(stored string) (string, bool) {
 	return again, err == nil
 }
 
+func holdsRenderingUnder(schema pmdoc.Schema, stored string, stamp *int, declared int, digest, rendering string) bool {
+	return holdsRendering(stored, stamp, declared, rendering) ||
+		!pmdoc.OtherRenderer(stamp) && digest != schema.Digest() && readsAs(stored, declared, rendering)
+}
+
 func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
 	return stored == rendering || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, stored, rendering) && readsAs(stored, declared, rendering)
 }
@@ -2579,11 +2584,12 @@ type latestVersionRow struct {
 	docUpdateVersion int64
 	rendererVersion  *int
 	schemaVersion    int
+	schemaDigest     string
 	taskRunStarts    map[string]int
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
+	return holdsRenderingUnder(pmdoc.ServedSchema(), v.markdown, v.rendererVersion, v.schemaVersion, v.schemaDigest, rendering)
 }
 
 func (v latestVersionRow) stored() versions.Stored {
@@ -2616,7 +2622,7 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 }
 
 func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string) (latestVersionRow, error) {
-	metadata, stored, docUpdateVersion, err := versions.Newest(ctx, q, artifactID)
+	metadata, stored, schemaDigest, docUpdateVersion, err := versions.Newest(ctx, q, artifactID)
 	if err != nil {
 		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
@@ -2633,6 +2639,7 @@ func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string
 		docUpdateVersion: docUpdateVersion,
 		rendererVersion:  stored.RendererVersion,
 		schemaVersion:    stored.SchemaVersion,
+		schemaDigest:     schemaDigest,
 	}, nil
 }
 
@@ -2823,7 +2830,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	if ledger != nil {
 		ledger.queuedVersion(artifactID, latestVersionRow{
 			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
-			schemaVersion: schemaVersion, taskRunStarts: starts,
+			schemaVersion: schemaVersion, schemaDigest: stamp.schema, taskRunStarts: starts,
 		})
 	}
 	return version, nil

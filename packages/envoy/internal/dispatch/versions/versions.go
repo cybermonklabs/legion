@@ -504,20 +504,22 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	return out, nil
 }
 
-func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, docUpdateVersion int64, err error) {
+// Newest reads a document's newest version, the block schema that its text was made under, as
+// SchemaDigestOf reads it, and the head of the document's updates that it stores.
+func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, schemaDigest string, docUpdateVersion int64, err error) {
 	var size *int
 	metadata, stored, err = scanVersion(q.QueryRow(ctx, `
-		select `+versionColumns+`, `+SizeOf("v")+`, v.doc_update_version
+		select `+versionColumns+`, `+SizeOf("v")+`, `+SchemaDigestOf("v")+`, v.doc_update_version
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid
 		 order by v.number desc
 		 limit 1
-	`, artifactID), &size, &docUpdateVersion)
+	`, artifactID), &size, &schemaDigest, &docUpdateVersion)
 	if err != nil {
-		return Metadata{}, Stored{}, 0, err
+		return Metadata{}, Stored{}, "", 0, err
 	}
 	metadata.Size = size
-	return metadata, stored, docUpdateVersion, nil
+	return metadata, stored, schemaDigest, docUpdateVersion, nil
 }
 
 func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
