@@ -220,7 +220,7 @@ func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResul
 			_, err := results.Exec()
 			return err
 		}
-		p.fail(fn(watchedResults{results, p}))
+		p.fail(fn(results))
 		return nil
 	}
 }
@@ -239,7 +239,7 @@ func (p *sentPart) saw(err error) {
 }
 
 func (p *sentPart) failedBefore(err error) bool {
-	if p == nil || p != nil {
+	if p == nil {
 		return false
 	}
 	for _, rows := range p.rows {
