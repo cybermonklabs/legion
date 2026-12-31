@@ -74,6 +74,8 @@ function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
 
 const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000]
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const AWAY_PROBE_MS = 5_000
 
 const STEP_SNAPSHOT_MS = 100
@@ -412,7 +414,7 @@ function createLink(): SessionLink {
       )
       const isTaken = response.status === MOD_STATUS_TAKEN
       if (isTaken || response.status === MOD_STATUS_UNNAMED) {
-        if (isTaken) sockets.delete(path)
+        if (isTaken || takesOut("unnamed-forgotten")) sockets.delete(path)
         connected = false
         return { isRefused: true }
       }
@@ -457,8 +459,9 @@ function createLink(): SessionLink {
     for (const path of sockets) {
       const server = await probe(path)
       if (server === undefined) continue
-      if (path === ownSocket) found = path
+      if (path === ownSocket && !takesOut("own-first")) found = path
       else if (server.sessionId === currentSessionId) return path
+      else if (path === ownSocket) found = path
     }
     return found
   }
@@ -484,9 +487,9 @@ function createLink(): SessionLink {
     leaveQueue(texts.length)
     const { text, isRefused } = await post(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)
     if (text === undefined) connected = false
-    if (isRefused === true) {
+    if (isRefused === true && !takesOut("refused-dropped")) {
       queued.unshift(...batch)
-      oldestSessionId = before
+      if (!takesOut("oldest-unrestored")) oldestSessionId = before
     }
     return texts.length
   }
@@ -504,7 +507,7 @@ function createLink(): SessionLink {
       seen = path
       if (path === undefined || !isReady || sessionId !== currentSessionId) return false
       const isTold = await tellsSession(path)
-      if (!sockets.has(path)) seen = undefined
+      if (!sockets.has(path) && !takesOut("refusal-counts")) seen = undefined
       if (!isTold || sessionId !== currentSessionId) return false
       socketPath = path
       server = { path }
@@ -525,7 +528,7 @@ function createLink(): SessionLink {
       isAway = true
       let isCutOff = false
       while (!connected && isSearching()) {
-        if (ownSocket !== undefined) sockets.add(ownSocket)
+        if (ownSocket !== undefined && !takesOut("own-forgotten")) sockets.add(ownSocket)
         const hasWaited = await sleep(AWAY_PROBE_MS, signal)
         if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
         isCutOff = !hasWaited
@@ -563,7 +566,11 @@ function createLink(): SessionLink {
   const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
     while (!finished && (connected || !isAway)) {
       const { text }: ServerAnswer = connected
-        ? await exchange(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row), socketPath)
+        ? await (takesOut("waits-for-saves") ? post : exchange)(
+            MOD_ROUTE_ROW_ATTRIBUTION,
+            JSON.stringify(row),
+            socketPath,
+          )
         : {}
       if (text !== undefined) return readAttributionAnswer(text)
       await sleep(POLL_FLOOR_MS)
@@ -897,9 +904,10 @@ function createLink(): SessionLink {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
     const body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
-    const isAskedHere = from === undefined || from.path === socketPath
+    const isAskedHere = (from === undefined || from.path === socketPath) && !takesOut("answer-overtakes")
     if (isAskedHere && !isLinked() && !(await connect())) return
-    if ((await fetch(MOD_ROUTE_RESULTS, body, from?.path)) !== undefined) return
+    const asker = takesOut("result-astray") ? undefined : from?.path
+    if ((await fetch(MOD_ROUTE_RESULTS, body, asker)) !== undefined) return
     if (!isLinked() && !(await connect())) return
     await fetch(MOD_ROUTE_RESULTS, body)
   }
@@ -917,13 +925,13 @@ function createLink(): SessionLink {
       }
       const { requests, socketPath: moved } = readPoll(text)
       if (from !== undefined && moved !== undefined) {
-        from.path = moved
-        sockets.add(moved)
+        if (!takesOut("path-unfollowed")) from.path = moved
+        if (!takesOut("moved-not-added")) sockets.add(moved)
       }
       for (const request of requests) void answer(request, from).catch(() => undefined)
-      if (moved !== undefined && moved === ownSocket) {
+      if (moved !== undefined && moved === ownSocket && !takesOut("never-follows")) {
         socketPath = moved
-        await Promise.allSettled(running)
+        if (!takesOut("polls-at-once")) await Promise.allSettled(running)
         continue
       }
       if (requests.length === 0 && Date.now() - pollStartedAt < POLL_FLOOR_MS) {
@@ -950,6 +958,7 @@ function createLink(): SessionLink {
     let isCutOff = false
     while (host !== undefined && isSearching()) {
       const isLate = Date.now() >= lateAt
+      if (isLate && takesOut("asks-for-5-s")) break
       const hasWaited = await sleep(isLate ? SESSION_ID_LATE_WAIT_MS : SESSION_ID_WAIT_MS)
       if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
       isCutOff = !hasWaited

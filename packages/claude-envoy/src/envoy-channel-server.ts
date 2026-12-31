@@ -5851,6 +5851,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     modLink = link
     link.onGivenUp(() => claude.modGivenUp())
     if (stopping) void link.close().catch(() => undefined)
+    else if (process.env["LEGION_CONTROL"] === "stream-unlinked") linked.resolve(link)
     else void link.bound.then(() => linked.resolve(link))
   })
 
