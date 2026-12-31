@@ -66,6 +66,8 @@ _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
 _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
 
+_TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["web/src/**"]),
@@ -125,6 +127,7 @@ web_test_shards(
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
             _SIGN_OUT_TEST,
             _TREE_ROW_EDITS_TEST,
+            _TREE_ROW_EDITS_2_TEST,
         ],
     ),
     small = [
@@ -177,6 +180,7 @@ test_suite(
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
         ":bun_test_web_tree_row_edits",
+        ":bun_test_web_tree_row_edits_2",
     ],
 )
 
@@ -185,6 +189,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_ROW_EDITS_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_row_edits_2",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_ROW_EDITS_2_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -301,6 +316,26 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
+)
+
+bun_test(
+    name = "stub_replay_test",
+    size = "small",
+    srcs = ["e2e/stub/replay.test.ts"],
+    bun_args = ["e2e/stub/replay.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "api_path_test",
+    size = "small",
+    srcs = ["e2e/api-path.test.ts"],
+    bun_args = ["e2e/api-path.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
 )
 
 bun_test(
@@ -852,7 +887,6 @@ filegroup(
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -2332,7 +2366,6 @@ e2e_import_closure(
         "e2e/verified-identity.ts",
         "package.json",
         "tsconfig.json",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
     reads = {

@@ -56,10 +56,10 @@ func TestARefusedReportIsNotToldWhileTheFilesOfItsCorrectedOneGo(t *testing.T) {
 		write(key+launcherwire.SavedAnswerSuffix, answer)
 	}
 	write(between+launcherwire.SavedRequestSuffix, "no JSON")
-	if err := errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: saved}), kept.Owe(refusalMessage(refused))); err != nil {
+	if err := errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: saved}), kept.Owe(refusalMessage(refused), "")); err != nil {
 		t.Fatal(err)
 	}
-	turn, err := kept.BeginTurn(journal.KindWork, "m1")
+	turn, err := kept.BeginTurn(journal.KindWork, "m1", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

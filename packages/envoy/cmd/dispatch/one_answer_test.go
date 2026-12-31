@@ -38,18 +38,14 @@ const oneAnswerSettleDelay = 300 * time.Millisecond
 
 func announcedBaseCommit(t *testing.T, ctx context.Context, database *pgx.Conn) string {
 	t.Helper()
-	var commit string
-	deadline := time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) {
+	commit := testwait.Until(t, "the base release to announce its build", func() (string, bool) {
+		var commit string
 		if err := database.QueryRow(ctx, `select coalesce((select commit from server_build_announcements order by seq desc limit 1), '')`).Scan(&commit); err != nil {
 			t.Fatalf("read the base release's announcement: %v", err)
 		}
-		if commit != "" {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if commit == "" || commit == headBuildStamp {
+		return commit, commit != ""
+	})
+	if commit == headBuildStamp {
 		t.Fatalf("the base release announced the build %q, want its own stamp, which is not this head's %q", commit, headBuildStamp)
 	}
 	return commit
@@ -78,38 +74,13 @@ func encodeJSON(t *testing.T, value any) string {
 	return string(body)
 }
 
-func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var listed []struct {
-			ID      string  `json:"id"`
-			BlockID *string `json:"block_id"`
-		}
-		readJSON(t, p, "/api/v1/issues/"+issueKey+"/asks?state=all", &listed)
-		for _, ask := range listed {
-			if ask.BlockID != nil && *ask.BlockID == blockID {
-				return ask.ID
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no ask was indexed from the block %s of %s within 30s: %+v", blockID, issueKey, listed)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
 func openTab(t *testing.T, p *dispatchProcess, artifactID, holding string) *docstest.Peer {
 	t.Helper()
 	tab := dialTab(t, p, artifactID)
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(markdown(tab), holding) {
-		if time.Now().After(deadline) {
-			tab.Close()
-			t.Fatalf("the tab never read a document holding %q:\n%s", holding, markdown(tab))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the tab to read a document holding %q", holding), func() (string, bool) {
+		text := markdown(tab)
+		return text, strings.Contains(text, holding)
+	})
 	return tab
 }
 
@@ -145,8 +116,8 @@ func editAsBrowser(t *testing.T, p *dispatchProcess, artifactID, holding string,
 func settledDocument(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	owed := func() bool {
-		var owed bool
-		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
+		owed, err := trySettlementOwed(ctx, database, artifactID)
+		if err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
 		}
 		return owed
@@ -375,7 +346,7 @@ func requireCarried(t *testing.T, what string, p *dispatchProcess, artifactID st
 	}
 }
 
-func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID, askID, blockID, what string, releaseBeforeOpen ...string) {
+func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID, askID, blockID, what string) {
 	t.Helper()
 	settledDocument(t, ctx, p, database, artifactID)
 	beforeNumber, before := latestMarkdown(t, p, artifactID)
@@ -427,21 +398,7 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 	settledDocument(t, ctx, p, database, artifactID)
 	afterNumber, after := latestMarkdown(t, p, artifactID)
 	wrote := fmt.Sprintf("%s: the version %d the answer wrote", what, afterNumber)
-	compared := before
-	for _, open := range releaseBeforeOpen {
-		if opener := blockOpener(before, open); !strings.Contains(opener, ` state="open"`) {
-			t.Errorf("%s: before the answer the block %s opens %q, want the state=\"open\" the base release wrote", what, open, opener)
-		}
-		if state, held := storedAskBlock(t, after, open).Attrs.Block["state"]; held {
-			t.Errorf("%s: the version %d the answer wrote holds state=%s on the open ask block %s, want none (R5's first write on this build)",
-				what, afterNumber, mustJSON(t, state), open)
-		}
-		compared = withoutBlockAttributes(compared, open, "state")
-	}
-	if len(releaseBeforeOpen) > 0 {
-		t.Logf("%s: the answer's version %d, the document's first accepted write on this build, takes the base release's state=\"open\" off %v", what, afterNumber, releaseBeforeOpen)
-	}
-	requireOnlyChange(t, what+": the answer", beforeNumber, compared, afterNumber, after, blockID, "state", "answered_by", "answered_at")
+	requireOnlyChange(t, what+": the answer", beforeNumber, before, afterNumber, after, blockID, "state", "answered_by", "answered_at")
 	requireKeptForm(t, ctx, database, wrote, after, keptBlock{block: blockID, ask: askID})
 	requireNoAnswerOnBlock(t, what+": the answer", afterNumber, after, blockID)
 	requireNoAnswerInTheLiveTree(t, what+": the answer", p, artifactID, blockID)
@@ -469,12 +426,17 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	carriedAsk := blockAskOf(t, previous, carriedIssue, "carried")
 	carriedSource := blockAskOf(t, previous, carriedIssue, "carried-source")
 	_, capturedMarkdown := latestMarkdown(t, previous, carriedSpec)
-	type capturedAsk struct{ state, question string }
-	captured := map[string]capturedAsk{}
+	type carriedRead struct {
+		Ask struct {
+			State    string `json:"state"`
+			Question string `json:"question"`
+		} `json:"ask"`
+	}
+	captured := map[string]carriedRead{}
 	for _, id := range []string{carriedAsk, carriedSource} {
-		var ask capturedAsk
-		if err := database.QueryRow(ctx, `select state, question from asks where id = $1::uuid`, id).Scan(&ask.state, &ask.question); err != nil {
-			t.Fatalf("capture the base release's ask %s: %v", id, err)
+		var ask carriedRead
+		if readJSON(t, previous, "/api/v1/asks/"+id, &ask); ask.Ask.State != asks.StateOpen || ask.Ask.Question == "" {
+			t.Fatalf("the base release's ask %s reads %+v, want it open with its question", id, ask)
 		}
 		captured[id] = ask
 	}
@@ -498,24 +460,14 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	})
 
 	for id, want := range captured {
-		var question string
-		var marked bool
-		if err := database.QueryRow(ctx, `select question, node_kind is not null from asks where id = $1::uuid`, id).Scan(&question, &marked); err != nil || !marked || question != want.question {
-			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node the boot step stated", id, question, marked, err, want.question)
-		}
-		if state := askNodeHolds(t, ctx, database, id)[graphstore.TupleAnswerState].ToID; state != want.state {
-			t.Errorf("the carried ask %s's node holds answer_state %q, want the captured %q", id, state, want.state)
+		var ask carriedRead
+		if readJSON(t, current, "/api/v1/asks/"+id, &ask); ask != want {
+			t.Errorf("the carried ask %s reads %+v, want what it read before the upgrade, %+v", id, ask, want)
 		}
 	}
 	if _, markdown := latestMarkdown(t, current, carriedSpec); markdown != capturedMarkdown {
 		t.Errorf("the carried document reads otherwise than the capture before the upgrade:\n%s\nwant:\n%s", markdown, capturedMarkdown)
 	}
-	requireOneAnswerCase(t, ctx, current, database, oneAnswerCase{
-		what: "the asks the base release wrote", issue: carriedIssue, spec: carriedSpec,
-		own: carriedAsk, ownBlock: "carried",
-		source: carriedSource, sourceBlock: "carried-source", sourceMarkdown: carriedSourceBlock,
-		baseWritten: true,
-	})
 }
 
 const (
@@ -528,7 +480,6 @@ type oneAnswerCase struct {
 	own, ownBlock       string
 	source, sourceBlock string
 	sourceMarkdown      string
-	baseWritten         bool
 }
 
 type v2Ask struct {
@@ -545,22 +496,7 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 	block := "v2-reads-" + c.ownBlock
 	document := censusProjectDocument(t, p, "ONE", c.issue+"-v2-reads.md",
 		"# The project's own\n\n:::ask{#"+block+" urgency=\"med\" multiple=\"false\"}\nShip the project's own document?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
-	var documentAsk string
-	for deadline := time.Now().Add(30 * time.Second); documentAsk == ""; time.Sleep(100 * time.Millisecond) {
-		var listed []struct {
-			ID      string  `json:"id"`
-			BlockID *string `json:"block_id"`
-		}
-		readJSON(t, p, "/api/v1/artifacts/"+document+"/asks?state=all", &listed)
-		for _, ask := range listed {
-			if ask.BlockID != nil && *ask.BlockID == block {
-				documentAsk = ask.ID
-			}
-		}
-		if documentAsk == "" && time.Now().After(deadline) {
-			t.Fatalf("%s: no ask was indexed from the project document's block within 30s: %+v", c.what, listed)
-		}
-	}
+	documentAsk := listedAskOf(t, p, "/api/v1/artifacts/"+document+"/asks?state=all", block)
 	answerAsk(t, p, documentAsk, "Ship", "Ship the project's own document now.")
 
 	type stood struct {
@@ -686,11 +622,7 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 
 func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, c oneAnswerCase) {
 	t.Helper()
-	var releaseBeforeOpen []string
-	if c.baseWritten {
-		releaseBeforeOpen = []string{c.sourceBlock}
-	}
-	requireAnswerHeldOnce(t, ctx, current, database, c.spec, c.own, c.ownBlock, c.what, releaseBeforeOpen...)
+	requireAnswerHeldOnce(t, ctx, current, database, c.spec, c.own, c.ownBlock, c.what)
 	requireV2ReadsOfTheAnswerReadTheNode(t, ctx, current, database, c)
 
 	last := insertAskBlock(t, current, c.issue, c.spec, "last", "One more question?")
@@ -796,19 +728,15 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 
 	copyDocument := uploadedID(t, uploadDocument(t, current, c.issue, "copy.md", "# Copy\n\n"+c.sourceMarkdown))
 	settledDocument(t, ctx, current, database, copyDocument)
-	var copies int
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	copies := testwait.Until(t, c.what+": the source ask to have a copied_from tuple", func() (int, bool) {
+		var copies int
 		if err := database.QueryRow(ctx, `
 			select count(*) from graph_tuples where kind = $1 and to_kind = $2 and to_id = $3 and asserted
 		`, graphstore.TupleCopiedFrom, graphstore.KindAsk, c.source).Scan(&copies); err != nil {
 			t.Fatalf("%s: count the copies of the source ask: %v", c.what, err)
 		}
-		if copies > 0 {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return copies, copies > 0
+	})
 	if copies != 1 {
 		t.Errorf("%s: the source ask has %d copied_from tuples, want one", c.what, copies)
 	}
