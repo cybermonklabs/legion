@@ -247,6 +247,26 @@ func withoutOriginsOf(value any, hidden []string) any {
 	return value
 }
 
+func withoutFollowers(value any, hidden []string) any {
+	switch value := value.(type) {
+	case []any:
+		for index := range value {
+			value[index] = withoutFollowers(value[index], hidden)
+		}
+	case map[string]any:
+		for name := range value {
+			value[name] = withoutFollowers(value[name], hidden)
+		}
+		if followers, named := value["ask_sessions"].([]any); named {
+			value["ask_sessions"] = slices.DeleteFunc(followers, func(follower any) bool {
+				session, _ := follower.(string)
+				return slices.Contains(hidden, session)
+			})
+		}
+	}
+	return value
+}
+
 func decodedAnswer(t *testing.T, what string, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	apitest.RequireTaken(t, what, response, http.StatusOK)
@@ -370,6 +390,7 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 				requireOrigins(t, what, response, read.names, reader.hidden)
 				continue
 			}
+			got, want = withoutFollowers(got, reader.hidden), withoutFollowers(want, reader.hidden)
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("%s and gets %s, want the public answer without the origins of %v: %s", what, response.Body, reader.hidden, public[what].Body)
 			}
