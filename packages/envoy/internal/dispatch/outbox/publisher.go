@@ -511,7 +511,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// have one time together, since each keeps the publisher's lane lock while it waits. The
 		// record has a time of its own, so that a busy issue never leaves the batch unrecorded.
 		written := context.WithoutCancel(ctx)
-		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin(recordTimeout))
+		ends, endsOver := context.WithTimeout(store.WithBackgroundPass(written), deps.endSendsWithin(recordTimeout))
 		defer endsOver()
 		var outcomes []outcome
 		var settled []*batchEvent

@@ -318,6 +318,27 @@ func TestARepairOfAnIssuesAsksWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	}
 }
 
+func TestAPassOfTheRepairLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	closer := apitest.RepairActor("session-closer")
+	issues := make([]string, 3)
+	for index, project := range []string{"BUSYA", "BUSYB", "FREE"} {
+		issue := apitest.CreateInteractionIssue(t, f.Handler, project, "Repaired after two busy ones", "A spec.\n")
+		apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+		testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+		closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+		issues[index] = issue.Key
+	}
+	storetest.RequireOneTimeToGiveWay(t, f.Database, store.IssueOwner(issues[0]), store.IssueOwner(issues[1]), func(ctx context.Context) error {
+		repair, err := testserver.RepairIssueAsks(ctx, f.Deps, nil)
+		if err == nil && repair.Withdrawn != len(issues) {
+			err = fmt.Errorf("the repair answered %+v, want %d asks withdrawn", repair, len(issues))
+		}
+		return err
+	})
+}
+
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)

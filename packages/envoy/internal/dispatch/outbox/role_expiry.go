@@ -220,7 +220,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	var records []expiryRecord
 	var cannot []cannotKeep
 	defer func() {
-		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+		record, cancel := context.WithTimeout(store.WithBackgroundPass(context.WithoutCancel(ctx)), recordTimeout)
 		defer cancel()
 		switch recorded, err := recordExpiredCopies(record, deps, instance, records); {
 		case err != nil:

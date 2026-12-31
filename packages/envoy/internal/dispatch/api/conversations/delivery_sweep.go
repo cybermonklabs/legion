@@ -68,6 +68,7 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 }
 
 func (s *Server) settleUnsendableMentions(ctx context.Context) error {
+	ctx = store.WithBackgroundPass(ctx)
 	if err := s.SettleUndeliverable(ctx); err != nil {
 		return apiMoveCore.SweepPassError(ctx, err)
 	}

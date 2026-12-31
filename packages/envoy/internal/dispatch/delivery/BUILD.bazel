@@ -204,6 +204,7 @@ go_test(
         "attribution_rule_test.go",
         "attribution_test.go",
         "attribution_trailer_backfill_test.go",
+        "background_pass_test.go",
         "branch_facts_test.go",
         "call_budget_test.go",
         "callers_loss_recovery_test.go",
