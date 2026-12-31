@@ -31,7 +31,7 @@ go_library(
 
 go_test(
     name = "agentrun_test",
-    size = "medium",  # keep
+    size = "small",
     srcs = [
         "cancel_test.go",
         "clients_test.go",

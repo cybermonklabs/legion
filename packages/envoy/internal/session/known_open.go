@@ -61,10 +61,7 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 	var kv bus.KeyValue
 	opening, err := knownJetStream(conn, s.openWait)
 	if err == nil {
-		if s.openings != nil {
-			opening = s.openings(opening)
-		}
-		kv, err = openKnownBucket(ctx, conn, s.replicas, opening, s.serveWait)
+		kv, err = openKnownBucket(ctx, conn, s.replicas, s.hooks.opening(opening), s.serveWait)
 	}
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
