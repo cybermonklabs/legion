@@ -44,7 +44,8 @@ func TestJoinedCheckKeepsItsLaunchBasis(t *testing.T) {
 			wrong := binding
 			check.edit(&wrong)
 			apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, wrong), http.StatusConflict, "RUN_REPORT_CONFLICT")
-			if saved := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).LatestLaunch(); saved != nil {
+			refused := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			if saved := refused.LatestLaunch(); saved != nil {
 				t.Fatalf("the refused request stored a launch: %+v", saved)
 			}
 			response := f.Call(t, http.MethodPut, path, f.Daemon, binding)
