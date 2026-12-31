@@ -102,8 +102,8 @@ export const REFUSED_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session.ts",
-        "    notBefore(list, mailHeldSince),\n",
-        "    ...(isMailHeld(turn.state.follows) ? [list] : []),\n",
+        "standing([notBefore(lanes.list, mailHeldSince), lanes.mail]",
+        "standing([...(isMailHeld(follows) ? [lanes.list] : []), lanes.mail]",
       ],
     ],
     expects:

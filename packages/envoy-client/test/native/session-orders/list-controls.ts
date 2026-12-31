@@ -104,9 +104,7 @@ export const LIST_CONTROLS: readonly Control[] = [
   },
   {
     name: "29 the host's late words are dropped where nobody asks any more",
-    edits: [
-      ["list-answer.ts", "    ...(isKnown ? { changes: withWhole(state, words) } : {}),", ""],
-    ],
+    edits: [["list-answer.ts", "    ...(isKnown ? withWhole(state, words) : {}),", ""]],
     expects: /^5: a change of a topic never has an answer/,
   },
   {
@@ -194,7 +192,7 @@ export const LIST_CONTROLS: readonly Control[] = [
   },
   {
     name: "59 a stored sign-in leaves another sign-in owed",
-    edits: [["list-answer.ts", "state.debts.start === call.debts.start", "false"]],
+    edits: [["follows.ts", "debts.start === call.debts.start", "false"]],
     expects: /^calls: unowed_start/,
   },
 ];

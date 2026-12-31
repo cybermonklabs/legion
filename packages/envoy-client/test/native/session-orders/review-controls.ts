@@ -70,7 +70,7 @@ export const REVIEW_CONTROLS: readonly Control[] = [
   },
   {
     name: "66 a new connection forgets the copies that it drops",
-    edits: [["mailbox.ts", "    reach: higher(state.reach, lastCopy(state)),\n", ""]],
+    edits: [["mailbox.ts", "    reach: higher(reachOf(state), lastCopy(state)),\n", ""]],
     expects: /^calls: a new reading omits the highest dropped copy from reach/,
   },
   {
