@@ -299,9 +299,8 @@ func (f *composedOutside) documentOnlyDependency() composedWorker {
 	f.selectAs("document-consumer-plan", composedTeam{rig: f.other}, consumer.Key, uuid.NewString(),
 		composedPlanBody("default", "", 0, composedOutsideTask("dependent", "dispatch://"+source.Key)), http.StatusOK)
 	f.admitWithApprovedSpec(f.other, consumer)
-	hasHandover := func(commit string) bool {
-		f.t.Helper()
-		status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodGet, "/repos/"+composedSourceRepo+"/git/trees/"+commit,
+	hasHandover := func(revision string) bool {
+		status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodGet, "/repos/"+composedSourceRepo+"/git/trees/"+revision,
 			nil, func(*http.Request) {})
 		var tree struct {
 			Tree []struct {
@@ -309,7 +308,7 @@ func (f *composedOutside) documentOnlyDependency() composedWorker {
 			} `json:"tree"`
 		}
 		if status != http.StatusOK || json.Unmarshal(answer, &tree) != nil {
-			f.t.Fatalf("read the exact document commit %s: HTTP %d %s", commit, status, answer)
+			f.t.Fatalf("read the document tree at %s: HTTP %d %s", revision, status, answer)
 		}
 		for _, entry := range tree.Tree {
 			if entry.Path == "handover.md" {
@@ -318,19 +317,19 @@ func (f *composedOutside) documentOnlyDependency() composedWorker {
 		}
 		return false
 	}
-	beforeHandover := f.gitHome.Head(f.t, "main")
-	if hasHandover(beforeHandover) {
-		f.t.Fatal("the handover already exists in the negative-control commit")
-	}
+	previous := f.gitHome.Head(f.t, "main")
 	revision := f.gitHome.Commit(f.t, "main", map[string]string{"handover.md": "# Original handover\n"}, "Deliver the document on the default branch")
+	if hasHandover(previous) {
+		f.t.Fatalf("negative control: handover.md is already in the tree before the document commit at %s", previous)
+	}
 	if !hasHandover(revision) {
-		f.t.Fatal("the handover is absent from the recorded default-branch commit")
+		f.t.Fatal("the original document is absent from the recorded default-branch commit")
 	}
 	status, answer := dispatchAnswerAs(f.t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/results",
 		map[string]any{
 			"check": "document", "verdict": "pass", "commit": revision,
 			"observed":         "handover.md is in the recorded default-branch Git tree",
-			"negative_control": "The Git tree before the handover commit did not contain handover.md",
+			"negative_control": "The same tree lookup at the preceding commit " + previous + " found no handover.md.",
 		}, asPerson)
 	if status != http.StatusCreated || !json.Valid(answer) {
 		f.t.Fatalf("record the observed document check: HTTP %d %s", status, answer)
