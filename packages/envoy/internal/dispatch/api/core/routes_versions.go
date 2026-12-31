@@ -114,15 +114,14 @@ type RouteRow struct {
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
-	CallerIntrospection bool
-	DelegationRead      bool
-	Judge               *routing.JudgeAdmission
-	PublisherReads      bool
-	DeploysScope        bool
-	TargetsPathIssue    bool
-	SendsOnLaterPost    bool
-	OutsideTeam         routing.OutsideTeam
+	CallerIntrospection     bool
+	DelegationRead          bool
+	Judge                   *routing.JudgeAdmission
+	PublisherReads          bool
+	DeploysScope            bool
+	TargetsPathIssue        bool
+	SendsOnLaterPost        bool
+	OutsideTeam             routing.OutsideTeam
 
 	CLI        []routing.CLIBinding
 	NoCommand  string
@@ -166,24 +165,25 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	}
 }
 
+// ApiRoute is one route of the server at one version of the API. Replaces is the reference of the
+// row of package api whose route a module's operation serves, and Hooks the lookups that the
+// operation's binding gives its layers; a row has neither.
 type ApiRoute struct {
-	RouteRow  `dispatch:"private"`
-	Version   ApiVersion
-	Successor Successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
-	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
+	RouteRow            `dispatch:"private"`
+	Version             ApiVersion
+	Successor           Successor
+	ResultsScope        bool
+	ApproveOnly         bool
 	ApproveStates       []string
 	ApproveApprovalAsks bool
 	Delegation          routing.DelegationWrite
 	DelegationState     string
 	TestHook            bool
-	StoresNothing       bool       `json:"-" dispatch:"private"`
-	Columns             bool       `json:"-" dispatch:"private"`
-	Ref                 RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey          HandlerKey `json:"-" dispatch:"private"`
+	StoresNothing       bool          `json:"-" dispatch:"private"`
+	Columns             bool          `json:"-" dispatch:"private"`
+	Ref                 RouteRef      `json:"-" dispatch:"private"`
+	Replaces            RouteRef      `json:"-" dispatch:"private"`
+	Hooks               routing.Hooks `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {
@@ -242,10 +242,7 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
-	switch {
-	case declaration.HandlerKey != "":
-		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
-	case declaration.Handler != nil:
+	if declaration.Handler != nil {
 		row.Handler = s.bound(declaration.Handler)
 	}
 	if strings.Contains(row.Pattern, "{session_id}") {
@@ -264,8 +261,5 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{RefPrefixAmbiguousRefusal}
 	}
-	return ApiRoute{
-		RouteRow: row, Version: ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
-		HandlerKey: declaration.HandlerKey,
-	}
+	return ApiRoute{RouteRow: row, Version: ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
 }
