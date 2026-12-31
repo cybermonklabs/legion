@@ -62,8 +62,9 @@ type listenerDeliveryHandlerConfig struct {
 	laneRefused                *metrics.Counter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
-	formMail                   *formMail
+	mailList                   *mailList
 	edge                       *edgeGrant
+	private                    *privateProjects
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
@@ -291,10 +292,7 @@ func (message deliveryMessage) retryAfter(delay time.Duration) {
 
 func (cfg listenerDeliveryHandlerConfig) lastTry(message deliveryMessage) bool {
 	metadata := message.metadata
-	if metadata == nil || metadata.NumDelivered >= durableMaxDeliver {
-		return true
-	}
-	return metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
+	return metadata == nil || metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
 }
 
 const lastTryFailedLine = "listener ended a message whose last try failed"
@@ -434,7 +432,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 			defer cancel()
 			var err error
 			if core {
-				_, err = client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+				_, err = client.PublishAckAsKeptFor(ctx, exception.Topic, exception, bus.KeyedMsgID(exception, exception.Topic), bus.Keep{})
 			} else {
 				err = storeException(ctx, clk, client, exception)
 			}
@@ -453,10 +451,11 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 }
 
 func storeException(whole context.Context, clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	msgID := bus.KeyedMsgID(exception, exception.Topic)
 	for try := 1; ; try++ {
 		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
 		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
-			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+			return client.PublishAckAsKeptFor(ctx, exception.Topic, exception, msgID, bus.Keep{})
 		})
 		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
 		cancel()
@@ -972,6 +971,8 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 	}
 }
 
+const storedBeforeReaderLine = "listener skipped a message stored before the session's consumer starts"
+
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	sendBack, wakeLost := reportFollowedWakes(cfg, message, item, items)
@@ -1024,6 +1025,18 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 				sessionID:    interest.SessionID,
 				metricStatus: "skipped",
 				duration:     &deliveryTimer,
+			})
+			continue
+		}
+		if errors.Is(err, session.ErrBeforeConsumerStart) {
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{
+				sessionID:    interest.SessionID,
+				metricStatus: "skipped",
+				duration:     &deliveryTimer,
+				log: func(logger *logging.Logger) {
+					logger.DeliveryLog(slog.LevelInfo, storedBeforeReaderLine, interest.SessionID, item.Topic, item.EventID, "skipped",
+						slog.Uint64("stream_seq", message.storedSeq()), slog.Uint64("consumer_start", target.ConsumerStart))
+				},
 			})
 			continue
 		}

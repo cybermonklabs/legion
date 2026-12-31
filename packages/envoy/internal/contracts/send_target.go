@@ -15,9 +15,6 @@ func TakeoverTarget(session string) bool {
 	return strings.HasPrefix(AgentSendDedupeKey(session, ""), TakeoverKeyPrefix)
 }
 
-// ServiceSendTargetRule is ServiceSendTarget's rule in words, for a refusal.
-const ServiceSendTargetRule = "it holds no '.', is not takeover and does not open " + TaskSubagentPrefix + ", since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"
-
 // ServiceSendTarget reports whether the listener's send route takes session as the target of a
 // message whose source is not an agent, such as the broker's receipt for a request: a NATS
 // subject token (native.ValidSubjectToken), no takeover target (TakeoverTarget), and no task

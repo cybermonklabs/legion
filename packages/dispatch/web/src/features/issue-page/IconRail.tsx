@@ -1,7 +1,7 @@
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import type { AuthenticatedUser } from "../../api/types";
+import type { SignedInUser } from "../../api/queries";
 import { useColumnSide } from "../../hooks/useColumnEdges";
 import {
   iconRailAccentBg,
@@ -25,7 +25,7 @@ export function IconRail({
   navigationOpen: boolean;
   onOpenNavigation: () => void;
   project: string | undefined;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const rail = useRef<HTMLElement>(null);
   useColumnSide(rail, true);

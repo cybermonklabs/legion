@@ -1850,6 +1850,9 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	managed := b.enrol(b.oldToken, b.live.podUID)
 	beforeMints := mints()
 	grant := b.airlockGrant(managed, readProfile, b.oldToken)
+	if got := mints() - beforeMints; got != 0 {
+		t.Fatalf("releasing a managed Airlock placeholder minted %d provider tokens; want none", got)
+	}
 	beforeRefused, beforeOrigin := mints(), len(upstream.Requests())
 	refusedCONNECT(grant, "", http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED")
 	refusedCONNECT(grant, b.replacementToken, http.StatusForbidden, unverified)
@@ -1871,26 +1874,25 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	reread.requireReads(hot, 1, "after refusing the cached value")
 	b.state.Store(&b.live)
 
-	race := b.askWithPodProof(managed, repositoryProfile, b.oldToken)
-	if race.State != "granted" || race.GrantID == nil {
-		t.Fatal("request for the repository profile did not grant")
-	}
-	replaceOnMint.Store(true)
 	beforeMints = mints()
-	status, body := b.release(managed.key, managed.enrollmentID, *race.GrantID, b.oldToken)
-	var refusal struct {
-		Code    string          `json:"code"`
-		Airlock json.RawMessage `json:"airlock"`
-		Values  json.RawMessage `json:"values"`
+	race := b.airlockGrant(managed, repositoryProfile, b.oldToken)
+	if got := mints() - beforeMints; got != 0 {
+		t.Fatalf("releasing the repository placeholder minted %d provider tokens; want none", got)
 	}
-	b.decode(body, &refusal)
-	if status != http.StatusForbidden || refusal.Code != unverified || refusal.Airlock != nil || refusal.Values != nil || mints() != beforeMints+1 {
-		t.Fatalf("release during a provider mint answered %d %s; want one mint and 403 without a credential", status, refusal.Code)
+	requireOneUse := func(stage string) {
+		t.Helper()
+		var used int
+		if err := reread.db.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, race.id).Scan(&used); err != nil || used != 1 {
+			t.Fatalf("%s: found %d grant.used rows, read error %v; want only the placeholder release", stage, used, err)
+		}
 	}
-	var used int
-	if err := reread.db.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, *race.GrantID).Scan(&used); err != nil || used != 0 {
-		t.Fatalf("release refused after mint wrote %d grant.used rows, read error %v; want none", used, err)
+	requireOneUse("before first use")
+	replaceOnMint.Store(true)
+	requireRefused(proxyClient(race, b.oldToken), "/v1/first-use-during-replacement", false)
+	if mints() != beforeMints+1 || replaceOnMint.Load() {
+		t.Fatal("the refused first use did not reach exactly one provider mint that replaced the Pod")
 	}
+	requireOneUse("after the refused first use")
 	b.state.Store(&b.live)
 
 	b.secrets.rows[0].Value = app + " "

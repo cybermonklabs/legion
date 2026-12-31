@@ -207,12 +207,16 @@ func witnessEmbedStores(t *testing.T, db *store.Store) {
 
 func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 	for _, schema := range []string{"expand", "contract"} {
-		for _, held := range []bool{true, false} {
-			name := schema + "/the vector holds the queued text"
-			if !held {
-				name = schema + "/control: a newer text is queued"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, state := range []struct {
+			name                     string
+			held, oldText, oldCovers bool
+		}{
+			{name: "the vector holds the queued text", held: true},
+			{name: "the vector's row names another text", held: true, oldText: true},
+			{name: "the vector's row names other blocks", held: true, oldCovers: true},
+			{name: "control: a newer text is queued"},
+		} {
+			t.Run(schema+"/"+state.name, func(t *testing.T) {
 				db := storetest.Open(t)
 				if schema == "contract" {
 					mustExec(t, db.Pool, kepttriggers.DropSQL)
@@ -224,8 +228,16 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 				seedIssue(t, db, "SETL", "SETL-1", "An issue its vector already holds")
 				saveHeadIssueVector(t, db.Pool, "SETL-1", configuredIdentity)
 				headWindowVector(t, db.Pool, window, configuredIdentity, storedText, "2025-01-01")
+				if state.oldText {
+					mustExec(t, db.Pool, `update embeddings set text_snapshot = 'Another text', content_hash = `+contentHash("'Another text'")+`
+						where (kind, id) in (('issue', 'SETL-1'), ('document_block', $1))`, window)
+				}
+				if state.oldCovers {
+					mustExec(t, db.Pool, `update embeddings set covers = array['old-block']
+						where kind = 'document_block' and id = $1`, window)
+				}
 				queuedText := storedText
-				if !held {
+				if !state.held {
 					mustExec(t, db.Pool, `update issues set title = 'A newer title' where key = 'SETL-1'`)
 					queuedText = "A newer window text"
 				}
@@ -234,6 +246,10 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 					from issues i cross join lateral (select `+issueText+` as text) t where i.key = 'SETL-1'`)
 				mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
 					values ('document_block', $1, $2, $2)`, window, queuedText)
+				if state.oldCovers {
+					mustExec(t, db.Pool, `update embedding_queue set covers = array['new-block']
+						where kind = 'document_block' and id = $1`, window)
+				}
 				witnessEmbedStores(t, db)
 				before := vectorVersions(t, db)
 				model := newPlaceEmbedder(configuredIdentity)
@@ -250,21 +266,39 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 					(select count(*) from embeddings e where e.embedding is not null and e.model = $1
 						and e.embedded_hash = e.content_hash and (e.kind = 'issue' and e.id = 'SETL-1'
 							and e.embedded_hash = (select `+issueTextHash+` from issues i where i.key = e.id)
-						or e.kind = 'document_block' and e.id = $2 and e.embedded_hash = $3))`,
+							and e.text_snapshot = (select `+issueText+` from issues i where i.key = e.id)
+						or e.kind = 'document_block' and e.id = $2 and e.embedded_hash = $3 and e.text_snapshot = $3))`,
 					configuredIdentity, window, queuedText).Scan(&stores, &items, &current); err != nil {
 					t.Fatal(err)
 				}
 				if current != 2 {
 					t.Fatalf("%d of the 2 items hold a vector of their queued text after the take", current)
 				}
-				if held {
-					if after := vectorVersions(t, db); len(model.calls) != 0 || stores != 0 || !maps.Equal(before, after) {
-						t.Fatalf("settling called the model %d times and stored %d vectors; vector rows before %v, after %v",
-							len(model.calls), stores, before, after)
+				if state.held {
+					wantStores := 0
+					if state.oldText {
+						wantStores = 2
+					} else if state.oldCovers {
+						wantStores = 1
+					}
+					if after := vectorVersions(t, db); len(model.calls) != 0 || stores != wantStores || maps.Equal(before, after) != (wantStores == 0) {
+						t.Fatalf("settling called the model %d times and wrote %d vector rows, want 0 and %d; vector rows before %v, after %v",
+							len(model.calls), stores, wantStores, before, after)
 					}
 				} else if len(model.calls) != 1 || stores != 2 || items != 2 {
 					t.Fatalf("the newer texts took %d model calls and %d stores of %d items, want 1 call and one store of each of 2",
 						len(model.calls), stores, items)
+				}
+				if state.oldCovers {
+					var currentCovers bool
+					if err := db.Pool.QueryRow(t.Context(), `select covers = array['new-block'] from embeddings
+						where kind = 'document_block' and id = $1`, window).Scan(&currentCovers); err != nil || !currentCovers {
+						t.Fatalf("the window's covers are not those of its queued text: %v", err)
+					}
+					after := vectorVersions(t, db)
+					if before["issue/SETL-1"] != after["issue/SETL-1"] {
+						t.Fatal("restoring the window's covers wrote the unchanged issue's vector row")
+					}
 				}
 				requireHeadAnswer(t, db, "after the take")
 			})
@@ -333,7 +367,12 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 			if n, failed, blocked, throttled, err := ProcessBatch(t.Context(), deps); err != nil || n != 0 || failed != 1 || blocked || !throttled {
 				t.Fatalf("failure: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
 			}
-			assertUnchanged("a failed call and its retry")
+			assertUnchanged("a failed call")
+			forceEligible(t, db, "issue", "NOWR-2")
+			if n, failed, blocked, throttled, err := ProcessBatch(t.Context(), deps); err != nil || n != 0 || failed != 1 || blocked || !throttled {
+				t.Fatalf("retry: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
+			}
+			assertUnchanged("the retry of a failed call")
 			mustExec(t, db.Pool, `insert into search_upkeep_counts (kind, model, matched, dead, items)
 				select 'component', '', false, false, count(*) + 17 from components
 				on conflict (kind, model, matched, dead) do update set items = excluded.items`)

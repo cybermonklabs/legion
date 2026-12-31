@@ -552,7 +552,7 @@ func TestOpenIntakeFailuresMoveToTheConsumerThatTakesTheirSubjects(t *testing.T)
 	const from, to, subject = "legion-go-LEGION-dispatch", "legion-go-LEGION-project", "notifications.dispatch.project.ACME.project.updated"
 	message := func(consumer string, seq uint64) IntakeMessage {
 		message := failingMessage("LEGION", seq)
-		message.Consumer, message.Subject, message.StreamCreated = consumer, subject, at.Add(-time.Hour)
+		message.Consumer, message.Subject = consumer, subject
 		return message
 	}
 	note := func(message IntakeMessage) IntakeFailure {
@@ -569,18 +569,99 @@ func TestOpenIntakeFailuresMoveToTheConsumerThatTakesTheirSubjects(t *testing.T)
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, NewStore().MoveOpenIntakeFailures(context.Background(), tx, "LEGION", from, to,
-			`^notifications\.dispatch\.project\.[^.]+\.project\.updated$`, moved.StreamCreated))
+			`^notifications\.dispatch\.project\.[^.]+\.project\.updated$`))
 	})
 
 	moved.Consumer = to
-	for _, want := range []IntakeFailure{moved, held, gaveUp, outside} {
+	for _, want := range []IntakeFailure{moved, both, givenUp, held, gaveUp, outside} {
 		holds(t, st, "MoveOpenIntakeFailures", want)
 	}
-	for _, gone := range []IntakeFailure{both, givenUp} {
+}
+
+// A stream made again numbers its messages from 1, so an open failure of the earlier stream can stand
+// at the sequence of a current message. The time the stream stored each message keeps their records
+// apart: a move takes both, what happens to the current message leaves the earlier record as it was,
+// and the sweep gives the earlier one up once the consumer is past its sequence.
+func TestAFailureOfAnEarlierStreamStaysApartFromTheMessageNowAtItsSequence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	later := at.Add(time.Minute)
+	const from, to, subject = "legion-go-LEGION-dispatch", "legion-go-LEGION-project", "notifications.dispatch.project.ACME.project.updated"
+	const seq, heldSeq = 41, 42
+	of := func(consumer string, seq uint64, stored time.Time, event string) IntakeMessage {
+		message := failingMessage("LEGION", seq)
+		message.Consumer, message.Subject, message.StoredAt, message.EventID = consumer, subject, stored, event
+		message.Payload = []byte(event)
+		return message
+	}
+	remade := at.Add(-time.Hour)
+	earlier := noteFailureAt(t, st, of(from, seq, remade.Add(-time.Hour), "dispatch-1"), 3, "the read failed", at)
+	current := noteFailureAt(t, st, of(from, seq, remade.Add(time.Minute), "dispatch-2"), 1, "the read failed", at)
+	earlierHeld := noteFailureAt(t, st, of(to, heldSeq, remade.Add(-time.Hour), "dispatch-3"), 3, "the read failed", at)
+	currentMoved := noteFailureAt(t, st, of(from, heldSeq, remade.Add(time.Minute), "dispatch-4"), 1, "the read failed", at)
+	streamOf := func(id int64) (created *time.Time) {
+		must(t, st.Pool().QueryRow(ctx, `select stream_created from intake_failures where id = $1`, id).Scan(&created))
+		return created
+	}
+	oldStream := remade.Add(-72 * time.Hour)
+	if _, err := st.Pool().Exec(ctx, `update intake_failures set stream_created = $2 where id = $1`, earlier.ID, oldStream); err != nil {
+		t.Fatal(err)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.MoveOpenIntakeFailures(ctx, tx, "LEGION", from, to, `^notifications\.dispatch\.project\.[^.]+\.project\.updated$`))
+	})
+	earlier.Consumer, current.Consumer, currentMoved.Consumer = to, to, to
+	for _, want := range []IntakeFailure{earlier, current, earlierHeld, currentMoved} {
+		holds(t, st, "MoveOpenIntakeFailures", want)
+	}
+	if created := streamOf(earlier.ID); created == nil || !created.Equal(oldStream) {
+		t.Errorf("the move left the earlier record's stream_created at %v, want %s", created, oldStream)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		again, err := records.NoteRedelivery(ctx, tx, current.IntakeMessage, 2, later)
+		must(t, err)
+		if again.ID != current.ID || again.EndedDelivery != current.EndedDelivery {
+			t.Errorf("the current message's redelivery read record %+v, want its own, %d", again, current.ID)
+		}
+	})
+	holds(t, st, "the current message's redelivery", earlier)
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, cleared := range []struct {
+			message IntakeMessage
+			want    bool
+		}{{current.IntakeMessage, true}, {current.IntakeMessage, false}, {currentMoved.IntakeMessage, true}} {
+			got, err := records.ClearIntakeFailure(ctx, tx, "LEGION", to, cleared.message.StreamSeq, cleared.message.StoredAt)
+			must(t, err)
+			if got != cleared.want {
+				t.Errorf("the clear of the current message %d = %t, want %t", cleared.message.StreamSeq, got, cleared.want)
+			}
+		}
+	})
+	for _, gone := range []IntakeFailure{current, currentMoved} {
 		if left, found := failureOf(t, st, gone.ID); found {
-			t.Errorf("message %d keeps a record under both consumers: %#v", gone.StreamSeq, left)
+			t.Errorf("the current message's cleared record stands: %#v", left)
 		}
 	}
+	holds(t, st, "the clear of the current messages", earlier)
+	holds(t, st, "the clear of the current messages", earlierHeld)
+
+	inTx(t, st, func(tx pgx.Tx) {
+		passed, err := records.ListPassedFailures(ctx, tx, "LEGION", to, heldSeq)
+		must(t, err)
+		if want := []OpenFailure{{earlier.ID, seq}, {earlierHeld.ID, heldSeq}}; !reflect.DeepEqual(passed, want) {
+			t.Fatalf("the open failures through %d are %+v, want the earlier stream's, %+v", heldSeq, passed, want)
+		}
+		given, err := records.SweepPassedFailures(ctx, tx, "LEGION", []int64{earlier.ID, earlierHeld.ID}, later, later)
+		must(t, err)
+		if len(given) != 2 || given[0].GiveUpReason != GiveUpConsumerMovedPast || given[1].GiveUpReason != GiveUpConsumerMovedPast {
+			t.Errorf("the sweep gave up %+v, want both of the earlier stream's as moved past", given)
+		}
+	})
 }
 
 func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {

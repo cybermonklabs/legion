@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -102,53 +103,113 @@ func readCatchUp(ctx context.Context, q store.Queryer, room string, through int6
 }
 
 func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, more ...any) (bounds storedBounds, rows []storedRow, err error) {
+	bounds, err = eachCatchUp(ctx, q, statement, room, through, fifth, func(_ storedBounds, row storedRow) error {
+		if row.version != 0 {
+			rows = append(rows, row)
+		}
+		return nil
+	}, more...)
+	return bounds, rows, err
+}
+
+func eachCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, use func(storedBounds, storedRow) error, more ...any) (bounds storedBounds, err error) {
 	result, err := q.Query(ctx, statement, room, through)
 	if err != nil {
-		return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
 	defer result.Close()
+	var version *int64
+	var row storedRow
+	dest := append([]any{&bounds.low, &bounds.high, &version, &row.update, fifth(&row), &bounds.generation}, more...)
 	for result.Next() {
-		var version *int64
-		var row storedRow
-		if err := result.Scan(append([]any{&bounds.low, &bounds.high, &version, &row.update, fifth(&row), &bounds.generation}, more...)...); err != nil {
-			return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		if err := result.Scan(dest...); err != nil {
+			return storedBounds{}, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
+		row.version = 0
 		if version != nil {
 			row.version = *version
-			rows = append(rows, row)
+		}
+		if err := use(bounds, row); err != nil {
+			return bounds, err
 		}
 	}
 	if err := result.Err(); err != nil {
-		return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
-	return bounds, rows, nil
+	return bounds, nil
+}
+
+func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand, doc *crdt.Doc, maxItems int) (storedBounds, bool, error) {
+	var guarded bool
+	bounds, err := eachCatchUp(ctx, q, catchUpStatement, room, stand.through, func(*storedRow) any { return &guarded }, func(bounds storedBounds, row storedRow) error {
+		if guarded || storedHistoryReplaced(stand, bounds) {
+			return errUnfoldable
+		}
+		if row.version != 0 {
+			if err := decodeStoredState(doc, row.update); err != nil {
+				return fmt.Errorf("%w: %w", errUnfoldable, err)
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errUnfoldable) {
+		return bounds, false, nil
+	}
+	return bounds, err == nil && eligibleEditDocument(doc, maxItems), err
 }
 
 func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	conn, err := rooms.Acquire(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
-	}
-	defer conn.Release()
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		defer conn.Release()
-		return readCatchUp(ctx, conn, room, through)
-	})
-}
-
-func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		return readCatchUp(ctx, q, room, through)
-	})
-}
-
-func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crdt.Doc, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	instance.catchUp.Lock()
-	defer instance.catchUp.Unlock()
+	if err := lockCatchUp(ctx, instance.catchUpTurn); err != nil {
+		return 0, err
+	}
+	defer instance.catchUpTurn.Release(1)
+	for {
+		conn, err := rooms.Acquire(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
+		}
+		if instance.catchUp.TryAcquire(1) {
+			defer instance.catchUp.Release(1)
+			defer conn.Release()
+			return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+				defer conn.Release()
+				return readCatchUp(ctx, conn, room, through)
+			})
+		}
+		conn.Release()
+		if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+			return 0, err
+		}
+		instance.catchUp.Release(1)
+	}
+}
+
+func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return catchUpGone, nil
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return 0, err
+	}
+	defer instance.catchUp.Release(1)
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		return readCatchUp(ctx, q, room, through)
+	})
+}
+
+func lockCatchUp(ctx context.Context, lock *semaphore.Weighted) error {
+	if err := lock.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("wait for the room's other catch-up: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
 	}
@@ -168,35 +229,20 @@ func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crd
 }
 
 func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, rows []storedRow, above []int64) (catchUpOutcome, error) {
-	versions := make([]int64, 0, len(rows))
-	updates := make([][]byte, 0, len(rows))
-	var guardedParts [][]byte
-	var guarded []byte
-	for _, row := range rows {
-		if _, held := slices.BinarySearch(above, row.version); held {
-			continue
-		}
-		versions = append(versions, row.version)
-		kept, cut, err := splitGuardedBlob(row.update, row.markers)
-		if err != nil {
-			err = fmt.Errorf("cut the guarded part of a stored update: %w", err)
-			s.failRoom(room, err)
-			return 0, err
-		}
-		updates = append(updates, kept)
-		if len(cut) > 0 {
-			guardedParts = append(guardedParts, cut)
-		}
-	}
-	if len(updates) == 0 {
+	rows = slices.DeleteFunc(rows, func(row storedRow) bool {
+		_, held := slices.BinarySearch(above, row.version)
+		return held
+	})
+	if len(rows) == 0 {
 		return catchUpCurrent, nil
 	}
-	batch, err := mergeUpdates(updates)
-	if err == nil && len(guardedParts) > 0 {
-		guarded, err = mergeUpdates(guardedParts)
+	versions := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		versions = append(versions, row.version)
 	}
+	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
-		err = fmt.Errorf("merge the stored updates: %w", err)
+		err = fmt.Errorf("prepare the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
@@ -259,7 +305,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	if cursor == nil {
 		return false, nil
 	}
-	err = s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+	err = s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 		return lockDocumentRoom(ctx, tx, room)
 	}, func(tx pgx.Tx) error {
 		if err := cursor.resolved(ctx); err != nil {

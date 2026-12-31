@@ -50,6 +50,8 @@ drop function public.search_upkeep_off();
 drop table public.search_coverage_counts;
 drop table public.search_coverage_deltas;
 drop table public.search_coverage_issues;
+-- The stamp of that table's project key, whose triggers go with it.
+drop function public.search_coverage_issues_row_security_stamp();
 
 drop index public.embeddings_pending;
 drop index public.embeddings_window_unembedded_since;
