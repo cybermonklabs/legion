@@ -43,6 +43,9 @@ func TestSocketAnswersEachExampleRequest(t *testing.T) {
 		if err := <-ended; err != nil {
 			t.Error(err)
 		}
+		if _, err := os.Lstat(r.settings.Socket); err != nil {
+			t.Errorf("after the end the file of the socket gives %v, want it left to the caller", err)
+		}
 	}()
 	wait := testwait.Context(t)
 	var conversation string

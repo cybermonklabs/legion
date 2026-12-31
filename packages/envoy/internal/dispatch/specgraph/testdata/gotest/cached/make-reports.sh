@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes again the go test -json reports of this directory: real runs of Go 1.27.3, the Go that
+# Makes again the go test -json reports of this directory: real runs of Go 1.27.5, the Go that
 # packages/envoy/go.mod names, of the packages in cases/, in a scratch module
 # example.com/acme/gotest with a test cache of its own. The cache starts empty on each run of the
 # script, so a run is replayed from it exactly when an earlier go test of the same run filled it:
@@ -25,7 +25,7 @@
 # cached_test.go that read it. The script refuses a report that names one of its scratch
 # directories.
 set -euo pipefail
-version=go1.27.3
+version=go1.27.5
 here=$(cd "$(dirname "$0")" && pwd)
 module=$(mktemp -d)
 trap 'rm -rf "$module"' EXIT

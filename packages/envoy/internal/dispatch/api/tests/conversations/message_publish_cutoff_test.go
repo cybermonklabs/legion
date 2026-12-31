@@ -265,11 +265,11 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 			}
 			intent := testserver.IntentOfPost(t, database, message.ID)
 			fake.Set(intent.DayEnd().Add(-row.left))
-			outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{OnAnswered: func() {
+			outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{FenceHooks: model.FenceHooks{OnAnswered: func() {
 				if row.late {
 					fake.Set(intent.DayEnd().Add(time.Minute))
 				}
-			}})
+			}}})
 			if err != nil || !outcome.Settled || outcome.State != model.IntentFailed {
 				t.Fatalf("the relay answered %+v, %v; want the intent settled failed", outcome, err)
 			}
