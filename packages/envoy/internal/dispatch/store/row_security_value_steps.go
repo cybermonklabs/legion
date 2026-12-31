@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -12,6 +13,18 @@ const AgentRootLockNamespace int32 = 0x44534D53
 
 func itemLockKey(repository, number string) string {
 	return ValueLockKey("pull_request_items", repository+" || '#' || "+number)
+}
+
+type namedParent struct {
+	stored, created string
+	key             []string
+}
+
+var parentsNamedInText = map[string]namedParent{
+	"artifacts":  {"held.ref_key", "coalesce(new.issue_key, new.project_key) || '/' || new.slug", []string{"id"}},
+	"components": {"held.project_key || '/' || held.id", "new.project_key || '/' || new.id", []string{"project_key", "id"}},
+	"issues":     {"held.key", "new.key", []string{"key"}},
+	"projects":   {"held.key", "new.key", []string{"key"}},
 }
 
 func (l RowSecurityList) stampValueSteps(name string) (string, error) {
@@ -40,10 +53,18 @@ func (l RowSecurityList) stampValueSteps(name string) (string, error) {
 		if edge.Value == "" {
 			continue
 		}
-		commits = append(commits, ValueLockKey(l.valueLockOf(edge.Table), edge.Value))
 		if err := take(edge.Value); err != nil {
 			return "", err
 		}
+		if parent, named := parentsNamedInText[edge.Table]; named {
+			missing := "select 1 as place, " + ValueLockKey(edge.Table, "named.value") + " as key from (select " + edge.Value +
+				" as value) named where not exists (select from public." + edge.Table + " held where " + parent.stored + " = named.value)"
+			if !slices.Contains(looked, missing) {
+				looked = append(looked, missing)
+			}
+			continue
+		}
+		commits = append(commits, ValueLockKey(l.valueLockOf(edge.Table), edge.Value))
 	}
 	if len(commits) != 0 {
 		looked = append(looked, "select 1 as place, unnest(array["+strings.Join(commits, ", ")+"]) as key")
@@ -76,23 +97,31 @@ func (l RowSecurityList) valueLockOf(table string) string {
 
 const itemValueLocks = "20261230220011_item_value_locks"
 
-// ItemValueLockMigration renders the triggers by which a new item, and a new commit of one, waits for each row that looked for
-// it (stampValueSteps).
+// ItemValueLockMigration renders the triggers by which a new item, a new commit of one, and a new document, component or
+// project wait for each row that looked for it (stampValueSteps). The trigger of a new issue comes with the item claims.
 func ItemValueLockMigration() RowSecurityMigration {
+	triggers := ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", 0, "repo", "number") +
+		ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", 0, "repo", "number", "head_sha", "head_ref", "read_via")
+	parents := []string{"pull_request_item_heads", "pull_request_items"}
+	for _, parent := range slices.Sorted(maps.Keys(parentsNamedInText)) {
+		if parent == "issues" {
+			continue
+		}
+		triggers += ValueLockTriggerSQL(parent, parentsNamedInText[parent].created, 0, parentsNamedInText[parent].key...)
+		parents = append(parents, parent)
+	}
+	var down strings.Builder
+	for _, parent := range parents {
+		fmt.Fprintf(&down, "drop trigger %[1]s_value_lock on public.%[1]s;\ndrop function public.%[1]s_value_lock();\n", parent)
+	}
 	return RowSecurityMigration{
 		Name: itemValueLocks,
-		Up: `-- A row that finds no item of its pull request, or none with its commit, takes a shared lock on that number or commit. A new
--- item or commit takes the lock alone, so it waits for such a row and then gives it its keys. The table lock lets every open
+		Up: `-- A row that names an item, a commit, a document, a component or a project that is not stored takes a shared lock on that name.
+-- The insert of it takes the lock alone, so it waits for such a row and then gives it its keys. The table lock lets every open
 -- insert end first: one from before these triggers would take no lock.
 set local lock_timeout = '500ms';
-lock table public.pull_request_item_heads, public.pull_request_items in share row exclusive mode nowait;
-` + ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", 0, "repo", "number") +
-			ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", 0, "repo", "number", "head_sha", "head_ref", "read_via"),
-		Down: `set local lock_timeout = '500ms';
-drop trigger pull_request_item_heads_value_lock on public.pull_request_item_heads;
-drop trigger pull_request_items_value_lock on public.pull_request_items;
-drop function public.pull_request_item_heads_value_lock();
-drop function public.pull_request_items_value_lock();
-`,
+lock table public.` + strings.Join(parents, ", public.") + ` in share row exclusive mode nowait;
+` + triggers,
+		Down: "set local lock_timeout = '500ms';\n" + down.String(),
 	}
 }

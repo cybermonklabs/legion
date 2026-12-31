@@ -64,7 +64,8 @@ const (
 //
 // Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
 // transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
-// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other.
+// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other. A row that names
+// an issue, a document, a component or a project by its text takes the lock only where none is stored under that name.
 //
 // Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
 // of its pull requests count as not read, so the edge is Late too.
@@ -486,7 +487,7 @@ func lateRowOf(table, on string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Late: true}
 }
 
-var claimedIssue = RowSecurityParent{Table: "issues", On: "p.key = t.body_issue_key", Late: true, Lookup: "t.body_issue_key <> ''"}
+var claimedIssue = RowSecurityParent{Table: "issues", On: "p.key = t.body_issue_key", Late: true, Lookup: "t.body_issue_key <> ''", Value: "t.body_issue_key"}
 
 func requiredRowOf(table, on, required string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Required: required}
@@ -494,6 +495,12 @@ func requiredRowOf(table, on, required string) RowSecurityParent {
 
 func lateOf(edge RowSecurityParent) RowSecurityParent {
 	edge.Late = true
+	return edge
+}
+
+func lateIssueOf(column string) RowSecurityParent {
+	edge := lateOf(issueOf(column))
+	edge.Value = "t." + column
 	return edge
 }
 
@@ -608,13 +615,21 @@ func itemRowsOf(kind, id string, late lateItems) from {
 	item := func(table, on string) RowSecurityParent { return edge(table, on, true) }
 	holder := func(table, on string) RowSecurityParent { return edge(table, on, late.blocks) }
 	block := fmt.Sprintf("t.%s in ('block', 'comment_block', 'ask_block', 'message_block')", kind)
+	named := func(edge RowSecurityParent, when, value string) RowSecurityParent {
+		if edge.Late {
+			edge.Value = "case when " + when + " then " + value + " end"
+		}
+		return edge
+	}
+	isIssue, isDocument, isComponent := fmt.Sprintf("t.%s = 'issue'", kind), fmt.Sprintf("t.%s in ('artifact', 'document')", kind), fmt.Sprintf("t.%s = 'component'", kind)
+	documentOfBlock := fmt.Sprintf("split_part(t.%s, '#', 1)", id)
 	postOfBlock := func(post string) string {
 		return fmt.Sprintf("%s and t.%s like '%s/%%' and p.id::text = split_part(split_part(t.%[2]s, '#', 1), '/', 2)", block, id, post)
 	}
 	return from{
-		item("issues", fmt.Sprintf("t.%s = 'issue' and p.key = t.%s", kind, id)),
-		item("artifacts", fmt.Sprintf("t.%s in ('artifact', 'document') and (p.ref_key = t.%[2]s or p.id::text = t.%[2]s)", kind, id)),
-		holder("artifacts", fmt.Sprintf("%s and p.ref_key = split_part(t.%s, '#', 1)", block, id)),
+		named(item("issues", isIssue+" and p.key = t."+id), isIssue, "t."+id),
+		named(item("artifacts", fmt.Sprintf("%s and (p.ref_key = t.%[2]s or p.id::text = t.%[2]s)", isDocument, id)), isDocument, "t."+id),
+		named(holder("artifacts", block+" and p.ref_key = "+documentOfBlock), block, documentOfBlock),
 		item("comments", fmt.Sprintf("t.%s = 'comment' and p.id::text = t.%s", kind, id)),
 		holder("comments", postOfBlock("comment")),
 		item("asks", fmt.Sprintf("t.%s = 'ask' and p.id::text = t.%s", kind, id)),
@@ -622,7 +637,7 @@ func itemRowsOf(kind, id string, late lateItems) from {
 		item("messages", fmt.Sprintf("t.%s = 'message' and p.id::text = t.%s", kind, id)),
 		holder("messages", postOfBlock("message")),
 		item("check_results", fmt.Sprintf("t.%s = 'result' and p.id::text = t.%s", kind, id)),
-		item("components", fmt.Sprintf("t.%s = 'component' and p.project_key || '/' || p.id = t.%s", kind, id)),
+		named(item("components", isComponent+" and p.project_key || '/' || p.id = t."+id), isComponent, "t."+id),
 		item("handoffs", fmt.Sprintf("t.%s = 'handoff' and ", kind)+uuidNamed("id", "t."+id)),
 		item("projects", fmt.Sprintf("t.%s = 'project' and p.key = t.%s", kind, id)),
 		item("agent_sessions", fmt.Sprintf("t.%s = 'session' and p.id = t.%s", kind, id)),
@@ -671,19 +686,20 @@ func itemNamedAfter(kind, id string, late lateItems) from {
 var roleProjects, namedRoleProjects = func() (from, RowSecurityParent) {
 	var own from
 	keys := RoleProjectKeysSQL("t.id")
-	named := func(on string) RowSecurityParent {
+	named := func(on, value string) RowSecurityParent {
 		edge := lateRowOf("projects", "t.kind = 'role' and p.key "+on)
 		edge.Lookup = `strpos(upper(t.id collate "C"), p.key) > 0`
+		edge.Value = value
 		return edge
 	}
 	for _, key := range keys {
-		own = append(own, named("= "+key))
+		own = append(own, named("= "+key, "case when t.kind = 'role' then "+key+" end"))
 	}
-	return own, named("in (" + strings.Join(keys[:], ", ") + ")")
+	return own, named("in ("+strings.Join(keys[:], ", ")+")", "")
 }()
 
 var nodeItemOf = slices.Concat(itemRowsOf("kind", "id", lateItems{tables: []string{"issues", "artifacts", "comments", "asks", "messages"}}),
-	from{lateRowOf("projects", "p.key = t.project_key")}, roleProjects,
+	from{RowSecurityParent{Table: "projects", On: "p.key = t.project_key", Late: true, Value: "t.project_key"}}, roleProjects,
 	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^([A-Z][A-Z0-9]{1,9})(?:-[0-9]+)?/')")},
 )
 
@@ -771,23 +787,23 @@ var RowSecurityClasses = RowSecurityList{
 	"design_gate_changes":          {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
 	"design_gate_publications":     {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
 	"design_gates":                 {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
-	"embedding_issue_sources":      {Class: RowSecurityProject, Parents: from{lateOf(issueOf("key"))}, Unkeyed: true},
+	"embedding_issue_sources":      {Class: RowSecurityProject, Parents: from{lateIssueOf("key")}, Unkeyed: true},
 	"event_write_ids":              {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"file_text":                    {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}},
 	"handoffs":                     {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 800},
 	"issue_component_members":      {Class: RowSecurityProject, Placed: projectsOwn},
 	"issue_components":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"issue_external_links":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
-	"issue_facts":                  {Class: RowSecurityLink, NobodyWhen: namesNoIssue("root_key"), Placed: issuesProject, Targets: from{lateOf(issueOf("issue_key")), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
-	"issue_filings":                {Class: RowSecurityLink, NobodyWhen: namesNoIssue("filer_issue") + " or " + namesNoIssue("root_key"), Placed: issuesProject, Targets: from{lateOf(issueOf("issue_key")), rowOf("issues", "p.key = nullif(t.filer_issue, '')"), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
+	"issue_facts":                  {Class: RowSecurityLink, NobodyWhen: namesNoIssue("root_key"), Placed: issuesProject, Targets: from{lateIssueOf("issue_key"), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
+	"issue_filings":                {Class: RowSecurityLink, NobodyWhen: namesNoIssue("filer_issue") + " or " + namesNoIssue("root_key"), Placed: issuesProject, Targets: from{lateIssueOf("issue_key"), rowOf("issues", "p.key = nullif(t.filer_issue, '')"), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
 	"issue_folds":                  {Class: RowSecurityProject, Placed: issuesProject, Surface: "relationships", Activated: true},
 	"issue_last_event":             {Class: RowSecurityProject, Placed: issuesProject, Surface: "relationships", Activated: true},
 	"issue_resolved":               {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, GenericPlanStamp: true},
 	"issue_role_holder_revisions":  {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_role_holders":           {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_role_session_holders":   {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
-	"issue_sessions":               {Class: RowSecurityProject, Parents: from{lateOf(issueOf("issue_key"))}, Unkeyed: true},
-	"issue_task_progress_rules":    {Class: RowSecurityProject, Parents: from{lateOf(issueOf("issue_key"))}, Unkeyed: true, Surface: "content"},
+	"issue_sessions":               {Class: RowSecurityProject, Parents: from{lateIssueOf("issue_key")}, Unkeyed: true},
+	"issue_task_progress_rules":    {Class: RowSecurityProject, Parents: from{lateIssueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issues":                       {Class: RowSecurityProject, Placed: "the issue itself, whose key names the project", Surface: "issues", FixedKeys: "the project is part of the issue's key, is there from the insert, and the trigger issues_key_has_project_prefix refuses another one", JudgedTriggers: map[string]string{"issues_key_has_project_prefix": "it returns the row as it is, or refuses the update"}, KeyOrder: []string{"key"}, LockOrder: 40},
 	"issues_never_appended":        {Class: RowSecurityProject, Parents: from{issueOf("key")}, Surface: "relationships", Activated: true},
 	"legion_current":               {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
@@ -906,7 +922,7 @@ var RowSecurityClasses = RowSecurityList{
 	"priority_nodes":                 {Class: RowSecurityOwned, Owner: deploymentOwned, Unkeyed: true, KeyOrder: []string{"kind", "id"}, LockOrder: 2600, GenericPlanStamp: true, GenericPlanPropagation: true},
 	"push_waits":                     {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"question_document_revisions":    {Class: RowSecurityOwned, Parents: from{lateOf(documentOf("artifact_id"))}, Unkeyed: true},
-	"question_owner_revisions":       {Class: RowSecurityOwned, Parents: from{lateOf(issueOf("issue_key")), lateOf(documentOf("artifact_id"))}, Unkeyed: true},
+	"question_owner_revisions":       {Class: RowSecurityOwned, Parents: from{lateIssueOf("issue_key"), lateOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"question_version_revisions":     {Class: RowSecurityOwned, Parents: from{lateOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"reference_excerpt_freshness":    {Class: RowSecurityOwned, Parents: from{lateOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"reference_excerpt_owed":         {Class: RowSecurityOwned, Parents: from{lateOf(documentOf("artifact_id"))}, Unkeyed: true},
