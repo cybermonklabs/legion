@@ -1402,6 +1402,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist.
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
+- A view of the deliveries (`timeline`, `measures`, `pipeline`) is read once for all subscribers who see the same (`deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
+  Before a body is read, and again before it is sent, the hub asks what a subscriber sees if the socket's access epoch closed since it last asked, so an open view asks nothing while access stays as it is.
+  A subscriber whose sight changed goes on in the view of what it sees now, from the revisions that it holds, and nothing that the hub kept for its old view reaches it.
+  The pull requests that `PullRequestSights` hides go before anything is counted from them, so the figures, the facets and the runs' lists agree.
+  The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
+  A subscriber whose sight is not known at the moment of a `freshness` frame gets that sentence too, and the words with its next answer.
+
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.

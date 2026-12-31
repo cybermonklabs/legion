@@ -77,7 +77,7 @@ func (h *DeliveryHub) readFreshness(g *hubGeneration) {
 func (h *DeliveryHub) hearFreshnessLocked(g *hubGeneration, row deliveryFreshnessRow, now time.Time) {
 	g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = row.LastEventAt, row.LastReconcileAt, row.LastError
 	g.heard++
-	h.judgeLocked(g, now)
+	h.judgeLocked(g, now, false)
 	Signal(g.wakeWork)
 }
 
@@ -89,28 +89,68 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
 }
 
-func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
+func (h *DeliveryHub) judge(g *hubGeneration) {
+	for try := 0; ; try++ {
+		h.mu.Lock()
+		withheld := h.judgeLocked(g, h.Clock.Now(), try == subViewerReads)
+		h.mu.Unlock()
+		if !withheld {
+			return
+		}
+		h.recheckViews()
+	}
+}
+
+func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked bool) (withheld bool) {
 	if !g.known {
-		return
+		return false
 	}
 	verdict := g.verdictLocked(now)
 	if verdict.unfetchable == g.sent.unfetchable && slices.Equal(verdict.stale, g.sent.stale) &&
 		EqualStringPointers(verdict.lastError, g.sent.lastError) {
-		return
+		return false
+	}
+	checked := checkedSubs{epoch: h.Server.SocketAccess.Epoch()}
+	owed := map[*deliverySub]bool{}
+	for _, subs := range g.conns {
+		for _, sub := range subs {
+			if verdict.lastError != nil && sub.checksSight() && sub.epoch != checked.epoch {
+				owed[sub] = true
+			}
+		}
+	}
+	if len(owed) > 0 && !unchecked {
+		return true
 	}
 	g.sent = verdict
-	frame := g.freshnessFrameLocked(verdict)
-	for conn := range g.conns {
-		conn.Send(frame)
+	for conn, subs := range g.conns {
+		misses := g.missesLocked(conn)
+		for _, sub := range subs {
+			if owed[sub] {
+				misses, sub.needsVerdict = true, true
+				h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
+			}
+		}
+		conn.Send(g.freshnessFrameLocked(verdict, misses))
 	}
+	return false
 }
 
-func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict) DeliveryLiveFreshness {
+func (g *hubGeneration) missesLocked(conn deliveryLiveConn) bool {
+	for _, sub := range g.conns[conn] {
+		if !sub.view.missesProject {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict, missesProject bool) DeliveryLiveFreshness {
 	return DeliveryLiveFreshness{
 		Type: "freshness",
 		Freshness: delivery.DeliveryFreshnessView{
 			LastEventAt: g.fresh.lastEventAt, LastReconcileAt: g.fresh.lastReconcileAt,
-			LastError: verdict.lastError, UnfetchableCount: verdict.unfetchable,
+			LastError: SeenDeliveryError(missesProject, verdict.lastError), UnfetchableCount: verdict.unfetchable,
 		},
 		Stale: verdict.stale,
 	}

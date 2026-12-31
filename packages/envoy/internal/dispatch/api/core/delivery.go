@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -12,8 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -187,6 +193,8 @@ type deliveryPopulation struct {
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
+	missesProject bool
+	untitled      map[string]bool
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -250,8 +258,20 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		})
 	}
+	viewer, held := ViewerFrom(ctx)
+	if held && !access.SeesEveryRow(viewer) {
+		independent = append(independent, func(ctx context.Context) (err error) {
+			pop.missesProject, err = MissesProject(ctx, pool, viewer)
+			return err
+		})
+	}
 	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
+	}
+	if pop.missesProject {
+		if err := pop.leaveOutUnseen(ctx, pool, viewer); err != nil {
+			return deliveryPopulation{}, err
+		}
 	}
 	if withMeasures {
 		pop.windowRuns, pop.windowJobs = deploys.Started.Runs, deploys.Started.Jobs
@@ -289,7 +309,82 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
 		return deliveryPopulation{}, err
 	}
+	if pop.missesProject {
+		if err := pop.unnameUnseen(ctx, pool, viewer, sessionIDs); err != nil {
+			return deliveryPopulation{}, err
+		}
+	}
 	return pop, nil
+}
+
+func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer) error {
+	numbers := map[string][]int{}
+	for _, pr := range slices.Concat(p.prs, p.waiting) {
+		numbers[pr.Repo] = append(numbers[pr.Repo], pr.Number)
+	}
+	hidden := map[string]map[int]PullRequestSight{}
+	for repository, asked := range numbers {
+		sights, err := PullRequestSights(ctx, q, viewer, repository, asked)
+		if err != nil {
+			return err
+		}
+		hidden[repository] = sights
+	}
+	unseen := func(pr delivery.DeliveryPullRequest) bool { return hidden[pr.Repo][pr.Number].Hidden }
+	p.prs, p.waiting = slices.DeleteFunc(p.prs, unseen), slices.DeleteFunc(p.waiting, unseen)
+
+	keys := make([]string, len(p.unownedP0))
+	for i, issue := range p.unownedP0 {
+		keys[i] = issue.Key
+	}
+	seen, err := SeenIssues(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	p.unownedP0 = slices.DeleteFunc(p.unownedP0, func(issue delivery.UnownedIssue) bool { return !seen[issue.Key] })
+	return nil
+}
+
+func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer, sessionIDs []string) error {
+	for _, group := range p.groups {
+		sessionIDs = append(sessionIDs, group.Sessions...)
+	}
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, sessionIDs, access.VisibilityArgument(viewer))
+	if err != nil {
+		return fmt.Errorf("read which sessions the caller sees: %w", err)
+	}
+	seenSessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which sessions the caller sees: %w", err)
+	}
+	p.untitled = map[string]bool{}
+	for _, session := range sessionIDs {
+		p.untitled[session] = true
+	}
+	for _, session := range seenSessions {
+		delete(p.untitled, session)
+	}
+	unseenSession := func(session string) bool { return p.untitled[session] }
+	maps.DeleteFunc(p.titles, func(session, _ string) bool { return unseenSession(session) })
+	p.groups = slices.DeleteFunc(p.groups, func(group delivery.SessionGroup) bool { return slices.ContainsFunc(group.Sessions, unseenSession) })
+
+	var sources []string
+	for _, issue := range p.issues {
+		if issue.priorityFrom != nil {
+			sources = append(sources, *issue.priorityFrom)
+		}
+	}
+	seen, err := SeenIssues(ctx, q, sources)
+	if err != nil {
+		return err
+	}
+	for key, issue := range p.issues {
+		if issue.priorityFrom != nil && !seen[*issue.priorityFrom] {
+			issue.priorityFrom = nil
+			p.issues[key] = issue
+		}
+	}
+	return nil
 }
 
 func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
