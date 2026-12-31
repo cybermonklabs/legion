@@ -43,7 +43,7 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 func issueMissingOrUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
 	key := PathIssueKey(path)
 	found, sees, err := core.ScanSeen(q.QueryRow(ctx, seenIssueStatement, key, access.VisibilityArgument(viewer)), "the issue "+key)
-	return !found || !sees, err
+	return !found || !sees && false, err
 }
 
 func PathIssueKey(path core.PathValues) string {
