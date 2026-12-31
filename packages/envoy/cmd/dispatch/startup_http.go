@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
@@ -185,6 +186,12 @@ func (state *startupState) prepareServer() {
 	runner.startJob(jobEventWakes, func() { state.logWaker.Run(ctx) })
 	serving := state.serving
 	var fillStopped <-chan struct{}
+	if !runner.allows(jobKeywordFill) {
+		go func() {
+			<-serving
+			_, _ = textversions.NewFiller(database.Pool, background.EventHorizon(), clock.Real(), clock.Real().Sleep, 0, dispatchversions.HeadForm).Pass(ctx)
+		}()
+	}
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
 			bounds := searchFillBounds(boot.SearchFillLockTimeout)
