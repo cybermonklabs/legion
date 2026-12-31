@@ -146,7 +146,7 @@ func told(t *testing.T, params json.RawMessage) string {
 			Message string          `json:"messageId"`
 			Stop    string          `json:"stopReason"`
 			Reason  string          `json:"reason"`
-			State   json.RawMessage `json:"state"` // An object for a subagent.
+			State   json.RawMessage `json:"state"`
 			Status  string          `json:"status"`
 			Since   string          `json:"since"`
 			Content json.RawMessage `json:"content"`
@@ -162,7 +162,7 @@ func told(t *testing.T, params json.RawMessage) string {
 	var content struct {
 		Text string `json:"text"`
 	}
-	if strings.HasSuffix(line.Update.Kind, "_message_chunk") { // Another line can have a list there.
+	if strings.HasSuffix(line.Update.Kind, "_message_chunk") {
 		if err := json.Unmarshal(line.Update.Content, &content); err != nil {
 			t.Errorf("the line %s: %v", params, err)
 		}
@@ -341,7 +341,7 @@ func TestALaterMessageWithTheSameTextProvesNothing(t *testing.T) {
 				turn.Show()
 			}
 			time.Sleep(time.Second)
-			return agentruntest.Outcome{}
+			return agentruntest.Outcome{}.WithoutRow()
 		}
 		r.launch()
 		r.turn("m-1", "Do it.")

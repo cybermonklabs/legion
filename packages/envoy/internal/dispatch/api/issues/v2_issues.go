@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -144,28 +146,31 @@ type projectIssuesV2Query struct {
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                 `json:"blocks,omitempty"`
-	PlanNeeds            *[]model.IssuePlanNeed    `json:"plan_needs,omitempty"`
-	PlanNeededBy         *[]model.IssuePlanNeed    `json:"plan_needed_by,omitempty"`
-	CommentCount         *int                      `json:"comment_count,omitempty"`
-	Artifacts            []core.ArtifactV2         `json:"artifacts,omitzero"`
-	Progress             *model.IssueProgress      `json:"progress,omitempty"`
-	OpenAsks             *[]displaymodel.AskV2     `json:"open_asks,omitempty"`
-	Children             *[]model.IssueChild       `json:"children,omitempty"`
-	DesignGates          *[]core.IssueDesignGate   `json:"design_gates,omitempty"`
-	Reach                *IssueReachV2             `json:"reach,omitempty"`
-	ReferencedByCount    *int                      `json:"referenced_by_count,omitempty"`
-	Legion               *core.LegionIssueResponse `json:"legion,omitempty"`
-	StartWait            string                    `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
-	StartHoldReason      string                    `json:"start_hold_reason,omitempty"`
-	BlockerEvidence      *issueBlockerEvidence     `json:"blocker_evidence,omitempty"`
-	ComponentsReasonTree displaymodel.DisplayTree  `json:"components_reason_tree,omitempty"`
+	Blocks               *[]string                        `json:"blocks,omitempty"`
+	PlanNeeds            *[]model.IssuePlanNeed           `json:"plan_needs,omitempty"`
+	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`
+	CommentCount         *int                             `json:"comment_count,omitempty"`
+	Artifacts            []core.ArtifactV2                `json:"artifacts,omitzero"`
+	Progress             *model.IssueProgress             `json:"progress,omitempty"`
+	OpenAsks             *[]displaymodel.AskV2            `json:"open_asks,omitempty"`
+	Children             *[]model.IssueChild              `json:"children,omitempty"`
+	DesignGates          *[]core.IssueDesignGate          `json:"design_gates,omitempty"`
+	Reach                *IssueReachV2                    `json:"reach,omitempty"`
+	ReferencedByCount    *int                             `json:"referenced_by_count,omitempty"`
+	Legion               *core.LegionIssueResponse        `json:"legion,omitempty"`
+	StartWait            string                           `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	StartHoldReason      string                           `json:"start_hold_reason,omitempty"`
+	BlockerEvidence      *issueBlockerEvidence            `json:"blocker_evidence,omitempty"`
+	PullRequest          *core.IssuePullRequest           `json:"pull_request,omitempty"`
+	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 
 type IssueReachV2 struct {
@@ -176,6 +181,7 @@ type IssueReachV2 struct {
 type PatchIssueV2Input struct {
 	core.UpdateIssueInput `dispatch:"private"`
 	DesignGates           *[]issueDesignGateInput `json:"design_gates"`
+	DesignGatesOpen       json.RawMessage         `json:"design_gates_open"`
 	IncludeChildren       *bool                   `json:"include_children,omitempty"`
 	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
 	DryRun                *bool                   `json:"dry_run,omitempty"`
@@ -201,6 +207,21 @@ func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) (
 	return DesignGatesOf(*body.DesignGates, warn)
 }
 
+// CheckedGatesOpen is the design_gates_open the request sent, nil where it sent none.
+func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
+	if body.DesignGatesOpen == nil {
+		return nil, nil
+	}
+	if body.DesignGates == nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open goes with design_gates, the set of documents whose gate it tells of")
+	}
+	var sent core.GatesOpen
+	if err := json.Unmarshal(body.DesignGatesOpen, &sent.Open); err != nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open is true, false or null")
+	}
+	return &sent, nil
+}
+
 func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
 	statusChange := s.StatusChangeKeyedRoute()
 	admission := core.KeyedRoute{Replay: issueAdmissionReplay(s.Server)}
@@ -219,7 +240,7 @@ func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool
 
 func (body PatchIssueV2Input) StatusChangeInput() (core.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
-	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
+	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.Assignee != nil ||
 		fields.Waits.Provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
@@ -262,13 +283,15 @@ type issueCollaboratorsV2 struct {
 
 type IssueDecisionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"open_questions"`
+	Include        []string `query:"include,comma" enum:"open_questions,entries"`
+	View           string   `query:"view" enum:"spec-marks"`
 }
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
+	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -278,10 +301,25 @@ type keepDecisionStateInput struct {
 
 type issueReferencesV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Relation       string `query:"relation" enum:"members,links,linked_from" default:"members"`
+	Relation       []string `query:"relation,comma" enum:"members,links,linked_from"`
+}
+
+func (query issueReferencesV2Query) relations() []string {
+	if len(query.Relation) == 0 {
+		return []string{"members"}
+	}
+	return slices.DeleteFunc([]string{"members", "links", "linked_from"}, func(relation string) bool {
+		return !slices.Contains(query.Relation, relation)
+	})
+}
+
+type listedReferenceV2 struct {
+	relation string
+	link     model.ReferenceLink
 }
 
 type referenceRowV2 struct {
+	Relation string `json:"relation" enum:"members,links,linked_from"`
 	model.ReferenceLink
 	Artifact *core.ArtifactV2         `json:"artifact"`
 	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
@@ -317,35 +355,31 @@ func loadReferenceRowsV2(ctx context.Context, q core.Queryer, ids []string) (map
 	return documents, rows.Err()
 }
 
-func (s *Server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) ([]model.ReferenceLink, error) {
-	closure, err := s.issueClosure(ctx, who, key)
-	if err != nil {
-		return nil, err
-	}
-	switch relation {
-	case "links":
-		return closure.Links, nil
-	case "linked_from":
-		return closure.LinkedFrom, nil
-	}
-	members := make([]model.ReferenceLink, 0, len(closure.Members))
-	for _, link := range closure.Links {
-		if link.Node.Kind == "artifact" {
-			members = append(members, link)
+func issueReferenceRowsV2(closure refs.References, relations []string) []listedReferenceV2 {
+	var listed []listedReferenceV2
+	for _, relation := range relations {
+		links := closure.Links
+		if relation == "linked_from" {
+			links = closure.LinkedFrom
+		}
+		for _, link := range links {
+			if relation != "members" || link.Node.Kind == "artifact" {
+				listed = append(listed, listedReferenceV2{relation: relation, link: link})
+			}
 		}
 	}
-	return members, nil
+	return listed
 }
 
-func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
-	rows := make([]referenceRowV2, len(links))
+func referenceRowsV2(ctx context.Context, q core.Queryer, listed []listedReferenceV2, trees bool) ([]referenceRowV2, error) {
+	rows := make([]referenceRowV2, len(listed))
 	var documentRows []int
 	var ids []string
-	for index, link := range links {
-		rows[index].ReferenceLink = link
-		if relation != "linked_from" && link.Node.Kind == "artifact" {
+	for index, reference := range listed {
+		rows[index].Relation, rows[index].ReferenceLink = reference.relation, reference.link
+		if reference.relation != "linked_from" && reference.link.Node.Kind == "artifact" {
 			documentRows = append(documentRows, index)
-			ids = append(ids, link.Node.ID)
+			ids = append(ids, reference.link.Node.ID)
 		}
 	}
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
@@ -368,7 +402,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 }
 
 type issueSubscribersV2Query struct {
-	core.PageQuery `dispatch:"private"`
+	core.SessionListQuery `dispatch:"private"`
 }
 
 type issueStepsV2Query struct {
@@ -445,7 +479,12 @@ func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates})
+	open, err := body.CheckedGatesOpen()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open})
 }
 
 func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
@@ -516,6 +555,10 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
+		return
+	}
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -560,41 +603,43 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, keep)
 }
 
-func issueReferencesV2ETag(relation string, answer core.Page[referenceRowV2]) (string, error) {
+func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {
-		return "", fmt.Errorf("hash the %s page of an issue's references: %w", relation, err)
+		return "", fmt.Errorf("hash the %s page of an issue's references: %w", relations, err)
 	}
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nrelation=%s\n", relation)
+	_, _ = fmt.Fprintf(hash, "version=v2\nrelation=%s\n", relations)
 	_, _ = hash.Write(encoded)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`, nil
 }
 
 func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueReferencesV2Query](r)
+	relations := query.relations()
+	named := strings.Join(relations, ",")
 	var shape core.ReadShape
 	shape.Page(query.PageQuery)
 	shape.Members = append(shape.Members, core.ReadShapeMember{Name: "offset", Value: strconv.Itoa(query.Offset)},
-		core.ReadShapeMember{Name: "relation", Value: query.Relation})
+		core.ReadShapeMember{Name: "relation", Value: named})
 	core.NoteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	links, err := s.issueReferenceRowsV2(r.Context(), s.RequestReader(r), key, query.Relation)
+	closure, err := s.issueClosure(r.Context(), s.RequestReader(r), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	listed := core.PageOf(links, query.PageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, query.Relation, listed.Items, texttrees.Wanted(r))
+	listed := core.PageOf(issueReferenceRowsV2(closure, relations), query.PageQuery)
+	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := core.Page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
-	etag, err := issueReferencesV2ETag(query.Relation, answer)
+	etag, err := issueReferencesV2ETag(named, answer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -620,6 +665,11 @@ func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	key := r.PathValue("key")
 	project, ok := s.RequireSeenIssue(w, r, key)
 	if !ok {
@@ -629,7 +679,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[issueSubscribersV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -698,7 +748,7 @@ func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	body := core.V2Body[stepWriteInput](r)
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
-		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		held.StepRun = stepHeld(body.StepRun, stored)
 		if body.StartOrdinal != nil {
 			held.StartOrdinal = stored.StartOrdinal
 		}
@@ -706,9 +756,9 @@ func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
+func stepHeld(sent report.StepRun, stored workflowstore.StepRead) report.StepRun {
 	held := sent
-	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
@@ -727,9 +777,9 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	if sent.Answers != nil {
 		held.Answers = nil
 		if stored.Answers != nil {
-			answers := make([]stepAnswerInput, len(*stored.Answers))
+			answers := make([]report.StepAnswerInput, len(*stored.Answers))
 			for index, answer := range *stored.Answers {
-				answers[index] = stepAnswerInput(answer)
+				answers[index] = report.StepAnswerInput(answer)
 			}
 			held.Answers = &answers
 		}
@@ -743,7 +793,7 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	return held
 }
 
-func identityHeld(sent stepIdentityInput, stored workflowstore.StepRead) stepIdentityInput {
+func identityHeld(sent report.StepIdentity, stored workflowstore.StepRead) report.StepIdentity {
 	held := sent
 	held.Task = heldText(sent.Task, stored.Task)
 	held.Kind = heldText(sent.Kind, stored.Kind)
@@ -779,7 +829,7 @@ func (s *Server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 
 func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
-	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
+	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
 		reason := lineending.ToLF(stored.Rating.Reason)
@@ -800,7 +850,7 @@ func (s *Server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request
 
 func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) stepExperimentInput {
 	held := sent
-	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
+	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Experiment, held.Variant = nil, nil
 	if stored.Experiment != nil {
 		held.Experiment, held.Variant = &stored.Experiment.Experiment, &stored.Experiment.Variant
@@ -810,7 +860,7 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 
 func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
 	held := sent
-	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
 	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)
 	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
 	held.FixCheck = heldText(sent.FixCheck, stored.FixCheck)

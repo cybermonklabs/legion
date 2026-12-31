@@ -313,7 +313,7 @@ func TestStopHoldsBackTheMessagesOfItsTurn(t *testing.T) {
 			if turn.Text() == "Shown." {
 				turn.Show()
 			}
-			return turn.Hold()
+			return turn.Hold().WithoutRow()
 		}
 		r.launch()
 		first := r.turn("m1", "Not shown.")
@@ -501,7 +501,6 @@ func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
 	})
 }
 
-// said has Claude Code's own messages, with what the end of a job or a prompt with this ID adds to them.
 var claudeRuns = map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"}
 
 // A turn of Claude Code itself that waited behind a stop is saved, and then that the stop ended it. A launcher that dies
@@ -512,7 +511,7 @@ func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
 		r := newRig(t)
 		state := filepath.Join(r.settings.Journal, "state.json")
 		var first atomic.Pointer[[]byte]
-		r.watch = func() { // before each change of the journal
+		r.watch = func() {
 			var saved struct{ Open *journal.Turn }
 			data, err := os.ReadFile(state)
 			if err == nil && json.Unmarshal(data, &saved) == nil && saved.Open != nil && saved.Open.Kind == journal.KindProgram {
@@ -520,7 +519,7 @@ func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
 			}
 		}
 		r.launch()
-		r.turn("m-0", "Hello.").next() // A restart opens only a conversation that has something in it.
+		r.turn("m-0", "Hello.").next()
 		pass(time.Second)
 		var answer func(string)
 		r.agent.Aside = func(_ string, answers func(string)) { answer = answers }

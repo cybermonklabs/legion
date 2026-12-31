@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -56,6 +57,7 @@ type Config struct {
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
 	Workspace                                         string
+	StateHome                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
@@ -72,6 +74,8 @@ type Config struct {
 	newCensus                                            func(memoryguard.CensusConfig) *memoryguard.Census
 	podTrimmer                                           func(context.Context, *trimmer)
 	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir string
+	ghExtensions                                         string
+	volumeCommandBound                                   time.Duration
 	roleHomeLayers                                       string
 	roleInitLaunch                                       roleInitLauncher
 	trimDeleteLaunch                                     trimDeleteLauncher
@@ -324,6 +328,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 }
 
 func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
+	defer m.takeReports(nil)
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -409,6 +414,10 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	if err := m.state(); err != nil {
 		return true, err
 	}
+	m.sendReports(ctx)
+	connected, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	go m.watchReports(connected)
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills
@@ -804,6 +813,8 @@ type manager struct {
 	writer     *shimwire.Writer
 	mu         sync.Mutex
 	stateSend  sync.Mutex
+	told       reportCount
+	answered   map[string]bool
 	child      *child
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
@@ -836,6 +847,7 @@ type manager struct {
 	agentRuns          bool
 	roleCommands       map[*roleCommandHold]bool
 	commandsEnded      map[uint64]bool
+	commandsLeft       atomic.Int64
 	declaredWaits      bool
 	agentCalls         *agentCalls
 
@@ -845,7 +857,9 @@ type manager struct {
 	scopeMu sync.Mutex
 	// endOwed says that something of scope can be left although its end was ordered. Only a look that
 	// finds nothing clears it. scopeMu guards it.
-	endOwed bool
+	endOwed   bool
+	reporting *child
+	sender    *reportSender
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
@@ -895,6 +909,13 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 	return nil
 }
 
+func (m *manager) stateHome() string {
+	if m.cfg.StateHome == "" {
+		return RoleStateHome(m.role)
+	}
+	return filepath.Join(m.cfg.StateHome, m.role)
+}
+
 // state sends what is true now. Two calls send in the order in which they looked, because the daemon
 // believes the last state that it reads, and an agent at rest sends no other.
 func (m *manager) state() error {
@@ -913,6 +934,11 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
+	m.told = m.countReports()
+	if m.told.unknown != "" {
+		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
+	}
+	state.UnsentReports, state.UnsentReportsUnknown = m.told.unsent, m.told.unknown != ""
 	if writer == nil {
 		return nil
 	}
@@ -990,6 +1016,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	var keeper *claudeKeeper
 	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		if m.namespaced {
+			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
+		}
 		cause = errors.Join(cause, m.endScope(command.Generation))
 		login.Close()
 		keeper.close()
@@ -1310,6 +1339,9 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
+	if m.namespaced {
+		m.endRoleCommands(active.generation) // The look below counts only those that are left.
+	}
 	sweepErr := m.endScope(active.generation)
 	if sweepErr != nil && m.namespaced && m.letGoOfEnded(active.space, cmd.ProcessState) {
 		sweepErr = m.endScope(active.generation) // That leaves the commands.
@@ -1401,8 +1433,10 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	proven := m.seesTheEnd() ||
-		m.lastExit != nil && m.lastExit.Generation == command.Generation && m.lastExit.ScopeEnded
+	// The orders of a role come one after another, so no start goes on now. In a pod's own namespaces a
+	// generation without an exit has run no program, and each command of its start has ended with it.
+	ran := m.lastExit != nil && m.lastExit.Generation == command.Generation
+	proven := m.seesTheEnd() || m.namespaced && !ran || ran && m.lastExit.ScopeEnded
 	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: command.ProveScope && proven}
 	m.lastStop = max(m.lastStop, command.Generation)
 	m.requests[command.ID] = request{body: body, result: result}
@@ -1482,7 +1516,9 @@ func (m *manager) seesTheEnd() bool { return m.cfg.ReapOrphans || m.namespaced &
 // microVM all in the namespaces it holds. Where the launcher sees the end, each of its words that a
 // generation has ended comes from here. An older generation than the one begun last has nothing: it
 // was looked for before that one began. After an error the launcher owes the end and goes on by itself,
-// so no caller has to ask again.
+// so no caller has to ask again. In a pod's own namespaces outside a microVM the kernel ends each of
+// them with its first process, and only a command that outlived its end is left. In a microVM such a
+// command can stand outside the namespaces.
 func (m *manager) endScope(generation uint64) error {
 	m.scopeMu.Lock()
 	defer m.scopeMu.Unlock()
@@ -1490,8 +1526,15 @@ func (m *manager) endScope(generation uint64) error {
 }
 
 func (m *manager) endScopeLocked(generation uint64) error {
-	if !m.seesTheEnd() || m.scope == 0 || generation < m.scope {
+	if generation < m.scope {
 		return nil
+	}
+	var left error
+	if m.namespaced && m.commandsLeft.Load() > 0 {
+		left = fmt.Errorf("%w: %w", errRoleMayRun, errCommandLeft)
+	}
+	if !m.seesTheEnd() || m.scope == 0 {
+		return left
 	}
 	m.cancelRoleCommands(m.scope)
 	var err error
@@ -1501,7 +1544,7 @@ func (m *manager) endScopeLocked(generation uint64) error {
 		m.mu.Lock()
 		spaces := slices.Collect(maps.Keys(m.spaces)) // No command that is not in it can start any more.
 		m.mu.Unlock()
-		err = m.endSpaces(spaces...)
+		err = cmp.Or(m.endSpaces(spaces...), left)
 	}
 	if err != nil && !m.endOwed {
 		m.logf("launcher: end generation %d of role %s: %v; it goes on", m.scope, m.role, err)
@@ -1612,7 +1655,9 @@ func (w *prefixWriter) Write(p []byte) (int, error) {
 			w.emit(rest[:cut], true)
 			start, scanned = start+cut, len(rest)-cut
 		default:
-			w.partial = w.partial[:copy(w.partial, rest)]
+			if start > 0 {
+				w.partial = w.partial[:copy(w.partial, rest)]
+			}
 			return len(p), nil
 		}
 	}

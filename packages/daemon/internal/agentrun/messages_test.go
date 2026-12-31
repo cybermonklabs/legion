@@ -582,7 +582,7 @@ func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() != "Do it." {
-						return tc.outcome
+						return tc.outcome.WithoutRow()
 					}
 					turn.Show()
 					<-turn.Steers()
@@ -1098,6 +1098,7 @@ func TestTheMessageOfATurnIsSavedWhenASteeredOneIsShownFirst(t *testing.T) {
 				r := commanded(t)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.ShowSteered(<-turn.Steers())
+					turn.ShowAnswer()
 					time.Sleep(time.Minute)
 					if turn.Text() != "/compact" {
 						turn.Show()

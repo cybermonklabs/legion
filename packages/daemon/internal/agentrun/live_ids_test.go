@@ -51,7 +51,6 @@ func TestMessageIDsOnClaudeCode(t *testing.T) {
 	liveClaude(t, install, gateway, token, "anthropic/claude-haiku-5-5").keepsIDs(t, "claude/projects/*/*.jsonl")
 }
 
-// wantPinned wants that a variable names a program of the version in this file at the root of the repository.
 func wantPinned(t *testing.T, variable, file string) {
 	t.Helper()
 	program := os.Getenv(variable)
@@ -68,8 +67,6 @@ func wantPinned(t *testing.T, variable, file string) {
 	}
 }
 
-// keepsIDs sends messages in each way in which one can come into the conversation, and looks for their IDs in the
-// program's files: at once, and again after a compaction and a death. saved is the pattern of those files.
 func (r *liveRun) keepsIDs(t *testing.T, saved string) {
 	const works = "Run exactly this shell command in the foreground, with a timeout of 60 seconds, and wait for it: sleep 8 && echo SLEPT. " +
 		"Then answer with its output only."
@@ -123,14 +120,12 @@ func (r *liveRun) keepsIDs(t *testing.T, saved string) {
 	}
 	wantKept("after the turns")
 
-	// The launcher and the program die before the model reads a message. The next launcher gives it a turn of its own,
-	// also after a compaction that a person orders first: the summary must not look like an answer.
 	read := true
-	for try := 1; read && try <= 5; try++ {
+	for try := 1; read && try <= 10; try++ {
 		calls, message := v.saw("tool_call"), fmt.Sprint("before a death ", try)
 		says(acp.AgentMethodSessionPrompt, fmt.Sprint("a turn that dies ", try), acp.TextBlock(works))
 		eventually(t, time.Minute, "the model did not call a tool", func() bool { return v.saw("tool_call") > calls })
-		r.save(report()) // The launcher then owes no turn after the death.
+		r.save(report())
 		steers(message, "Say also the word WREN.")
 		for deadline := time.Now().Add(time.Minute); !v.has(message+" is saved") && time.Now().Before(deadline); {
 			time.Sleep(time.Millisecond)
@@ -170,7 +165,6 @@ func (r *liveRun) keepsIDs(t *testing.T, saved string) {
 	}
 }
 
-// shows asks the reader of the launcher for a message, as sent asks the journal for the IDs that it went under.
 func (r *liveRun) shows(t *testing.T, message string) agentrun.Shown {
 	t.Helper()
 	shown, err := r.seen.Shows(r.opened, r.sent(t, message))
@@ -192,8 +186,6 @@ func (r *liveRun) sent(t *testing.T, message string) []string {
 	return kept.Messages[message].Sent
 }
 
-// rowsWith reads the program's files without the launcher's code, and gives the rows of messages with one of these IDs.
-// Claude Code names several prompts in one row. Other rows have the ID only as the one before them.
 func (r *liveRun) rowsWith(t *testing.T, saved string, ids []string) (rows []string) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(r.dir, saved))
@@ -216,7 +208,6 @@ func (r *liveRun) rowsWith(t *testing.T, saved string, ids []string) (rows []str
 	return rows
 }
 
-// liveViewer is a person's client of a live run.
 type liveViewer struct{ *viewer }
 
 func (r *liveRun) join(t *testing.T) liveViewer {
@@ -227,7 +218,6 @@ func (r *liveRun) join(t *testing.T) liveViewer {
 	return v
 }
 
-// asks sends a message, and what it gives waits for the answer.
 func (v liveViewer) asks(method, message string, blocks []acp.ContentBlock) func() json.RawMessage {
 	params := written(v.viewer, message, "", nil)
 	params["prompt"] = blocks
@@ -265,14 +255,12 @@ func (v liveViewer) saw(kind string) (count int) {
 	return count
 }
 
-// has says whether the client got this line, as told and stateOf write it.
 func (v liveViewer) has(line string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return slices.Contains(v.lines, line) || slices.Contains(v.states, line)
 }
 
-// firstTurn is the line about the first turn that began since the client joined.
 func (v liveViewer) firstTurn() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()

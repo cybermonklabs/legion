@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-// overCodex starts and opens as the stand-in for Claude Code does, and reads the updates and the files of Codex. Codex
-// did not write the messages that no recording has.
 type overCodex struct {
 	agentrun.Program
 	codex *codex.Codex
@@ -76,7 +74,6 @@ func (r *rig) codexSays(line recorded) {
 	synctest.Wait()
 }
 
-// copied gives a part of a recorded line that the caller can change, with the ID of this conversation.
 func (r *rig) copied(part map[string]any) (copied map[string]any) {
 	text, err := json.Marshal(part)
 	if err == nil {
@@ -88,7 +85,6 @@ func (r *rig) copied(part map[string]any) (copied map[string]any) {
 	return copied
 }
 
-// codexWrites writes a row into the file of its thread. The times in a row count from the first line of the recording.
 func (r *rig) codexWrites(line recorded, start time.Time, ids map[string]string) {
 	at := func(ms any) time.Time { return start.Add(time.Duration(ms.(float64) * float64(time.Millisecond))) }
 	row := r.copied(line.Row)
@@ -211,7 +207,7 @@ func TestWhatTheControllerEndsStaysEndedOnCodex(t *testing.T) {
 				pass(time.Hour)
 				r.worksOn()
 				all := strings.Join(r.prompts(), "\n") + "\n"
-				left := false // The subagent ended. Only what it leaves running then is a job of the agent.
+				left := false
 				ended := slices.ContainsFunc(lines, func(l recorded) bool {
 					state, _ := l.Update["state"].(map[string]any)
 					left = left || state["state"] == "idle"

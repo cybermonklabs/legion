@@ -75,9 +75,9 @@ func (r Request) Text() string {
 
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
-// Code's own result, as when it died. Terminal is Claude Code's own word for how the turn ended. CostUSD is
-// what this turn cost. Then is a turn that the agent
-// starts itself right after this one, before it takes another prompt. Subagent says that a subagent
+// Code's own result, as when it died. Terminal is Claude Code's own word for how the turn ended. CostUSD is what this turn cost. Then is a turn that the agent
+// starts itself right after this one, before it takes another prompt. Late are messages that came with _session/steering:
+// the agent writes them into the conversation after its last request to the model, as Codex does. Subagent says that a subagent
 // still runs: Claude Code then does not say that it is idle, nor that it runs when the next turn begins. That turn
 // begins with the request alone.
 type Outcome struct {
@@ -87,8 +87,18 @@ type Outcome struct {
 	Silent   bool
 	Terminal string
 	CostUSD  float64
+	Late     []string
 	Then     func(*Turn) Outcome
 	Subagent bool
+
+	unwritten bool
+}
+
+// WithoutRow gives the outcome of a turn whose prompt is not in the conversation, as when the disk is full. Else the
+// agent writes a prompt that Show did not write before its own result, because that result names the prompt.
+func (o Outcome) WithoutRow() Outcome {
+	o.unwritten = true
+	return o
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -183,6 +193,14 @@ func (a *Agent) Write(id, text string) {
 	})
 }
 
+// ShowAnswer is Turn.ShowAnswer outside the script of a turn.
+func (a *Agent) ShowAnswer() {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.store.answer()
+}
+
 // Send sends this session/update of the conversation at once, outside the script of a turn.
 func (a *Agent) Send(update map[string]any) {
 	a.mu.Lock()
@@ -257,7 +275,6 @@ type live struct {
 
 type steered struct{ id, text string }
 
-// name gives the ID that the client gave the message, or a new one.
 func (l *live) name(meta map[string]json.RawMessage) string {
 	var id string
 	if json.Unmarshal(meta[legionacp.KeyMessageID], &id) != nil || l.agent.Unchanged {
@@ -266,7 +283,6 @@ func (l *live) name(meta map[string]json.RawMessage) string {
 	return id
 }
 
-// named gives the ID of the oldest message with this text that came with _session/steering and is not written yet.
 func (l *live) named(text string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -426,8 +442,11 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.agent.Aside(l.name(asked.Meta), func(reason string) { l.reply(id, map[string]any{"stopReason": reason}) })
 			return
 		}
+		turn := l.begin("human", l.name(asked.Meta), asked.Prompt)
 		l.turns.Go(func() {
-			turn := l.take("human", l.name(asked.Meta), asked.Prompt)
+			if turn == nil {
+				turn = l.take("human", l.name(asked.Meta), asked.Prompt)
+			}
 			if turn == nil {
 				return
 			}
@@ -492,8 +511,6 @@ func (l *live) replay(row row) {
 	}
 }
 
-// steer puts the message into the turn of a prompt that runs, writes it into the conversation and
-// answers injected. Without such a turn it answers promptRequired, as the client asks.
 func (l *live) steer(id json.RawMessage, message string, prompt []acp.ContentBlock) {
 	l.mu.Lock()
 	t := l.turn
@@ -510,6 +527,11 @@ func (l *live) steer(id json.RawMessage, message string, prompt []acp.ContentBlo
 		outcome = l.agent.Steered(textOf(prompt))
 	} else if !l.agent.Unshown {
 		l.message(prompt)
+	}
+	if outcome == legionacp.OutcomePromptRequired {
+		l.mu.Lock()
+		l.steered = slices.DeleteFunc(l.steered, func(each steered) bool { return each.id == message })
+		l.mu.Unlock()
 	}
 	l.reply(id, legionacp.SteeringResult{Outcome: outcome})
 	t.steers <- textOf(prompt)
@@ -541,6 +563,19 @@ func (l *live) take(origin, id string, prompt []acp.ContentBlock) *Turn {
 			return nil
 		}
 	}
+	return l.open(origin, id, prompt)
+}
+
+func (l *live) begin(origin, id string, prompt []acp.ContentBlock) *Turn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.turn != nil {
+		return nil
+	}
+	return l.open(origin, id, prompt)
+}
+
+func (l *live) open(origin, id string, prompt []acp.ContentBlock) *Turn {
 	l.idle = make(chan struct{})
 	l.turn = l.newTurn(origin, id, prompt)
 	return l.turn
@@ -607,6 +642,7 @@ type Turn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	steers chan string
+	shown  bool
 }
 
 // ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
@@ -637,6 +673,7 @@ func (t *Turn) ShowSteered(text string, more ...string) {
 // ShowAfter writes the prompt into the conversation in one row after a message that came with _session/steering into
 // an earlier turn, as Claude Code does when that turn did not read it.
 func (t *Turn) ShowAfter(text string) {
+	t.shown = true
 	t.live.store.write(map[string]any{
 		"type": "user", "uuid": t.id, "mergedSendUuids": []string{t.live.named(text)}, "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written(append([]acp.ContentBlock{acp.TextBlock(text + "\n")}, t.Prompt...))},
@@ -646,6 +683,10 @@ func (t *Turn) ShowAfter(text string) {
 // Forget drops the oldest message with this text that came with _session/steering, so the agent never writes it.
 func (t *Turn) Forget(text string) { t.live.named(text) }
 
+// Lose makes the program forget a message that the client put into this turn, as when the turn fails before it wrote
+// what waits.
+func (t *Turn) Lose(message string) { t.live.named(message) }
+
 // Steers gives the text of each message that the client put into this turn with _session/steering.
 func (t *Turn) Steers() <-chan string { return t.steers }
 
@@ -654,6 +695,7 @@ func (t *Turn) Text() string { return textOf(t.Prompt) }
 
 // Show writes the prompt into the conversation, as Claude Code does before it asks the model.
 func (t *Turn) Show() {
+	t.shown = true
 	t.live.store.write(map[string]any{
 		"type": "user", "uuid": t.id, "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written(t.Prompt)},
@@ -772,12 +814,7 @@ func (t *Turn) Dismiss() {
 }
 
 // ShowAnswer writes the row of an answer of the model: it has read each message before it.
-func (t *Turn) ShowAnswer() {
-	t.live.store.write(map[string]any{
-		"type": "assistant", "uuid": uuid.NewString(),
-		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
-	})
-}
+func (t *Turn) ShowAnswer() { t.live.store.answer() }
 
 func (t *Turn) end(outcome Outcome) {
 	defer t.cancel()
@@ -787,6 +824,9 @@ func (t *Turn) end(outcome Outcome) {
 		l.raw(map[string]any{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": outcome.Status})
 	}
 	if !outcome.Silent {
+		if t.Prompt != nil && !t.shown && !outcome.unwritten {
+			t.Show()
+		}
 		l.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": map[string]any{"_claude/model": Model}})
 		result := map[string]any{
 			"type": "result", "subtype": "success", "is_error": outcome.Error != nil, "total_cost_usd": l.total,
@@ -818,8 +858,11 @@ func (t *Turn) end(outcome Outcome) {
 			"type": "assistant", "uuid": uuid.NewString(), "isApiErrorMessage": true,
 			"message": map[string]any{"role": "assistant", "model": "<synthetic>", "content": []any{}},
 		})
-	default:
+	case !strings.HasPrefix(textOf(t.Prompt), "/"):
 		t.ShowAnswer()
+	}
+	for _, text := range outcome.Late {
+		t.ShowSteered(text)
 	}
 
 	switch {
