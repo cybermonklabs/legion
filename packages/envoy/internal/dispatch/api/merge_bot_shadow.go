@@ -223,12 +223,20 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 	for _, cause := range causes {
 		numbers = append(numbers, cause.Named...)
 	}
-	for _, run := range groupRuns {
-		for _, entry := range members.first[run.HeadSHA].entries {
+	slices.SortFunc(groupRuns, oldestRunFirst)
+	ranked := mergeBotGroupPulls(groups)
+	beside := make([]mergeBotRunGroup, len(groupRuns))
+	for i, run := range groupRuns {
+		read := members.first[run.HeadSHA]
+		for _, entry := range read.entries {
 			numbers = append(numbers, entry.Number)
 		}
+		if beside[i], err = readMergeBotRunGroup(ctx, reads, repo, run.RunID, read); err != nil {
+			return mergeBotShadowV2{}, err
+		}
+		ranked = append(ranked, mergeBotGroupPulls([]mergebot.Group{beside[i].group})...)
 	}
-	sight, err := readMergeBotSight(ctx, q, viewer, repo, mergeBotGroupPulls(groups), numbers)
+	sight, err := readMergeBotSight(ctx, q, viewer, repo, ranked, numbers)
 	if err != nil {
 		return mergeBotShadowV2{}, err
 	}
@@ -252,8 +260,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 			report.Outcomes = append(report.Outcomes, mergeBotOutcomeV2Of(outcome, sight))
 		}
 	}
-	slices.SortFunc(groupRuns, oldestRunFirst)
-	for _, fetched := range groupRuns {
+	for i, fetched := range groupRuns {
 		run := mergeBotShadowRunV2{mergeBotRunV2: mergeBotRunV2Of(fetched), BotVerdict: "not_tested"}
 		if read, ok := members.first[fetched.HeadSHA]; ok {
 			run.MembersReadAt = &read.at
@@ -268,36 +275,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 				run.Members = append(run.Members, member)
 			}
 		}
-		var entryAt time.Time
-		var entryAfter *time.Time
-		entryKnown := false
-		entryAmbiguous := false
-		if run.MembersReadAt != nil {
-			for _, member := range run.Members {
-				at, previousEnd, found, ambiguous, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
-				if err != nil {
-					return mergeBotShadowV2{}, fmt.Errorf("read queue entry for #%d in run %d: %w", member.Number, fetched.RunID, err)
-				}
-				entryAmbiguous = entryAmbiguous || ambiguous
-				if found && (!entryKnown || at.Before(entryAt)) {
-					entryAt, entryAfter, entryKnown = at, previousEnd, true
-				} else if found && at.Equal(entryAt) && previousEnd != nil && (entryAfter == nil || previousEnd.After(*entryAfter)) {
-					entryAfter = previousEnd
-				}
-			}
-		}
-		var group mergebot.Group
-		var hasGroup bool
-		if entryKnown && !entryAmbiguous {
-			memberNumbers := make([]int, len(run.Members))
-			for i, member := range run.Members {
-				memberNumbers[i] = member.Number
-			}
-			group, hasGroup, err = reads.GroupAtOrBefore(ctx, repo, entryAt, entryAfter, memberNumbers)
-			if err != nil {
-				return mergeBotShadowV2{}, fmt.Errorf("read the merge bot's group at run %d's queue entry: %w", fetched.RunID, err)
-			}
-		}
+		group, hasGroup := beside[i].group, beside[i].found
 		if hasGroup {
 			run.BotGroup = new(group.ID.String())
 			run.BotGroupAt = new(group.PassAt.UTC())
@@ -321,9 +299,9 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 			run.BotVerdict = verdict
 		}
 		entryProblem := ""
-		if entryAmbiguous {
+		if beside[i].entryAmbiguous {
 			entryProblem = "queue read unnamed"
-		} else if !entryKnown {
+		} else if !beside[i].entryKnown {
 			entryProblem = "queue entry unknown"
 		}
 		run.Differences = shadowDifferences(run, group, hasGroup, entryProblem)
@@ -435,6 +413,42 @@ type mergeGroupRead struct {
 
 type mergeGroupReads struct {
 	first map[string]mergeGroupRead
+}
+
+// mergeBotRunGroup is the merge bot's group beside a merge-group run of GitHub's: the last one it
+// recorded for the run's pull requests before they entered the queue. A day's first runs can have one
+// of the day before.
+type mergeBotRunGroup struct {
+	group                             mergebot.Group
+	found, entryKnown, entryAmbiguous bool
+}
+
+func readMergeBotRunGroup(ctx context.Context, reads core.MergeBotShadowReads, repo string, run int64, read mergeGroupRead) (mergeBotRunGroup, error) {
+	var beside mergeBotRunGroup
+	var entryAt time.Time
+	var entryAfter *time.Time
+	numbers := make([]int, len(read.entries))
+	for i, entry := range read.entries {
+		numbers[i] = entry.Number
+		at, previousEnd, found, ambiguous, err := reads.QueueEntryStart(ctx, repo, entry.Number, entry.Head, read.at)
+		if err != nil {
+			return mergeBotRunGroup{}, fmt.Errorf("read queue entry for #%d in run %d: %w", entry.Number, run, err)
+		}
+		beside.entryAmbiguous = beside.entryAmbiguous || ambiguous
+		if found && (!beside.entryKnown || at.Before(entryAt)) {
+			entryAt, entryAfter, beside.entryKnown = at, previousEnd, true
+		} else if found && at.Equal(entryAt) && previousEnd != nil && (entryAfter == nil || previousEnd.After(*entryAfter)) {
+			entryAfter = previousEnd
+		}
+	}
+	if !beside.entryKnown || beside.entryAmbiguous {
+		return beside, nil
+	}
+	var err error
+	if beside.group, beside.found, err = reads.GroupAtOrBefore(ctx, repo, entryAt, entryAfter, numbers); err != nil {
+		return mergeBotRunGroup{}, fmt.Errorf("read the merge bot's group at run %d's queue entry: %w", run, err)
+	}
+	return beside, nil
 }
 
 func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {

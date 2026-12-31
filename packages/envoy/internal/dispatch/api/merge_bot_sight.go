@@ -50,17 +50,37 @@ func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot
 	return mergeBotSight{viewer: viewer, hidden: hidden}
 }
 
+// hides reports whether an entry of a batch is a pull request that the reader does not see, or can be
+// one: GitHub did not name the entry whose number is 0.
+func (s mergeBotSight) hides(number int) bool {
+	return s.hidden[number] || number <= 0 && s.missesProject
+}
+
 // hidesTests reports whether a run's failed tests can be those of a pull request that the reader does
 // not see: one that the run's cause names or, where it names none, one of the batch. A batch that no
 // queue read holds can have one.
 func (s mergeBotSight) hidesTests(named []int, batch []mergeBotShadowMemberV2) bool {
 	if len(named) > 0 {
-		return slices.ContainsFunc(named, func(number int) bool { return s.hidden[number] })
+		return slices.ContainsFunc(named, s.hides)
 	}
-	if batch == nil {
+	if len(batch) == 0 {
 		return s.missesProject
 	}
-	return slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hidden[member.Number] })
+	return slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hides(member.Number) })
+}
+
+// hidesDeparture reports whether the words of a departure can be those of a pull request that the
+// reader does not see, though its own one is visible. The first three reasons speak of that one alone.
+// The merge window's line on one that was not ready can name any pull request and its issue, and every
+// other reason gives each member the words of the whole batch.
+func (s mergeBotSight) hidesDeparture(reason string, batchHidden bool) bool {
+	switch reason {
+	case mergebot.LeftOwnFailure, mergebot.LeftConflict, mergebot.LeftLayerBelow:
+		return false
+	case mergebot.LeftNotReady:
+		return s.missesProject
+	}
+	return batchHidden
 }
 
 func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {

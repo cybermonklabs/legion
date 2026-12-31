@@ -170,7 +170,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		batchHidden := false
 		for j, member := range staging.Members {
 			row.Members[j] = mergeBotMemberV2Of(member, sight)
-			batchHidden = batchHidden || sight.hidden[member.Number]
+			batchHidden = batchHidden || sight.hides(member.Number)
 		}
 		if batchHidden {
 			row.Retried = []string{}
@@ -205,7 +205,9 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 				return member.Number == l.Number && member.Head == l.Head && member.Rank.IssueKey == l.IssueKey
 			})
 			if named && !sight.hidden[l.Number] {
-				entry.Test = l.Test
+				if !sight.hidesDeparture(l.Reason, batchHidden) {
+					entry.Test = l.Test
+				}
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}
