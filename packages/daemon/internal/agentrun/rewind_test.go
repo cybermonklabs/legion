@@ -689,25 +689,33 @@ func TestTheEndOfAJobThatWasTakenBackDoesNotComeAgain(t *testing.T) {
 }
 
 func TestTheEndOfAJobDuringATakeBackDoesNotComeAgain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := withJobs(t)
-		r.agent.Steering, r.agent.Unshown = true, true
-		r.agent.Rewinds = func(string) (string, *acp.RequestError) {
-			time.Sleep(2 * time.Second)
-			return "", nil
-		}
-		r.launch()
-		writer := r.viewAs(ana, "write")
-		writer.sends("m-1", "m-2")
-		asked := writer.takesBack("m-2")
-		r.jobEnds("job-1", "The job is done.")
-		pass(time.Hour)
-		writer.gets(asked, rewound)
-		r.crash()
-		r.launch()
-		pass(time.Hour)
-		wantPrompts(t, r, "Do m-1.", "Do m-2.")
-	})
+	for name, dies := range map[string]bool{"the program answers": false, "the launcher dies first": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+					time.Sleep(2 * time.Second)
+					return "", nil
+				}
+				r.launch()
+				writer := r.viewAs(ana, "write")
+				writer.sends("m-1", "m-2")
+				asked := writer.takesBack("m-2")
+				r.jobEnds("job-1", "The job is done.")
+				if dies {
+					r.dies()
+				} else {
+					pass(time.Hour)
+					writer.gets(asked, rewound)
+					r.crash()
+					r.launch()
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, "Do m-1.", "Do m-2.")
+			})
+		})
+	}
 }
 
 func TestNobodyLooksForTheEndOfAJobThatWasTakenBack(t *testing.T) {

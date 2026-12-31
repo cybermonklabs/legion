@@ -133,12 +133,17 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
-	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
-		r.items = r.heldItems()
-	}
 	r.readWriters()
 	if err := r.readShells(); err != nil {
 		return fmt.Errorf("read which shell commands ran: %w", err)
+	}
+	if taking := kept.Taking(); len(taking) > 0 {
+		if err := r.takeBack(taking); err != nil {
+			return fmt.Errorf("save which messages were being taken back: %w", err)
+		}
+	}
+	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.items = r.heldItems()
 	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
@@ -307,14 +312,6 @@ func (r *runner) owesReport() bool {
 }
 
 func (r *runner) recover(ctx context.Context) error {
-	if taking := r.journal.Taking(); len(taking) > 0 {
-		r.mu.Lock()
-		err := r.takeBack(taking)
-		r.mu.Unlock()
-		if err != nil {
-			return err
-		}
-	}
 	debt, _ := r.journal.Owed()
 	for _, open := range debt.Calls {
 		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})

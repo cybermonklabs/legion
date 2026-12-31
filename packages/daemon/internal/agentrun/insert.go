@@ -298,6 +298,7 @@ func (r *runner) startFor(it *item) {
 	r.mu.Lock()
 	var err error
 	switch {
+	case !slices.Contains(r.items, it):
 	case len(blocks) == 0:
 		r.went(it)
 	case it.told:

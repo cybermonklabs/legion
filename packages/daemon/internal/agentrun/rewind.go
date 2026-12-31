@@ -157,7 +157,7 @@ func (r *runner) tookBack(back acphub.Rewind, point acphub.Point) {
 		}
 	}
 	for _, it := range slices.Clone(r.items) {
-		r.went(it)
+		r.forget(it)
 	}
 }
 
