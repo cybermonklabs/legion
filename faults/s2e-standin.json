@@ -1,0 +1,620 @@
+[
+ {
+  "case": "A1",
+  "build": "One whose `no_list` names the last entry by its own writing, not by the first one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/view.ts",
+    "from": "last_write: last?.list.write ?? null,",
+    "to": "last_write: last?.write_id ?? null,"
+   }
+  ],
+  "test": "a renewal in between costs no second try",
+  "expects": "throw new Error(`the list is ${\"status\" in answer ? answer.status : answer.code}`);"
+ },
+ {
+  "case": "A1",
+  "build": "One whose `no_list` names no entry once a move has begun a new stay",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/view.ts",
+    "from": "listInForce(state, session, now).current ?? standing;",
+    "to": "listInForce(state, session, now).current;"
+   }
+  ],
+  "test": "a list from an earlier stay is still the last entry",
+  "expects": "expect(await program.list({ base: first })).toEqual({"
+ },
+ {
+  "case": "A2",
+  "build": "One that takes a whole list whatever last entry it names",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/lists.ts",
+    "from": "change.last_write === none.last_write &&",
+    "to": ""
+   }
+  ],
+  "test": "one that was held up undoes no end that came after it",
+  "expects": "expect(decodeSessionListAnswer(await program.ask(\"list\", late))).toMatchObject({"
+ },
+ {
+  "case": "A2",
+  "build": "One that takes a whole list from an earlier stay",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/lists.ts",
+    "from": "change.came_by === (none.came_by ?? null);",
+    "to": "true;"
+   }
+  ],
+  "test": "one from an earlier stay is not taken, also where no entry ever stood",
+  "expects": "expect(decodeSessionListAnswer(await program.ask(\"list\", late))).toMatchObject({"
+ },
+ {
+  "case": "A3",
+  "build": "A codec that takes a whole list without `last_write`",
+  "edits": [
+   {
+    "file": "packages/contracts/src/envoy-native-session-list.ts",
+    "from": "  if (whole !== reader.has(\"last_write\")) reader.fail(\"only one of whole and last_write\");\n",
+    "to": ""
+   },
+   {
+    "file": "packages/contracts/src/envoy-native-session-list.ts",
+    "from": "reader.isNull(\"last_write\") ? null : hexId(reader, \"last_write\")",
+    "to": "!reader.has(\"last_write\") || reader.isNull(\"last_write\") ? null : hexId(reader, \"last_write\")"
+   }
+  ],
+  "test": "without \"last_write\" it is a bad request",
+  "expects": "expect(decodeSessionListAnswer(await program.ask(\"list\", body))).toMatchObject({"
+ },
+ {
+  "case": "A4",
+  "build": "One that needs a presence that can be written for a start that stores no list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/calls.ts",
+    "from": "const isPresent = !(start && isStored) ||",
+    "to": "const isPresent = !start ||"
+   }
+  ],
+  "test": "a start that stores no list leaves no presence, and needs none that can be written",
+  "expects": "expect(await program.list()).toEqual(noList(null));"
+ },
+ {
+  "case": "A4",
+  "build": "One that writes the presence of a start that stores no list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/calls.ts",
+    "from": "if (start && presence !== undefined && answer.status === \"stored\")",
+    "to": "if (start && presence !== undefined)"
+   }
+  ],
+  "test": "a start that stores no list leaves no presence, and needs none that can be written",
+  "expects": "expect([service.presences(SESSION), service.gaps(SESSION)]).toEqual([{}, []]);"
+ },
+ {
+  "case": "A5",
+  "build": "One that takes the first empty look for a loss",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/base.ts",
+    "from": "const EMPTY_MS = 600_000;",
+    "to": "const EMPTY_MS = 0;"
+   }
+  ],
+  "test": "a base at whose number the log has nothing waits ten minutes from the first empty look, and then it is lost",
+  "expects": "expect(await program.list({ start: false, base: first })).toEqual(TRY_AGAIN);"
+ },
+ {
+  "case": "A5",
+  "build": "One that goes on with its count of empty looks after it has found something",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/calls.ts",
+    "from": "if (basis.look?.isEmpty === false) state.emptyLooks.delete(basis.look.at);\n    else if",
+    "to": "if"
+   }
+  ],
+  "test": "a look that finds the list ends the count of empty ones, and a look without an answer counts for nothing",
+  "expects": "expect(await look({ holesInLog })).toEqual(TRY_AGAIN);"
+ },
+ {
+  "case": "A6",
+  "build": "One that does not count the topics that wait",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/topics.ts",
+    "from": ", ...waiting.keys()]);",
+    "to": "]);"
+   }
+  ],
+  "test": "the topics that wait count towards the 64,000 bytes, and one without room to wait is refused",
+  "expects": "expect(answer).toMatchObject({"
+ },
+ {
+  "case": "A7",
+  "build": "One whose whole list takes the old `taken_off` over",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/topics.ts",
+    "from": "new Map(change.whole ? [] : takenOff)",
+    "to": "new Map(takenOff)"
+   }
+  ],
+  "test": "a whole list takes no old taken_off over, and refuses a closed topic that it names",
+  "expects": "expect(list.taken_off).toEqual(new Map());"
+ },
+ {
+  "case": "A8",
+  "build": "One whose first list after a move follows no topic of the old path",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/topics.ts",
+    "from": "...(isFirst ? old : [])",
+    "to": "...[]"
+   }
+  ],
+  "test": "go into the first list after the move, and its answer names each once",
+  "expects": "expect(answer).toMatchObject({ added: [B], refused: [closed], later, path_change_saved: WORD });"
+ },
+ {
+  "case": "A8",
+  "build": "One that says nothing of a topic of the old path that a later list lacks",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/topics.ts",
+    "from": "result.refused.push(reason ?? { topic, reason: \"not_taken_over\" });",
+    "to": "result.refused.push(...(reason === undefined ? [] : [reason]));"
+   }
+  ],
+  "test": "stand in the answer to a later start with the word undefined once more",
+  "expects": "expect(answer.refused).toEqual(["
+ },
+ {
+  "case": "A8",
+  "build": "One that names the topics again to a host that has saved the word of this move",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/moves.ts",
+    "from": "const topics = isTold ? [] : ",
+    "to": "const topics = isTold && add.length < 0 ? [] : "
+   }
+  ],
+  "test": "stand in no answer to a start that has the word of this move, or to a change",
+  "expects": "expect(again).toMatchObject({ added: [], refused: [], path_change_saved: WORD });"
+ },
+ {
+  "case": "A8",
+  "build": "One that takes a word from another log for proof that a list stood",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/moves.ts",
+    "from": "path_change_saved !== `${came_by}.${log.id}`;",
+    "to": "path_change_saved?.startsWith(`${came_by}.`) !== true;"
+   }
+  ],
+  "test": "says no more whether a list stood once the session's record is lost, but the word of this move under another log does",
+  "expects": "expect(answer.gap === undefined).toBe(isFirst);"
+ },
+ {
+  "case": "A8",
+  "build": "One that takes a list while the record of the move cannot be read",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/lists.ts",
+    "from": "    if (isFirst && !state.settings.canReadMoves) return { answer: TRY_AGAIN };\n",
+    "to": ""
+   }
+  ],
+  "test": "holds up the first list while it can't be read, and no later one",
+  "expects": "expect(await program.list()).toEqual(TRY_AGAIN);"
+ },
+ {
+  "case": "A9",
+  "build": "One whose heartbeat is known while a topic is closed and no list may go in",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/lists.ts",
+    "from": "if (entry === undefined || entry.ended) return true;",
+    "to": "if (entry === undefined || entry.ended || this.ledger.view(session).isLogClosed) return true;"
+   }
+  ],
+  "test": "the number of a list that both stores lost holds every later write above it, also after the log goes back again",
+  "expects": "expect((await program.beat()).mail).toEqual({ state: \"unknown\", retry_after_ms: 1_000 });"
+ },
+ {
+  "case": "A10",
+  "build": "One that takes a pattern for the name of another session",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/topics.ts",
+    "from": " && before.length <= 1 && ",
+    "to": " && "
+   }
+  ],
+  "test": "only an exact name is the one of another session: notifications.agent.*.*.session-2",
+  "expects": "expect(refused).toEqual(isName ? [{ topic, reason: \"name_of_another_session\" }] : []);"
+ },
+ {
+  "case": "B1",
+  "build": "A fan-out that compares a row from before a new identity of the records",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/fanout-log.ts",
+    "from": "    row.takenUnder === records.id &&\n",
+    "to": ""
+   }
+  ],
+  "test": "a new identity of the records tells the loss of the list that fan-out had read, and later losses are fan-out's again",
+  "expects": "expect(written(service.moment())).toEqual([\"copy\"]);"
+ },
+ {
+  "case": "B2",
+  "build": "A fan-out that asks only for the age of the list in its row",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/fanout-log.ts",
+    "from": " && row.log_seq <= endedThrough(log, now))",
+    "to": ")"
+   }
+  ],
+  "test": "a list that both stores lost while it was young stays a lost one for fan-out, however late the next one comes",
+  "expects": "expect(written(service.moment())).toEqual([\"list_lost\", \"copy\"]);"
+ },
+ {
+  "case": "B2",
+  "build": "A fan-out that waits for 72 hours where 71 are enough",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/fanout-log.ts",
+    "from": "const ENDED_MS = RETAIN_MS - 3_600_000;",
+    "to": "const ENDED_MS = RETAIN_MS;"
+   }
+  ],
+  "test": "a list that the next one followed after 255600000 ms has ended by its age or was lost",
+  "expects": "expect(written(service.moment())).toEqual([...wants]);"
+ },
+ {
+  "case": "B3",
+  "build": "A fan-out that writes a missing row without a word",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/fanout.ts",
+    "from": "const isLost = row === undefined && ",
+    "to": "const isLost = false && "
+   }
+  ],
+  "test": "a list that goes back into a log of a new identity finds its row lost though the mailbox is empty",
+  "expects": "expect(entries.slice(mails)).toMatchObject(["
+ },
+ {
+  "case": "B3",
+  "build": "A fan-out that takes a list that went back for that of a new session",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/fanout-log.ts",
+    "from": "write_before === undefined && first_write === undefined && !hasMail",
+    "to": "write_before === undefined && !hasMail"
+   }
+  ],
+  "test": "a list that goes back into a log of a new identity finds its row lost though the mailbox is empty",
+  "expects": "expect(entries.slice(mails)).toMatchObject(["
+ },
+ {
+  "case": "B4",
+  "build": "A restore that counts the 72 hours from the return, not from the newest message named",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/restore.ts",
+    "from": "return at ?? unshown(named_at, now);",
+    "to": "return at ?? now - RETAIN_MS;"
+   }
+  ],
+  "test": "a mailbox restore with through 0 starts 72 hours before the newest message that a lost copy named",
+  "expects": "expect((await program.page()).gaps).toEqual([lost(5_000 - 72 * HOUR, undefined, \"mailbox-2\")]);"
+ },
+ {
+  "case": "B4",
+  "build": "A restore of the log that counts the 72 hours from the return",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/restore.ts",
+    "from": "at: at ?? unshown(log_at, now)",
+    "to": "at: at ?? now - RETAIN_MS"
+   }
+  ],
+  "test": "a log restore with through 0 starts 72 hours before the last entry that fan-out had read",
+  "expects": "expect((await program.page()).gaps).toEqual([lost(5_000 - 72 * HOUR)]);"
+ },
+ {
+  "case": "B5",
+  "build": "A loss that begins at the last copy before it, though no later one names that",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/recovery-view.ts",
+    "from": "entry.seq < seq && named.has(entry.seq)",
+    "to": "entry.seq < seq"
+   }
+  ],
+  "test": "a lost copy starts when the newest copy before it was stored that a later one names",
+  "expects": "expect((await program.page()).gaps).toEqual([lost(5_000, 3)]);"
+ },
+ {
+  "case": "B6",
+  "build": "A record that joins the gap noted last with the newest one before it, also where it is no `lost` one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/gaps.ts",
+    "from": "newer?.kind === \"lost\" ? newestLost(",
+    "to": "index === gaps.length - 1 && newer !== undefined ? newestLost("
+   }
+  ],
+  "test": "a 33rd gap makes one of two: two older ones where the new one can't be joined, in the place of the later one",
+  "expects": "expect(hasRoom(record, next)).toBe(true);"
+ },
+ {
+  "case": "B6",
+  "build": "A record that puts the joined gap in the place of the earlier one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/gaps.ts",
+    "from": ".filter((gap) => gap !== older)\n    .map((gap) => (gap === newer ? joined : gap));",
+    "to": ".filter((gap) => gap !== newer)\n    .map((gap) => (gap === older ? joined : gap));"
+   }
+  ],
+  "test": "a 33rd gap makes one of two: the new one and the newest earlier one of its mailbox",
+  "expects": "expect(record.gaps.map(({ gap_id }) => (gap_id === \"joined\" ? gone.join(\"+\") : gap_id))).toEqual("
+ },
+ {
+  "case": "B7",
+  "build": "A page that asks its reader back in a second, however old the missing copy is",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/mailbox.ts",
+    "from": "isYoung ? 1_000 : PAGE_WAIT_MS",
+    "to": "1_000"
+   }
+  ],
+  "test": "a service that is behind says nothing without `reach`, and waits for a number that it hears",
+  "expects": "expect(await program.page({ after: 1, reach: 2 })).toMatchObject({ retry_after_ms: 5_000 });"
+ },
+ {
+  "case": "C1",
+  "build": "A judge that does not ask which last entry a whole list names",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-play.ts",
+    "from": "given !== lastWrite(before, now)",
+    "to": "given === \"\""
+   }
+  ],
+  "test": "the judge reports a whole list that answers an older `no_list`, and another list went in since",
+  "expects": "expect(findings.map((finding) => finding.check)).toEqual([check]);"
+ },
+ {
+  "case": "C2",
+  "build": "A judge that hears of a closed topic in a heartbeat and says nothing",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-play.ts",
+    "from": "if (closed.length > 0 && answer.gives)",
+    "to": "if (closed.length > 0 && answer.gives && !isBeat)"
+   }
+  ],
+  "test": "the judge reports a heartbeat that says nothing of a closed topic",
+  "expects": "expect(findings.map((finding) => finding.check)).toEqual([check]);"
+ },
+ {
+  "case": "C2",
+  "build": "A judge that hears that a closed topic was added and says nothing",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-events.ts",
+    "from": "follows: isStored ? ",
+    "to": "follows: isStored && add.length < 0 ? "
+   }
+  ],
+  "test": "the judge reports a closed topic that a change adds",
+  "expects": "expect(findings.map((finding) => finding.check)).toEqual([check]);"
+ },
+ {
+  "case": "C3",
+  "build": "A judge that compares fan-out's row over a new identity of the records",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-lists.ts",
+    "from": "          row.takenUnder === moment.records.id &&\n",
+    "to": ""
+   }
+  ],
+  "test": "a new list that rests on another one than fan-out's row, which is of other records, has a gap to come: false",
+  "expects": "expect(lists.shown(moment, readOn(reader, moment), now).untold.size).toBe(isDue ? 1 : 0);"
+ },
+ {
+  "case": "C3",
+  "build": "A judge that asks only for the age of the list in fan-out's row",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-lists.ts",
+    "from": "        row.log_seq <= endedTo(moment.log, now) &&\n",
+    "to": ""
+   }
+  ],
+  "test": "a new list that rests on another one than fan-out's row, which is of 72 hours, and not let go, has a gap to come: true",
+  "expects": "expect(lists.shown(moment, readOn(reader, moment), now).untold.size).toBe(isDue ? 1 : 0);"
+ },
+ {
+  "case": "C4",
+  "build": "A judge that knows no cause for the gap of a lost `base`",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-gaps.ts",
+    "from": "...(isBaseMissing(before, base, now) ? causes(\"base\", `${call}`) : []),",
+    "to": ""
+   }
+  ],
+  "test": "a base below the confirmed list says nothing of that one's loss",
+  "expects": "expect(await replayServiceOrder(events, mode)).toMatchObject({ findings: [], invalid: false });"
+ },
+ {
+  "case": "C5",
+  "build": "A judge that does not ask where the joined gap stands",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-gaps.ts",
+    "from": " &&\n    names.join() === [...now.keys()].join()",
+    "to": ""
+   }
+  ],
+  "test": "the judge reports a 33rd gap that makes one of two older ones, which goes to the end",
+  "expects": "expect(findings.map((finding) => finding.check)).toEqual([check]);"
+ },
+ {
+  "case": "C6",
+  "build": "A judge that reads the gaps of a record that has ended by its age",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-reader.ts",
+    "from": "recordOf(moment, now)?.gaps",
+    "to": "(now < 0 ? recordOf(moment, now) : moment.records.sessions.get(SESSION))?.gaps"
+   }
+  ],
+  "test": "a record that has ended by its age has no gaps any more",
+  "expects": "expect(gapsIn(service.moment(), now + 72 * HOUR).size).toBe(0);"
+ },
+ {
+  "case": "A9",
+  "build": "A judge for which each heartbeat that waits says that a list goes back into the log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-play.ts",
+    "from": "const isTakingOff = isBeat && closed.length > 0;",
+    "to": "const isTakingOff = false;"
+   }
+  ],
+  "test": "the judge finds nothing where a heartbeat waits to take a closed topic off, and the list stands all the while",
+  "expects": "expect(await replayServiceOrder(events, mode)).toMatchObject({ findings: [], invalid: false });"
+ },
+ {
+  "case": "A9",
+  "build": "A judge that asks for no wait of `mail` where a topic of the list that goes back is closed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-pending.ts",
+    "from": "(isLacking || (isWaitingForList",
+    "to": "(false || (isWaitingForList"
+   }
+  ],
+  "test": "the judge reports a page while a list with a closed topic has to go back into the log, known by the log's new identity",
+  "expects": "expect(findings.map((finding) => finding.check)).toEqual([check]);"
+ },
+ {
+  "case": "C7",
+  "build": "A judge that takes a number of the row that has been told for a new loss",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/service-order-gaps.ts",
+    "from": "look.isAbove && !look.isNoted && row !== undefined",
+    "to": "look.isAbove && row !== undefined"
+   }
+  ],
+  "test": "the judge reports a second gap for a number that is not above the one that is told as lost",
+  "expects": "expect(findings.map((finding) => finding.check)).toEqual([check]);"
+ },
+ {
+  "case": "rule 7",
+  "build": "A service that counts a topic that waits from the first whole list that named it",
+  "test": "of the older one's waiting topics owed, and counts it from its own time",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/topics.ts",
+    "from": "      if (change.whole && !isNew) {",
+    "to": "      if (change.whole && !isNew && !waiting.has(topic)) {"
+   }
+  ]
+ },
+ {
+  "case": "GP5",
+  "build": "A service that notes a gap for each loss that one call finds",
+  "files": [
+   "src/__tests__/native-session-service-library.test.ts"
+  ],
+  "test": "GP5.6: a call that finds two losses",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/lists.ts",
+    "from": "this.ledger.noteLostList(session, waited)",
+    "to": "waited.map((one) => this.ledger.noteFound(session, [one])).at(-1)"
+   }
+  ]
+ },
+ {
+  "case": "LO14",
+  "build": "A service that takes a base that it can't read for a lost one",
+  "files": [
+   "src/__tests__/native-session-service-library.test.ts"
+  ],
+  "test": "LO14.7: a base that can't be read",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/base.ts",
+    "from": "if (settings.unreadableLog?.includes(base.list_seq)) return { ...known, unavailable: true };",
+    "to": "if (settings.unreadableLog?.includes(base.list_seq)) return lost;"
+   }
+  ]
+ },
+ {
+  "case": "LO15",
+  "build": "A service that asks for every list before it looks at the proof of the base",
+  "files": [
+   "src/__tests__/native-session-service-library.test.ts"
+  ],
+  "test": "LO15.3: a base of the identity just before",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/view.ts",
+    "from": "(base === null ? wanted?.every === true : base.list_seq > current.list.list_seq);",
+    "to": "(wanted?.every === true || (base !== null && base.list_seq > current.list.list_seq));"
+   }
+  ]
+ },
+ {
+  "case": "LO15",
+  "build": "A service that takes no write in the log for the proof of an older base",
+  "files": [
+   "src/__tests__/native-session-service-library.test.ts"
+  ],
+  "test": "LO15.4: a base of an older identity",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/base.ts",
+    "from": "if (retained.entry.list.write === base.write)",
+    "to": "if (base.log_id === log.id && retained.entry.list.write === base.write)"
+   }
+  ]
+ },
+ {
+  "case": "LO15",
+  "build": "A service that finds a loss below the log's first number",
+  "files": [
+   "src/__tests__/native-session-service-library.test.ts"
+  ],
+  "test": "LO15.8: a base below the log's first number",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-mail/base.ts",
+    "from": "return isInForce ? lost : known;",
+    "to": "return lost;"
+   }
+  ]
+ }
+]

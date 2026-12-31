@@ -1,0 +1,284 @@
+[
+ {
+  "case": "rule 7",
+  "build": "One that leaves a topic out of the next whole list while its follow still waits",
+  "test": "rule 7: the next whole list names a topic that the last one had to leave waiting, $what",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "? followsOfKnownTopics(state).filter(",
+    "to": "? ([] as PendingChange[]).filter("
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One that names each waiting follow in a whole list",
+  "test": "rule 7: a topic stays out of a whole list where its follow $what",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": "return newest.some((word) => isOfKnownTopic(word) || isOwnFollow(word, topic));",
+    "to": "return newest.length > 0;"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One that forgets after a start which follow it made itself",
+  "test": "rule 7: a follow that the library made is known for its own after a start too",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": "isOfKnownTopic(word) || isOwnFollow(word, topic)",
+    "to": "isOfKnownTopic(word)"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One that names a topic in a whole list while the save of its removal waits",
+  "test": "rule 7: a topic stays out of a whole list while the save of its removal waits",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": "  readyChanges(state, Infinity).filter(({ topic }) => {",
+    "to": "  [...state.changes.values()].filter(({ topic }) => {"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose row of no_list ends with a whole list whose topic has to wait again",
+  "test": "rule 11: a whole list that names a topic which has to wait again ends no row of no_list",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "!list.whole || !put.includes(topic)",
+    "to": "true"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that names each newer removal in saved at once",
+  "test": "after a follow, where stored names two removals in turn",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "notice > newest && !can(turn, pace)",
+    "to": "notice > newest && false"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose row of saved ends with each stored",
+  "test": "after a start, where stored names a new removal each time",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "result.list.taken_off.size + result.added.length === 0",
+    "to": "result.list.taken_off.size >= 0"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that does not count a changed to a list with saved",
+  "test": "after a removal by heartbeat, where changed names two removals in turn",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "else if (newest > before)",
+    "to": "else if (newest > before && result.status === \"stored\")"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose row of saved ends with a stored that names a topic in added",
+  "test": "a stored that names a topic in added counts as well",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "result.list.taken_off.size + result.added.length === 0",
+    "to": "result.list.taken_off.size === 0"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that counts each part of a list that was too long",
+  "test": "the parts of a list that was too long go at once, and count as one call",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "else if (newest > before)",
+    "to": "else if (notices.size > 0)"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that keeps a change of the agent for the pause of saved",
+  "test": "a change of the agent goes at once during that pause, and takes saved with it",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "state.otherList !== undefined || changes.length > 0\n    ? undefined",
+    "to": "state.otherList !== undefined\n    ? undefined"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose row of saved never ends",
+  "test": "a stored that names no removal ends the row",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "    update(turn, { confirming: { tries: 0, newest } });",
+    "to": "    update(turn, { confirming: { ...turn.state.confirming, newest } });"
+   }
+  ]
+ },
+ {
+  "case": "rule 10",
+  "build": "One that takes in a list of another stay without a word on a topic that a waiting save tells as back",
+  "test": "is told as gone also where the host follows it, by a list of",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "new Set([...before, ...promised])",
+    "to": "new Set([...before])"
+   }
+  ]
+ },
+ {
+  "case": "rule 10",
+  "build": "One that tells a topic as gone though a later list lacks it already",
+  "test": "needs no word more where a list behind that save lacks it already",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "[...toldOn(state)].filter((topic) => saved.has(topic))",
+    "to": "[...toldOn(state)]"
+   }
+  ]
+ },
+ {
+  "case": "rule 8",
+  "build": "One that refuses a message by the number of an earlier reading, though the present one shows it elsewhere",
+  "test": "the page after a connection shows the message lower, and its old number is gone over",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "all.filter(({ isEarlier }) => isEarlier !== true).at(-1) ??",
+    "to": "all.at(-1) ??"
+   }
+  ]
+ },
+ {
+  "case": "rule 8",
+  "build": "One that refuses a message by an earlier number that the present reading has not gone over yet",
+  "test": "nor under the old number of a mailbox that is the present one again",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "all.filter(({ seq }) => seq <= number.seq).at(-1);",
+    "to": "all.at(-1);"
+   }
+  ]
+ },
+ {
+  "case": "rule 8",
+  "build": "One whose session waits at its end for a refusal that has no number",
+  "test": "a session that ends does not wait for a refusal without a number",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "(shown.has(id) && goes(pace)",
+    "to": "(goes(pace)"
+   }
+  ]
+ },
+ {
+  "case": "rule 3",
+  "build": "One that gives a copy at or below the number that its read named",
+  "test": "nor one that the library has never heard of, and it holds no place",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "answer.copies.filter((copy) => !isBelowRead(after, copy))",
+    "to": "answer.copies"
+   }
+  ]
+ },
+ {
+  "case": "rule 3",
+  "build": "One that gives the very copy whose number its read named",
+  "test": "copy $seq beside 4 after a read from 3",
+  "files": [
+   "src/__tests__/native-session-page-below.test.ts"
+  ],
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "seq <= (after.get(session) ?? -1n)",
+    "to": "seq < (after.get(session) ?? -1n)"
+   }
+  ]
+ },
+ {
+  "case": "rule 12",
+  "build": "One for which only its own mailbox can move a page forward",
+  "test": "a page that ends at ${through} for a replaced session whose place the read",
+  "files": [
+   "src/__tests__/native-session-moments.test.ts"
+  ],
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "[...read.after].some(([of, from]) =>",
+    "to": "[...read.after].some(([of, from]) => of === name &&"
+   }
+  ]
+ },
+ {
+  "case": "LO15",
+  "build": "One that forgets the write of the list on its host's disk",
+  "files": [
+   "src/__tests__/native-session-service-library.test.ts"
+  ],
+  "test": "LO15.4: a base of an older identity",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": "  list_seq: listSeq,\n  write,\n});",
+    "to": "  list_seq: listSeq,\n  write: \"0\".repeat(32),\n});"
+   }
+  ]
+ }
+]

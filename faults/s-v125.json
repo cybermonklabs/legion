@@ -1,0 +1,683 @@
+[
+ {
+  "case": "FO1, FO20",
+  "build": "One that keeps the write of a list in memory alone",
+  "test": "FO1.1 and FO20.1: a start names the log, the number and the write that the host has saved",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": "  listSeq: list_seq,\n  write,\n",
+    "to": "  listSeq: list_seq,\n  write: \"\",\n"
+   }
+  ]
+ },
+ {
+  "case": "LO14, HB11",
+  "build": "One that compares the number alone in a heartbeat",
+  "test": "LO14.1 and LO14.2: the own number with another write asks once on the own base",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "(list_seq === state.base.list_seq && write === state.base.write)",
+    "to": "list_seq === state.base.list_seq"
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that confirms an equal number despite another write",
+  "test": "HB11.3 and LO14.1: the number of the saved list with another write confirms neither clock",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    follows.base.write === mail.list_write &&\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that takes a heartbeat with gaps true as a confirmation",
+  "test": "confirmed H2: gaps and unread lists confirm neither clock",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    !mail.gaps &&\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 13",
+  "build": "One that takes a list with the named number and another write for the one that was named",
+  "test": "rule 13: a list with the number that a heartbeat named, and another write, leaves its question open",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "return write === list.write;",
+    "to": "return true;"
+   }
+  ]
+ },
+ {
+  "case": "FO22",
+  "build": "One that forgets the number and the id after no_list",
+  "test": "FO22.1 and FO22.4: no_list takes nothing from the saved base, whatever the log is called now",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  const lost = { base, lastWrite,",
+    "to": "  const lost = { base: null, lastWrite,"
+   }
+  ]
+ },
+ {
+  "case": "FO20, GP8",
+  "build": "One that saves the list without the gap of its answer",
+  "test": "FO5.4 to FO5.6, FO29.6 to FO29.9: a remembered list: one save holds the list, the gap and the end of the mark",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "queueListNews(state, { ...news, gap }, { holds",
+    "to": "queueListNews(state, news, { holds"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-answer-gap.test.ts"
+  ]
+ },
+ {
+  "case": "FO29",
+  "build": "One that omits followsSlept from the gap of an answer",
+  "test": "FO20.4 to FO20.6, GP8.1 to GP8.4: a list that the host gives: one save holds the list, the gap and the end of the mark",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "return isRecoveryOpen(state) ? { ...gap, followsSlept: true } : gap;",
+    "to": "return gap;"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-answer-gap.test.ts"
+  ]
+ },
+ {
+  "case": "FO5",
+  "build": "One that keeps the mark after the save of an answer's gap",
+  "test": "a no_list after that save writes the mark anew",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": "listAskIsOver === true || gap?.followsSlept === true;",
+    "to": "listAskIsOver === true;"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-answer-gap.test.ts"
+  ]
+ },
+ {
+  "case": "FO31",
+  "build": "One that repeats the warning of a list that it has taken in",
+  "test": "FO31.3: the same list a second time, while its save fails, tells the gap no second time",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (gap === undefined || (at !== undefined && isSameBase(listBase(at), list))) return undefined;",
+    "to": "if (gap === undefined) return undefined;"
+   }
+  ]
+ },
+ {
+  "case": "FO29, FO31",
+  "build": "One that confirms a gap whose save is open",
+  "test": "GP4.2, FO31.1 and FO31.2: a gap that a page showed before is told again with the list that is",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "mailbox.savedGaps.filter((gap) => !isGapBeingSaved(follows, gap));",
+    "to": "mailbox.savedGaps;"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-answer-gap.test.ts"
+  ]
+ },
+ {
+  "case": "FO29, FO30",
+  "build": "One that gives a page's gap whose save is open",
+  "test": "GP4.3, FO29.10 and FO31.4: the gap of an open save is neither given nor confirmed, and its page ends no mark",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    isGapBeingSaved(follows, gap) || hasSavedGap(mailbox, gap);",
+    "to": "    hasSavedGap(mailbox, gap);"
+   }
+  ]
+ },
+ {
+  "case": "GP8",
+  "build": "One whose receipt waits for a page that shows the gap",
+  "test": "GP8.3: once it is saved, a receipt names it after the first page, whether or not a page shows it",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "...(gap === undefined ? {} : { mailbox: saveGap(mailbox, gap) }),",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "FO5",
+  "build": "One that relies on the mark before an answer's gap that ends it is saved",
+  "test": "FO5.26: with a remembered base the mark is written anew behind it, and only then the recovery goes on",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "news.listWasAsked ?? (stands && !endsMark(news))",
+    "to": "news.listWasAsked ?? (stands && !news.listAskIsOver)"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-answer-gap.test.ts"
+  ]
+ },
+ {
+  "case": "FO5",
+  "build": "One that drops the newer mark with a completion word that fails",
+  "test": "a completion word that fails before that save leaves the newer mark behind it",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "return { ...state, news: isEnding ? later : later.filter(",
+    "to": "return { ...state, news: later.filter("
+   }
+  ]
+ },
+ {
+  "case": "GP3, GP5",
+  "build": "One that names a gap by its description",
+  "test": "GP3.1: a second loss with the words of a confirmed one is told, and its receipt names its own id alone",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  gaps.some((gap) => gap.gap_id === gap_id);",
+    "to": "  gaps.some((gap) => gap.session !== gap_id);"
+   }
+  ]
+ },
+ {
+  "case": "GP3",
+  "build": "One whose receipt says more of a gap than its id",
+  "test": "GP3.1: a second loss with the words of a confirmed one is told, and its receipt names its own id alone",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "[...gaps, { session: gap.session, gap_id: gap.gap_id }]",
+    "to": "[...gaps, gap]"
+   }
+  ]
+ },
+ {
+  "case": "FO22",
+  "build": "One that sends no last_write",
+  "test": "LO15.2: an older base that is not proved keeps its three values and its list once the mark is saved",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "{ last_write: lost.lastWrite, came_by:",
+    "to": "{ came_by:"
+   }
+  ]
+ },
+ {
+  "case": "FO22",
+  "build": "One that keeps the first last_write after a second no_list",
+  "test": "replaces last_write alone, here by",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "{ ...state, lostList: { ...lostList, lastWrite } }",
+    "to": "state"
+   }
+  ]
+ },
+ {
+  "case": "FO28",
+  "build": "One that drops the stay from what it saves",
+  "test": "FO28.1 and FO28.2: where both name 7 the remembered list goes, and the stay is saved and compared again",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": "  ...(cameBy === undefined ? {} : { cameBy }),\n});\n\nexport const listBase",
+    "to": "});\n\nexport const listBase"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-stay.test.ts"
+  ]
+ },
+ {
+  "case": "FO28",
+  "build": "One that compares a list of another stay",
+  "test": "FO28.6 to FO28.8: a list that is changed with 5 saved and 7 named is taken in without a comparison or a question",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "return saved?.at.cameBy === stay ? saved?.topics : undefined;",
+    "to": "return saved?.topics;"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-stay.test.ts"
+  ]
+ },
+ {
+  "case": "FO28",
+  "build": "One that takes an absent stay for equal to a number",
+  "test": "FO28.3 to FO28.5: with undefined saved and 7 named, the host's topics go, and a marked one that the answer lacks is back",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "return saved?.at.cameBy === stay ? saved?.topics : undefined;",
+    "to": "return (saved?.at.cameBy ?? stay) === stay ? saved?.topics : undefined;"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-stay.test.ts"
+  ]
+ },
+ {
+  "case": "FO28",
+  "build": "One that asks the host after an ordinary changed of another stay",
+  "test": "FO28.6 to FO28.8: a list that is changed with 5 saved and 7 named is taken in without a comparison or a question",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (!isLower && !((whole || isByMark) && isUnproved))",
+    "to": "if (!isLower && !isUnproved)"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-stay.test.ts"
+  ]
+ },
+ {
+  "case": "FO5",
+  "build": "One that sends a payload of another stay again after no_list",
+  "test": "FO5.37: one that names another stay asks the host once, for a remembered list and for one that it gave",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    return lostList.cameBy === cameBy\n",
+    "to": "    return lostList !== undefined\n"
+   }
+  ]
+ },
+ {
+  "case": "FO5",
+  "build": "One that asks the host at each no_list to the whole list",
+  "test": "replaces last_write alone, here by",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      ? { ...state, lostList: { ...lostList, lastWrite } }",
+    "to": "      ? { ...state, lostList: { ...lostList, lastWrite }, hostQuestion: {} }"
+   }
+  ]
+ },
+ {
+  "case": "FO4",
+  "build": "One that compares only within the stay of the saved list once the follows are gone",
+  "test": "FO4.10: after the word that the follows are gone, each topic of the service's list is told, though the saved list is of another stay",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  if (lostList?.isGone) return lostList.cameBy === stay ? [] : undefined;\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 13",
+  "build": "One that waits before the first repeat of the whole list",
+  "test": "rule 13: no_list again and again to the whole list repeats it at once and then with growing pauses, and asks nobody",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "overtaken(turn.state.lanes.list, wholeTries, turn.now",
+    "to": "overtaken(turn.state.lanes.list, wholeTries + 1, turn.now"
+   }
+  ]
+ },
+ {
+  "case": "rule 13",
+  "build": "One that repeats the whole list without a pause",
+  "test": "rule 13: no_list again and again to the whole list repeats it at once and then with growing pauses, and asks nobody",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "overtaken(turn.state.lanes.list, wholeTries, turn.now",
+    "to": "overtaken(turn.state.lanes.list, 1, turn.now"
+   }
+  ]
+ },
+ {
+  "case": "MV2",
+  "build": "One that tells of an added topic that the saved list has",
+  "test": "a topic that the session follows already is not told as moved",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "        ? !saved.has(topic)\n",
+    "to": "        ? true\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 10",
+  "build": "One that goes by what still waits to tell a refusal",
+  "test": "one refusal is told once, also after its save, and each other reason or topic beside it",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    const told = state.refusals.get(topic);\n",
+    "to": "    const told = state.news.flatMap(({ news }) => news.refused).find((one) => one.topic === topic);\n"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-service.test.ts"
+  ]
+ },
+ {
+  "case": "rule 10",
+  "build": "One that never forgets the refusal that it told",
+  "test": "the same refusal of a topic is told again once a stored list had it",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "return new Map([...from].filter(([topic]) => !topics.includes(topic)));",
+    "to": "return topics.length < 0 ? new Map() : from;"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-service.test.ts"
+  ]
+ },
+ {
+  "case": "version 126",
+  "build": "One that hands on the public form of a private name",
+  "test": "a message of a private project keeps the name that it has in the log, in a ${source} copy",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/read-session-copy.ts",
+    "from": "return { kind: \"message\", mail, envelope };",
+    "to": "return { kind: \"message\", mail: { ...mail, origin_subject: mail.origin_subject.replace(/^private\\.[^.]+\\./, \"\") }, envelope };"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-copy.test.ts"
+  ]
+ },
+ {
+  "case": "point 8",
+  "build": "One that hears a second answer to a read, a receipt or a refusal",
+  "test": "the first answer to a call counts, and a different one after it changes nothing",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-state.ts",
+    "from": "export function drop(turn: Turn, call: number): void {\n  update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.call !== call) });",
+    "to": "export function drop(turn: Turn, call: number): void {\n  void call;"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-first-answer.test.ts"
+  ]
+ },
+ {
+  "case": "point 8",
+  "build": "One that takes the second answer for that of an earlier try",
+  "test": "the first answer to a call counts, and a different one after it changes nothing",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-state.ts",
+    "from": "export function drop(turn: Turn, call: number): void {\n  update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.call !== call) });",
+    "to": "export function drop(turn: Turn, call: number): void {\n  outdate(turn, (attempt) => attempt.call === call);"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-first-answer.test.ts"
+  ]
+ },
+ {
+  "case": "GP2",
+  "build": "One that takes the page of a full record for a short one",
+  "test": "but not where the record has no room for a gap: that page is read, though it ends below the number that its read named",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    !isFull &&\n",
+    "to": ""
+   }
+  ],
+  "files": [
+   "src/__tests__/native-mailbox-facts.test.ts"
+  ]
+ },
+ {
+  "case": "GP2",
+  "build": "One that takes the page of a full record for the last one",
+  "test": "but not where the record has no room for a gap: that page is read, though it ends below the number that its read named",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "goesOn || isFull || page",
+    "to": "goesOn || page"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-mailbox-facts.test.ts"
+  ]
+ },
+ {
+  "case": "point 8",
+  "build": "One that hears a second answer to a list",
+  "test": "the first answer to a call counts, and a different one after it changes nothing",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "settle(turn, \"list\", isNew ? Infinity : call);",
+    "to": "settle(turn, \"list\", 0);"
+   },
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (call.call <= state.answeredCall || call.version !== state.version)",
+    "to": "if (call.version !== state.version)"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-first-answer.test.ts"
+  ]
+ },
+ {
+  "case": "FO24",
+  "build": "One that compares the number alone during the ten minutes",
+  "test": "FO24.9: the held number with another write, while the list is one of $holder, brings $asks lists inside the pause",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "(list_seq === state.base.list_seq && write === state.base.write)",
+    "to": "list_seq === state.base.list_seq"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-passive-list.test.ts"
+  ]
+ },
+ {
+  "case": "GP8",
+  "build": "One that takes the save of a recovery for a confirmation",
+  "test": "GP8.5: a recovery that is repeated without a confirmation keeps the service's times and names none of its own",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "          saving: undefined,\n          ...(gap === undefined",
+    "to": "          saving: undefined,\n          listConfirmedAt: turn.now,\n          ...(gap === undefined"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-answer-gap.test.ts"
+  ]
+ },
+ {
+  "case": "LO15",
+  "build": "One that asks the host at each list of another log",
+  "test": "LO15.5: nor does the changed of a newer list in another log, whose service still has the base",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (!isLower && !((whole || isByMark) && isUnproved))",
+    "to": "if (!isLower && !isUnproved)"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-answer-gap.test.ts"
+  ]
+ },
+ {
+  "case": "LO14, rule 11",
+  "build": "One that drops the waits of its follows with a remembered whole list",
+  "test": "a library that drops the waits of its follows with a remembered whole list is found",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  const answered: string[] = [];\n  const made: TopicChange[] = [];",
+    "to": "  if (state.lostList !== undefined && state.lostList.given === undefined)\n    for (const [topic, { until: _until, ...word }] of changes) changes.set(topic, word);\n  const answered: string[] = [];\n  const made: TopicChange[] = [];"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-list-random.test.ts"
+  ]
+ },
+ {
+  "case": "FO22, EN3",
+  "build": "One that has the host forget its topics after the session's own end",
+  "test": "EN3: the host keeps its saved list over the session's own end, and the next start names it",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  return { ...reconnect(state), endIsOut: true };",
+    "to": "  return queueNews({ ...reconnect(state), endIsOut: true }, { followsGone: true });"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-session-end.test.ts"
+  ]
+ },
+ {
+  "case": "FO22, FO29",
+  "build": "One that sends its saved write as last_write after a restart with the mark",
+  "test": "the two words go once a list is taken in, and a restart has none of them",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "      ...(options.listWasAsked ? { listAsk: 1 } : {}),",
+    "to": "      ...(options.listWasAsked ? { listAsk: 1 } : {}),\n      ...(options.listWasAsked && options.savedList !== undefined\n        ? {\n            lostList: {\n              base: listBase(options.savedList.at),\n              lastWrite: options.savedList.at.write,\n            },\n          }\n        : {}),"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-stay.test.ts"
+  ]
+ },
+ {
+  "case": "rule 10",
+  "build": "One that takes a list with the topic in added for newer than each removal",
+  "test": "a list with the topic in added says nothing of a newer removal whose save $when",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "stillTold(state, list, call, call.add);",
+    "to": "stillTold(state, list, call, [...call.add, ...added]);"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-removals.test.ts"
+  ]
+ },
+ {
+  "case": "rule 10",
+  "build": "One that names no removal in saved once a list has the topic in added",
+  "test": "a list with the topic in added says nothing of a newer removal whose save $when",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "(told.has(topic) || !added.includes(topic)) &&",
+    "to": "!added.includes(topic) &&"
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-removals.test.ts"
+  ]
+ },
+ {
+  "case": "rule 25",
+  "build": "One that names an added topic in saved",
+  "test": "a topic that the service adds is not named in saved, though its removal was saved before",
+  "expects": "",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "              (told.has(topic) || !added.includes(topic)) &&\n",
+    "to": ""
+   }
+  ],
+  "files": [
+   "src/__tests__/native-follows-service.test.ts"
+  ]
+ }
+]
