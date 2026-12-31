@@ -82,6 +82,7 @@ go_test(
         "answers_test.go",
         "answers_websearch_test.go",
         "backends_test.go",
+        "caller_records_test.go",
         "childenv_test.go",
         "claimbound_test.go",
         "config_test.go",

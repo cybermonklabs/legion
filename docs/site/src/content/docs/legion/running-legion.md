@@ -661,6 +661,16 @@ Dispatch read them, delete the files, then install every App from
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
   both.
+- **A grant for the caller records**, only where `legion.yaml` sets
+  `runtime.kubernetes.caller_records`: `configmaps` get, list, watch, create, update, patch and
+  delete in the records namespace (`model-gateway-callers` by default), in the cluster where the
+  model gateway reads them. The daemon writes one record for each issue pod and for the
+  controller's pod, holding the pod's token issuer and UID, its class (`high` for the controller
+  and for a P0 issue, `normal` otherwise) and its issue, and the gateway reads the call's class
+  from it. The daemon deletes a record when its pod ends or is replaced, and lists and repairs its
+  project's records at boot and every minute. It makes these requests as its own in-cluster
+  ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another
+  identity. The Sandbox template's gateway-class mark stays as it is.
 
 ## The worker image
 

@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "addresses.go",
         "busy.go",
+        "callers.go",
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",

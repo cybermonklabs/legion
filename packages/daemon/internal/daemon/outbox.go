@@ -130,6 +130,7 @@ type outbox struct {
 	unheldWarned          sync.Map
 	controllerLaunched    bool
 	marks                 runtime.GatewayClassWriter
+	callers               callerNotes
 	runs                  func(record.OutboxLane) bool
 	mu                    sync.Mutex
 	running               bool
@@ -1113,12 +1114,21 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 
 const gatewayClassPace = 5 * time.Second
 
+// callerNotes hears each gateway-class row the lane runs (callerrecord.Keeper.Note), so the record
+// of the target's caller takes the class the row's mark takes.
+type callerNotes interface {
+	Note(target runtime.GatewayClassTarget)
+}
+
 func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
+	target := runtime.GatewayClassTarget(payload)
+	if r.callers != nil {
+		r.callers.Note(target)
+	}
 	if r.marks == nil {
 		r.finishGatewayClass(ctx, row, nil)
 		return nil
 	}
-	target := runtime.GatewayClassTarget(payload)
 	write, err := r.marks.WriteGatewayClass(ctx, target)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)

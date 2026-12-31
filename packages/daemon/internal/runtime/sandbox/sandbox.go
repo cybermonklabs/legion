@@ -170,6 +170,8 @@ type Runtime struct {
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
+	callerIssuer             string
+	callerNotes              atomic.Pointer[callerNote]
 	pool                     *warmPool
 	guestBoots               guestBoots
 }
@@ -405,7 +407,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
-		pool: newWarmPool(),
+		pool:         newWarmPool(),
+		callerIssuer: opts.CallerIssuer,
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -496,6 +499,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 		}); err != nil {
 			return fmt.Errorf("sandbox runtime: %w", err)
 		}
+	}
+	if err := r.watchCallerChanges(); err != nil {
+		return fmt.Errorf("sandbox runtime: %w", err)
 	}
 	running, stop := context.WithCancel(ctx)
 	go r.sandboxes.RunWithContext(running)
