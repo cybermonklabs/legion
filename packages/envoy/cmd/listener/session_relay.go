@@ -1898,9 +1898,6 @@ func (m *sessionRelays) settleEnd(run *relayRun, standing *standingConsumer, uns
 		}
 		call, cancel := clock.WithShownTimeout(m.clk(), standing.ctx, relayRestartCallBudget())
 		gone, doubt, err := m.delivery.consumers.SettleEnd(call, run.sessionID, start, standing.handed.Load())
-		if gone && m.delivery.askSide(call, run.sessionID, nil).Side == sessionpath.NotKnown {
-			gone, doubt = false, true
-		}
 		cancel()
 		switch {
 		case standing.ctx.Err() != nil:
