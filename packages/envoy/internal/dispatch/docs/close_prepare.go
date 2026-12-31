@@ -282,6 +282,9 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err := ledger.flushThrough(ctx, tx, room, write.point); err != nil {
 		return err
 	}
+	if err := s.refuseFailedRoom(room, write.state); err != nil {
+		return err
+	}
 	credit, err := s.settlementCredit(ctx, tx, write.state, room, settlementRead{point: write.point, through: write.forkSeq})
 	if err != nil {
 		return err

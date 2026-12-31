@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -42,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -118,7 +121,7 @@ const (
 	fencePrivateProject = "FENCEP"
 )
 
-var fenceOutcomes = []string{api.RaiseOutcomeRaisedForTest, api.RaiseOutcomeUnchangedForTest, api.RaiseOutcomeBusyForTest, api.RaiseOutcomeNotCheckedForTest, core.RaiseOutcomeRefusedForTest, api.RaiseOutcomeInputForTest}
+var fenceOutcomes = []string{api.RaiseOutcomeRaisedForTest, api.RaiseOutcomeUnchangedForTest, api.RaiseOutcomeBusyForTest, api.RaiseOutcomeNotCheckedForTest, core.RaiseOutcomeRefusedForTest, core.RaiseOutcomeInputForTest}
 
 const earlierBuildAdmit = `
 	with registered as (
@@ -187,7 +190,7 @@ func newFenceRigOn(t *testing.T, serving testserver.TestServerOptions) *fenceRig
 		rig.issues[project] = apitest.CreatedIssue(t, "file an issue of "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project, "title": "The work of " + project, "force": true,
 		})).Key
-		rig.Broker.Says(fenceDaemonTokenOf(project), testserver.FenceDaemonToken(rig.caller.Jkt, project))
+		rig.Broker.Says(fenceDaemonTokenOf(project), testserver.LiveDaemonTokenOf(rig.caller.Jkt, project))
 	}
 	return rig
 }
@@ -260,8 +263,12 @@ func sentThrough(handler http.Handler, request *http.Request) <-chan *httptest.R
 
 func (rig *fenceRig) oneConnectionServer(t *testing.T) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := testserver.OneConnectionStore(t, rig.Deps)
-	callDeps := rig.Deps
+	return rig.oneConnectionServerOn(t, rig.Deps)
+}
+
+func (rig *fenceRig) oneConnectionServerOn(t *testing.T, callDeps core.Deps) (http.Handler, uint32) {
+	t.Helper()
+	callStore, pid := testserver.OneConnectionStore(t, callDeps)
 	callDeps.Store, callDeps.Metrics = callStore, nil
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), callDeps)
@@ -481,15 +488,6 @@ func requireSQLState(t *testing.T, what string, err error, state string) string 
 	return refusal.Message
 }
 
-func (rig *fenceRig) ageHeartbeat(t *testing.T, instance string, age time.Duration) {
-	t.Helper()
-	tag, err := rig.Database.Pool.Exec(context.Background(),
-		`update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1`, instance, age.Seconds())
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("age process %s's heartbeat by %v: %v (%d rows)", instance, age, err, tag.RowsAffected())
-	}
-}
-
 // TestOnlyTheProjectsDaemonRaisesItsFence: with FENCEA's fence at 2, raised by its
 // daemon under a key, each of these callers is refused 403 FENCE_WRITER and the fence stays as it
 // was: a person at a browser, the session of FENCEB's daemon, and FENCEA's daemon's session on a
@@ -511,7 +509,7 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 	requireSameFence(t, "the daemon's raise to 2", first, stood)
 
 	const unscopedToken, otherSessionToken, readOnly = "a-daemon-token-without-legion-status", "a-token-of-another-session", "a-read-only-token"
-	unscoped := testserver.FenceDaemonToken(rig.caller.Jkt, fenceTestProject)
+	unscoped := testserver.LiveDaemonTokenOf(rig.caller.Jkt, fenceTestProject)
 	unscoped.Scope = "dispatch.write"
 	rig.Broker.Says(unscopedToken, unscoped)
 	otherSession := apitest.LiveNamedToken(rig.caller.Jkt)
@@ -842,7 +840,7 @@ func TestARaiseWaitsForEveryProcessToCheckTheFence(t *testing.T) {
 		{"a process lapsed past the live window", processes.LiveWindow + time.Minute},
 		{"a process silent past the prune age, not yet pruned", processes.PruneAge + time.Minute},
 	} {
-		rig.ageHeartbeat(t, instance, state.age)
+		processestest.AgeHeartbeat(t, rig.Database, instance, state.age)
 		what := "a raise to 1 beside " + state.name + " that registered no fence protocol"
 		message := requireFenceRefusal(t, what, rig.Serve(rig.raiseBy(t, fenceTestProject, 1)),
 			http.StatusServiceUnavailable, contracts.FenceNotCheckedCode, "30")
@@ -911,7 +909,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 	lapsed := uuid.NewString()
 	apitest.SeedExec(t, rig.Database, "no fence, for the lapsed row's insert", `delete from legion_fences`)
 	apitest.SeedExec(t, rig.Database, "a row of the earlier build", earlierBuildAdmit, lapsed)
-	rig.ageHeartbeat(t, lapsed, processes.LiveWindow+time.Minute)
+	processestest.AgeHeartbeat(t, rig.Database, lapsed, processes.LiveWindow+time.Minute)
 	apitest.SeedExec(t, rig.Database, "FENCEA's fence again beside it",
 		`insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, $3, $4)`,
 		fenceTestProject, stood.Epoch, *stood.RaisedAt, *stood.RaisedBy)
@@ -1007,7 +1005,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 // TestACheckingBuildReadmissionSurvivesConcurrentPrune: a process of this build
 // (processes.Register) whose heartbeat is older than processes.PruneAge is re-admitted by its
 // heartbeat (processes' renew, started by a tick of the registration's fake clock) while the
-// registry's prune (processes.Prune) runs against it, in both orders, each held at a barrier.
+// registry's prune (processes.PruneForTest) runs against it, in both orders, each held at a barrier.
 // Admission first: the admission is held once it has written its fence row and before it upserts
 // its server_processes row (processes.Instance.AfterFenceRow), the prune then waits on the row lock
 // the admission took first, and, released, the admission commits and the prune reads the heartbeat
@@ -1045,7 +1043,7 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 		err    error
 	}
 
-	rig.ageHeartbeat(t, registration.ID, processes.PruneAge+time.Second)
+	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.PruneAge+time.Second)
 	reached, release := admission.arm(t)
 	at := fenceTick(t, clk, "admission first")
 	beatPID := testwait.Receive(t, "admission first: the beat's backend process id", rig.beatPIDs)
@@ -1058,7 +1056,7 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 	pruned := make(chan pruneAnswer, 1)
 	go func() {
 		defer conn.Release()
-		count, err := processes.Prune(ctx, conn)
+		count, err := processes.PruneForTest(ctx, conn)
 		pruned <- pruneAnswer{count, err}
 	}()
 	var answer pruneAnswer
@@ -1090,13 +1088,13 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 	}
 	survived("admission first")
 
-	rig.ageHeartbeat(t, registration.ID, processes.PruneAge+time.Second)
+	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.PruneAge+time.Second)
 	pruning, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("prune first: begin the prune: %v", err)
 	}
 	defer func() { _ = pruning.Rollback(context.Background()) }()
-	if count, err := processes.Prune(ctx, pruning); err != nil || count != 1 {
+	if count, err := processes.PruneForTest(ctx, pruning); err != nil || count != 1 {
 		t.Fatalf("prune first: the held prune answered %d rows pruned, %v; want 1 and no error", count, err)
 	}
 	at = fenceTick(t, clk, "prune first")
@@ -1124,7 +1122,7 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 // TestACheckingBuildRegistersAndReadmitsBesideAFence: with FENCEA's fence already above 0, a
 // process of this build registers (processes.Register), and its heartbeat (processes' renew,
 // started by a tick of the registration's fake clock) re-admits its row lapsed past
-// processes.LiveWindow and its row the registry's prune (processes.Prune) deleted with its fence
+// processes.LiveWindow and its row the registry's prune (processes.PruneForTest) deleted with its fence
 // row. After each the process is live with its fence row at 1, and a raise to the next epoch
 // answers 200 while it serves.
 //
@@ -1148,12 +1146,12 @@ func TestACheckingBuildRegistersAndReadmitsBesideAFence(t *testing.T) {
 	}
 	serves("the registration beside the fence at 1")
 
-	rig.ageHeartbeat(t, registration.ID, processes.LiveWindow+time.Second)
+	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.LiveWindow+time.Second)
 	awaitBeatEnded(t, clk, fenceTick(t, clk, "the lapsed row"), registration, "the lapsed row")
 	serves("the lapsed row re-admitted")
 
-	rig.ageHeartbeat(t, registration.ID, processes.PruneAge+time.Second)
-	if count, err := processes.Prune(ctx, rig.Database.Pool); err != nil || count != 1 {
+	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.PruneAge+time.Second)
+	if count, err := processes.PruneForTest(ctx, rig.Database.Pool); err != nil || count != 1 {
 		t.Fatalf("the prune of the process's row answered %d rows pruned, %v; want 1 and no error", count, err)
 	}
 	var marked bool
@@ -1348,8 +1346,13 @@ func fenceSamples(t *testing.T, registry *metrics.Registry, metric string) map[s
 
 func (rig *fenceRig) daemonWrite(t *testing.T, method, path string, epoch int64, body any) *http.Request {
 	t.Helper()
-	request := rig.caller.Presenting(t, method, path, fenceDaemonTokenOf(fenceTestProject), body)
-	request.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/"+strconv.FormatInt(epoch, 10))
+	return rig.daemonWriteOf(t, fenceTestProject, method, path, epoch, body)
+}
+
+func (rig *fenceRig) daemonWriteOf(t *testing.T, project, method, path string, epoch int64, body any) *http.Request {
+	t.Helper()
+	request := rig.caller.Presenting(t, method, path, fenceDaemonTokenOf(project), body)
+	request.Header.Set(contracts.LegionEpochHeader, project+"/"+strconv.FormatInt(epoch, 10))
 	return request
 }
 
@@ -1373,13 +1376,15 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 }
 
 type fenceRouteWrite struct {
-	route   string
-	also    string
-	before  func(t *testing.T)
-	request func(t *testing.T) *http.Request
-	key     string
-	file    []byte
-	reads   bool
+	route          string
+	also           string
+	before         func(t *testing.T)
+	request        func(t *testing.T) *http.Request
+	key            string
+	file           []byte
+	reads          bool
+	refusedAtLeast int64
+	admitted       func(t *testing.T, response *httptest.ResponseRecorder)
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the table here lists, a
@@ -1387,8 +1392,7 @@ type fenceRouteWrite struct {
 // fence 2 and is held there (AfterFenceCheck), before its first transaction asks for the gate;
 // FENCEA's fence is raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of
 // its own: every row DatabaseFingerprint reads, request_keys among them, is as it stood once the
-// raise had answered. The table leaves out the /api/v2 close, plan, task, run and workflow writes
-// of the daemon's client.
+// raise had answered.
 // The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
@@ -1400,13 +1404,50 @@ type fenceRouteWrite struct {
 // an Idempotency-Key, which keeps no row either. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each other write moves the request
-// counter's passed and the transaction counter's stale_epoch by one: its one transaction that wrote
-// was refused at its step.
+// counter's passed by one, and the transaction counter's stale_epoch by one for each of its
+// transactions that wrote, refused at its step. The rows of a group share a server and a database
+// and run in order, so a row can rest on what the one before it stored: a row with an admitted check
+// sends the same request twice more at FENCEA/3, and the first of the two runs and leaves what the
+// check reads, while the second stores nothing further.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	t.Parallel()
+	for _, group := range []struct {
+		name string
+		rows func(*testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrite)
+	}{
+		{"issues", fenceIssueRows},
+		{"tasks", fenceTaskRows},
+		{"imports", fenceImportRows},
+		{"launches", fenceLaunchRows},
+		{"reports", fenceReportRows},
+		{"closes and waits", fenceCloseAndWaitRows},
+	} {
+		t.Run(group.name, func(t *testing.T) {
+			t.Parallel()
+			rig, memory, rows := group.rows(t)
+			for _, write := range rows {
+				name := write.route
+				if write.also != "" {
+					name += ", " + write.also
+				}
+				t.Run(name, func(t *testing.T) { rig.requireARaiseRefusesWrite(t, memory, name, write) })
+			}
+		})
+	}
+}
+
+func newFenceRowsRig(t *testing.T, options testserver.TestServerOptions) (*fenceRig, *filestest.Memory) {
+	t.Helper()
 	memory := filestest.NewMemory()
-	rig := newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour, Files: memory})
+	options.Settle, options.Files = time.Hour, memory
+	rig := newFenceRigOn(t, options)
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
+	return rig, memory
+}
+
+func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrite) {
+	t.Helper()
+	rig, memory := newFenceRowsRig(t, testserver.TestServerOptions{})
 	issue := apitest.CreatedIssue(t, "file the issue the daemon writes", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": fenceTestProject, "title": "The work a deposed daemon writes", "spec": "# Spec\n\nThe work.\n", "force": true,
 	}))
@@ -1446,7 +1487,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	closeWaitUpload := func(content string) map[string]any {
 		return map[string]any{"name": "close-wait.md", "content": content, "actor": daemon}
 	}
-	writes := []fenceRouteWrite{
+	return rig, memory, []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
 		{route: "PATCH /api/v1/issues/{key}", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-acceptance-status",
 			request: func(t *testing.T) *http.Request {
@@ -1561,55 +1602,108 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			return request
 		}},
 	}
-	for _, write := range writes {
-		name := write.route
-		if write.also != "" {
-			name += ", " + write.also
-		}
-		t.Run(name, func(t *testing.T) {
-			apitest.SeedExec(t, rig.Database, "FENCEA's fence back at 2", `update legion_fences set epoch = 2 where project_key = $1`, fenceTestProject)
-			if write.before != nil {
-				write.before(t)
-			}
-			testserver.AwaitBackgroundWrites(t, rig.Served)
-			checks, objects := rig.checkCounts(t), memory.Len()
-			reached, release := rig.check.arm(t)
-			request := write.request(t)
-			if write.key != "" {
-				request.Header.Set(contracts.IdempotencyKeyHeader, write.key)
-			}
-			answered := rig.sent(request)
-			testwait.Receive(t, name+": the write to pass the first check", reached)
-			requireFenceAnswer(t, name+": the raise to 3 while the write is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
-			before := apitest.DatabaseFingerprint(t, rig.Database)
-			release()
-			if write.reads {
-				apitest.WantStatus(t, name+": the held computation once the fence stands at 3", testwait.Receive(t, name+": the held write", answered), http.StatusOK)
-			} else {
-				requireFenceRefusal(t, name+": the held write once the fence stands at 3", testwait.Receive(t, name+": the held write", answered),
-					http.StatusConflict, contracts.StaleEpochCode, "")
-			}
-			testserver.AwaitBackgroundWrites(t, rig.Served)
-			after := apitest.DatabaseFingerprint(t, rig.Database)
-			apitest.AssertUnchanged(t, name, before, after)
-			switch stored := memory.Len() - objects; {
-			case write.file == nil && stored != 0:
-				t.Errorf("%s: the file store holds %d objects more, want none", name, stored)
-			case write.file != nil && stored > 1:
-				t.Errorf("%s: the file store holds %d objects more, want at most the upload's", name, stored)
-			case write.file != nil:
-				sha := files.SHA256(write.file)
-				if named := apitest.CountRows(t, rig.Database, `select count(*) from artifact_versions where sha256 = $1`, sha); named != 0 {
-					t.Errorf("%s: %d versions name the refused upload's object, want none", name, named)
-				}
-			}
-			if write.reads {
-				rig.requireChecksCounted(t, name, checks, map[string]int64{"request/passed": 1})
-				return
-			}
-			rig.requireChecksCounted(t, name, checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
-		})
+}
+
+func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.Memory, name string, write fenceRouteWrite) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "FENCEA's fence back at 2", `update legion_fences set epoch = 2 where project_key = $1`, fenceTestProject)
+	if write.before != nil {
+		write.before(t)
 	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	checks, objects := rig.checkCounts(t), memory.Len()
+	reached, release := rig.check.arm(t)
+	request := write.request(t)
+	if write.key != "" {
+		request.Header.Set(contracts.IdempotencyKeyHeader, write.key)
+	}
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		t.Fatalf("read the body of %s: %v", name, err)
+	}
+	sameWrite := func(epoch int64) *http.Request {
+		t.Helper()
+		same := request.Clone(t.Context())
+		same.Body = io.NopCloser(bytes.NewReader(body))
+		signed := rig.caller.Caller.Signed(t, same.Method, apitest.TestServerURL+same.URL.RequestURI(), fenceDaemonTokenOf(fenceTestProject))
+		same.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		same.Header.Set("DPoP", signed.Header.Get("DPoP"))
+		same.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/"+strconv.FormatInt(epoch, 10))
+		return same
+	}
+	answered := rig.sent(sameWrite(2))
+	testwait.UntilBeforeAnswer(t, "the write passed the first check", name, answered, func() (bool, bool) {
+		select {
+		case <-reached:
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	requireFenceAnswer(t, name+": the raise to 3 while the write is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+	before := apitest.DatabaseFingerprint(t, rig.Database)
+	release()
+	held := testwait.Receive(t, name+": the held write", answered)
+	if write.reads {
+		apitest.WantStatus(t, name+": the held computation once the fence stands at 3", held, http.StatusOK)
+		if write.admitted != nil {
+			write.admitted(t, held)
+		}
+	} else if held.Code != http.StatusConflict || apitest.DecodeBody[apitest.RefusalAnswer](t, held).Code != contracts.StaleEpochCode {
+		t.Errorf("%s: the held write once the fence stands at 3 answered %d %s, want 409 %s", name, held.Code, held.Body.String(), contracts.StaleEpochCode)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	after := apitest.DatabaseFingerprint(t, rig.Database)
+	apitest.AssertUnchanged(t, name, before, after)
+	switch stored := memory.Len() - objects; {
+	case write.file == nil && stored != 0:
+		t.Errorf("%s: the file store holds %d objects more, want none", name, stored)
+	case write.file != nil && stored > 1:
+		t.Errorf("%s: the file store holds %d objects more, want at most the upload's", name, stored)
+	case write.file != nil:
+		sha := files.SHA256(write.file)
+		if named := apitest.CountRows(t, rig.Database, `select count(*) from artifact_versions where sha256 = $1`, sha); named != 0 {
+			t.Errorf("%s: %d versions name the refused upload's object, want none", name, named)
+		}
+	}
+	const refusals = "transaction/stale_epoch"
+	moved := map[string]int64{"request/passed": 1}
+	if !write.reads {
+		moved[refusals] = 1
+		if write.refusedAtLeast > 0 {
+			moved[refusals] = max(write.refusedAtLeast, rig.checkCounts(t)[refusals]-checks[refusals])
+		}
+	}
+	rig.requireChecksCounted(t, name, checks, moved)
+	if write.admitted == nil || t.Failed() {
+		return
+	}
+
+	send := func(what string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.WantStatus(t, name+": "+what, rig.Serve(sameWrite(3)), http.StatusOK)
+	}
+	first := send("the new leader's same write")
+	if apitest.Replayed(first) {
+		t.Errorf("%s: the new leader's write was answered from the refused one's key: %s", name, first.Body.String())
+	}
+	write.admitted(t, first)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	stored := apitest.DatabaseFingerprint(t, rig.Database)
+	repeat := send("the new leader's repeat")
+	if write.key != "" && (!apitest.Replayed(repeat) || repeat.Body.String() != first.Body.String()) {
+		t.Errorf("%s: the repeat under the key answered %s (replayed %v), want the first answer replayed, %s", name, repeat.Body.String(), apitest.Replayed(repeat), first.Body.String())
+	}
+	write.admitted(t, repeat)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	repeated := apitest.DatabaseFingerprint(t, rig.Database)
+	for _, state := range []map[string]string{after, stored, repeated} {
+		delete(state, "dpop_proofs")
+	}
+	if write.reads {
+		apitest.AssertUnchanged(t, name+", from the new leader", after, stored)
+	}
+	apitest.AssertUnchanged(t, name+", repeated by the new leader", stored, repeated)
 }
 
 // TestAWriteQueuedBehindARaiseReadsTheRaisedFence: a raise of FENCEA's fence
@@ -2208,51 +2302,75 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 		})
 	}
 
-	t.Run("a status change that had committed a step", func(t *testing.T) {
-		t.Parallel()
-		rig := newFenceRig(t)
-		requireFenceAnswer(t, "the old leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
-		parent := rig.issues[fenceTestProject]
-		child := apitest.CreatedIssue(t, "file a child of "+parent, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": fenceTestProject, "title": "The part of the work that closes first", "parent": parent, "force": true,
-		})).Key
-		var steps []int
-		rig.Served.StatusChangeAfterStep = func(_ context.Context, step int) {
-			steps = append(steps, step)
-			if len(steps) == 1 {
-				requireFenceAnswer(t, "the new leader's raise between two steps", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+	for _, row := range []struct {
+		name       string
+		raiseAfter int
+	}{
+		{"a status change that had committed a step", 1},
+		{"a status change that had committed every step and not its closing comment", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newFenceRig(t)
+			requireFenceAnswer(t, "the old leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
+			parent := rig.issues[fenceTestProject]
+			child := apitest.CreatedIssue(t, "file a child of "+parent, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": fenceTestProject, "title": "The part of the work that closes first", "parent": parent, "force": true,
+			})).Key
+			var steps []int
+			rig.Served.StatusChangeAfterStep = func(_ context.Context, step int) {
+				steps = append(steps, step)
+				if len(steps) == row.raiseAfter {
+					requireFenceAnswer(t, "the new leader's raise after a step", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+				}
 			}
-		}
-		change := func(epoch int64) *httptest.ResponseRecorder {
-			request := rig.daemonWrite(t, http.MethodPost, "/api/v1/issues/"+parent+"/status-change", epoch, map[string]any{
-				"status": "done", "include_children": true, "actor": apitest.DaemonSessionOf(fenceTestProject),
-			})
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-			return rig.Serve(request)
-		}
-		refused := change(2)
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != contracts.StaleEpochCode {
-			t.Fatalf("the change that the raise overtakes after its first step answered %d %s %s, want 409 %s", refused.Code, code, text, contracts.StaleEpochCode)
-		}
-		apitest.RequireEachClosedOnce(t, rig.Database, child)
-		if closed := apitest.IssueEventCount(t, rig.Database, parent, "issue.closed"); closed != 0 {
-			t.Fatalf("the refused step closed %s, want it open", parent)
-		}
-		if rows := rig.keyRows(t, key); rows != 1 {
-			t.Fatalf("the refused change left %d rows of its key, want the one that holds its committed step", rows)
-		}
-		repeat := apitest.WantStatus(t, "the new leader's repeat", change(3), http.StatusOK)
-		if apitest.Replayed(repeat) {
-			t.Error("the repeat that ran the owed step is marked replayed")
-		}
-		if got, want := testserver.ChangedOf(t, repeat), []string{child + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
-			t.Errorf("the repeat names %q as changed, want %q: the step the refused change committed, then the owed one", got, want)
-		}
-		apitest.RequireEachClosedOnce(t, rig.Database, child, parent)
-		if len(steps) != 2 {
-			t.Errorf("the change and its repeat committed %d steps, want the child's once and %s's once", len(steps), parent)
-		}
-	})
+			change := func(epoch int64) *httptest.ResponseRecorder {
+				request := rig.daemonWrite(t, http.MethodPost, "/api/v1/issues/"+parent+"/status-change", epoch, map[string]any{
+					"status": "done", "include_children": true, "actor": apitest.DaemonSessionOf(fenceTestProject),
+				})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+			requireClosingComments := func(when string, want int64) {
+				t.Helper()
+				stored := apitest.CountRows(t, rig.Database, `select count(*) from comments where issue_key = $1`, parent)
+				if logged := int64(apitest.IssueEventCount(t, rig.Database, parent, "comment.created")); stored != want || logged != want {
+					t.Errorf("%s, %s holds %d comments and %d events of one, want %d of each", when, parent, stored, logged, want)
+				}
+			}
+			refused := change(2)
+			if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != contracts.StaleEpochCode {
+				t.Errorf("the change that the raise overtakes after step %d answered %d %s %s, want 409 %s", row.raiseAfter, refused.Code, code, text, contracts.StaleEpochCode)
+			}
+			requireClosingComments("after the refused change", 0)
+			order := []string{child, parent}
+			apitest.RequireEachClosedOnce(t, rig.Database, order[:row.raiseAfter]...)
+			for _, open := range order[row.raiseAfter:] {
+				if closed := apitest.IssueEventCount(t, rig.Database, open, "issue.closed"); closed != 0 {
+					t.Fatalf("the refused step closed %s, want it open", open)
+				}
+			}
+			if rows := rig.keyRows(t, key); rows != 1 {
+				t.Fatalf("the refused change left %d rows of its key, want the one that holds its committed steps", rows)
+			}
+			repeat := apitest.WantStatus(t, "the new leader's repeat", change(3), http.StatusOK)
+			if apitest.Replayed(repeat) {
+				t.Error("the repeat that ran what the change owed is marked replayed")
+			}
+			if got, want := testserver.ChangedOf(t, repeat), []string{child + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
+				t.Errorf("the repeat names %q as changed, want %q: each step once, whoever committed it", got, want)
+			}
+			apitest.RequireEachClosedOnce(t, rig.Database, order...)
+			requireClosingComments("after the new leader's repeat", 1)
+			if len(steps) != 2 {
+				t.Errorf("the change and its repeat committed %d steps, want the child's once and %s's once", len(steps), parent)
+			}
+			if second := apitest.WantStatus(t, "a second repeat", change(3), http.StatusOK); !apitest.Replayed(second) {
+				t.Error("a second repeat ran again, want the first repeat's answer replayed")
+			}
+			requireClosingComments("after a second repeat", 1)
+		})
+	}
 
 	t.Run("a write that had marked its key on a route that does not resume", func(t *testing.T) {
 		t.Parallel()
@@ -2452,6 +2570,7 @@ func newRefusedWriteRig(t *testing.T) *refusedWriteRig {
 	rig.resume = sync.OnceFunc(func() { close(resume) })
 	rig.fenceRig = newFenceRigOn(t, testserver.TestServerOptions{
 		Settle: time.Hour, DocumentSocket: true, DocumentLogger: slog.New(slog.NewTextHandler(rig.logs, nil)),
+		DocumentTestHooks: true,
 		AfterSettleVersionWrite: func(room string) error {
 			if watched := rig.watched.Load(); watched != nil && *watched == room && rig.watched.CompareAndSwap(watched, nil) {
 				rig.atVersion <- struct{}{}
@@ -2555,6 +2674,71 @@ func (rig *refusedWriteRig) requireRoomReloaded(t *testing.T, artifactID, before
 	})
 	if reloaded != before {
 		t.Errorf("the reloaded room reads %q, want %q as before the refused settlement", reloaded, before)
+	}
+}
+
+func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
+	t.Parallel()
+	const digest = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+	for _, held := range []string{"before its commit", "before the claim of its step"} {
+		t.Run(held, func(t *testing.T) {
+			t.Parallel()
+			rig := newRefusedWriteRig(t)
+			issue := rig.issues[fenceTestProject]
+			notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "Written before the close.\n").Artifact.ID
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, notes)
+			seeded := rig.history(t, notes, issue)
+			typeParagraph(t, peer, "Typed before the close.", true)
+			rig.awaitStored(t, notes, issue, seeded, "the browser's paragraph")
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			text := rig.liveText(t, notes)
+			closeAt := func(epoch int64) *http.Request {
+				request := rig.daemonWrite(t, http.MethodPut, apitest.IssueStatePath(issue), epoch, map[string]any{
+					"state": "done", "reason": "The work is folded into another issue.",
+				})
+				request.Header.Set("Dispatch-Invocation-Id", "a-deposed-daemons-close")
+				request.Header.Set("Dispatch-Invocation-Digest", digest)
+				request.Header.Set(contracts.IdempotencyKeyHeader, "close")
+				return request
+			}
+
+			reached, release := rig.check.arm(t)
+			if held == "before its commit" {
+				release()
+				rig.watched.Store(&notes)
+				reached, release = rig.atVersion, rig.resume
+			}
+			before := storedApartFromFences(t, rig.fenceRig)
+			closed := rig.sent(closeAt(2))
+			testwait.Receive(t, "the close to be held "+held, reached)
+			requireFenceAnswer(t, "the raise to 3 while the close is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+			release()
+			requireFenceRefusal(t, "the close once the fence stands at 3", testwait.Receive(t, "the close", closed), http.StatusConflict, contracts.StaleEpochCode, "")
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			after := storedApartFromFences(t, rig.fenceRig)
+			if held == "before its commit" {
+				if bound := apitest.CountRows(t, rig.Database, `select count(*) from request_invocations where invocation_id = 'a-deposed-daemons-close' and digest = $1`, digest); bound != 1 {
+					t.Errorf("the claim that committed before the raise left %d rows that bind the invocation to its digest, want 1", bound)
+				}
+				if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_invocations`); rows != 1 {
+					t.Errorf("the refused close left %d invocations, want the one its claim bound before the raise", rows)
+				}
+				delete(after, "request_invocations")
+			}
+			apitest.AssertUnchanged(t, "the refused close", before, after)
+			rig.requireNoRoomFailed(t, "once the close was refused")
+			if live := rig.liveText(t, notes); live != text {
+				t.Errorf("the refused close left the live document %q, want %q", live, text)
+			}
+
+			stored := apitest.WantStatus(t, "the new leader's same close", rig.Serve(closeAt(3)), http.StatusOK)
+			if apitest.Replayed(stored) {
+				t.Errorf("the new leader's close was answered from the refused one's key: %s", stored.Body)
+			}
+			if done := apitest.CountRows(t, rig.Database, `select count(*) from issues where key = $1 and status = 'done' and closed_at is not null`, issue); done != 1 {
+				t.Errorf("the new leader's close left %s open: %s", issue, stored.Body)
+			}
+		})
 	}
 }
 
