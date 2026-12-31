@@ -30,6 +30,15 @@ fn told() -> Vec<String> {
     TOLD.take()
 }
 
+/// Lets [`told`] hear what the engine says beside the results from now on. Each way to drive the engine does this itself, so
+/// that a test hears its lines also where it runs alone.
+fn hear() {
+    aside::tell_by(|line| {
+        eprintln!("{line}");
+        TOLD.with_borrow_mut(|told| told.push(line.to_owned()));
+    });
+}
+
 /// One run that asks for these units, or for all where it is none.
 fn drive_units(
     scratch: &Scratch,
@@ -37,6 +46,7 @@ fn drive_units(
     run: impl FnMut(&str) -> Ran,
     wanted: &[&str],
 ) -> BTreeMap<String, End> {
+    hear();
     let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
     plugin.root = Some(scratch.path(""));
     let mut engine =
@@ -178,10 +188,7 @@ impl<'s> Says<'s> {
 
     fn with<T>(&self, says: &[(&'static str, &str)], does: impl FnOnce(&mut Engine) -> T) -> T {
         let scratch = self.scratch;
-        aside::tell_by(|line| {
-            eprintln!("{line}");
-            TOLD.with_borrow_mut(|told| told.push(line.to_owned()));
-        });
+        hear();
         says.iter().for_each(|(name, says)| scratch.write(&format!("says/{name}"), says));
         let of = |name: &&'static str| {
             needs(name, self.needs.get(name).as_slice().iter().map(|need| **need).collect::<Vec<_>>().as_slice())
