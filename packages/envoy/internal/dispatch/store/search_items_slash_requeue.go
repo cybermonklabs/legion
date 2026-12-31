@@ -27,7 +27,7 @@ const slashNamedSearchItemsQuery = `
 // space alone (SearchNameWords), so a title word written between slashes, the legion of
 // "Dispatch/Legion/Envoy", was no word of the name, and no title search found it. The search items
 // worker writes each queued item again with this build's name, in its own batches under the search
-// items lock (api.RunSearchItemsWorker); the requeue writes no row of search_items and does not take
+// items lock (search.RunSearchItemsWorker); the requeue writes no row of search_items and does not take
 // that lock. The queue is taken in the order it was written, so a write committed after the requeue
 // waits for the worker to write every requeued item first, once.
 //
