@@ -297,6 +297,20 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "")
 		}
 		r.between.Store(&between)
+		lock, err := r.pool.Begin(r.ctx)
+		if err != nil {
+			t.Fatalf("begin the lock of #77: %v", err)
+		}
+		if _, err := lock.Exec(r.ctx, `select 1 from pull_request_heads where repo = $1 and number = $2 for no key update`, marksRepo, betweenPull); err != nil {
+			t.Fatalf("lock #77: %v", err)
+		}
+		released := make(chan struct{})
+		go func() {
+			defer close(released)
+			time.Sleep(3 * time.Second)
+			_ = lock.Rollback(context.Background())
+		}()
+		t.Cleanup(func() { <-released })
 		r.startKeyedIntake()
 		r.awaitAttaches(1)
 		if _, kept := r.expiresAt(betweenPull); !kept {
