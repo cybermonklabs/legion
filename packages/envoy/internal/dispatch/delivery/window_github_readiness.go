@@ -328,6 +328,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 }
 
 func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness, cost *windowPassCost) error {
+	if len(o.Rules.Required) == 0 {
+		return nil // no stored run can be a required check without an App
+	}
 	var settlement []byte
 	err := r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, o.Head).Scan(&settlement)
