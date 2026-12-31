@@ -198,6 +198,37 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"check after a SET that reads a column the previous daemon writes keeps that refusal", "set local lock_timeout = '1s'; alter table claims add column x bigint check (session_agent <> '');", "adds a CHECK constraint to public.claims.x that reads public.claims.session_agent"},
 		{"check that compares two text literals", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0 and 'a' = 'a');", "adds a CHECK constraint to public.issues.links_seq whose result for its default the rollback check cannot decide: it compares two literals"},
 		{"check with a text literal IN a list of text literals", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0 and 'a' in ('a', 'b'));", "adds a CHECK constraint to public.issues.links_seq whose result for its default the rollback check cannot decide: it compares two literals"},
+		{"check whose false part an AND joins with a part it cannot decide", "alter table claims add column counter bigint default -1 check (counter >= 0 and abs(counter) >= 0);", "adds a CHECK constraint to public.claims.counter that is false for its default -1"},
+		{"check whose false part an AND joins after a part it cannot decide", "alter table claims add column counter bigint default -1 check (abs(counter) >= 0 and counter >= 0);", "adds a CHECK constraint to public.claims.counter that is false for its default -1"},
+		{"BETWEEN whose low bound the default fails and whose high bound it cannot decide", "alter table claims add column counter bigint default -1 check (counter between 0 and abs(5));", "adds a CHECK constraint to public.claims.counter that is false for its default -1"},
+		{"NOT of an AND of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check (not (counter >= 0 and abs(counter) >= 0));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
+		{"OR of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check (counter >= 0 or abs(counter) >= 0);", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
+		{"NOT BETWEEN whose low bound the default fails and whose high bound it cannot decide", "alter table claims add column counter bigint default -1 check (counter not between 0 and abs(5));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
+		{"check that NULL fails on an added column with an explicit DEFAULT NULL", "alter table claims add column counter bigint default null check (counter is not null);", "adds a CHECK constraint to public.claims.counter that is false for its default NULL"},
+		{"check on a text column with a COLLATE clause", `alter table claims add column label text collate "C" not null default 'A' check (label <> 'a');`, "adds a CHECK constraint to public.claims.label whose result for its default the rollback check cannot decide: the column has a COLLATE clause"},
+		{"check on a column whose type a schema other than pg_catalog qualifies", "alter table claims add column n public.int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose result for its default the rollback check cannot decide: the column's type is not smallint, integer, bigint or text"},
+		{"a CHECK the default passes keeps its statement's other refusal", "alter table claims add column fence bigint default 0 check (fence >= 0), enable row level security;", "cannot classify migration statement: alter table claims add column fence"},
+		{"a CHECK the default passes keeps a later statement's refusal", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0); do $$ begin end $$;", "cannot classify migration statement: do $$ begin end $$;"},
+		{"default that the same statement sets after a CHECK", "alter table issues add column links_seq bigint default 0 check (links_seq >= 0), alter column links_seq set default -1;", "changes the default of public.issues.links_seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues add column links_seq"},
+		{"default that a later statement sets after a CHECK", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0); alter table issues alter column links_seq set default -1;", "changes the default of public.issues.links_seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column links_seq set default -1;"},
+		{"default that a later statement drops after a CHECK", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0); alter table issues alter column links_seq drop default;", "changes the default of public.issues.links_seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column links_seq drop default;"},
+		{"default set after a CHECK on a column the migration renames", "alter table issues add column links_seq bigint default 0 check (links_seq >= 0); alter table issues rename column links_seq to seq; alter table issues alter column seq set default -1;", "changes the default of public.issues.seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column seq set default -1;"},
+		{"check on a column of type int8 after a domain pg_temp.int8", "create domain pg_temp.int8 as bigint; alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates, which PostgreSQL can find before pg_catalog's"},
+		{"check on a column of type text after CREATE TABLE AS of a temporary table text", "create temp table text as select 1 as n; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
+		{"check on a column of type text after SELECT INTO a temporary table text", "select 1 as n into temp table text; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
+		{"check on a column of type text after EXPLAIN ANALYZE of CREATE TABLE AS", "explain analyze create temp table text as select 1 as n; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
+		{"check on a column of type text after a materialized view text", "create materialized view text as select 1 as n; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
+		{"check on a column of type text after a foreign table pg_temp.text", "create foreign table pg_temp.text (n integer) server probe_server; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
+		{"check on a column of type int8 after a range type pg_temp.int8", "create type pg_temp.int8 as range (subtype = int4); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type int8 after a range type whose multirange is pg_temp.int8", "create type pg_temp.probe_range as range (subtype = int4, multirange_type_name = pg_temp.int8); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type int8 after a base type pg_temp.int8", "create type pg_temp.int8 (input = int8in, output = int8out); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type int8 after a shell type pg_temp.int8", "create type pg_temp.int8; alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type int8 after a type renamed int8", "create type pg_temp.probe as enum ('a'); alter type pg_temp.probe rename to int8; alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type int8 after a domain renamed int8", "alter domain pg_temp.probe rename to int8; alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type text after a foreign table renamed text", "alter foreign table pg_temp.probe rename to text; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
+		{"check on a column of type int8 after a type moved to pg_temp", "alter type public.int8 set schema pg_temp; alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type text after IMPORT FOREIGN SCHEMA into pg_temp", "import foreign schema remote from server probe_server into pg_temp; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text a relation that IMPORT FOREIGN SCHEMA of the migration creates in pg_temp can name, which PostgreSQL can find before pg_catalog's"},
+		{"check after a SET on a column of type int8 after a domain pg_temp.int8 keeps that refusal", "set local lock_timeout = '1s'; create domain pg_temp.int8 as bigint; alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
 		{"required column with a check that NULL leaves unknown", "alter table claims add column release_id bigint not null check (release_id > 0);", "adds a required column public.claims.release_id without a non-null default"},
 		{"new table inline foreign key", "create table claim_notes (token text references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
 		{"new table foreign key constraint", "create table claim_notes (token text, foreign key (token) references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
@@ -1804,14 +1835,20 @@ func TestARecordOfTwoFindingsDoesNotAcceptAnotherStatement(t *testing.T) {
 // statement of an earlier migration, can change how PostgreSQL reads the CHECK, so the CHECK refuses
 // with its own statement's finding, in place of what the evaluator reads, also where the evaluator
 // cannot decide it. A CHECK the evaluator reads as false for its default keeps that refusal, which
-// has no finding, and the statement's finding covers only its other CHECKs. A CREATE TRIGGER before
-// it, or a SET after it, changes nothing.
+// has no finding, also where an AND joins the false part with a part the evaluator cannot decide;
+// the statement's finding covers only its other columns, and the other refusals of a column with a
+// false CHECK stay. A CREATE TRIGGER before it, or a SET after it, changes nothing.
 func TestACheckAfterARefusedStatementRefusesOnItsOwn(t *testing.T) {
 	t.Parallel()
 	const addColumn = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);"
 	const addFalse = "alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0);"
 	const addUndecided = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= abs(-1));"
 	const addFalseAndTrue = "alter table issues add column a bigint not null default -1 check (a >= 0), add column b bigint not null default 0 check (b >= 0);"
+	const addFalseAndUndecided = "alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0 and abs(links_seq) >= 0);"
+	const addUndecidedAndFalse = "alter table issues add column links_seq bigint not null default -1 check (abs(links_seq) >= 0 and links_seq >= 0);"
+	const addTrueAndUndecided = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0 and abs(links_seq) >= 0);"
+	const addFalseOrUndecided = "alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0 or abs(links_seq) >= 0);"
+	const addFalseUndecidedAndTrue = "alter table issues add column a bigint not null default -1 check (a >= 0) check (a >= abs(0)), add column b bigint not null default 0 check (b >= 0);"
 	const set = "set local search_path = public, pg_catalog;"
 	const do = "do $$ begin end $$;"
 	after := func(columns, statement string) string {
@@ -1834,6 +1871,15 @@ func TestACheckAfterARefusedStatementRefusesOnItsOwn(t *testing.T) {
 		}},
 		{"a lasting statement of an earlier migration", "", addColumn, "", "the refused statement DO sha256:00 in earlier.up.sql", []change{{after("public.issues.links_seq", "DO sha256:00 in earlier.up.sql"), "ALTER TABLE sha256:" + fileSum(addColumn)}}},
 		{"a lasting statement of an earlier migration before a CHECK the evaluator reads as false", "", addFalse, "", "the refused statement DO sha256:00 in earlier.up.sql", []change{{falseForDefault, ""}}},
+		{"a SET before a false part an AND joins with a part the evaluator cannot decide", set, addFalseAndUndecided, "", "", []change{{falseForDefault, ""}}},
+		{"a SET before a false part an AND joins after a part the evaluator cannot decide", set, addUndecidedAndFalse, "", "", []change{{falseForDefault, ""}}},
+		{"a DO block before a true part an AND joins with a part the evaluator cannot decide", do, addTrueAndUndecided, "", "", []change{{after("public.issues.links_seq", "DO sha256:"+fileSum(do)), "ALTER TABLE sha256:" + fileSum(addTrueAndUndecided)}}},
+		{"a DO block before a false part an OR joins with a part the evaluator cannot decide", do, addFalseOrUndecided, "", "", []change{{after("public.issues.links_seq", "DO sha256:"+fileSum(do)), "ALTER TABLE sha256:" + fileSum(addFalseOrUndecided)}}},
+		{"a DO block before a column with a false and an undecided CHECK and a column whose CHECK the evaluator passes", do, addFalseUndecidedAndTrue, "", "", []change{
+			{"adds a CHECK constraint to public.issues.a that is false for its default -1", ""},
+			{"adds a CHECK constraint to public.issues.a whose result for its default the rollback check cannot decide: it calls abs", ""},
+			{after("public.issues.b", "DO sha256:"+fileSum(do)), "ALTER TABLE sha256:" + fileSum(addFalseUndecidedAndTrue)},
+		}},
 		{"a CREATE TRIGGER before it", "create trigger probe_fence after insert on probe for each row execute function probe_fence();", addColumn, "", "", nil},
 		{"a SET after it", "", addColumn, set, "", nil},
 	} {
@@ -2057,7 +2103,7 @@ func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
 		{"a function body", "create function probe_path() returns void language plpgsql as $$ begin set local search_path = public; end $$;", "CREATE FUNCTION", body},
 		{"control: SET of another setting", "set local lock_timeout = '1s';", "SET", ""},
 		{"control: set_config of another setting", "select set_config('lock_timeout', '1s', true);", "SELECT", ""},
-		{"control: ALTER ROLE of another setting", "alter role legion set lock_timeout = '1s';", "ALTER ROLE SET", ""},
+		{"control: ALTER ROLE of another setting, which the code leaves to the record though CONTRIBUTING bars a record of it", "alter role legion set lock_timeout = '1s';", "ALTER ROLE SET", ""},
 		{"control: a DO block that sets another setting", "do $$ begin perform set_config('lock_timeout', '1s', true); end $$;", "DO", ""},
 		{"control: a function's SET search_path clause", "create function probe_path() returns void language plpgsql set search_path = pg_catalog, public as $$ begin end $$;", "CREATE FUNCTION", ""},
 		{"control: an UPDATE of a store table", "update project_pauses set ended_at = null where false;", "UPDATE", ""},
@@ -2096,8 +2142,9 @@ func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
 // CHECK to each inheritance child, and a child that already has a column of that name keeps its own
 // default. So a statement that creates an inheritance child or a partition, or makes a table one,
 // refuses with no finding, also inside CREATE SCHEMA or CREATE FOREIGN TABLE, and the record accepts
-// nothing. A statement that removes a child or a partition stays a refusal the record accepts, and a
-// partitioned table with no partition passes.
+// nothing. A statement that removes a child or a partition, and an ALTER INDEX ATTACH PARTITION, which
+// adds no table to a parent, stay refusals the record accepts, and a partitioned table with no
+// partition passes with no refusal and no schema change.
 func TestNoRecordAcceptsAStatementThatAddsAnInheritanceChildOrAPartition(t *testing.T) {
 	for _, tc := range []struct{ name, sql, kind, reason string }{
 		{"CREATE TABLE INHERITS", "create table probe_child (x integer default -1) inherits (probe_parent);", "CREATE", "creates public.probe_child as an inheritance child of public.probe_parent"},
@@ -2108,14 +2155,17 @@ func TestNoRecordAcceptsAStatementThatAddsAnInheritanceChildOrAPartition(t *test
 		{"CREATE SCHEMA with a table that inherits", "create schema probe create table probe.probe_child () inherits (public.probe_parent);", "CREATE SCHEMA", "creates probe.probe_child as an inheritance child of public.probe_parent"},
 		{"ALTER TABLE INHERIT", "alter table probe_child inherit probe_parent;", "ALTER TABLE", "makes public.probe_child an inheritance child of public.probe_parent"},
 		{"ALTER TABLE ATTACH PARTITION", "alter table probe_parent attach partition store.probe_part for values in (1);", "ALTER TABLE", "attaches store.probe_part as a partition of public.probe_parent"},
+		{"ALTER FOREIGN TABLE INHERIT", "alter foreign table probe_child inherit probe_parent;", "ALTER TABLE", "makes public.probe_child an inheritance child of public.probe_parent"},
+		{"control: ALTER INDEX ATTACH PARTITION", "alter index probe_parent_idx attach partition probe_part_idx;", "ALTER TABLE", ""},
 		{"control: ALTER TABLE NO INHERIT", "alter table probe_child no inherit probe_parent;", "ALTER TABLE", ""},
 		{"control: ALTER TABLE DETACH PARTITION", "alter table probe_parent detach partition probe_part;", "ALTER TABLE", ""},
 		{"control: a partitioned table with no partition", "create table probe_parent (id integer) partition by list (id);", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.kind == "" {
-				if _, err := classifyMigration(tc.sql, ""); err != nil {
-					t.Errorf("classifyMigration(%q) = %v, want no refusal", tc.sql, err)
+				result, err := classifyMigration(tc.sql, "")
+				if err != nil || len(result.changes) != 0 {
+					t.Errorf("classifyMigration(%q) = %v with %d schema changes, want no refusal and none", tc.sql, err, len(result.changes))
 				}
 				return
 			}
@@ -2140,5 +2190,91 @@ func TestNoRecordAcceptsAStatementThatAddsAnInheritanceChildOrAPartition(t *test
 				t.Errorf("output = %q, want no refusal accepted", out.String())
 			}
 		})
+	}
+}
+
+// TestNoRecordAcceptsADefaultChangeOfAColumnWithAnAddedCheck runs check on a candidate whose new
+// migrations add a column with a CHECK that its default passes and then change that column's default,
+// in the same statement, a later statement or a later migration, under records that list every
+// finding the check prints. The evaluator read the CHECK against the default the column was added
+// with, so the change refuses with no finding and names the CHECK, and the records accept nothing of
+// it. A default change of another column stays a refusal a record accepts.
+func TestNoRecordAcceptsADefaultChangeOfAColumnWithAnAddedCheck(t *testing.T) {
+	const first = daemon + "/internal/store/migrations/20990101000000_probe_first.up.sql"
+	const second = daemon + "/internal/store/migrations/20990101000001_probe_second.up.sql"
+	const addColumn = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);"
+	const setDefault = "alter table issues alter column links_seq set default -1;"
+	const sameStatement = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0), alter column links_seq set default -1;"
+	const otherColumn = "alter table issues alter column title set default '';"
+	changes := func(where, statement string) string {
+		return "changes the default of public.issues.links_seq, and the rollback check read the CHECK that " + where + " adds to that column against the default it was added with, so no record can accept it: " + statement
+	}
+	for _, tc := range []struct {
+		name, firstSQL, secondSQL, want string
+		findings                        [2][]string
+	}{
+		{"in the same statement", sameStatement, "", changes("this migration", sameStatement), [2][]string{{"ALTER TABLE sha256:" + fileSum(sameStatement)}}},
+		{"in a later statement", addColumn + "\n" + setDefault, "", changes("this migration", setDefault), [2][]string{{"ALTER TABLE sha256:" + fileSum(setDefault)}}},
+		{"in a later migration", addColumn, setDefault, changes(first, setDefault), [2][]string{nil, {"ALTER TABLE sha256:" + fileSum(setDefault)}}},
+		{"control: of another column", addColumn + "\n" + otherColumn, "", "", [2][]string{{"ALTER TABLE sha256:" + fileSum(otherColumn)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probes := []struct {
+				version  int
+				path     string
+				sql      string
+				findings []string
+			}{{20990101000000, first, tc.firstSQL, tc.findings[0]}, {20990101000001, second, tc.secondSQL, tc.findings[1]}}
+			files := map[string]string{}
+			var records []acceptedMigration
+			for _, m := range probes {
+				if m.sql == "" {
+					continue
+				}
+				files[m.path] = m.sql + "\n"
+				if m.findings != nil {
+					records = append(records, acceptedMigration{version: m.version, path: m.path, fileSHA256: fileSum(m.sql + "\n"),
+						findings: m.findings, reason: "the probe's audit of " + filepath.Base(m.path)})
+				}
+			}
+			gitRepository(t, claimsReader, files)
+			for i := range records {
+				records[i].previous = []string{commitAt(t, "HEAD~1")}
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if tc.want == "" {
+				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit of 20990101000000_probe_first.up.sql\n") {
+					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want the refusal %q", err, tc.want)
+			}
+			if err != nil && strings.Contains(err.Error(), "record finding:") {
+				t.Errorf("check = %v, want no record finding", err)
+			}
+			if strings.Contains(out.String(), "accepted by record") {
+				t.Errorf("output = %q, want no refusal accepted", out.String())
+			}
+		})
+	}
+}
+
+// TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck runs check on a candidate
+// whose one new migration is #18041's statement, which leaves no schema change to check. The static
+// check passes, and with -replay the check goes on to the replay, which stops here for want of a
+// PostgreSQL server.
+func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *testing.T) {
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);\n"})
+	useRecords(t)
+	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+		t.Fatalf("check = %v, want it to pass", err)
+	}
+	t.Setenv("LEGION_TEST_PG_DSN", "")
+	if err, want := check(io.Discard, "HEAD~1", "HEAD", true), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
 	}
 }
