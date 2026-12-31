@@ -1,0 +1,14 @@
+# nats-path-line-open-with-the-opening: a connection on its way counts as open.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAReadThatFailsSaysHowMuchTimeItHadAndWhatItsPoolDid
+--- a/packages/envoy/internal/cipher/sessionpath/unread.go
++++ b/packages/envoy/internal/cipher/sessionpath/unread.go
+@@ -22,7 +22,7 @@
+ 
+ func connectionsOf(pool *pgxpool.Pool) connections {
+ 	stat := pool.Stat()
+-	return connections{busy: stat.AcquiredConns(), open: stat.AcquiredConns() + stat.IdleConns(), opening: stat.ConstructingConns()}
++	return connections{busy: stat.AcquiredConns(), open: stat.TotalConns(), opening: stat.ConstructingConns()}
+ }
+ 
+ // Reading is called before a read over pool under ctx, whose deadline is one of clk. What it returns is

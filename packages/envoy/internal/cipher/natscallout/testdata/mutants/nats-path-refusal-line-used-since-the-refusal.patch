@@ -1,0 +1,14 @@
+# nats-path-refusal-line-used-since-the-refusal: a refused sign-in's used time is told from its refusal and not from its arrival.
+# package: ./internal/cipher/natscallout/
+# must fail: TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute
+--- a/packages/envoy/internal/cipher/natscallout/report.go
++++ b/packages/envoy/internal/cipher/natscallout/report.go
+@@ -150,7 +150,7 @@
+ 	var unread *sessionpath.Unread
+ 	if errors.As(r.Cause, &unread) {
+ 		detail += ";"
+-		for number := range slices.Chunk(unread.Fields(arrived), 2) {
++		for number := range slices.Chunk(unread.Fields(answered), 2) {
+ 			detail += fmt.Sprintf(" %v=%v", number...)
+ 		}
+ 	}

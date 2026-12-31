@@ -1,0 +1,14 @@
+# nats-path-line-used-at-the-reads-end: the time that a request had used counts the read too.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAReadThatFailsSaysHowMuchTimeItHadAndWhatItsPoolDid
+--- a/packages/envoy/internal/cipher/sessionpath/unread.go
++++ b/packages/envoy/internal/cipher/sessionpath/unread.go
+@@ -36,7 +36,7 @@
+ 		if err == nil {
+ 			return nil
+ 		}
+-		unread.cause, unread.last = err, connectionsOf(pool)
++		unread.cause, unread.last, unread.began = err, connectionsOf(pool), clk.Now()
+ 		return &unread
+ 	}
+ }

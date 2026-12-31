@@ -1,0 +1,14 @@
+# nats-path-pool-every-acquire-waited: an acquire that found a free connection counts as one that waited.
+# package: ./cmd/cipherd/
+# must fail: TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -112,7 +112,7 @@
+ 		}
+ 		return [][]metrics.GaugeSample{
+ 			{sample("state", "busy", int64(stat.AcquiredConns())), sample("state", "idle", int64(stat.IdleConns())), sample("state", "opening", int64(stat.ConstructingConns()))},
+-			{sample("result", "served", stat.EmptyAcquireCount()), sample("result", "gave_up", stat.CanceledAcquireCount())},
++			{sample("result", "served", stat.AcquireCount()), sample("result", "gave_up", stat.CanceledAcquireCount())},
+ 		}
+ 	})
+ }
