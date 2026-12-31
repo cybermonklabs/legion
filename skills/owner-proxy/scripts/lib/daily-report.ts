@@ -18,6 +18,7 @@ export interface FeedbackCounts {
   agreements: number;
   disagreements: number;
   unattributed?: number;
+  unreadableAskIds?: readonly string[];
 }
 
 export function inDailyWindow(value: string, from: Date, to: Date) {
@@ -200,6 +201,11 @@ export async function renderDailyReport({
     ...(feedbackCounts?.unattributed
       ? [
           `${feedbackCounts.unattributed} unattributed Inbox ${feedbackCounts.unattributed === 1 ? "answer" : "answers"}.`,
+        ]
+      : []),
+    ...(feedbackCounts?.unreadableAskIds?.length
+      ? [
+          `Inbox feedback could not be read for ${feedbackCounts.unreadableAskIds.length} ${feedbackCounts.unreadableAskIds.length === 1 ? "ask" : "asks"}.`,
         ]
       : []),
     ""

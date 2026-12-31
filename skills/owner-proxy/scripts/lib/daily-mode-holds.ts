@@ -148,7 +148,7 @@ export async function reconcileModeHolds({
       )
         continue;
       const answeredAt = Date.parse(answer.answeredAt);
-      if (!(answeredAt >= Date.parse(savedAsk?.at ?? at) && answeredAt <= now.getTime())) continue;
+      if (!(answeredAt >= Date.parse(hold.at) && answeredAt <= now.getTime())) continue;
       await append("mode_hold_cleared", {
         scope,
         hold_id: hold.id,

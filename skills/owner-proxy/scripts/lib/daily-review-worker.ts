@@ -201,6 +201,7 @@ export async function processReviewComment({
     return finish("confirmed");
   }
   if (result.state === "pending") return result;
+  if (result.state === "unknown" && result.committedUnattributed) return result;
   await report(
     result.state === "unknown" ? "write_unknown" : "write_refused",
     `The repair of ${target.item} needs attention. ${result.reason}`

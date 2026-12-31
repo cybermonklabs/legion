@@ -3,21 +3,41 @@ import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { ownerDispatchRepairSender } from "./daily-answer-feedback.ts";
 import { type FeedbackCounts, inDailyWindow } from "./daily-report.ts";
 import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
-import { readDispatchAskFeedback } from "./dispatch-feedback.ts";
+import {
+  type DispatchAgreement,
+  type DispatchDisagreement,
+  readDispatchAskFeedback,
+} from "./dispatch-feedback.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field } from "./json.ts";
+
+export interface DailyFeedbackCounts extends FeedbackCounts {
+  feedbackEventIds?: number[];
+  readableAskCount?: number;
+}
 
 export async function dailyFeedbackCounts(
   config: ProxyConfig,
   records: readonly ProxyEntry[],
   from: Date,
   to: Date,
-  read: DispatchRead = readAsDispatchOwner
-): Promise<FeedbackCounts> {
+  read: DispatchRead = readAsDispatchOwner,
+  savedFeedbackEventIds: readonly number[] = []
+): Promise<DailyFeedbackCounts> {
   const byId = new Map(records.map((row) => [row.id, row]));
   let unattributed = 0;
   const asks = new Map<string, { session: string; tokenId: string; eventId: number }[]>();
+  const counted = new Set(savedFeedbackEventIds);
   for (const row of records) {
+    if (
+      row.type === "daily_report" &&
+      (row.state === "posting" || row.state === "sent" || row.state === "local") &&
+      Array.isArray(row.feedback_event_ids)
+    ) {
+      for (const id of row.feedback_event_ids) {
+        if (isDispatchEventId(id)) counted.add(id);
+      }
+    }
     const repaired = row.type === "review_repair_attempt" && row.stage === "repaired";
     if (
       (row.type !== "confirmed" && !repaired) ||
@@ -50,22 +70,43 @@ export async function dailyFeedbackCounts(
   }
   const readOwner = (path: string) => read(config, path);
   const counts = { agreements: 0, disagreements: 0 };
+  const feedbackEventIds: number[] = [];
+  const unreadableAskIds: string[] = [];
   for (const [id, proxySenders] of asks) {
-    const entries = await readDispatchAskFeedback(
-      readOwner,
-      { owner: config.owner.email, proxySenders },
-      [id]
-    );
+    let entries: (DispatchAgreement | DispatchDisagreement)[];
+    try {
+      entries = await readDispatchAskFeedback(
+        readOwner,
+        { owner: config.owner.email, proxySenders },
+        [id]
+      );
+    } catch {
+      unreadableAskIds.push(id);
+      continue;
+    }
     for (const row of entries) {
+      const event = row.kind === "agreement" ? row.originalAnswerEventId : row.changedAnswerEventId;
       if (
-        row.actor === "owner" &&
-        row.original.actor === "proxy" &&
-        inDailyWindow(row.at, from, to)
+        row.actor !== "owner" ||
+        row.original.actor !== "proxy" ||
+        !inDailyWindow(row.at, from, to) ||
+        counted.has(event)
       ) {
-        if (row.kind === "agreement") counts.agreements++;
-        else counts.disagreements++;
+        continue;
       }
+      counted.add(event);
+      feedbackEventIds.push(event);
+      if (row.kind === "agreement") counts.agreements++;
+      else counts.disagreements++;
     }
   }
-  return { ...counts, ...(unattributed > 0 && { unattributed }) };
+  return {
+    ...counts,
+    ...(feedbackEventIds.length > 0 && { feedbackEventIds }),
+    ...(unreadableAskIds.length > 0 && {
+      unreadableAskIds,
+      readableAskCount: asks.size - unreadableAskIds.length,
+    }),
+    ...(unattributed > 0 && { unattributed }),
+  };
 }

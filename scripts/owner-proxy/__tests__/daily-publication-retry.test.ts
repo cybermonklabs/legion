@@ -19,11 +19,16 @@ const client = new URL(
   "../../../skills/owner-proxy/scripts/lib/daily-review-dispatch.ts",
   import.meta.url
 ).pathname;
+const wakeLimit = new URL(
+  "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts",
+  import.meta.url
+).pathname;
 
 type Interruption =
   | "503 before any write"
   | "write accepted but response lost"
-  | "first request in flight";
+  | "first request in flight"
+  | "committed without a receipt";
 
 const operations = {
   "daily review ask": {
@@ -75,6 +80,7 @@ async function fixture(operation: Operation, interruption: Interruption) {
   const rows: Record<string, unknown>[] = [];
   let pending: Attempt | undefined;
   let hideRead = false;
+  let hideCommitted = interruption === "committed without a receipt";
   let inFlightReplays = 0;
   const write = (attempt: Attempt) => {
     const input = JSON.parse(attempt.body);
@@ -90,7 +96,7 @@ async function fixture(operation: Operation, interruption: Interruption) {
     async fetch(request) {
       const url = new URL(request.url);
       if (request.method === "GET" && url.pathname === lookup) {
-        const visible = hideRead ? [] : rows;
+        const visible = hideRead || hideCommitted ? [] : rows;
         hideRead = false;
         if (operation !== "review document") return Response.json(visible);
         const artifact = visible[0];
@@ -113,6 +119,10 @@ async function fixture(operation: Operation, interruption: Interruption) {
       attempts.push(attempted);
       if (attempts.length === 1) {
         if (interruption === "503 before any write") return unavailable();
+        if (interruption === "committed without a receipt") {
+          write(attempted);
+          return Response.json({ code: "KEY_COMMITTED_NO_RECEIPT" }, { status: 409 });
+        }
         if (interruption === "write accepted but response lost") {
           write(attempted);
           hideRead = true;
@@ -129,7 +139,10 @@ async function fixture(operation: Operation, interruption: Interruption) {
         return Response.json({ code: "KEY_IN_FLIGHT" }, { status: 409 });
       }
       if (attempted.key && attempted.key === attempts[0]?.key && rows[0]) {
-        return Response.json(rows[0], { status: 201 });
+        return Response.json(rows[0], {
+          status: 201,
+          headers: { "x-fixture-replayed": "1" },
+        });
       }
       return Response.json(write(attempted), { status: 201 });
     },
@@ -154,6 +167,19 @@ if (answer.headers.has('x-fixture-in-flight')) {
   process.exit(1);
 }
 const text = await answer.text();
+if (args.includes('--keyed-outcome')) {
+  if (answer.ok) {
+    const status = answer.headers.has('x-fixture-replayed') ? 'replayed' : 'created';
+    console.log(JSON.stringify({status,receipt:JSON.parse(text)}));
+    process.exit(0);
+  }
+  const code = JSON.parse(text).code;
+  if (code === 'KEY_COMMITTED_NO_RECEIPT' || code === 'KEY_IN_FLIGHT') {
+    const status = code === 'KEY_IN_FLIGHT' ? 'in_flight' : 'committed_no_receipt';
+    console.log(JSON.stringify({status}));
+    process.exit(0);
+  }
+}
 if (answer.ok || text.startsWith('ARTIFACT_NOT_FOUND:')) console.log(text);
 else console.error('dispatch: status: ' + answer.status);
 process.exitCode = answer.ok ? 0 : 1;
@@ -163,8 +189,19 @@ process.exitCode = answer.ok ? 0 : 1;
   await writeFile(
     entry,
     `import { dailyReviewDispatch } from ${JSON.stringify(client)};
-const delivery = dailyReviewDispatch({report_to:${JSON.stringify(`dispatch://${issue}`)},owner:{email:${JSON.stringify(recipient)}}}, ${JSON.stringify(session)}, []);
-try { console.log(JSON.stringify(await ${source})); }
+import { sendWakeReportPost, withWakeReportLimit } from ${JSON.stringify(wakeLimit)};
+const delivery = dailyReviewDispatch({report_to:${JSON.stringify(`dispatch://${issue}`)},owner:{email:${JSON.stringify(recipient)}}}, process.env.OMP_SESSION_ID, []);
+const publish = () => ${source};
+const noop = async () => {};
+try {
+  const result = process.env.OWNER_PROXY_FIXTURE_OMIT === '1'
+    ? await withWakeReportLimit(async () => {
+        for (let i = 0; i < 3; i++) await sendWakeReportPost(noop, noop);
+        return publish();
+      })
+    : await publish();
+  console.log(JSON.stringify(result));
+}
 catch (error) { console.log(JSON.stringify({error:error.message})); }
 `
   );
@@ -174,19 +211,23 @@ catch (error) { console.log(JSON.stringify({error:error.message})); }
     get inFlightReplays() {
       return inFlightReplays;
     },
+    revealCommitted() {
+      hideCommitted = false;
+    },
     finishPending() {
       if (!pending) throw new Error("Fixture first write is not pending");
       write(pending);
       pending = undefined;
     },
-    async publish() {
+    async publish(publisher = session, omit = false) {
       const child = Bun.spawn([process.execPath, entry], {
         env: {
           ...process.env,
           ...environment,
           PATH: `${directory}:/usr/bin:/bin`,
           XDG_STATE_HOME: directory,
-          OMP_SESSION_ID: session,
+          OMP_SESSION_ID: publisher,
+          OWNER_PROXY_FIXTURE_OMIT: omit ? "1" : undefined,
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -207,11 +248,11 @@ catch (error) { console.log(JSON.stringify({error:error.message})); }
   };
 }
 
-const interruptions: Interruption[] = [
+const interruptions = [
   "503 before any write",
   "write accepted but response lost",
   "first request in flight",
-];
+] as const satisfies readonly Interruption[];
 const cases = (Object.keys(operations) as Operation[]).flatMap((operation) =>
   interruptions.map((interruption) => [operation, interruption] as const)
 );
@@ -224,7 +265,8 @@ test.each(cases)(
       expect(await f.publish()).toMatchObject({ error: expect.any(String) });
       if (interruption === "first request in flight") {
         expect(await f.publish()).toMatchObject({ error: expect.any(String) });
-        expect(f.inFlightReplays).toBe(1);
+        expect(await f.publish()).toMatchObject({ error: expect.any(String) });
+        expect(f.inFlightReplays).toBe(2);
         expect(f.rows).toHaveLength(0);
         f.finishPending();
       }
@@ -236,7 +278,65 @@ test.each(cases)(
       if (operation === "review document") {
         expect(JSON.parse(first?.body ?? "{}")).toEqual({ name: reviewName, content: markdown });
       }
-      expect(f.attempts).toHaveLength(interruption === "write accepted but response lost" ? 1 : 2);
+      const expectedAttempts = {
+        "503 before any write": 2,
+        "write accepted but response lost": 1,
+        "first request in flight": 3,
+      };
+      expect(f.attempts).toHaveLength(expectedAttempts[interruption]);
+    } finally {
+      await f.close();
+    }
+  },
+  120_000
+);
+
+test.each(Object.keys(operations) as Operation[])(
+  "%s reads back a committed write with no receipt without sending another POST",
+  async (operation) => {
+    const f = await fixture(operation, "committed without a receipt");
+    try {
+      expect(await f.publish()).toMatchObject({ error: expect.any(String) });
+      expect(f.rows).toHaveLength(1);
+      const pending = await f.publish("replacement-publisher");
+      expect(f.attempts).toHaveLength(1);
+      expect(pending).toMatchObject({ error: expect.any(String) });
+      f.revealCommitted();
+      expect(await f.publish("replacement-publisher")).toEqual(operations[operation].result);
+      expect(f.attempts).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  },
+  120_000
+);
+
+test.each([false, true])(
+  "a pre-send omission keeps only earlier ambiguous senders (%p)",
+  async (earlierAttempt) => {
+    const f = await fixture("daily review ask", "503 before any write");
+    try {
+      if (earlierAttempt) {
+        expect(await f.publish()).toMatchObject({ error: expect.any(String) });
+        expect(f.attempts).toHaveLength(1);
+      }
+      expect(await f.publish(session, true)).toMatchObject({
+        error: expect.stringContaining("wake limit"),
+      });
+      expect(f.attempts).toHaveLength(earlierAttempt ? 1 : 0);
+      f.rows.push({
+        id: "source-ask",
+        author: { kind: "session", id: session },
+        question: `Read the isolated review.\n\n<!-- owner-proxy:daily-review-${day} -->`,
+        asked_of: recipient,
+      });
+      const result = await f.publish("replacement-publisher");
+      if (earlierAttempt) {
+        expect(result).toEqual({ id: "source-ask", link: `dispatch://${issue}/ask/source-ask` });
+      } else {
+        expect(result).toMatchObject({ error: expect.any(String) });
+      }
+      expect(f.attempts).toHaveLength(1);
     } finally {
       await f.close();
     }

@@ -9,27 +9,91 @@ import {
 import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import type { Ledger } from "./ledger.ts";
+import { type Ledger, LedgerConflictError, sameItem } from "./ledger.ts";
+import { appendRunReport, runReportPath, withDailyReportDelivery } from "./run-report-file.ts";
 
 const journalType = "review_repair_attempt";
 const dispatchKeyRetentionMs = 24 * 60 * 60 * 1_000;
 
 export function replayRepairWrite(
   attempt: ProxyEntry,
-  write: ReviewRepairRequest,
-  session: string
+  write: ReviewRepairRequest
 ): ReviewRepairRequest | undefined {
   const age = Date.now() - Date.parse(attempt.at);
   if (
     write.source === "dispatch" &&
     write.key === attempt.id &&
-    attempt.session === session &&
+    text(attempt.session) &&
     age >= 0 &&
     age < dispatchKeyRetentionMs &&
     isDeepStrictEqual(attempt.write_request, write)
   ) {
     return attempt.write_request as ReviewRepairRequest;
   }
+}
+
+export function repairWriteCommitted(records: readonly ProxyEntry[], attempt: ProxyEntry) {
+  return records.some(
+    (row) =>
+      row.type === journalType &&
+      row.stage === "committed" &&
+      row.attempt_id === attempt.id &&
+      row.session === attempt.session
+  );
+}
+
+export async function recordRepairCommit(ledger: Ledger, attempt: ProxyEntry) {
+  const { id, at: _at, write_request: _writeRequest, ...fields } = attempt;
+  const commit = newEntry({ ...fields, stage: "committed", attempt_id: id });
+  for (let retry = 0; retry < 5; retry++) {
+    const records = await ledger.readDays();
+    if (repairWriteCommitted(records, attempt)) return;
+    const latest = records.findLast((row) => row.type !== "cover_act" && sameItem(row, attempt));
+    try {
+      await ledger.append(commit, { ifLatest: latest?.id ?? null });
+      return;
+    } catch (error) {
+      if (!(error instanceof LedgerConflictError) || retry === 4) throw error;
+    }
+  }
+}
+
+export async function reportUnattributedRepair(ledger: Ledger, attempt: ProxyEntry) {
+  await withDailyReportDelivery(async () => {
+    const failureKey = `owner-proxy:dispatch-committed-unattributed:review-repair:${attempt.id}`;
+    const previous = (await ledger.readDays()).find(
+      (row) => row.type === "report" && row.failure_key === failureKey
+    );
+    const report =
+      previous ??
+      (await ledger.append(
+        newEntry({
+          type: "report",
+          kind: "proxy",
+          state: "committed_unattributed",
+          failure_type: "dispatch_committed_unattributed",
+          failure_key: failureKey,
+          failure_item: attempt.item,
+          write_operation: attempt.stage === "notice" ? "review_repair_notice" : "review_repair",
+          session: attempt.session,
+          actor: attempt.actor,
+        })
+      ));
+    const local = Bun.file(runReportPath());
+    if (
+      !(await local.exists()) ||
+      !(await local.text()).split("\n").some((line) => {
+        try {
+          const row = asObject(JSON.parse(line));
+          return row?.type === report.type && row.failure_key === failureKey;
+        } catch {
+          return false;
+        }
+      })
+    ) {
+      await appendRunReport(report);
+    }
+  });
 }
 
 export function savedRepairReceipt(value: unknown): ReviewRepairReceipt | undefined {

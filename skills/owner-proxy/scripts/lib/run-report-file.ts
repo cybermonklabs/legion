@@ -13,6 +13,7 @@ export interface DailyRunReport {
   acts: number;
   act_keys: string[];
   correction_entry_ids: string[];
+  feedback_event_ids?: number[];
   body: string;
   owner: string;
   session?: string;
@@ -103,6 +104,7 @@ async function readDailyReports(file: FileHandle, stream: string) {
   for (const row of await readReportRows(file)) {
     if (row?.type !== "daily_report" || row.stream !== stream) continue;
     const correctionEntryIds = row.correction_entry_ids ?? [];
+    const feedbackEventIds = row.feedback_event_ids ?? [];
     if (
       typeof row.day !== "string" ||
       typeof row.at !== "string" ||
@@ -112,7 +114,9 @@ async function readDailyReports(file: FileHandle, stream: string) {
       !row.act_keys.every((key) => typeof key === "string") ||
       row.acts !== row.act_keys.length ||
       !Array.isArray(correctionEntryIds) ||
-      !correctionEntryIds.every((id) => typeof id === "string")
+      !correctionEntryIds.every((id) => typeof id === "string") ||
+      !Array.isArray(feedbackEventIds) ||
+      !feedbackEventIds.every((id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0)
     )
       throw new Error(`Invalid daily report in ${runReportPath()}`);
     reports.push({
@@ -126,6 +130,7 @@ async function readDailyReports(file: FileHandle, stream: string) {
       acts: row.acts,
       act_keys: row.act_keys,
       correction_entry_ids: correctionEntryIds,
+      feedback_event_ids: feedbackEventIds,
       destination: typeof row.destination === "string" ? row.destination : undefined,
     });
   }
@@ -148,8 +153,71 @@ export function saveDailyRunReport(report: DailyRunReport): Promise<DailyRunRepo
   });
 }
 
+export interface DailyRunReview {
+  day: string;
+  body: string;
+  destination?: string | null;
+  to?: string;
+}
+
+function dailyRunReview(row: Record<string, unknown>): DailyRunReview {
+  const { day, body, destination, to } = row;
+  if (
+    typeof day !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !Number.isFinite(Date.parse(day)) ||
+    typeof body !== "string" ||
+    (destination !== undefined && destination !== null && typeof destination !== "string") ||
+    (to !== undefined && (typeof to !== "string" || !Number.isFinite(Date.parse(to))))
+  )
+    throw new Error(`Invalid daily review in ${runReportPath()}`);
+  return { day, body, destination, to };
+}
+
+function legacyReviewBelongsToLedger(
+  row: Record<string, unknown>,
+  entryIds?: ReadonlySet<string>,
+  owner?: string
+): boolean {
+  if (
+    !entryIds ||
+    owner === undefined ||
+    row.stream !== undefined ||
+    row.owner !== owner ||
+    typeof row.body !== "string"
+  )
+    return false;
+  const sections = [...row.body.matchAll(/^## Review ([0-7][0-9A-HJKMNP-TV-Z]{25})$/gm)];
+  return sections.length > 0 && sections.every(([, id]) => entryIds.has(id ?? ""));
+}
+
+export function readDailyRunReviews(
+  stream: string,
+  entryIds?: ReadonlySet<string>,
+  owner?: string
+): Promise<DailyRunReview[]> {
+  return withRunReport(true, async (file) => {
+    const byDay = new Map<string, DailyRunReview>();
+    const legacyByDay = new Map<string, DailyRunReview | null>();
+    for (const row of await readReportRows(file)) {
+      if (row?.type !== "daily_review") continue;
+      if (row.stream === stream) {
+        const review = dailyRunReview(row);
+        if (!byDay.has(review.day)) byDay.set(review.day, review);
+      } else if (legacyReviewBelongsToLedger(row, entryIds, owner)) {
+        const review = dailyRunReview(row);
+        legacyByDay.set(review.day, legacyByDay.has(review.day) ? null : review);
+      }
+    }
+    for (const [day, review] of legacyByDay) {
+      if (review && !byDay.has(day)) byDay.set(day, review);
+    }
+    return [...byDay.values()];
+  });
+}
+
 export function saveDailyRunReview(
-  identity: { stream: string; day: string; owner: string },
+  identity: Omit<DailyRunReview, "body"> & { stream: string; owner: string },
   entryIds: ReadonlySet<string>,
   render: () => string | undefined
 ): Promise<string | undefined> {
@@ -158,25 +226,13 @@ export function saveDailyRunReview(
       (row) => row?.type === "daily_review" && row.day === identity.day
     );
     const previous = reviews.find((row) => row?.stream === identity.stream);
-    if (previous) {
-      if (typeof previous.body !== "string")
-        throw new Error(`Invalid daily review in ${runReportPath()}`);
-      return previous.body;
-    }
-    const legacyBodies = reviews.flatMap((row) => {
-      if (
-        row?.stream !== undefined ||
-        row?.owner !== identity.owner ||
-        typeof row.body !== "string"
-      )
-        return [];
-      const sections = [...row.body.matchAll(/^## Review ([0-7][0-9A-HJKMNP-TV-Z]{25})$/gm)];
-      return sections.length && sections.every(([, id]) => entryIds.has(id ?? ""))
-        ? [row.body]
-        : [];
-    });
-    if (legacyBodies.length === 1) return legacyBodies[0];
-    const body = render();
+    if (previous) return dailyRunReview(previous).body;
+    const legacyBodies = reviews.flatMap((row) =>
+      row && legacyReviewBelongsToLedger(row, entryIds, identity.owner)
+        ? [dailyRunReview(row).body]
+        : []
+    );
+    const body = legacyBodies.length === 1 ? legacyBodies[0] : render();
     if (body === undefined) return;
     await file.writeFile(`${JSON.stringify({ type: "daily_review", ...identity, body })}\n`);
     await file.sync();
@@ -188,32 +244,67 @@ export function withDailyReportDelivery<T>(deliver: () => Promise<T>): Promise<T
   return withRunReport(false, deliver, `${runReportPath()}.delivery.lock`);
 }
 
-export function withDailyAskDelivery<T>(
+export interface DailyPublicationJournal {
+  senders: ReadonlySet<string>;
+  refusedSenders: ReadonlySet<string>;
+  committed: boolean;
+  recordAttempt(sender: string): Promise<(() => Promise<void>) | undefined>;
+  recordCommitted(): Promise<void>;
+}
+
+export function withDailyPublicationDelivery<T>(
   identity: string,
-  deliver: (
-    senders: ReadonlySet<string>,
-    recordAttempt: (sender: string) => Promise<void>
-  ) => Promise<T>
+  deliver: (journal: DailyPublicationJournal) => Promise<T>
 ): Promise<T> {
   return withRunReport(
     true,
     async (file) => {
       const senders = new Set<string>();
+      const refusedSenders = new Set<string>();
+      let committed = false;
       for (const row of await readReportRows(file)) {
-        if (row?.type !== "daily_ask_attempt" || row.identity !== identity || row.sender === null)
+        if (row?.identity !== identity) continue;
+        if (row.type === "daily_publication_committed") committed = true;
+        if (
+          (row.type !== "daily_ask_attempt" && row.type !== "daily_publication_unsent") ||
+          row.sender === null
+        )
           continue;
         if (typeof row.sender !== "string" || !row.sender) {
-          throw new Error("Invalid daily review ask attempt");
+          throw new Error("Invalid daily publication attempt");
         }
-        senders.add(row.sender);
+        if (row.type === "daily_publication_unsent") {
+          senders.delete(row.sender);
+          refusedSenders.add(row.sender);
+        } else {
+          senders.add(row.sender);
+          refusedSenders.delete(row.sender);
+        }
       }
-      return deliver(senders, async (sender) => {
-        if (senders.has(sender)) return;
-        await file.writeFile(
-          `${JSON.stringify({ type: "daily_ask_attempt", identity, sender })}\n`
-        );
+      const append = async (row: Record<string, unknown>) => {
+        await file.writeFile(`${JSON.stringify({ ...row, identity })}\n`);
         await file.sync();
-        senders.add(sender);
+      };
+      return deliver({
+        senders,
+        refusedSenders,
+        committed,
+        async recordAttempt(sender) {
+          if (senders.has(sender)) return;
+          await append({ type: "daily_ask_attempt", sender });
+          senders.add(sender);
+          refusedSenders.delete(sender);
+          return async () => {
+            await append({ type: "daily_publication_unsent", sender });
+            senders.delete(sender);
+            refusedSenders.add(sender);
+          };
+        },
+        async recordCommitted() {
+          if (committed) return;
+          await append({ type: "daily_publication_committed" });
+          committed = true;
+        },
       });
     },
     `${runReportPath()}.ask-delivery.jsonl`,

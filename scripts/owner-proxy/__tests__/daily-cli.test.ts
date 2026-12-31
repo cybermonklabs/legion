@@ -39,7 +39,9 @@ const file = process.env.OWNER_PROXY_TEST_DISPATCH;
 const state = JSON.parse(readFileSync(file, 'utf8'));
 const flag = (name) => args[args.indexOf(name) + 1];
 const save = () => writeFileSync(file, JSON.stringify(state));
-const print = (value) => console.log(JSON.stringify(value));
+const print = (value) => console.log(JSON.stringify(
+  args.includes('--keyed-outcome') ? {status:'created',receipt:value} : value
+));
 const path = flag('--path');
 const write = args.includes('--method');
 if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && write)) {
@@ -56,11 +58,16 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
            flag('--expect-owner') === 'owner@example.test') {
   state.feedbackReads = (state.feedbackReads ?? 0) + 1;
   save();
+  if (state.feedback) {
+    print({offset:0, total:1, limit:200, items:[state.feedback.answer]});
+    process.exit(0);
+  }
   console.error('fixture exact-ask source unavailable');
   process.exit(1);
 } else if (path.startsWith('/api/v1/me/agreements?') &&
            new URLSearchParams(path.split('?')[1]).get('ask') === '${feedbackAsk}') {
-  print({offset:0, total:0, limit:200, rows:[]});
+  const rows = state.feedback ? [state.feedback.agreement] : [];
+  print({offset:0, total:rows.length, limit:200, rows});
 } else if (path.startsWith('/api/v1/issues/TEST-7/artifacts/')) {
   if (!state.markdown) { console.log('ARTIFACT_NOT_FOUND: no document'); process.exit(1); }
   print({id:'review-document',kind:'doc'});
@@ -328,6 +335,24 @@ test.each([undefined, "fixture-token"])(
       },
     });
     try {
+      await writeFile(
+        join(f.directory, "dispatch"),
+        `#!${process.execPath}
+const args = process.argv.slice(2);
+const flag = (name) => args[args.indexOf(name) + 1];
+if (process.env.DISPATCH_TOKEN !== 'fixture-credential' || process.env.DISPATCH_SESSION_ID !== ${JSON.stringify(session)} || !args.includes('--keyed-outcome')) process.exit(74);
+const path = new URL(flag('--path'), process.env.DISPATCH_URL);
+if (path.searchParams.get('session') !== ${JSON.stringify(session)}) process.exit(74);
+const result = await fetch(path, {
+  method: flag('--method'),
+  body: await Bun.stdin.text(),
+  headers: {Authorization:'Bearer ' + process.env.DISPATCH_TOKEN, 'Idempotency-Key':flag('--idempotency-key')},
+});
+if (!result.ok) process.exit(75);
+console.log(JSON.stringify({ status:'created', receipt:await result.json() }));
+`,
+        { mode: 0o700 }
+      );
       const child = new URL(
         "../../../skills/owner-proxy/scripts/lib/daily-review-repair-transport.ts",
         import.meta.url
@@ -335,9 +360,10 @@ test.each([undefined, "fixture-token"])(
       const result = await runFixtureProcess([process.execPath, child], {
         timeoutMs: 10_000,
         env: {
-          PATH: process.env.PATH,
+          PATH: `${f.directory}:${process.env.PATH}`,
+          XDG_STATE_HOME: f.directory,
           OWNER_PROXY_ACT_CREDENTIAL: "fixture-credential",
-          DISPATCH_URL: server.url.origin,
+          ...attestDispatchFixture(f.directory, server.url.origin),
         },
         stdin: JSON.stringify({ ...write, configPath: f.config, session }),
       });
@@ -415,6 +441,72 @@ test("daily report records an unreadable Inbox source and still reports confirme
     },
   ]);
 }, 20_000);
+
+test("the daily report writes the Inbox answer event IDs it counts to the ledger", async () => {
+  const f = await fixture({ reportTo: false });
+  await writeFile(
+    join(f.directory, "agent-secrets"),
+    '#!/bin/sh\n[ "$1" = "TEST_READ=DISPATCH_TOKEN" ] || exit 74\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n',
+    { mode: 0o700 }
+  );
+  await writeFile(join(f.directory, "envoy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const day = new Date().toISOString().slice(0, 10);
+  const actAt = new Date(Date.parse(`${day}T00:00:00Z`) - 60_000).toISOString();
+  const common = { session: "local-review-parent", actor: "agent:local-review-parent" };
+  await f.ledger.append(
+    newEntry({ ...common, type: "daily_review", kind: "proxy", day, state: "empty" })
+  );
+  await f.ledger.append(
+    newEntry({
+      ...common,
+      type: "confirmed",
+      kind: "questions",
+      project: "TEST",
+      item: `dispatch://TEST-7/ask/${feedbackAsk}`,
+      revision: null,
+      mode: "decide",
+      acted_at: actAt,
+      at: actAt,
+      judge_session: "fixture-judge",
+      token_id: "fixture-token-id",
+      source_event_id: 743,
+    })
+  );
+  const feedback = {
+    answer: {
+      kind: "answer",
+      at: actAt,
+      ask_id: feedbackAsk,
+      ask_kind: "decision",
+      event_id: 743,
+      ref: `/issues/TEST-7/asks/${feedbackAsk}`,
+      owner: { issue: { key: "TEST-7" } },
+      answer: {
+        user: "owner@example.test",
+        at: actAt,
+        selected: ["Continue"],
+        text: null,
+        act: { session: "fixture-judge", token_id: "fixture-token-id", session_proven: true },
+      },
+    },
+    agreement: { ask_id: feedbackAsk, answer_event_id: 743, agreed_at: actAt },
+  };
+  await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], feedback }));
+  const result = await f.invoke("report");
+  expect(result.state).toBe("local");
+  expect((await f.ledger.readDays()).filter((row) => row.type === "daily_report")).toMatchObject([
+    { state: "local", day, feedback_event_ids: [743] },
+  ]);
+  const saved = (await readFile(result.link, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find((row) => row.type === "daily_report");
+  expect(saved).toMatchObject({
+    feedback_event_ids: [743],
+    body: expect.stringContaining("Inbox feedback: 1 agreements"),
+  });
+}, 30_000);
 
 test("the daily CLI retries the same private report after another receipt arrives", async () => {
   const f = await fixture();

@@ -13,7 +13,9 @@ import {
 import { dispatchRepair } from "./daily-review-repair-dispatch.ts";
 import { githubRepair } from "./daily-review-repair-github.ts";
 import {
+  repairWriteCommitted,
   replayRepairWrite,
+  reportUnattributedRepair,
   reviewRepairJournal,
   savedRepairReceipt,
 } from "./daily-review-repair-journal.ts";
@@ -66,6 +68,21 @@ export async function repairDailyReviewAct(
     kind,
     delivery.session
   );
+  let readbackAttempt: ProxyEntry | undefined;
+  async function unresolved(reason: string): Promise<ReviewRepairResult> {
+    let committedUnattributed: true | undefined;
+    if (readbackAttempt) {
+      try {
+        if (repairWriteCommitted(await ledger.readDays(), readbackAttempt)) {
+          committedUnattributed = true;
+          await reportUnattributedRepair(ledger, readbackAttempt);
+        }
+      } catch (error) {
+        reason += `. Could not record the repair diagnostic: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    return { state: "unknown", reason, ...(committedUnattributed && { committedUnattributed }) };
+  }
   try {
     let records = await ledger.readDays();
     if (blocked(records)) throw new RepairRefused("The proxy is stopped or the item is off");
@@ -98,13 +115,14 @@ export async function repairDailyReviewAct(
               : "deployments";
       if (kind !== matchKind)
         throw new RepairRefused("The replacement does not belong to this source kind");
+      let attempt = journal.find((row) => row.stage === "repair");
+      readbackAttempt = attempt;
       const prepared =
         replacement.kind === "question" || replacement.kind === "approval"
           ? await dispatchRepair(ctx, replacement)
           : await githubRepair(ctx, replacement);
       const { operation } = prepared;
       notice = operation.notice;
-      let attempt = journal.find((row) => row.stage === "repair");
       let write: ReviewRepairRequest | undefined;
       if (attempt) {
         const sent = sender(records, attempt.id);
@@ -113,8 +131,13 @@ export async function repairDailyReviewAct(
           attempt.id,
           text(sent?.token_id) ? sent.token_id : undefined
         );
-        if (!repair && prepared.current && operation.write) {
-          write = replayRepairWrite(attempt, operation.write(attempt.id), delivery.session);
+        if (
+          !repair &&
+          !repairWriteCommitted(records, attempt) &&
+          prepared.current &&
+          operation.write
+        ) {
+          write = replayRepairWrite(attempt, operation.write(attempt.id, attempt.session));
         }
       } else if (prepared.current) {
         if (operation.write) {
@@ -139,6 +162,7 @@ export async function repairDailyReviewAct(
       if (attempt && write) {
         if (blocked(await ledger.readDays()))
           throw new RepairRefused("The proxy stopped or the item is off");
+        readbackAttempt = attempt;
         await delivery.request(write).catch((error: unknown) => {
           if (error instanceof RepairRefused) throw error;
         });
@@ -149,8 +173,8 @@ export async function repairDailyReviewAct(
           text(sent?.token_id) ? sent.token_id : undefined
         );
       }
-      if (!repair)
-        return { state: "unknown", reason: "The repair did not read back from its source" };
+      if (!repair) return unresolved("The repair did not read back from its source");
+      readbackAttempt = undefined;
       records = await ledger.readDays();
       if (!history(records).some((row) => row.stage === "repaired")) {
         const sent = attempt && sender(records, attempt.id);
@@ -170,33 +194,40 @@ export async function repairDailyReviewAct(
     records = await ledger.readDays();
     if (blocked(records)) throw new RepairRefused("The proxy stopped or the item is off");
     const noticeAttempt = history(records).find((row) => row.stage === "notice");
+    readbackAttempt = noticeAttempt;
     const noticeReceipt = await sendRepairNotice(ctx, notice, repair, noticeAttempt, {
+      committed: noticeAttempt !== undefined && repairWriteCommitted(records, noticeAttempt),
       async claim(request) {
         const pending = journalEntry("notice");
-        return ledger.append(
+        const claimed = await ledger.append(
           { ...pending, write_request: request(pending) },
           { ifLatest: latestItem(records, original)?.id, ifRunning: true }
         );
+        readbackAttempt = claimed;
+        return claimed;
       },
       async beforeSend() {
         if (blocked(await ledger.readDays()))
           throw new RepairRefused("The proxy stopped or the item is off");
       },
     });
-    if (!noticeReceipt)
-      return { state: "unknown", reason: "The notice did not read back from its source" };
+    if (!noticeReceipt) return unresolved("The notice did not read back from its source");
+    readbackAttempt = undefined;
     const finished = await ledger.readDays();
     if (!history(finished).some((row) => row.stage === "done")) {
       await append("done", { repair, notice: noticeReceipt }, latestItem(finished, original)?.id);
     }
     return { state: "confirmed", repair, notice: noticeReceipt };
   } catch (error) {
-    const state =
-      error instanceof RepairRefused
-        ? "refused"
-        : error instanceof LedgerConflictError
-          ? "pending"
-          : "unknown";
-    return { state, reason: error instanceof Error ? error.message : String(error) };
+    const reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof LedgerConflictError) return { state: "pending", reason };
+    const result = await unresolved(reason);
+    if (
+      error instanceof RepairRefused &&
+      result.state === "unknown" &&
+      !result.committedUnattributed
+    )
+      return { state: "refused", reason: result.reason };
+    return result;
   }
 }

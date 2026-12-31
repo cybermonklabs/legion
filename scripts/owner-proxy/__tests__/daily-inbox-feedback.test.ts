@@ -129,23 +129,23 @@ test("daily counts read the recorded live ask without opening the off kind or pr
     "/api/v1/me/agreements",
     `/api/v2/asks/${live}/my-answers`,
   ]);
-  expect(result).toEqual({ agreements: 1, disagreements: 0 });
+  expect(result).toEqual({ agreements: 1, disagreements: 0, feedbackEventIds: [743] });
 });
 
 test("a deployed server without exact-ask history does not trigger a broader request", async () => {
   const paths: string[] = [];
-  await expect(
-    dailyFeedbackCounts(config, records, from, to, async (_config, path) => {
-      paths.push(path);
-      if (path.startsWith(`/api/v2/asks/${live}/my-answers?`))
-        throw new Error("404 exact-ask history unavailable");
-      const url = new URL(path, "https://dispatch.example.test");
-      if (url.pathname === "/api/v1/me/agreements" && url.searchParams.get("ask") === live) {
-        return { offset: 0, total: 0, limit: 200, rows: [] };
-      }
-      throw new Error(`Unexpected fallback: ${path}`);
-    })
-  ).rejects.toThrow("404 exact-ask history unavailable");
+  const counts = await dailyFeedbackCounts(config, records, from, to, async (_config, path) => {
+    paths.push(path);
+    if (path.startsWith(`/api/v2/asks/${live}/my-answers?`))
+      throw new Error("404 exact-ask history unavailable");
+    throw new Error(`Unexpected fallback: ${path}`);
+  });
+  expect(counts).toEqual({
+    agreements: 0,
+    disagreements: 0,
+    unreadableAskIds: [live],
+    readableAskCount: 0,
+  });
   expect(paths.length).toBeGreaterThan(0);
   expect(
     paths.some(
@@ -166,4 +166,82 @@ test("no eligible confirmed Dispatch acts give zero feedback with no source read
     }
   );
   expect(counts).toEqual({ agreements: 0, disagreements: 0 });
+});
+
+function readAgreement(askId: string, eventId: number, judge: string, time: string, path: string) {
+  const url = new URL(path, "https://dispatch.example.test");
+  const page = { offset: 0, total: 1, limit: 200 };
+  if (url.pathname === `/api/v2/asks/${askId}/my-answers`) {
+    return {
+      ...page,
+      items: [
+        {
+          kind: "answer",
+          event_id: eventId,
+          ask_id: askId,
+          ask_kind: "decision",
+          ref: `/issues/LIVE-1/asks/${askId}`,
+          at: answeredAt,
+          owner: { issue: { key: "LIVE-1" } },
+          answer: {
+            user: config.owner.email,
+            at: answeredAt,
+            text: null,
+            selected: ["Continue"],
+            act: { session: judge, token_id: `token-${judge}`, session_proven: true },
+          },
+        },
+      ],
+    };
+  }
+  if (url.pathname === "/api/v1/me/agreements" && url.searchParams.get("ask") === askId) {
+    return { ...page, rows: [{ ask_id: askId, answer_event_id: eventId, agreed_at: time }] };
+  }
+  throw new Error(`Unexpected feedback read: ${path}`);
+}
+
+test("a later plus one does not recount the answer event saved by an earlier daily report", async () => {
+  const first = await dailyFeedbackCounts(config, records, from, to, async (_config, path) =>
+    readAgreement(live, 743, "judge-live", agreedAt, path)
+  );
+  expect(first.agreements).toBe(1);
+  const completed = newEntry({
+    type: "daily_report",
+    kind: "proxy",
+    state: "local",
+    day: "2026-11-06",
+    session: "earlier-publisher",
+    actor: "agent:earlier-publisher",
+    feedback_event_ids: [743],
+  });
+  const later = await dailyFeedbackCounts(
+    config,
+    [...records, completed],
+    to,
+    new Date("2026-11-07T03:00:00Z"),
+    async (_config, path) => readAgreement(live, 743, "judge-live", "2026-11-06T11:15:00Z", path)
+  );
+  expect(later.agreements).toBe(0);
+});
+
+test("a failed scoped ask read is reported without dropping feedback on another ask", async () => {
+  const readable = "01930000-0000-7000-8000-000000000024";
+  const result = await dailyFeedbackCounts(
+    config,
+    [...records, act(readable, "LIVE", "questions", "judge-readable", 881)],
+    from,
+    to,
+    async (_config, path) => {
+      if (path.startsWith(`/api/v2/asks/${live}/my-answers?`))
+        throw new Error("the first ask's history is briefly unavailable");
+      return readAgreement(readable, 881, "judge-readable", agreedAt, path);
+    }
+  );
+  expect(result).toEqual({
+    agreements: 1,
+    disagreements: 0,
+    feedbackEventIds: [881],
+    unreadableAskIds: [live],
+    readableAskCount: 1,
+  });
 });

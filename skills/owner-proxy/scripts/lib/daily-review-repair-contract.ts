@@ -29,7 +29,8 @@ export interface ReviewRepairReceipt {
 
 export type ReviewRepairResult =
   | { state: "confirmed"; repair: ReviewRepairReceipt; notice: ReviewRepairReceipt }
-  | { state: "pending" | "refused" | "unknown"; reason: string };
+  | { state: "unknown"; reason: string; committedUnattributed?: true }
+  | { state: "pending" | "refused"; reason: string };
 
 export type Replacement =
   | { kind: "question"; text?: string; selected: string[] }
@@ -75,7 +76,7 @@ export function matchesSettledDispatchAsk(
 
 export interface RepairOperation<T> {
   read(): Promise<T>;
-  write?(key: string): ReviewRepairRequest;
+  write?(key: string, session?: string): ReviewRepairRequest;
   match(
     value: T,
     session: string,

@@ -19,6 +19,7 @@ export async function sendRepairNotice(
   repair: ReviewRepairReceipt,
   attempt: ProxyEntry | undefined,
   checkpoint: {
+    committed: boolean;
     claim: (request: (entry: ProxyEntry) => ReviewRepairRequest) => Promise<ProxyEntry>;
     beforeSend: () => Promise<void>;
   }
@@ -54,9 +55,10 @@ export async function sendRepairNotice(
   if (attempt) {
     const receipt = await read();
     if (receipt !== undefined) return receipt ?? undefined;
+    if (checkpoint.committed) return;
   }
   const expected = request(started);
-  const write = attempt ? replayRepairWrite(started, expected, delivery.session) : expected;
+  const write = attempt ? replayRepairWrite(started, expected) : expected;
   if (!write) return;
   await checkpoint.beforeSend();
   await delivery.request(write).catch((error: unknown) => {

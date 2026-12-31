@@ -105,7 +105,7 @@ export async function approvalRepair(
 
   const operation: RepairOperation<{ ask: Row; latest: Row[] }> = {
     notice: ctx.notice,
-    write(key) {
+    write(key, session = delivery.session) {
       return {
         source: "dispatch",
         path: `/api/v2/asks/${askId}/approval-review-corrections`,
@@ -121,7 +121,7 @@ export async function approvalRepair(
           })),
           state: replacement.action,
           reason: repairWords(replacement.reason, key, true),
-          actor: { kind: "session", id: delivery.session },
+          actor: { kind: "session", id: session },
         },
       };
     },

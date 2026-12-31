@@ -7,14 +7,62 @@ import {
   type ReviewRepairDelivery,
   type ReviewRepairRequest,
 } from "./daily-review-repair-contract.ts";
-import { replayRepairWrite } from "./daily-review-repair-journal.ts";
-import { newEntry } from "./entry.ts";
-import { stringField } from "./json.ts";
+import {
+  recordRepairCommit,
+  repairWriteCommitted,
+  replayRepairWrite,
+} from "./daily-review-repair-journal.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import { asObject, stringField } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger, withLedgerLocationLock } from "./lifecycle-location.ts";
 
 const timeoutMs = 30_000;
+
+async function dispatchRepairPost(
+  ledger: Ledger,
+  attempt: ProxyEntry,
+  path: string,
+  body: Record<string, unknown>,
+  env: NodeJS.ProcessEnv
+) {
+  const result = await captureKeyedDispatchCreate(path, attempt.id, body, {
+    timeoutMs,
+    env,
+    keyedOutcome: true,
+  });
+  if (result.dispatchRefusal) throw new RepairRefused(result.dispatchRefusal.reason);
+  if (result.dispatchPostOmitted)
+    throw new Error("Dispatch repair write omitted by the wake limit");
+  let answer: Record<string, unknown> | null;
+  try {
+    answer = asObject(JSON.parse(result.stdout));
+  } catch {
+    throw new Error("Dispatch repair write has no proven outcome");
+  }
+  const status = answer?.status;
+  if (result.code === 0) {
+    if (status === "in_flight") return null;
+    const receipt = answer?.receipt;
+    if (
+      status === "committed_no_receipt" ||
+      ((status === "created" || status === "replayed") && receipt !== undefined)
+    ) {
+      await recordRepairCommit(ledger, attempt);
+      return status === "committed_no_receipt" ? null : receipt;
+    }
+  }
+  const code = answer?.code;
+  if (
+    result.code === 1 &&
+    status === "refused" &&
+    typeof code === "string" &&
+    /^[A-Z0-9_]+$/.test(code)
+  )
+    throw new RepairRefused(`Dispatch refused the repair write (${code})`);
+  throw new Error("Dispatch repair write has no proven outcome");
+}
 
 export function dailyReviewRepairDelivery(
   config: ProxyConfig,
@@ -36,6 +84,15 @@ export function dailyReviewRepairDelivery(
         const repo = /^\/repos\/([\w.-]+\/[\w.-]+)\//.exec(input.path)?.[1];
         const secret = credentialFor(config, input.source, "write", repo?.split("/")[0]);
         const history = await ledger.readDays();
+        const boundSession =
+          input.source === "dispatch"
+            ? history.find(
+                (row) =>
+                  row.type === "review_repair_attempt" &&
+                  row.stage === "repair" &&
+                  row.id === input.key
+              )?.session
+            : session;
         const start = history.findLast((row) => row.type === "start");
         const status = history.findLast(
           (row) =>
@@ -44,7 +101,7 @@ export function dailyReviewRepairDelivery(
             row.config_at === config.changed_at
         );
         const grant = secret && stringField(status?.write_grants, secret);
-        if (!secret || !grant || !session || !body || (input.source === "github" && !repo)) {
+        if (!secret || !grant || !boundSession || !body || (input.source === "github" && !repo)) {
           throw new RepairRefused("No released owner write grant for this repair");
         }
         const env = { ...process.env };
@@ -61,22 +118,44 @@ export function dailyReviewRepairDelivery(
             process.execPath,
             import.meta.path,
           ],
-          { timeoutMs, env, stdin: JSON.stringify({ ...input, session, configPath: config.path }) }
+          {
+            timeoutMs,
+            env,
+            stdin: JSON.stringify({ ...input, session: boundSession, configPath: config.path }),
+          }
         );
         if (result.code !== 0)
           throw new Error(`Broker repair write has no response (exit ${result.code ?? "timeout"})`);
         return JSON.parse(result.stdout);
       }
       if (input.source === "dispatch") {
-        if (input.body && (!input.key || input.authority !== "session" || method !== "POST"))
-          throw new RepairRefused("A Dispatch repair notice must use its keyed session request");
-        const result =
-          input.body && input.key
-            ? await captureKeyedDispatchCreate(input.path, input.key, input.body, { timeoutMs })
-            : await captureCommand(["dispatch", "api", "--path", input.path], { timeoutMs });
-        if (result.dispatchRefusal) throw new RepairRefused(result.dispatchRefusal.reason);
-        if (result.dispatchPostOmitted)
-          throw new Error("Dispatch repair notice omitted by the wake limit");
+        if (input.body) {
+          if (!input.key || input.authority !== "session" || method !== "POST")
+            throw new RepairRefused("A Dispatch repair notice must use its keyed session request");
+          const records = await ledger.readDays();
+          const attempt = records.find(
+            (row) =>
+              row.id === input.key && row.type === "review_repair_attempt" && row.stage === "notice"
+          );
+          const actor = asObject(input.body.actor);
+          if (
+            !attempt ||
+            !replayRepairWrite(attempt, input) ||
+            !isDeepStrictEqual(actor, { kind: "session", id: attempt.session }) ||
+            stopIsCurrent(records)
+          )
+            throw new Error("No bound Dispatch notice attempt for this write");
+          if (repairWriteCommitted(records, attempt)) return null;
+          const env = {
+            ...process.env,
+            DISPATCH_SESSION_ID: attempt.session,
+            ENVOY_SESSION_ID: attempt.session,
+          };
+          return dispatchRepairPost(ledger, attempt, input.path, input.body, env);
+        }
+        const result = await captureCommand(["dispatch", "api", "--path", input.path], {
+          timeoutMs,
+        });
         const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
         if (answer.status !== 200)
           throw new Error(`Dispatch ${method} ${input.path} answered ${answer.status}`);
@@ -131,19 +210,13 @@ async function withOwnerCredential(
     !attempt ||
     !isDeepStrictEqual(attempt.write_request, write) ||
     stopIsCurrent(records) ||
-    (sent && !replayRepairWrite(attempt, write, input.session))
+    (input.source === "dispatch" && !replayRepairWrite(attempt, write)) ||
+    (sent && input.source !== "dispatch")
   ) {
     throw new Error("No fresh bound repair attempt for the worker");
   }
-  const send: typeof fetch = Object.assign(
-    async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      if (init?.method && input.source === "dispatch") headers.set("Idempotency-Key", attempt.id);
-      return fetch(url, { ...init, headers });
-    },
-    { preconnect: fetch.preconnect }
-  );
-  const auth = await authenticatedAct(config, input.source, bearer, input.session, send);
+  if (input.source === "dispatch" && repairWriteCommitted(records, attempt)) return null;
+  const auth = await authenticatedAct(config, input.source, bearer, input.session);
   if (!auth.tokenId?.trim()) throw new Error("The repair credential did not identify its token");
 
   if (sent) {
@@ -168,14 +241,39 @@ async function withOwnerCredential(
       { ifLatest: attempt.id, ifRunning: true }
     );
   }
-  if (stopIsCurrent(await ledger.readDays()))
-    throw new Error("The proxy stopped before the repair write");
-  const path =
-    input.source === "dispatch"
-      ? `${input.path}${input.path.includes("?") ? "&" : "?"}session=${encodeURIComponent(input.session)}`
-      : input.path;
-  const response = await auth.request(path, {
-    path,
+  const fresh = await ledger.readDays();
+  if (stopIsCurrent(fresh)) throw new Error("The proxy stopped before the repair write");
+  if (input.source === "dispatch") {
+    if (input.method !== undefined && input.method !== "POST")
+      throw new RepairRefused("A Dispatch owner repair must use its keyed POST");
+    if (repairWriteCommitted(fresh, attempt)) return null;
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      DISPATCH_TOKEN: bearer,
+      DISPATCH_SESSION_ID: input.session,
+    };
+    for (const name of [
+      credentialEnv,
+      "DISPATCH_HOST",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CODEX_THREAD_ID",
+      "LEGION_CODEX_THREAD_FILE",
+      "LEGION_CODEX_PANE_RECEIPT",
+      "DISPATCH_TOKEN_BROKER",
+      "DISPATCH_TOKEN_BROKER_READ",
+      "DISPATCH_TOKEN_BROKER_AS_OF",
+      "DISPATCH_TOKEN_FILE",
+      "DISPATCH_BROKER_TOKEN_FILE",
+      "DISPATCH_BROKER_DPOP_KEY_FILE",
+    ]) {
+      delete env[name];
+    }
+    const separator = input.path.includes("?") ? "&" : "?";
+    const path = `${input.path}${separator}session=${encodeURIComponent(input.session)}`;
+    return dispatchRepairPost(ledger, attempt, path, input.body, env);
+  }
+  const response = await auth.request(input.path, {
+    path: input.path,
     method: input.method ?? "POST",
     body: input.body,
   });

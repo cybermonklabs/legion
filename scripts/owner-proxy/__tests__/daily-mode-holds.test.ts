@@ -253,6 +253,51 @@ test("two distinct confirmed acts overturned by the owner cap all decide project
   expect(f.notices).toHaveLength(1);
 });
 
+test("a directly answered mode hold can resume after the ask receipt is recovered", async () => {
+  const f = await fixture();
+  await f.correction(await f.confirmed(1, "TEST"), "2026-11-05T03:00:00Z", "comment-first");
+  await f.correction(await f.confirmed(2, "OTHER"), "2026-11-08T03:00:00Z", "event-second");
+  const reconcileAt = (at: Date, delivery = f.delivery) =>
+    reconcileModeHolds({
+      config: f.config,
+      ledger: f.ledger,
+      session: "example-proxy",
+      now: at,
+      delivery,
+    });
+  await expect(
+    reconcileAt(now, {
+      ...f.delivery,
+      async openAsk() {
+        throw new Error("The committed ask's receipt is unavailable");
+      },
+    })
+  ).rejects.toThrow("receipt is unavailable");
+  const first = await f.ledger.readDays();
+  const hold = first.find((row) => row.type === "mode_hold");
+  expect(hold?.at).toBe(now.toISOString());
+  expect(first.some((row) => row.type === "mode_hold_ask")).toBe(false);
+
+  const tomorrow = new Date("2026-11-10T03:05:00Z");
+  const reply = {
+    id: "recovered-answer",
+    by: owner,
+    answeredAt: "2026-11-09T03:06:00Z",
+    selected: ["Resume decide"],
+    link: "dispatch://TEST-7/ask/notice-ask",
+  };
+  f.answer({ ...reply, answeredAt: "2026-11-09T03:04:00Z" });
+  await reconcileAt(tomorrow);
+  expect(effectiveMode(f.config, await f.ledger.readDays(), "questions", "TEST")).toBe("shadow");
+  f.answer(reply);
+  await reconcileAt(tomorrow);
+  const recovered = await f.ledger.readDays();
+  expect(effectiveMode(f.config, recovered, "questions", "TEST")).toBe("decide");
+  expect(recovered.filter((row) => row.type === "mode_hold_cleared")).toMatchObject([
+    { hold_id: hold?.id, ask_id: "notice-ask", answer_id: reply.id },
+  ]);
+});
+
 test("an overturned shadow verdict and a confirmed act cannot make a mode hold", async () => {
   const f = await fixture();
   const first = await f.confirmed(1, "TEST");

@@ -8,6 +8,14 @@ import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { type Ledger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const reportCommand = new URL(
+  "../../../skills/owner-proxy/scripts/lib/daily-commands.ts",
+  import.meta.url
+).pathname;
+const wakeLimit = new URL(
+  "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts",
+  import.meta.url
+).pathname;
 const owner = { email: "owner@example.test", github: "example-owner" };
 const destination = "dispatch://TEST-7";
 const origin = "http://127.0.0.1:1";
@@ -17,7 +25,9 @@ const dayMs = 86_400_000;
 async function withDailyFixture(
   run: (fixture: {
     invoke(
-      command: "wake" | "review" | "report"
+      command: "wake" | "review" | "report",
+      at?: string,
+      options?: { publisher?: string; omit?: boolean }
     ): Promise<{ code: number; json: Record<string, unknown>; stderr: string }>;
     ledger: Ledger;
     configPath: string;
@@ -55,12 +65,12 @@ async function withDailyFixture(
     );
     await writeFile(statePath, JSON.stringify({ asks: [], comments: [] }));
     const preload = join(directory, "clock.ts");
-    if (clock) {
+    async function setClock(at: string) {
       await writeFile(
         preload,
         `
 const NativeDate = Date;
-const now = NativeDate.parse(${JSON.stringify(clock)});
+const now = NativeDate.parse(${JSON.stringify(at)});
 globalThis.Date = class extends NativeDate {
   constructor(...args) {
     super(args.length ? new NativeDate(...args).getTime() : now);
@@ -98,13 +108,21 @@ const state = JSON.parse(readFileSync(file, 'utf8'));
 const save = () => writeFileSync(file, JSON.stringify(state));
 const flag = (key) => args[args.indexOf(key) + 1];
 const path = flag('--path');
-const print = (value) => console.log(JSON.stringify(value));
+const print = (value) => console.log(JSON.stringify(
+  args.includes('--keyed-outcome') ? {status:'created',receipt:value} : value
+));
 if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     (path === '/api/v1/issues/TEST-7/artifacts' && args.includes('--method'))) {
   const input = await Bun.stdin.text();
-  state.markdown = command === 'artifact' ? input : JSON.parse(input).content;
+  const { name, content } = command === 'artifact'
+    ? { name: flag('--name'), content: input }
+    : JSON.parse(input);
+  const id = name.replace(/\./g, '-');
+  state.documents ??= {};
+  state.documents[id] = content;
+  state.markdown = content;
   save();
-  print({ id: 'review-document' });
+  print({ id });
 } else if (command === 'api' && path.startsWith('/api/v1/issues/TEST-7/artifacts/')) {
   if (state.failReview) {
     state.failReview = false;
@@ -112,18 +130,27 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     console.error('fixture review publication unavailable');
     process.exit(1);
   }
-  if (!state.markdown) {
+  const id = path.split('/').at(-1);
+  if (!state.documents?.[id]) {
     console.log('ARTIFACT_NOT_FOUND: no review exists');
     process.exit(1);
   }
-  print({ id: 'review-document', kind: 'doc' });
-} else if (command === 'api' && path === '/api/v1/artifacts/review-document/text?blocks=true') {
-  const heading = /^## Review .+$/m.exec(state.markdown);
+  print({ id, kind: 'doc' });
+} else if (command === 'api' && /^\/api\/v1\/artifacts\/[^/]+\/text\?blocks=true$/.test(path)) {
+  const markdown = state.documents[path.split('/')[4]];
+  const heading = /^## Review .+$/m.exec(markdown);
   if (!heading) process.exit(2);
-  const from = Buffer.byteLength(state.markdown.slice(0, heading.index));
-  print({ markdown: state.markdown, token: 'fixture-token', blocks: [
+  const from = Buffer.byteLength(markdown.slice(0, heading.index));
+  print({ markdown, token: 'fixture-token', blocks: [
     { id: 'review-heading', type: 'heading', from, to: from + Buffer.byteLength(heading[0]) },
   ] });
+} else if (command === 'api' && /^\/api\/v1\/artifacts\/[^/]+\/comments$/.test(path)) {
+  if (!state.documents?.[path.split('/')[4]]) process.exit(2);
+  print([]);
+} else if (command === 'api' && /^\/api\/v1\/asks\/row-\d+$/.test(path)) {
+  const ask = state.asks.find((row) => row.id === path.split('/').at(-1));
+  if (!ask) process.exit(2);
+  print({ ask });
 } else if (command === 'api' && (path === '/api/v1/issues/TEST-7/asks' || path === '/api/v1/issues/TEST-7/comments')) {
   const rows = path.endsWith('/asks') ? state.asks : state.comments;
   if (!args.includes('--method')) {
@@ -133,9 +160,22 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
       console.error('fixture could not read comment receipts');
       process.exit(1);
     }
-    print(rows);
+    print(path.endsWith('/asks') && state.hideReviewAskDay
+      ? rows.filter((row) => !row.question.includes('<!-- owner-proxy:daily-review-' + state.hideReviewAskDay + ' -->'))
+      : rows);
   } else {
     const input = JSON.parse(await Bun.stdin.text());
+    if (path.endsWith('/asks')) {
+      state.askWrites ??= [];
+      state.askWrites.push({ key: flag('--idempotency-key'), question: input.question });
+    }
+    if (path.endsWith('/asks') && state.failReviewAskDay &&
+        input.question?.includes('<!-- owner-proxy:daily-review-' + state.failReviewAskDay + ' -->')) {
+      delete state.failReviewAskDay;
+      save();
+      console.error('dispatch: status: 503\nfixture rejected the review ask');
+      process.exit(1);
+    }
     if (state.failReportDay && input.body?.includes('<!-- owner-proxy:daily-report-' + state.failReportDay + ' -->')) {
       delete state.failReportDay;
       save();
@@ -146,6 +186,15 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     const row = { id: 'row-' + rows.length, author: { kind: 'session', id: process.env.OMP_SESSION_ID }, ...input };
     rows.push(row);
     save();
+    if (path.endsWith('/asks') && state.hideReviewAskDay &&
+        row.question.includes('<!-- owner-proxy:daily-review-' + state.hideReviewAskDay + ' -->')) {
+      if (args.includes('--keyed-outcome')) {
+        console.log(JSON.stringify({ status: 'committed_no_receipt' }));
+        process.exit(0);
+      }
+      console.error('dispatch: status: 503\nfixture lost the review ask receipt');
+      process.exit(1);
+    }
     print(row);
   }
 } else {
@@ -155,8 +204,34 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
 `,
       { mode: 0o700 }
     );
-    const invoke = async (command: "wake" | "review" | "report") => {
-      const args = [...(clock ? ["--preload", preload] : []), cli, command, "--config", configPath];
+    const omittedReport = join(directory, "omitted-report.ts");
+    await writeFile(
+      omittedReport,
+      `import { dailyReportCommand } from ${JSON.stringify(reportCommand)};
+import { sendWakeReportPost, withWakeReportLimit } from ${JSON.stringify(wakeLimit)};
+const noop = async () => {};
+try {
+  const result = await withWakeReportLimit(async () => {
+    for (let i = 0; i < 3; i++) await sendWakeReportPost(noop, noop);
+    return dailyReportCommand([], ${JSON.stringify(configPath)});
+  });
+  console.log(JSON.stringify(result));
+} catch (error) {
+  console.log(JSON.stringify({ error: error.message }));
+  process.exitCode = 1;
+}
+`
+    );
+    const invoke = async (
+      command: "wake" | "review" | "report",
+      at = clock,
+      { publisher = session, omit = false } = {}
+    ) => {
+      if (at) await setClock(at);
+      const args = [
+        ...(at ? ["--preload", preload] : []),
+        ...(omit ? [omittedReport] : [cli, command, "--config", configPath]),
+      ];
       const child = Bun.spawn([process.execPath, ...args], {
         env: {
           PATH: `${directory}:/usr/bin:/bin`,
@@ -164,7 +239,7 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
           OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attestation,
           OWNER_PROXY_FIXTURE_STATE: statePath,
           XDG_STATE_HOME: directory,
-          OMP_SESSION_ID: session,
+          OMP_SESSION_ID: publisher,
         },
         timeout: 12_000,
         stdin: "ignore",
@@ -278,6 +353,70 @@ test.each([false, true])(
 );
 
 test.each([false, true])(
+  "an omitted daily report preserves only a previously attempted sender (%p)",
+  (earlierAttempt) =>
+    withDailyFixture(async (f) => {
+      const day = "2026-11-06";
+      const at = `${day}T12:01:00Z`;
+      const marker = `<!-- owner-proxy:daily-report-${day} -->`;
+      const body = "The saved report.";
+      await f.ledger.append(
+        newEntry({
+          type: "start",
+          kind: "proxy",
+          state: "running",
+          session,
+          actor: `agent:${session}`,
+          grants: [],
+        })
+      );
+      const snapshot = {
+        type: "daily_report",
+        stream: JSON.stringify([f.configPath, owner.email]),
+        day,
+        at,
+        owner: owner.github,
+        session,
+        acts: 0,
+        act_keys: [],
+        body,
+        destination,
+      };
+      await writeFile(f.reportsPath, `${JSON.stringify(snapshot)}\n`, { mode: 0o600 });
+      if (earlierAttempt) {
+        await writeFile(
+          f.statePath,
+          JSON.stringify({ asks: [], comments: [], failReportDay: day })
+        );
+        expect(await f.invoke("report", at)).toMatchObject({ code: 1 });
+      }
+      expect(await f.invoke("report", at, { omit: true })).toMatchObject({
+        code: 1,
+        json: { error: expect.stringContaining("wake limit") },
+      });
+      const saved = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(saved.comments).toEqual([]);
+      saved.comments.push({
+        id: "source-report",
+        body: `${body}\n\n${marker}`,
+        author: { kind: "session", id: session },
+      });
+      await writeFile(f.statePath, JSON.stringify(saved));
+      await rm(`${f.reportsPath}.ask-delivery.jsonl`);
+
+      const publisher = "00000000-0000-0000-0000-000000000002";
+      const reportId = earlierAttempt ? "source-report" : "row-1";
+      expect(await f.invoke("report", at, { publisher })).toMatchObject({
+        code: 0,
+        json: { state: "sent", link: `${destination}/comment/${reportId}` },
+      });
+      const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(recovered.comments).toHaveLength(earlierAttempt ? 1 : 2);
+    }),
+  30_000
+);
+
+test.each([false, true])(
   "a retry publishes the review already saved before publication failed (legacy snapshot: %s)",
   (legacy) =>
     withDailyFixture(async (f) => {
@@ -317,6 +456,8 @@ test.each([false, true])(
         .map((line) => JSON.parse(line));
       if (legacy) {
         delete before[0].stream;
+        delete before[0].destination;
+        delete before[0].to;
         await writeFile(f.reportsPath, `${JSON.stringify(before[0])}\n`, { mode: 0o600 });
       }
       expect(before).toMatchObject([
@@ -356,6 +497,122 @@ test.each([false, true])(
       });
     }),
   25_000
+);
+
+test(
+  "wake and review recover a 503 across UTC midnight and complete each day after scoped ask readback",
+  () =>
+    withDailyFixture(async (f) => {
+      const earlier = "2026-11-05";
+      const later = "2026-11-06";
+      const appendVerdict = async (day: string, answer: string) => {
+        await f.ledger.append(
+          newEntry({
+            type: "verdict",
+            kind: "questions",
+            project: "TEST",
+            item: `dispatch://TEST-7/ask/fixture-${day}`,
+            revision: null,
+            verdict: "act",
+            mode: "shadow",
+            at: `${day}T11:59:00Z`,
+            session,
+            actor: `agent:${session}`,
+            act_text: answer,
+            review: {
+              reason: "scope",
+              impact: 4,
+              confidence: 0.4,
+              asker: "Fixture owner",
+              situation: "The fixture needs a choice.",
+              uncertainty: "The choice affects scope.",
+              owner_words: [],
+            },
+          })
+        );
+      };
+      const reviewRows = async () =>
+        (await f.ledger.readDays()).filter((entry) => entry.type === "daily_review");
+
+      await f.ledger.append(
+        newEntry({
+          type: "start",
+          kind: "proxy",
+          state: "running",
+          session,
+          actor: `agent:${session}`,
+          grants: [],
+          at: `${earlier}T11:58:00Z`,
+        })
+      );
+      await appendVerdict(earlier, "Use the original answer");
+      await writeFile(
+        f.statePath,
+        JSON.stringify({ asks: [], comments: [], failReviewAskDay: earlier })
+      );
+      expect(await f.invoke("review", `${earlier}T12:01:00Z`)).toMatchObject({ code: 1 });
+      const saved = JSON.parse((await readFile(f.reportsPath, "utf8")).trim());
+      expect(saved).toMatchObject({ type: "daily_review", day: earlier });
+      expect(saved.body).toContain("Use the original answer");
+      expect(await reviewRows()).toEqual([]);
+      const failed = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(failed.asks).toEqual([]);
+
+      const wake = await f.invoke("wake", `${later}T08:00:00Z`);
+      expect(wake.code).toBe(0);
+      expect(wake.json.work).toContainEqual(
+        expect.objectContaining({
+          kind: "proxy",
+          reason: "review",
+          item: "dispatch://owner-proxy/daily-review",
+          entry_id: earlier,
+        })
+      );
+      expect(saved).toMatchObject({ destination, to: "2026-11-05T12:00:00.000Z" });
+
+      await appendVerdict(later, "Use the next day's answer");
+      await writeFile(f.statePath, JSON.stringify({ ...failed, hideReviewAskDay: earlier }));
+      expect(await f.invoke("review", `${later}T12:01:00Z`)).toMatchObject({ code: 1 });
+      expect(await reviewRows()).toMatchObject([{ day: later, state: "sent" }]);
+      const pending = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(pending.asks).toHaveLength(2);
+      expect(pending.asks[0].question).toContain("<!-- owner-proxy:daily-review-2026-11-05 -->");
+      expect(pending.asks[1].question).toContain("<!-- owner-proxy:daily-review-2026-11-06 -->");
+      expect(pending.askWrites).toHaveLength(3);
+      expect(pending.askWrites[0]).toEqual(pending.askWrites[1]);
+      expect(pending.askWrites[0].key).toBeTruthy();
+      expect(pending.askWrites[2].key).not.toBe(pending.askWrites[0].key);
+
+      delete pending.hideReviewAskDay;
+      await writeFile(f.statePath, JSON.stringify(pending));
+      const config = JSON.parse(await readFile(f.configPath, "utf8"));
+      await writeFile(f.configPath, JSON.stringify({ ...config, review_at: "13:00Z" }));
+      const nextWake = await f.invoke("wake", "2026-11-07T08:00:00Z");
+      expect(nextWake.code).toBe(0);
+      expect(nextWake.json.work).toContainEqual(
+        expect.objectContaining({
+          item: "dispatch://owner-proxy/daily-review",
+          entry_id: earlier,
+          arrived: "2026-11-05T12:00:00.000Z",
+        })
+      );
+      expect(await f.invoke("review", "2026-11-07T08:01:00Z")).toMatchObject({ code: 0 });
+      expect(await reviewRows()).toMatchObject([
+        { day: later, state: "sent" },
+        {
+          day: earlier,
+          state: "sent",
+          document: `${destination}/artifact/owner-proxy-review-2026-11-05-md`,
+          ask_link: `${destination}/ask/row-0`,
+          expires_at: "2026-11-06T12:00:00.000Z",
+        },
+      ]);
+      const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(recovered.asks).toEqual(pending.asks);
+      expect(recovered.askWrites).toEqual(pending.askWrites);
+      expect(recovered.documents["owner-proxy-review-2026-11-05-md"]).toBe(saved.body);
+    }, "12:00Z"),
+  30_000
 );
 
 test.each(["00:00Z", "12:00Z"])(
