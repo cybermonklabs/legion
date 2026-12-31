@@ -154,9 +154,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
   A record must not accept a statement that changes the search path or any role, database or system setting, also through dynamic SQL or a function body, where an ordinary `SET` lasts after the function returns.
   Nor may it accept a statement that adds an inheritance child or a partition, or that changes `pg_catalog`'s operators, casts or types or the functions that implement them.
-  Nor may it accept a statement that changes the value a column with a CHECK takes in a row whose insert leaves the column out, such as the column's default, type, identity or generated expression, unless the CHECK is true or unknown for the new value.
-  The check refuses some of these with no finding a record can list, as the next two items say, but it cannot read a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, a write through a view, rule or trigger, or such a change of a column whose CHECK an earlier release added.
-  So a record that accepts such a statement states in its reason what the reviewer checked: that the statement does none of the things above, or, for such a change, or a CHECK on an identity or generated column, that the CHECK is true or unknown for each value PostgreSQL then fills in.
+  Nor may it accept a statement after which a row whose insert leaves a column out fails a constraint of that column, its type, a domain's constraints, `NOT NULL` or a CHECK, as a change of the column's default, type, identity or generated expression, or of a domain, can do, or a column of a domain type with a default the domain refuses.
+  The check refuses some of these with no finding a record can list, as the next items say, but it cannot read a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, a write through a view, rule or trigger, the constraints of a domain, or such a change of a column that an earlier release has.
+  So a record that accepts such a statement states in its reason what the reviewer checked: that the statement does none of the things above, or that each value PostgreSQL then fills in passes the column's constraints, also for a CHECK on an identity or generated column and for a column whose type can be a domain.
   The check of each later release assumes it, and reads no migration that its previous release has.
 
 - The static check accepts a CHECK on a column a new migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
@@ -184,6 +184,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The rule reads the default of the table a column is added to, but PostgreSQL also adds the CHECK to each child of that table, and a child that already has a column of that name keeps its own default.
   No table of the daemon's schema has a child or a partition, so the rule holds while no new migration adds one.
   `ALTER INDEX … ATTACH PARTITION` adds no table, and stays a refusal a record can accept.
+
+- The static check refuses an `ALTER TABLE … ADD COLUMN` whose type it cannot show is free of domain constraints, with the statement's finding, which a record can accept after an audit of the type.
+  When PostgreSQL adds a column, it checks the column's default, or NULL, against the column's type, but it checks a domain's `CHECK` and `NOT NULL` constraints only against the rows the table holds, and an empty table holds none: a previous daemon's insert that leaves the column out then fails them.
+  A type is free of them when it is an array, a type in `pg_catalog`, a built-in type written without a schema that no relation or type the migration creates shadows, or a composite or enum type that the migration creates under the same name.
+  A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.

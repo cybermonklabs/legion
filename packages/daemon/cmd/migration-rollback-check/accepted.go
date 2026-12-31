@@ -16,14 +16,16 @@ import (
 // A record must not accept a statement that changes the search path or any role, database or system
 // setting, also through dynamic SQL or a function body, where an ordinary SET lasts after the
 // function returns, or that adds an inheritance child or a partition. Nor may it accept one that
-// changes pg_catalog's operators, casts or types or the functions that implement them, or one that
-// changes the value a column with a CHECK takes in a row whose insert leaves the column out, such as
-// its default, type, identity or generated expression, unless the CHECK is true or unknown for the
-// new value. Where a finding names a statement whose effect the check cannot read, such as a DO
-// block, a function body, CREATE EXTENSION, a write through a view, rule or trigger, such a change
-// of a column whose CHECK an earlier release added, or a CHECK on an identity or generated column,
-// reason states what the reviewer checked of this: the check of each later release assumes it, and
-// reads no migration that its previous release has.
+// changes pg_catalog's operators, casts or types or the functions that implement them, or one after
+// which a row whose insert leaves a column out fails a constraint of that column, its type, a
+// domain's constraints, NOT NULL or a CHECK, as a change of the column's default, type, identity or
+// generated expression, or of a domain, can do, or a column of a domain type with a default the
+// domain refuses. Where a finding names a statement whose effect the check cannot read, such as a DO
+// block, a function body, CREATE EXTENSION, a write through a view, rule or trigger, the constraints
+// of a domain, such a change of a column that an earlier release has, a CHECK on an identity or
+// generated column, or a column whose type can be a domain, reason states what the reviewer checked
+// of this: the check of each later release assumes it, and reads no migration that its previous
+// release has.
 type acceptedMigration struct {
 	version    int
 	path       string

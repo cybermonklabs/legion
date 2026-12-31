@@ -44,6 +44,8 @@ type columnChange struct {
 	// unless its column also has a false one.
 	evaluated column
 	undecided bool
+	// statementFinding says the change takes its statement's finding, which a record can accept.
+	statementFinding bool
 }
 
 type statementRefusal struct {
@@ -129,6 +131,9 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 	// first for types, or in a schema the search path can name. "*" stands for the tables of an
 	// IMPORT FOREIGN SCHEMA into pg_temp.
 	created := make(map[string]bool)
+	// plainTypes holds the composite and enum types the migration creates, as it writes their names:
+	// they have no constraints of their own.
+	plainTypes := make(map[string]bool)
 	// The CHECK evaluator reads types and operators as PostgreSQL's built-in ones. A refused
 	// statement that a record accepts, other than CREATE TRIGGER, can change that: a DO block, a
 	// CREATE OPERATOR or CAST. A SET lasts only to the end of its migration, since the migration's
@@ -192,12 +197,22 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		if settle {
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
+		// A refused or settled statement already has its finding, and a record takes a finding once.
+		ownFinding := false
+		if risk := domainTypes(stmt, created, plainTypes); risk != "" && refusal == nil && !settle {
+			changes = append(changes, columnChange{column: column{relation: tableOf(stmt.GetAlterTableStmt().GetRelation())}, risk: risk, statementFinding: true})
+			ownFinding = true
+		}
+		first := len(result.changes)
 		result.changes = append(result.changes, changes...)
 		for _, name := range createdNames(stmt) {
 			created[name] = true
 		}
+		if name := plainTypeName(stmt); name != "" {
+			plainTypes[name] = true
+		}
 		renameChecked(stmt, result.checked)
-		if refusal == nil && len(part.indexes) == 0 && !settle {
+		if refusal == nil && len(part.indexes) == 0 && !settle && !ownFinding {
 			continue
 		}
 		start := int(statement.GetStmtLocation())
@@ -211,6 +226,11 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
 		text := strings.Trim(sql[start:end], " \t\n\r\f\v")
 		finding := statementFinding(stmt, text)
+		for i := first; i < len(result.changes); i++ {
+			if result.changes[i].statementFinding {
+				result.changes[i].finding = finding
+			}
+		}
 		if settle {
 			result.changes = append(result.changes, columnChange{column: column{relation: checks[0].column.relation}, finding: finding,
 				risk: fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(settled, ", "), unsettled)})
@@ -270,6 +290,76 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 	}
 	return checks
 }
+
+// domainTypes names the columns an ALTER TABLE adds whose type the check cannot show is free of
+// domain constraints, or is "". When PostgreSQL adds a column, it checks the column's default, or
+// NULL, against the column's type, except a domain's constraints, which it checks only against the
+// rows the table holds, and an empty table holds none; a previous daemon's insert that leaves the
+// column out then fails them. A type is free of them when it is an array, whose elements PostgreSQL
+// checks when it adds the column, a type in pg_catalog, which holds no domain, a built-in type named
+// without a schema that no relation or type the migration creates shadows, or a composite or enum
+// type the migration creates.
+func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool) string {
+	alter := stmt.GetAlterTableStmt()
+	var columns []string
+	for _, command := range alter.GetCmds() {
+		cmd := command.GetAlterTableCmd()
+		def := cmd.GetDef().GetColumnDef()
+		if cmd.GetSubtype() != pgquery.AlterTableType_AT_AddColumn || def == nil {
+			continue
+		}
+		typ := def.GetTypeName()
+		var names []string
+		for _, name := range typ.GetNames() {
+			names = append(names, name.GetString_().GetSval())
+		}
+		name := strings.Join(names, ".")
+		switch {
+		case len(typ.GetArrayBounds()) != 0 && !typ.GetPctType():
+		case len(names) == 2 && names[0] == "pg_catalog":
+		case len(names) == 1 && builtinTypes[name] && !created[name] && !created["*"]:
+		case !builtinTypes[name] && plainTypes[name]:
+		default:
+			columns = append(columns, fmt.Sprintf("%s of type %s", column{relation: tableOf(alter.GetRelation()), name: def.GetColname()}, name))
+		}
+	}
+	if len(columns) == 0 {
+		return ""
+	}
+	return "adds " + strings.Join(columns, ", ") + ", and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"
+}
+
+// plainTypeName is the name of the composite or enum type a statement creates, as it writes it, or
+// is "".
+func plainTypeName(stmt *pgquery.Node) string {
+	if composite := stmt.GetCompositeTypeStmt(); composite != nil {
+		if schema := composite.GetTypevar().GetSchemaname(); schema != "" {
+			return schema + "." + composite.GetTypevar().GetRelname()
+		}
+		return composite.GetTypevar().GetRelname()
+	}
+	var names []string
+	for _, name := range stmt.GetCreateEnumStmt().GetTypeName() {
+		names = append(names, name.GetString_().GetSval())
+	}
+	return strings.Join(names, ".")
+}
+
+// builtinTypes are the names of PostgreSQL's built-in base, range and multirange types in pg_catalog
+// that a column can have, as a statement writes them without a schema; the parser qualifies the
+// SQL-standard names, such as bigint or boolean, with pg_catalog itself.
+var builtinTypes = func() map[string]bool {
+	names := map[string]bool{}
+	for _, name := range strings.Fields(`bool bytea char name int2 int4 int8 text oid tid xid xid8 cid json jsonb jsonpath xml
+		point lseg path box polygon line circle float4 float8 money macaddr macaddr8 inet cidr bpchar varchar
+		date time timetz timestamp timestamptz interval bit varbit numeric uuid pg_lsn tsvector tsquery
+		regproc regprocedure regoper regoperator regclass regcollation regtype regrole regnamespace regconfig
+		regdictionary txid_snapshot pg_snapshot int4range int8range numrange tsrange tstzrange daterange
+		int4multirange int8multirange nummultirange tsmultirange tstzmultirange datemultirange`) {
+		names[name] = true
+	}
+	return names
+}()
 
 // createdNames are the names of the relations and types a statement creates, or renames or moves a
 // relation or type to, without a schema or in the session's temporary schema, which PostgreSQL
