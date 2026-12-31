@@ -289,12 +289,13 @@ func TestAWarmPodAdoptedByALaunchThatItsIssuesMoveRefusesIsLabelledForTheTreeThe
 			guest := g.awaitReadyGuests(1)[0]
 			podUID := g.pod(guest.Name).UID
 			if refuseLabel {
+				refusal := capturedAnswer(t, "admission-denied").statusError(t)
 				g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 					patch := a.(k8stesting.PatchAction)
 					if patch.GetName() != guest.Name || !strings.Contains(string(patch.GetPatch()), labelPatchPath(labelTree)) {
 						return false, nil, nil
 					}
-					return true, nil, errors.New("the admission policy refuses the tree label")
+					return true, nil, refusal
 				})
 			}
 			g.homeOf(testTree, testTree)
