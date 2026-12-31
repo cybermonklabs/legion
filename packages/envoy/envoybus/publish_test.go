@@ -191,7 +191,8 @@ func TestADirectSendCarriesItsProof(t *testing.T) {
 	for i, subject := range []string{"notifications.agent." + session, "notifications.dispatch.agent.PRIV." + session} {
 		item := contracts.AgentSendEnvelope(session, subject, contracts.Message{Source: "dispatch", Text: "A person's Send."})
 		send := listenerwire.DirectSend{MessageID: message, Attempt: i + 1}
-		ack, err := publisher.PublishDirectSend(ctx, subject, item, "publication-"+subject, send, epoch)
+		publicationID := bus.KeyedMsgID(item, item.Topic)
+		ack, err := publisher.PublishDirectSend(ctx, subject, item, publicationID, send, epoch)
 		require.NoError(t, err)
 		stored, err := js.GetMsg(bus.Stream, ack.Sequence)
 		require.NoError(t, err)
@@ -212,7 +213,7 @@ func TestADirectSendCarriesItsProof(t *testing.T) {
 		var proof bus.DirectSendPublication
 		require.NoError(t, json.Unmarshal(record.Data, &proof))
 		require.Equal(t, publication, proof)
-		repeat, err := publisher.PublishDirectSend(ctx, subject, item, "publication-"+subject, send, epoch)
+		repeat, err := publisher.PublishDirectSend(ctx, subject, item, publicationID, send, epoch)
 		require.NoError(t, err)
 		require.True(t, repeat.Duplicate)
 		publicAttempt.Attempt += 10

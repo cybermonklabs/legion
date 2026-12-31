@@ -1208,8 +1208,9 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
-	replied := false
-	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
+	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
+	// answer that has arrived does not wait for it.
+	defer endReplies(subscription, false)
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	err = publish(requestCtx, request)
@@ -1243,7 +1244,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
 		}
 	}
-	replied = true
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}

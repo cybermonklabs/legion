@@ -190,6 +190,51 @@ func TestARoleRequestWhoseWriteStallsEndsAtItsDeadlineAsMaybeSent(t *testing.T) 
 	requireRoleAnswer(t, requester, heard, "after the thaw")
 }
 
+// A write of another request can hold nats.go's connection lock for up to roleWriteDeadline.
+//
+//nolint:paralleltest // the answer has a wall-clock bound, heldMargin.
+func TestARoleRequestReturnsItsAnswerWhileAnotherWriteHoldsTheConnection(t *testing.T) {
+	uri := testnats.URL(t)
+	service := testnats.Connect(t, uri)
+	asked := make(chan *nats.Msg, 1)
+	if _, err := service.ChanSubscribe(heldRoleEndpoint, asked); err != nil {
+		t.Fatalf("subscribe the role service: %v", err)
+	}
+	if err := service.Flush(); err != nil {
+		t.Fatalf("flush the role service's subscription: %v", err)
+	}
+	hold := testnats.StartHandshakeHold(t, uri)
+	requester := confirmedHeldRoles(t, hold)
+	conn := requester.readReplies().probed.conn
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte("ask"))
+		answered <- err
+	}()
+	request := testwait.Receive(t, "the role service to hear the request", asked)
+	testwait.Eventually(t, "the request's publish to be confirmed", func() bool {
+		requester.sends.mu.Lock()
+		defer requester.sends.mu.Unlock()
+		return requester.sends.begun == 1 && requester.sends.onTheWay == 0
+	})
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	if err := request.Respond([]byte("answer")); err != nil {
+		t.Fatalf("answer the request: %v", err)
+	}
+	guard := time.NewTimer(heldMargin)
+	defer guard.Stop()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatalf("the answered request ended with %v", err)
+		}
+	case <-guard.C:
+		t.Fatalf("the request held its answer back for %s while another write held the connection", heldMargin)
+	}
+	release()
+	requireRoleRequestsEnded(t, requester)
+}
+
 func TestAStalledWriteEndsARoleRequestAsLostAtTheWriteDeadline(t *testing.T) {
 	t.Parallel()
 	const guard = 30 * time.Second
