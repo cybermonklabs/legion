@@ -133,7 +133,8 @@ func (startup *startupState) startGitHubLoops() func() {
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow, startup.wakes.windowReadinessGap).
-			WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
+			WithRepositoryBranchRefresh(boot.ResultsGitHubRepository).
+			WithFileListBaseWorker(appCtx.ConflictWorker())
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
