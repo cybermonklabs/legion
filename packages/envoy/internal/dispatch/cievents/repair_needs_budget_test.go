@@ -260,18 +260,23 @@ func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 // objects than a pass can read, 5 of its hundred requests go for credentials and lists, and of the other
 // 95 the needs get their 4 of 10, all for runs that it can read. With nothing lost it reads all 45. Its
 // log names the requests that it counts as those of the needs: the reads and, with nothing lost, the
-// lookup of the covered repository. The controls: a pass that asks for each repository reads no run in
-// the first row; one that counts the lookup of the uncovered one, or the lists, names more.
+// lookup of the covered repository. The rows store acme's name in its own case and as Acme. Where the
+// App's own lists fail, the pass asks for each repository, and stops at the needs' share. The controls:
+// a pass that asks for each repository reads no run in the first row; one that counts the lookup of the
+// uncovered one, or the lists, names more; one that compares the case of the account's name leaves none
+// out in the second row; one that gives the lookups back without the lists asks for all 45 in the last.
 func TestRepositoriesThatTheAppDoesNotCoverTakeNoPlaceOfANeed(t *testing.T) {
 	t.Parallel()
 	const gone, covered, credentials = 45, 45, 5
 	for _, row := range []struct {
-		name                 string
-		lost                 bool
-		reads, needs, places int
+		name, account                 string
+		lost, listsFail               bool
+		reads, needs, lookups, places int
 	}{
-		{"with lost objects", true, 38, 38, CIRepairReadsPerPass},
-		{"with nothing lost", false, covered, covered + 1, covered + credentials},
+		{"with lost objects", "acme", true, false, 38, 38, 2, CIRepairReadsPerPass},
+		{"with lost objects, the account stored as Acme", "Acme", true, false, 38, 38, 2, CIRepairReadsPerPass},
+		{"with nothing lost", "acme", false, false, covered, covered + 1, 2, covered + credentials},
+		{"with lost objects, and the App's lists fail", "acme", true, true, 0, 40, 42, CIRepairReadsPerPass},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -284,7 +289,7 @@ func TestRepositoriesThatTheAppDoesNotCoverTakeNoPlaceOfANeed(t *testing.T) {
 			}
 			began := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 			for n := range gone {
-				repo := fmt.Sprintf("acme/gone-%d", n)
+				repo := fmt.Sprintf("%s/gone-%d", row.account, n)
 				w.openHead(repo, 1, needsSHA)
 				w.unresolvedRunIn(repo, int64(firstNeed+n), began.Add(time.Duration(n)*time.Second))
 			}
@@ -293,11 +298,12 @@ func TestRepositoriesThatTheAppDoesNotCoverTakeNoPlaceOfANeed(t *testing.T) {
 			}
 			rig.github.mu.Lock()
 			rig.github.uncovered = func(repo string) bool { return strings.HasPrefix(repo, "acme/gone-") }
+			rig.github.failAppLists = row.listsFail
 			rig.github.mu.Unlock()
 			rig.pass(t.Context())
 			read, sent := rig.readSoFar(0), rig.github.taken()[acme.name]
-			if read.runs != row.reads || sent.lookups != 2 {
-				t.Errorf("the pass read %d runs and asked for %d installations, want %d and 2\n%s", read.runs, sent.lookups, row.reads, rig.logs)
+			if read.runs != row.reads || sent.lookups != row.lookups {
+				t.Errorf("the pass read %d runs and asked for %d installations, want %d and %d\n%s", read.runs, sent.lookups, row.reads, row.lookups, rig.logs)
 			}
 			if all := requests(sent) + rig.github.appLists; all != row.places {
 				t.Errorf("the pass sent %d requests (%+v and %d lists of installations), want %d", all, sent, rig.github.appLists, row.places)
@@ -305,8 +311,12 @@ func TestRepositoriesThatTheAppDoesNotCoverTakeNoPlaceOfANeed(t *testing.T) {
 			if counted := fmt.Sprintf(`"read":%d,"requests":%d,`, row.reads, row.needs); !strings.Contains(rig.logs.String(), counted) {
 				t.Errorf("no line says %s\n%s", counted, rig.logs)
 			}
-			if named := fmt.Sprintf(`"count":%d`, gone-1); strings.Count(rig.logs.String(), named) != 1 {
-				t.Errorf("no line names the other %d repositories\n%s", gone-1, rig.logs)
+			named := fmt.Sprintf(`"count":%d`, gone-1)
+			if row.listsFail {
+				named = "were not listed; each of them that owes an object is asked for"
+			}
+			if strings.Count(rig.logs.String(), named) != 1 {
+				t.Errorf("not one line says %s\n%s", named, rig.logs)
 			}
 		})
 	}

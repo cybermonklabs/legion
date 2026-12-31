@@ -182,6 +182,7 @@ type budgetGitHub struct {
 	beforeLookup   func(repo string)
 	uncovered      func(repo string) bool
 	appLists       int
+	failAppLists   bool
 }
 
 func (g *budgetGitHub) coveredRepositories(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +204,10 @@ func (g *budgetGitHub) installations(w http.ResponseWriter) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.appLists++
+	if g.failAppLists {
+		http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
+		return
+	}
 	var listed []string
 	for _, a := range g.accounts {
 		listed = append(listed, fmt.Sprintf(`{"id":%d,"account":{"login":%q},"permissions":{"checks":"read","metadata":"read"}}`, a.id, a.name))
@@ -215,11 +220,11 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
 		g.mu.Lock()
-		a, ok := g.accounts[parts[1]]
+		a, ok := g.accounts[strings.ToLower(parts[1])]
 		if ok {
 			g.counts[a.name].lookups++
 		}
-		before, uncovered := g.beforeLookup, g.uncovered != nil && g.uncovered(parts[1]+"/"+parts[2])
+		before, uncovered := g.beforeLookup, g.uncovered != nil && g.uncovered(strings.ToLower(parts[1]+"/"+parts[2]))
 		g.mu.Unlock()
 		if before != nil {
 			before(parts[1] + "/" + parts[2])

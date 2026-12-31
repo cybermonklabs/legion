@@ -279,6 +279,7 @@ A later repository that names another installation, as after a reinstall, ends t
 A repository the App is not installed on costs lost objects one lookup a pass and no reads.
 Of an account's repositories that owe an object by the record, the pass looks up only the first one that the App is not installed on.
 It then reads the App's own lists, names every other such repository in one line, and sends no request for them.
+Where GitHub does not answer those lists, the pass looks up each such repository, and each lookup counts in the share of the objects that the record proves owed.
 A lookup that fails another way costs one request a pass and leaves the repository's receipts unread until the range comes round again, as any receipt whose read failed.
 Every installation's loop runs at once, so one installation's slow lookup does not hold up another's reads.
 With one read at a time, a moment in which GitHub fails costs one claim, which holds its object for 30 minutes, and not one for each read in flight.
@@ -376,7 +377,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - `dispatch ci repair: the App does not cover some repositories of an account; their owed objects remain unread` (WARNING): the App's own lists leave out `count` repositories of `account` (`repos`) that owe an object.
   Install the App on them, or leave them: the pass sends no request for them.
 
-- `dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for` (WARNING): GitHub did not answer the App's own lists, so this pass looks up each repository that owes an object.
+- `dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for` (WARNING): GitHub did not answer the App's own lists, so this pass looks up each repository that owes an object, within those objects' share of its requests.
 
 - `dispatch ci repair: the intake is stuck or holds no position; no owed object is read this pass`: copies wait and the intake has committed nothing for 2 minutes, or it has recorded no position on the copy stream.
 

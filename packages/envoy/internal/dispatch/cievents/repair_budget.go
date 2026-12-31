@@ -367,6 +367,7 @@ type installationReads struct {
 	counts        *passCounts
 	last          time.Time
 	coverageAsked bool
+	listsFailed   bool
 	readQuota     func(id int64) (quotaReading, error)
 	streamRoom    func(ctx context.Context) error
 	holds         *staleHolds
@@ -970,11 +971,13 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 			r.repos[repo] = repoUnreadable
 			s.log().Warn(r.unread("dispatch ci loss recovery: receipts of a repository remain unread"), "account", r.account,
 				"repo", repo, "error", err)
-			r.giveBack(before, true)
+			if !r.listsFailed {
+				r.giveBack(before, true)
+			}
 			if r.needs && !r.coverageAsked {
 				r.coverageAsked = true
 				before := r.own
-				s.leaveUncovered(p, r)
+				r.listsFailed = !s.leaveUncovered(p, r)
 				r.giveBack(before, false)
 			}
 			return 0, repoUnreadable, false
@@ -997,20 +1000,20 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 	return id, 0, false
 }
 
-func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) {
+func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) (listed bool) {
 	covered, err := s.coveredRepositories(p, r)
 	if err != nil {
 		if !r.deferred(err) {
 			s.log().Warn("dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for",
 				"account", r.account, "error", err)
 		}
-		return
+		return false
 	}
 	var uncovered []string
 	for _, n := range p.due {
 		owner, name, _ := strings.Cut(n.object.Repo, "/")
 		_, known := s.Publisher.GitHub.KnownRepositoryInstallation(owner, name)
-		if owner != r.account || known || r.repos[n.object.Repo] != 0 || covered[strings.ToLower(n.object.Repo)] {
+		if !strings.EqualFold(owner, r.account) || known || r.repos[n.object.Repo] != 0 || covered[strings.ToLower(n.object.Repo)] {
 			continue
 		}
 		r.repos[n.object.Repo] = repoUnreadable
@@ -1020,6 +1023,7 @@ func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) {
 		s.log().Warn("dispatch ci repair: the App does not cover some repositories of an account; their owed objects remain unread",
 			"account", r.account, "repos", strings.Join(uncovered, ","), "count", len(uncovered))
 	}
+	return true
 }
 
 func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (map[string]bool, error) {
