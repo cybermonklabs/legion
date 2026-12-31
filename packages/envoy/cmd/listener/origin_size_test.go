@@ -927,6 +927,11 @@ func TestAHandOverLogsEachPublishersAndNoticesCopyFirstPublishedOnAnAgentSubject
 	store := func(source, subject string) contracts.Envelope {
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "publishers."+id.New())
 		item.Source = source
+		if source == "dispatch" {
+			// A Dispatch copy on a session subject or Dispatch's form carries a class; a copy stored by hand has no
+			// delivery epoch, so it is a deliberate one, and the bus stores it in the broker form.
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		}
 		rig.store(t, subject, item, item.DedupeKey, subject)
 		return item
 	}

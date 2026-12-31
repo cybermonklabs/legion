@@ -314,7 +314,8 @@ func inventoryEnvelopeBytes(t *testing.T, path string, fields map[string]any, te
 		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(item, item.Topic)}}
 		headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
 	}
-	return len(marshalListenerEnvelope(t, item)), headerBytes
+	// The route measures a deliberate copy in the broker form the bus stores, so the model takes that form too.
+	return len(marshalListenerEnvelope(t, item.ForBroker())), headerBytes
 }
 
 func inventoryFrame(t *testing.T, standIn *sessionStandIn, eventID string) relayedFrame {
