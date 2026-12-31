@@ -97,7 +97,7 @@ const codegraphOwnerRetryInterval = time.Second
 
 func runCodegraphRetirementOwnerOn(ctx context.Context, c clock.Clock, start procgroup.Starter, tool, store, dir string, native bool, statfs func(int, *unix.Statfs_t) error) {
 	view := filepath.Base(codegraphCollectionLock(store, dir))
-	args := []string{"retirement-owner", "--store", store, "--view", view}
+	args := codegraphRetirementOwnerArgs(store, view, "")
 	var root *os.File
 	checkoutID := sha256.Sum256([]byte(dir))
 	for native && ctx.Err() == nil {
@@ -113,7 +113,7 @@ func runCodegraphRetirementOwnerOn(ctx context.Context, c clock.Clock, start pro
 	}
 	if root != nil {
 		defer root.Close()
-		args = append(args, "--native-checkout", dir, "--native-root-fd", "3")
+		args = codegraphRetirementOwnerArgs(store, view, dir)
 	}
 	for ctx.Err() == nil {
 		cmd := exec.CommandContext(ctx, tool, args...)
@@ -215,10 +215,10 @@ func collectCodegraphBasesOnce(ctx context.Context, c clock.Clock, start procgro
 		return retry, err
 	}
 	mark, stopMarks := c.WithTimeout(ctx, 12*time.Second)
-	runCodegraphBases(mark, c, start, true, baseTool, store, "marks", "--store", store)
+	runCodegraphBases(mark, c, start, true, baseTool, store, codegraphMarksArgs(store)...)
 	stopMarks()
 	pass, cancel := c.WithDeadline(ctx, started.Add(codegraphCollectionInterval))
-	ok := pass.Err() == nil && runCodegraphBases(pass, c, start, true, baseTool, store, "gc", "--store", store, "--bases-only")
+	ok := pass.Err() == nil && runCodegraphBases(pass, c, start, true, baseTool, store, codegraphGCArgs(store, true)...)
 	cancel()
 	if ok {
 		binary.LittleEndian.PutUint64(stamp[:], uint64(started.UnixNano()))
@@ -251,6 +251,42 @@ func codegraphBases() (tool, store string, err error) {
 	return tool, filepath.Dir(config), err
 }
 
+func codegraphRetirementOwnerArgs(store, view, nativeCheckout string) []string {
+	args := []string{"retirement-owner", "--store", store, "--view", view}
+	if nativeCheckout != "" {
+		args = append(args, "--native-checkout", nativeCheckout, "--native-root-fd", "3")
+	}
+	return args
+}
+
+func codegraphRetireIndexArgs(checkout, store string, enqueueOnly bool) []string {
+	args := []string{"retire-index", "--checkout", checkout, "--store", store}
+	if enqueueOnly {
+		args = append(args, "--enqueue-only")
+	}
+	return args
+}
+
+func codegraphMarksArgs(store string) []string {
+	return []string{"marks", "--store", store}
+}
+
+func codegraphGCArgs(store string, basesOnly bool) []string {
+	args := []string{"gc", "--store", store}
+	if basesOnly {
+		args = append(args, "--bases-only")
+	}
+	return args
+}
+
+func codegraphPrepareArgs(checkout, store string, skipGC bool) []string {
+	args := []string{"prepare", "--checkout", checkout, "--store", store}
+	if skipGC {
+		args = append(args, "--skip-gc")
+	}
+	return args
+}
+
 func runCodegraphBases(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, tool, dir string, args ...string) bool {
 	result, err := runCodegraph(ctx, c, start, podGuard, tool, dir, args...)
 	if result.stderr != "" {
@@ -278,11 +314,7 @@ func warmCodegraphIndexWithRetirementOwner(ctx context.Context, c clock.Clock, s
 	}
 	retire := func() {
 		if retireErr == nil && ctx.Err() == nil {
-			args := []string{"retire-index", "--checkout", dir, "--store", store}
-			if supervised {
-				args = append(args, "--enqueue-only")
-			}
-			runCodegraphBases(ctx, c, start, podGuard, baseTool, dir, args...)
+			runCodegraphBases(ctx, c, start, podGuard, baseTool, dir, codegraphRetireIndexArgs(dir, store, supervised)...)
 		}
 	}
 	codegraphPath, err := exec.LookPath("codegraph")
@@ -451,16 +483,13 @@ func warmCodegraphIndexWithRetirementOwner(ctx context.Context, c clock.Clock, s
 	removeRecord()
 	fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s built the index: codegraph %s took %s, done %s after launch\n", dir, subcommand, built.Round(time.Millisecond), time.Since(launched).Round(time.Millisecond))
 	if generation != "" && !supervised {
-		runCodegraphBases(ctx, c, start, podGuard, baseTool, dir, "gc", "--store", store)
+		runCodegraphBases(ctx, c, start, podGuard, baseTool, dir, codegraphGCArgs(store, false)...)
 	}
 	retire()
 }
 
 func prepareCodegraphBase(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, tool, store, checkout string, supervised bool) (string, bool) {
-	args := []string{"prepare", "--checkout", checkout, "--store", store}
-	if supervised {
-		args = append(args, "--skip-gc")
-	}
+	args := codegraphPrepareArgs(checkout, store, supervised)
 	prepared, err := runCodegraph(ctx, c, start, podGuard, tool, checkout, args...)
 	if err := errors.Join(err, ctx.Err()); err != nil {
 		fmt.Fprintf(os.Stderr, "[legion] CodeGraph prepare for %s did not complete: %v\n", checkout, err)
