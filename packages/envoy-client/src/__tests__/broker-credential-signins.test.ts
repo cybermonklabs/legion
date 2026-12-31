@@ -16,6 +16,8 @@ import {
   writeSignIn,
 } from "@legion/cipher-client/test/sign-ins";
 import {
+  ANSWER_PROJECTS_REQUIRED,
+  FORM_PROJECTS,
   FORM_REQUESTED_TOKEN_TYPE,
   PLACEHOLDER_PREFIX,
   PROXY_APPROVE_NAME,
@@ -57,10 +59,12 @@ function signInBroker(): {
   trades: ProvedTrade[];
   revoked: Set<string>;
   away: Set<string>;
+  restricted: Set<string>;
 } {
   const trades: ProvedTrade[] = [];
   const revoked = new Set<string>();
   const away = new Set<string>();
+  const restricted = new Set<string>();
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -80,7 +84,8 @@ function signInBroker(): {
         return new Response("the broker is away", { status: 503 });
       }
       const token = revoked.has(thumbprint) ? undefined : fixtureSecret("broker");
-      trades.push({ form: new URLSearchParams(await request.text()), thumbprint, token });
+      const form = new URLSearchParams(await request.text());
+      trades.push({ form, thumbprint, token });
       if (token === undefined) {
         return Response.json(
           { error: "invalid_grant", error_description: REVOKED },
@@ -92,11 +97,14 @@ function signInBroker(): {
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "DPoP",
         expires_in: 600,
+        ...(restricted.has(thumbprint) && !form.has(FORM_PROJECTS)
+          ? { [ANSWER_PROJECTS_REQUIRED]: true }
+          : {}),
       });
     },
   });
   servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away };
+  return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away, restricted };
 }
 
 async function issuerFor(answer?: (count: number) => IssuerAnswer | undefined) {
@@ -332,6 +340,31 @@ test("a sign-in the broker refused for good fails every later call in its words,
   expect(dispatch.asked).toHaveLength(0);
   expect(broker.trades.map((trade) => trade.form.get("subject_token_type"))).toEqual([
     SUBJECT_TOKEN_TYPE_PERSON,
+  ]);
+});
+
+test("a restricted member who names no project is told what to set before Dispatch is asked, and with a project the same sign-in is used at once", async () => {
+  const broker = signInBroker();
+  const dispatch = stubDispatch();
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
+  broker.restricted.add(record.thumbprint);
+
+  const told = await refusalOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}));
+  expect(told).toContain("set AGENT_SECRETS_PROJECTS to those that this session works on");
+  expect(await refusalOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}))).toBe(told);
+  expect(broker.trades).toHaveLength(1);
+  expect(dispatch.asked).toHaveLength(0);
+
+  const named = { ...env, AGENT_SECRETS_PROJECTS: "PRIV" };
+  await (await dispatchOf(named, "ses_01a9")).listAllIssues({});
+  expect(broker.trades.map((trade) => trade.thumbprint)).toEqual([
+    record.thumbprint,
+    record.thumbprint,
+  ]);
+  expect(dispatch.asked.map((one) => one.authorization)).toEqual([
+    `DPoP ${broker.trades[1]?.token}`,
   ]);
 });
 

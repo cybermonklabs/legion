@@ -91,6 +91,7 @@ go_test(
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
