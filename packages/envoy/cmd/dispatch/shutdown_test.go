@@ -674,6 +674,15 @@ func stopProgressOn(t *testing.T, c clock.Clock) *stopProgress {
 	return progress
 }
 
+func TestAStopWithNothingOpenSaysThatItWaitsForItsNextLook(t *testing.T) {
+	t.Parallel()
+	drained := make(chan struct{})
+	close(drained)
+	if got, want := stillOpen(drained, storetest.Open(t).Pool), "the next look at requests and connections"; got != want {
+		t.Fatalf("with no request and no connection open, the stop says it waits for %q, want %q", got, want)
+	}
+}
+
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
 	const line = "dispatch: the stop still waits after its exit deadline"
@@ -775,7 +784,7 @@ func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
 			}()
 			if row.request {
 				fake.AwaitArmedAt(t, "the wait for the requests in flight", afterDrain)
-				fake.Set(afterDrain)
+				fake.Advance(httpDrainBeforeDocuments)
 			}
 			looks := row.request || row.connection
 			if looks {

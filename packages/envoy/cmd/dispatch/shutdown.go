@@ -322,16 +322,19 @@ func (p *stopProgress) report(exitDeadline time.Time, pool *store.Pool) {
 }
 
 func stillOpen(drained <-chan struct{}, pool *store.Pool) string {
-	const requests, connections = "requests in flight", "connections in use"
+	var open []string
 	select {
 	case <-drained:
-		return connections
 	default:
+		open = append(open, "requests in flight")
 	}
 	if pool.Use().InUse > 0 {
-		return requests + ", " + connections
+		open = append(open, "connections in use")
 	}
-	return requests
+	if len(open) == 0 {
+		return "the next look at requests and connections"
+	}
+	return strings.Join(open, ", ")
 }
 
 func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {

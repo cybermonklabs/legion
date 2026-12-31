@@ -75,8 +75,8 @@ func (state *startupState) stopEarlyHTTP() {
 func (state *startupState) exitBoot() {
 	state.cancel()
 	state.stopEarlyHTTP()
-	if state.registration != nil {
-		deregisterAfterDrain(state.registration)()
+	if state.stopping.registration != nil {
+		deregisterAfterDrain(state.stopping.registration)()
 	}
 	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
@@ -99,7 +99,7 @@ func (state *startupState) registerBeforeLoops() bool {
 		slog.Error("dispatch: register this server process", "error", err)
 		state.exitBoot()
 	}
-	state.registration = registration
+	state.stopping.registration = registration
 	return true
 }
 
@@ -296,7 +296,7 @@ func (state *startupState) serve() {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
 			exitAfterIntakes()
 		}
-		if state.registration, err = state.joinProcessRegistry(); err != nil {
+		if state.stopping.registration, err = state.joinProcessRegistry(); err != nil {
 			if state.signals.Err() != nil && errors.Is(err, context.Canceled) {
 				waitAll(state.intakeStops)
 				waitFill()
@@ -312,7 +312,7 @@ func (state *startupState) serve() {
 			exitAfterIntakes()
 		}
 	}
-	registration := state.registration
+	registration := state.stopping.registration
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
@@ -385,7 +385,6 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	state.stopping.registration = registration
 	exitDeadline, err := serveUntilStopped(ctx, cancel, &state.stopping, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waits,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline

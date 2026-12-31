@@ -61,16 +61,15 @@ type startupState struct {
 	cancel       context.CancelFunc
 	cancelWork   context.CancelCauseFunc
 
-	listener     net.Listener
-	server       *http.Server
-	serveErr     <-chan error
-	gate         *readinessGate
-	observer     *accesslog.Observer
-	accessLines  *accesslog.Lines
-	log          *switchedLines
-	diagnostics  *accesslog.Lines
-	stopReport   *accesslog.Lines
-	registration *processes.Registration
+	listener    net.Listener
+	server      *http.Server
+	serveErr    <-chan error
+	gate        *readinessGate
+	observer    *accesslog.Observer
+	accessLines *accesslog.Lines
+	log         *switchedLines
+	diagnostics *accesslog.Lines
+	stopReport  *accesslog.Lines
 
 	runner          jobRunner
 	leaseCallers    *store.LeaseCallers

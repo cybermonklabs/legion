@@ -68,7 +68,7 @@ func (state *startupState) startDelivery() {
 	if hasIntakes {
 		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
-		stopIntakes := func() {}
+		intakes, stopIntakes := jobs[jobDeliveryIntakes].name, func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
 			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
@@ -94,6 +94,8 @@ func (state *startupState) startDelivery() {
 			stopIntakes = stop
 			if intakeGitHub != nil {
 				runner.recordJob(jobDeliveryIntakes)
+			} else {
+				intakes = "CI record watch"
 			}
 		}
 		stopLegionIntake := func() {}
@@ -126,7 +128,7 @@ func (state *startupState) startDelivery() {
 			runner.recordJob(jobCIIntake)
 		}
 		state.intakeStops = []stopStep{
-			{jobs[jobDeliveryIntakes].name, stopIntakes},
+			{intakes, stopIntakes},
 			{jobs[jobLegionIntake].name, stopLegionIntake},
 			{jobs[jobCIIntake].name, stopCIIntake},
 		}

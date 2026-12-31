@@ -495,7 +495,7 @@ func (p *Process) WaitExit(t testing.TB, after string) {
 	defer func() {
 		if !exited {
 			output := p.Output.String()
-			t.Logf("%s, which did not exit after %s, wrote:\n%s\nand answers SIGQUIT with:\n%s", p.name, after, output[max(0, len(output)-giveUpLimit):], p.stacks())
+			t.Logf("%s, which did not exit after %s, wrote:\n%s\nand answers SIGQUIT with:\n%s", p.name, after, output[max(0, len(output)-giveUpLimit):], p.stacks(len(output)))
 		}
 	}()
 	testwait.Receive(t, fmt.Sprintf("%s to exit after %s", p.name, after), p.Exited)
@@ -504,8 +504,7 @@ func (p *Process) WaitExit(t testing.TB, after string) {
 
 const giveUpLimit = 128 << 10
 
-func (p *Process) stacks() string {
-	written := p.Output.Len()
+func (p *Process) stacks(written int) string {
 	if err := p.Cmd.Process.Signal(syscall.SIGQUIT); err != nil {
 		return err.Error()
 	}
