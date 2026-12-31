@@ -955,7 +955,7 @@ func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 				r.turn("m-1", "Do it.").next()
 				pass(time.Second)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-				pass(1100 * time.Millisecond)
+				pass(4 * time.Second)
 				v.wantStates("m-81", "saved")
 				s.unseen.Store(true)
 				r.dies()

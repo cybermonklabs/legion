@@ -784,7 +784,10 @@ func TestAMessageThatAppearsSoonAfterItsTurnGetsNoTurn(t *testing.T) {
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
 			text := <-turn.Steers()
-			time.AfterFunc(time.Second, func() { turn.ShowSteered(text) })
+			time.AfterFunc(time.Second, func() {
+				turn.ShowSteered(text)
+				turn.ShowAnswer()
+			})
 			return agentruntest.Outcome{}
 		}
 		v := r.viewAs(ana, "write")
