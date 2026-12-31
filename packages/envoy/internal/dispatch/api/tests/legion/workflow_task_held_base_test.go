@@ -84,8 +84,9 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     send join's delivery back, within the backoff step that main would have read at.
 //   - recheck_while_held: the same, with the base write after a minute, past main's first backoff
 //     step, and the settle that holds the return also finds a joined decision stale
-//     (core.ErrReportStale), so it leaves a retry mark too. The branch head is not read again
-//     before the base write.
+//     (core.ErrReportStale), so it leaves a recheck mark too. The recheck runs at main's first
+//     backoff step (30 seconds), as on main, and the branch head is not read again before the base
+//     write.
 //   - same_base_after_revert: GitHub's head of main goes back to the recorded base with no event,
 //     and the window reconcile then writes that same base, a write that owes the issue nothing
 //     (check_states_owe_merge_basis). The write alone (the trigger check_states_base_moved) makes the
@@ -141,6 +142,19 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			reads := run.github.branchReads()
 			if len(reads) < 2 || reads[1] < held.after || reads[1]-reads[0] > held.by {
 				t.Fatalf("the branch head was read at %v; want a read when the head moved and the next one from %v, at most %v after the first", reads, held.after, held.by)
+			}
+			if held.path.rechecks != 0 {
+				next := time.Duration(-1)
+				for _, at := range run.joinedAt {
+					if at > run.staleAt {
+						next = at
+						break
+					}
+				}
+				if hold := reads[0] - run.staleAt; hold < 0 || hold >= 10*time.Second || next < run.staleAt+30*time.Second || next >= held.after {
+					t.Fatalf("the joined settle was answered stale at %v, the branch head was read at %v and the next joined settle ran at %v; want the stale answer in the round of the first read, and the recheck from %v and before the base write at %v",
+						run.staleAt, reads, next, run.staleAt+30*time.Second, held.after)
+				}
 			}
 			if decision := run.r.Decision(t); decision != "stale" {
 				t.Fatalf("join's receipt is %q at %v; want stale", decision, held.horizon)
@@ -211,6 +225,8 @@ type heldRun struct {
 	next    int
 
 	rechecks       int
+	staleAt        time.Duration
+	joinedAt       []time.Duration
 	wroteWhileHeld bool
 }
 
@@ -239,10 +255,13 @@ func newHeldRun(t *testing.T, path heldPath) *heldRun {
 	deps.ConflictWorker = conflicts.NewClient(server.URL, server.Client())
 	hooks := core.CheckStatesHooksForTest{}
 	(*core.CheckStatesHooksAfterJoinedForTest(&hooks)) = func(_ string, err error) error {
-		if run.rechecks < path.rechecks {
+		now := run.clock()
+		if err == nil && run.rechecks < path.rechecks {
 			run.rechecks++
+			run.staleAt = now
 			return core.ErrReportStaleForTest
 		}
+		run.joinedAt = append(run.joinedAt, now)
 		return err
 	}
 	(*core.CheckStatesHooksAfterComputeForTest(&hooks)) = func(string) {
