@@ -98,7 +98,7 @@ func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
 		generation: command.Generation,
 		binary:     agentSecretsOn(path),
 		roleKeyDir: shimwire.EnvValue(command.Env, agentSecretsKeyDirVariable),
-		keyDir:     roleKeyDirOf(m.cfg, m.role),
+		keyDir:     onRealRoot(cmp.Or(m.cfg.RolesDir, m.cfg.fixedRoot()), roleKeyDirOf(m.cfg, m.role)),
 		tokenFile:  podTokenFileOf(m.cfg),
 		providers:  command.Agent.ProviderEnvDir,
 		commands:   m,

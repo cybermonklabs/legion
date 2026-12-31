@@ -258,7 +258,7 @@ func (j *Journal) load(dir string, flock func(fd, how int) error) error {
 		return err
 	}
 	for _, name := range names {
-		if strings.HasPrefix(name, fileName+temporarySuffix) {
+		if name == fileName+temporarySuffix || strings.HasPrefix(name, fileName+temporarySuffix+".") {
 			if err := rolefile.Unlinkat(int(j.dir.Fd()), name, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return &fs.PathError{Op: "remove", Path: filepath.Join(dir, name), Err: err}
 			}

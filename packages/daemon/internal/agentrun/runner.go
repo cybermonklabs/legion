@@ -25,7 +25,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -67,7 +66,9 @@ const (
 // message of that prompt is there twice.
 //
 // The agent's socket listens before the program starts, and answers not-open until the conversation is
-// open. The socket of the clients also listens then, and answers when the conversation is open.
+// open. The socket of the clients also listens then, and answers when the conversation is open. Both
+// files stay after Run: the caller removes the agent's with the directory of the start, and the next Run
+// replaces the clients'.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
 		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -77,6 +78,7 @@ func Run(ctx context.Context, settings Settings, program Program, host Host, dae
 		if err != nil {
 			return nil, fmt.Errorf("listen for the agent and its clients: %w", err)
 		}
+		listener.(*net.UnixListener).SetUnlinkOnClose(false)
 		return listener, nil
 	}, time.Now)
 }

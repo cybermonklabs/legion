@@ -96,7 +96,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
   For an order of the daemon and for the result of a job, only the conversation counts.
   A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
-  A message that went into a turn and left no trace there goes in again only as a prompt, unless a person stopped that turn.
+  A message that went into a turn and left no trace there goes in again only as a prompt, unless a person stopped that turn or the turn failed.
   The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
   The journal says until then that the message is unread, so a new launcher does the same.

@@ -813,7 +813,6 @@ type manager struct {
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
 	signal             func(pid int, sig syscall.Signal) error
-	runAgent           func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error
 	frameDecoded       func(frame shimwire.Frame)
 	stopAsked          func()
 	clock              redialClock

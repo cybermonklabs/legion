@@ -2,7 +2,9 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +24,31 @@ func agentManager(t *testing.T) *manager {
 	m.private = t.TempDir()
 	m.guard = &pidGuard{}
 	return m
+}
+
+func TestTheClientsSocketHasItsDirectoryBehindASymlinkOfTheImage(t *testing.T) {
+	t.Parallel()
+	image := shortTempDir(t)
+	if err := errors.Join(os.MkdirAll(filepath.Join(image, "run", "roles"), 0o755), os.Symlink("run", filepath.Join(image, "var-run"))); err != nil {
+		t.Fatal(err)
+	}
+	m := agentManager(t)
+	m.role, m.cfg.RolesDir = "tester", filepath.Join(image, "var-run", "roles")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "role.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, _, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(dir, "role.md"),
+	}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir)
+	if err != nil {
+		t.Fatalf("an agent whose roles directory lies behind a symlink of the image does not start: %v", err)
+	}
+	listener, err := net.Listen("unix", settings.Clients)
+	if err != nil {
+		t.Fatalf("nobody can join the agent at %s: %v", settings.Clients, err)
+	}
+	_ = listener.Close()
 }
 
 func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {

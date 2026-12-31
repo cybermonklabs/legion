@@ -127,8 +127,11 @@ func (r *runner) readAnswer(saved *savedRequest) {
 }
 
 func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
+	return decodeAnswer(r.readSaved(key + launcherwire.SavedAnswerSuffix))
+}
+
+func decodeAnswer(data []byte, err error) (launcherwire.SavedAnswer, error) {
 	var answer launcherwire.SavedAnswer
-	data, err := r.readSaved(key + launcherwire.SavedAnswerSuffix)
 	if err != nil {
 		return answer, err
 	}
@@ -136,7 +139,19 @@ func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
 }
 
 func (r *runner) readSaved(name string) ([]byte, error) {
-	file, err := rolefile.OpenFile(filepath.Join(r.settings.Saved, name), unix.O_RDONLY, 0)
+	if filepath.Base(name) != name {
+		return nil, fmt.Errorf("%q is no name of a file in %s", name, r.settings.Saved)
+	}
+	dir, err := rolefile.OpenDir(r.settings.Saved)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return readIn(dir, name)
+}
+
+func readIn(dir *os.File, name string) ([]byte, error) {
+	file, err := rolefile.OpenRegular(int(dir.Fd()), name, filepath.Join(dir.Name(), name), unix.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -259,16 +274,16 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return false, err
 	}
-	name := key + launcherwire.SavedAnswerSuffix
+	name, op := key+launcherwire.SavedAnswerSuffix, "link"
 	err = unix.Linkat(dirfd, temporary, dirfd, name, 0)
 	if errors.Is(err, unix.EEXIST) {
-		if _, unread := r.savedAnswer(key); unread == nil {
+		if _, unread := decodeAnswer(readIn(dir, name)); unread == nil {
 			return false, nil
 		}
-		err = unix.Renameat(dirfd, temporary, dirfd, name)
+		op, err = "rename", unix.Renameat(dirfd, temporary, dirfd, name)
 	}
 	if err != nil {
-		return false, &os.LinkError{Op: "link", Old: file.Name(), New: filepath.Join(r.settings.Saved, name), Err: err}
+		return false, &os.LinkError{Op: op, Old: file.Name(), New: filepath.Join(r.settings.Saved, name), Err: err}
 	}
 	return true, dir.Sync()
 }
@@ -307,7 +322,7 @@ func (r *runner) dropSaved() {
 func makeSaved(path string) error {
 	parent, err := rolefile.OpenDir(filepath.Dir(path))
 	if err != nil {
-		return fmt.Errorf("make the directory of the saved requests: %w; %s", err, journal.ForAPerson)
+		return journal.Refusal(fmt.Errorf("make the directory of the saved requests: %w", err))
 	}
 	defer parent.Close()
 	if err := rolefile.Mkdirat(int(parent.Fd()), filepath.Base(path), 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
@@ -315,7 +330,7 @@ func makeSaved(path string) error {
 	}
 	fd, err := rolefile.OpenDirectory(int(parent.Fd()), filepath.Base(path), path)
 	if err != nil {
-		return fmt.Errorf("make the directory of the saved requests: %w; %s", err, journal.ForAPerson)
+		return journal.Refusal(fmt.Errorf("make the directory of the saved requests: %w", err))
 	}
 	_ = unix.Close(fd)
 	if err := parent.Sync(); err != nil {

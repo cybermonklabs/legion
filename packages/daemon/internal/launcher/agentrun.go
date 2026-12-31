@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,8 +31,8 @@ import (
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
-	if m.runAgent != nil {
-		return m.runAgent
+	if m.cfg.runAgent != nil {
+		return m.cfg.runAgent
 	}
 	return agentrun.Run
 }
@@ -232,7 +233,7 @@ func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, 
 	run := func(ctx context.Context, argv, env []string) error {
 		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: settings.Directory})
 	}
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, dir, run)
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
 	if route.File != "" {
 		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
 	}
@@ -579,11 +580,11 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
+		kept = append(kept, onRealRoot(m.cfg.RolesDir, filepath.Dir(clients)), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
-			return agentrun.Settings{}, nil, fmt.Errorf("make the directory %s: %w; %s", each, err, journal.ForAPerson)
+			return agentrun.Settings{}, nil, journal.Refusal(fmt.Errorf("make the directory %s: %w", each, err))
 		}
 	}
 	servers := make([]acp.McpServer, 0, len(order.ToolServers))

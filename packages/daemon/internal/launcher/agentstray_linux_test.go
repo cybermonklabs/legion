@@ -310,10 +310,9 @@ func TestALauncherToldToEndStaysUntilTheAgentsProcessesAreGone(t *testing.T) {
 	}
 }
 
-// TestAStopDoesNotWaitForASlowDisk holds the runner right after the save of a turn's start, under its
-// lock, as a disk does whose sync does not return: while the hold file is there, the daemon's Changed
-// does not return.
-func TestAStopDoesNotWaitForASlowDisk(t *testing.T) {
+// TestAStopDoesNotWaitForARunnerThatIsHeld holds the runner right after the save of a turn's start,
+// under its lock: while the hold file is there, the daemon's Changed does not return.
+func TestAStopDoesNotWaitForARunnerThatIsHeld(t *testing.T) {
 	t.Parallel()
 	a := newStrayRig(t)
 	conversation := a.conversation(t)
@@ -327,7 +326,7 @@ func TestAStopDoesNotWaitForASlowDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	if read, err := asked.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the runner answered (%d bytes, %v), so its save did not hold it and this test shows nothing", read, err)
+		t.Fatalf("the runner answered (%d bytes, %v), so nothing held it and this test shows nothing", read, err)
 	}
 	a.orderStop(strayGeneration, time.Minute)
 	if !testwait.Holds(writersStopWithin, testwait.Poll, func() bool { return len(stillAlive(t, a.agent)) == 0 }) {

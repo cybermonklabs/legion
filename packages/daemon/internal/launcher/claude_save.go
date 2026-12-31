@@ -217,6 +217,7 @@ func (k *claudeKeeper) startSocket(path string) error {
 	if err != nil {
 		return fmt.Errorf("listen for save requests of Claude Code session %s: %w", k.session, err)
 	}
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
 	if err := os.Chmod(path, 0o600); err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("make the save socket of Claude Code session %s private: %w", k.session, err)

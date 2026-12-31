@@ -677,6 +677,13 @@ func TestACallOnAPathFollowsNoSymlinkAnywhereInIt(t *testing.T) {
 		{"StatFile", func(dir string) error { _, err := StatFile(filepath.Join(dir, "file")); return err }},
 		{"Remove", func(dir string) error { return Remove(filepath.Join(dir, "file")) }},
 		{"ReadNames", func(dir string) error { _, err := ReadNames(dir); return err }},
+		{"OpenDir", func(dir string) error {
+			opened, err := OpenDir(dir)
+			if err == nil {
+				_ = opened.Close()
+			}
+			return err
+		}},
 		{"MakeDirectories", func(dir string) error { return MakeDirectories(filepath.Join(dir, "made", "below"), 0o700) }},
 	} {
 		for _, at := range []string{"the directory", "a directory above it"} {

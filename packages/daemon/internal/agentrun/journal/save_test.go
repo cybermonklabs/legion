@@ -431,6 +431,36 @@ func TestOpenRefusesAFileThatItCannotRead(t *testing.T) {
 	}
 }
 
+func TestARefusalSaysWhatAPersonHasToDoOnlyWhenWhatLiesAtThePathIsTheCause(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		says bool
+	}{
+		"content that cannot be read as a journal": {errors.New("unexpected end of JSON input"), true},
+		"a file where a directory belongs":         {&fs.PathError{Op: "open", Path: "/state/agent", Err: syscall.ENOTDIR}, true},
+		"a directory where a file belongs":         {&fs.PathError{Op: "remove", Path: "/state/agent", Err: syscall.EISDIR}, true},
+		"no permission":                            {&fs.PathError{Op: "open", Path: "/state/agent", Err: syscall.EACCES}, false},
+		"a full disk":                              {&fs.PathError{Op: "mkdir", Path: "/state/agent", Err: syscall.ENOSPC}, false},
+		"a disk that cannot be read":               {&fs.PathError{Op: "read", Path: "/state/agent", Err: syscall.EIO}, false},
+		"a disk that takes no change":              {&fs.PathError{Op: "mkdir", Path: "/state/agent", Err: syscall.EROFS}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := Refusal(tc.err)
+			if says := strings.Contains(err.Error(), ForAPerson); !errors.Is(err, tc.err) || says != tc.says {
+				t.Errorf("Refusal = %v, which says what a person has to do: %t, want %t", err, says, tc.says)
+			}
+		})
+	}
+	dir := t.TempDir()
+	full := &fs.PathError{Op: "sync", Path: dir, Err: syscall.ENOSPC}
+	_, err := open(dir, time.Now, syscall.Flock, func(*os.File) error { return full })
+	if !errors.Is(err, full) || strings.Contains(err.Error(), ForAPerson) {
+		t.Errorf("Open on a full disk = %v, want its error without what a person has to do", err)
+	}
+}
+
 func TestAJournalIsOpenOnceUntilItIsClosed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -563,8 +593,10 @@ func TestAJournalThatAnEarlierReleaseWroteOpens(t *testing.T) {
 	for name, content := range map[string]string{
 		"state.json": `{"v":1,"conversation":{"id":"conversation-1","cwd":"/work"},` +
 			`"launch":{"issue":"TEST-1","task":"implement","attempt":"attempt-1","launch":1,"binding_id":"binding-1"}}`,
-		"state.json.new": `{"v":1`,
-		"lock":           "",
+		"state.json.new":        `{"v":1`,
+		"state.json.new.A7":     `{"v":1`,
+		"state.json.newer-copy": `{"v":1}`,
+		"lock":                  "",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -578,13 +610,14 @@ func TestAJournalThatAnEarlierReleaseWroteOpens(t *testing.T) {
 	if got, has := j.Launch(); !has || got != launch(1) {
 		t.Errorf("the journal has the launch %+v, %t; want %+v", got, has, launch(1))
 	}
-	if left := names(t, dir); !slices.Equal(left, []string{lockName, fileName}) {
-		t.Errorf("after the open the directory has %q, want what a save left behind removed", left)
+	kept := []string{lockName, fileName, "state.json.newer-copy"}
+	if left := names(t, dir); !slices.Equal(left, kept) {
+		t.Errorf("after the open the directory has %q, want only what a save left behind removed", left)
 	}
 	if err := j.SetLaunch(launch(2)); err != nil {
 		t.Fatal(err)
 	}
-	if left := names(t, dir); !slices.Equal(left, []string{lockName, fileName}) {
+	if left := names(t, dir); !slices.Equal(left, kept) {
 		t.Errorf("after a save the directory has %q", left)
 	}
 }
