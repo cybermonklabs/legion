@@ -540,7 +540,8 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWait task_wait",
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
-		"one of the two answers of the route has it": {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
+		"an answer at a past time can lack it, and the daemon asks for none": {"ArtifactBlock id"},
+		"one of the two answers of the route has it":                         {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
 	},
 	nullReadsAsZero: {
 		"no close is refused with an empty code": {"IssueCloseRecord code"},
