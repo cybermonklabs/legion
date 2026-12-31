@@ -51,6 +51,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
+import { withRefusalReason } from "../inbox/answer-failure";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -426,12 +427,12 @@ export function ApprovalChip({
 }: ApprovalChipProps): ReactNode {
   const { approval } = artifact;
   const [reviewsOpen, setReviewsOpen] = useState(false);
-  const [requestChangesOpen, setRequestChangesOpen] = useState(false);
+  const [changesFor, setChangesFor] = useState<number | undefined>(undefined);
+  const requestChangesOpen = changesFor !== undefined;
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly artifactId: string;
     readonly error: Error;
   } | null>(null);
-  const changesFor = useRef<number | undefined>(undefined);
   const oldVersionId = useId();
   const drawsActions =
     approval !== undefined && approval.state !== "draft" && variant === "header" && showActions;
@@ -488,13 +489,13 @@ export function ApprovalChip({
       setKeptRefusal(null);
       setFormRefusal(refusalKey, undefined);
       settlePress(at);
-      if (page === null) setRequestChangesOpen(false);
+      if (page === null) setChangesFor(undefined);
       onReviewed?.();
       const rereads = reviewReadKeys(reviewed).map((queryKey) =>
         queryClient.invalidateQueries({ queryKey })
       );
       if (page === null) return readWithinBound(Promise.all(rereads));
-      return Promise.all(rereads).then(() => setRequestChangesOpen(false));
+      return Promise.all(rereads).then(() => setChangesFor(undefined));
     },
   });
   const pending = review.isPending || review.keptPending;
@@ -572,6 +573,7 @@ export function ApprovalChip({
   }
 
   const shownVersion = documentVersion(approval, artifact.id);
+  const awaitsReview = approval.state === "awaiting" || approval.version !== shownVersion;
   const oldVersion =
     pageVersion === undefined || pageVersion === shownVersion
       ? undefined
@@ -604,8 +606,7 @@ export function ApprovalChip({
     settledAction.current = null;
     sentWatch.take();
     if (page === null || isReviewVersionMoved(review.error)) clearChangeRequestRefusal();
-    changesFor.current = shownVersion;
-    setRequestChangesOpen(true);
+    setChangesFor(shownVersion);
   });
 
   const refusalLine = (words: string): ReactNode => (
@@ -620,7 +621,7 @@ export function ApprovalChip({
   const reviewNotice = (): ReactNode => {
     if (formRefusal !== undefined) return refusalLine(formRefusal.message);
     if (shownRefusal === undefined && isReviewVersionMoved(answeredRefusal)) {
-      return pending || requestChangesOpen
+      return pending || requestChangesOpen || !awaitsReview
         ? null
         : refusalLine(movedText(answeredRefusal, artifact.name, REVIEW_WORDS.read_then_review));
     }
@@ -772,11 +773,15 @@ export function ApprovalChip({
           onClose={() => setReviewsOpen(false)}
         />
       ) : null}
-      {requestChangesOpen ? (
+      {changesFor === undefined ? null : (
         <RequestChangesDialog
           documentName={artifact.name}
           error={changeRequestRefused && !answeredSince ? review.error : null}
-          initialReason={keptReason ?? formRefusal?.changesReason}
+          initialReason={
+            formRefusal?.changesReason === undefined
+              ? keptReason
+              : withRefusalReason(formRefusal.changesReason, keptReason ?? "")
+          }
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
           onClose={() => {
@@ -786,7 +791,7 @@ export function ApprovalChip({
               settledAction.current = null;
               sentWatch.take();
             }
-            setRequestChangesOpen(false);
+            setChangesFor(undefined);
           }}
           onStop={review.stop}
           onSubmit={(reason) =>
@@ -795,11 +800,7 @@ export function ApprovalChip({
               sendWatched("changes_requested");
               review.mutate({
                 artifact,
-                input: {
-                  reason,
-                  state: "changes_requested",
-                  version: changesFor.current ?? shownVersion,
-                },
+                input: { reason, state: "changes_requested", version: changesFor },
                 refusalKey: formRefusalKey,
               });
             })
@@ -807,7 +808,7 @@ export function ApprovalChip({
           project={artifact.project}
           saving={pending}
         />
-      ) : null}
+      )}
     </div>
   );
 }

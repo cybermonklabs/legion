@@ -130,6 +130,7 @@ function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={isClosed}
       issue={issue}
       priorityWrite={idlePriorityWrite}
@@ -495,6 +496,7 @@ function Header({
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={idlePriorityWrite}
@@ -1841,6 +1843,7 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       client,
       <IssueHeader
         documentArtifact={undefined}
+        documentPageVersion={undefined}
         isClosed={isClosed}
         issue={dated}
         priorityWrite={idlePriorityWrite}

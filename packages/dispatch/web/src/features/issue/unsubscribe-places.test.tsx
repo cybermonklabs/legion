@@ -182,6 +182,7 @@ async function openHeader(): Promise<OpenPlace> {
     client,
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={false}
       issue={ISSUE}
       priorityWrite={idlePriorityWrite}

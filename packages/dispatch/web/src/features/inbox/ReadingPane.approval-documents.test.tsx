@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -11,7 +11,8 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerAskAnswers } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type MyInboxRead } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -310,7 +311,20 @@ function HandOnWrites({ children }: { children: ReactNode }): ReactNode {
   return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
 }
 
-function renderApproval(ask: InboxRow, fake = fakeDocumentRuntime({ text: "The live document" })) {
+function Pane({ ask }: { readonly ask: InboxRow }): ReactNode {
+  return <ReadingPane onAnswered={() => {}} row={{ ask, kind: "ask" }} viewer="alice" />;
+}
+
+function PaneOfTheList({ ask }: { readonly ask: InboxRow }): ReactNode {
+  const { data } = useQuery({ ...inboxQuery(), initialData: [ask] });
+  return <Pane ask={data.find(({ id }) => id === ask.id) ?? ask} />;
+}
+
+function renderApproval(
+  ask: InboxRow,
+  fake = fakeDocumentRuntime({ text: "The live document" }),
+  Shown = Pane
+) {
   const runtime = { ...fake.runtime, createEditor: paintChanges(fake.runtime.createEditor) };
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -325,11 +339,7 @@ function renderApproval(ask: InboxRow, fake = fakeDocumentRuntime({ text: "The l
               <HandOnWrites>
                 <SnoozeWrites>
                   <AskAssignWritesProvider>
-                    <ReadingPane
-                      onAnswered={() => {}}
-                      row={{ ask: row, kind: "ask" }}
-                      viewer="alice"
-                    />
+                    <Shown ask={row} />
                   </AskAssignWritesProvider>
                 </SnoozeWrites>
               </HandOnWrites>
@@ -1320,6 +1330,58 @@ test("a request for changes that a newer version refused names the version the c
     getAsk.mockRestore();
   }
 });
+
+function inboxHolding(ask: InboxRow): MyInboxRead {
+  return {
+    answer: {
+      counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+      items: [{ ask, at: ask.created_at, kind: "ask", type: "approval" }],
+      total: 1,
+    },
+    asOf: ask.created_at,
+  } as unknown as MyInboxRead;
+}
+
+for (const press of ["Approve", "Send request for changes"] as const) {
+  test(`${press} that Dispatch refuses because the request changed reads the Inbox's list again, so the next one names the newer version`, async () => {
+    const user = userEvent.setup();
+    const row = decided(specApproval());
+    const moved = requestAt(row, 5);
+    texts["artifact-1:5"] = versionText(5, SPEC_V4);
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ask: moved, ...moved.thread });
+    const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(inboxHolding(moved));
+    const answerAsk = answerAskAnswers().mockRejectedValue(
+      new ApiError(409, { code: "ASK_EDITED", error: "the request changed" })
+    );
+    const { view } = renderApproval(row, undefined, PaneOfTheList);
+    const send = async (times: number) => {
+      const button = foot().getByRole("button", { name: press });
+      await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+      await user.click(button);
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(times));
+    };
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      if (press !== "Approve") {
+        await user.click(foot().getByRole("button", { name: "Request changes" }));
+        await user.type(foot().getByRole("textbox", { name: "Reason (required)" }), "Name it.");
+      }
+      await send(1);
+      expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+      await send(2);
+      expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
+        row.edited_at,
+        MOVED_AT,
+      ]);
+    } finally {
+      view.unmount();
+      answerAsk.mockRestore();
+      getAsk.mockRestore();
+      getMyInbox.mockRestore();
+    }
+  });
+}
 
 test("a move of the request whose document and version reads fail keeps the drawn version under the failure, holds Approve, and Retry draws the named one", async () => {
   const user = userEvent.setup();

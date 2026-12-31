@@ -324,9 +324,9 @@ with the approval state:
 
 Choose the chip to see the review history. Beside it:
 
-- **Approve** approves the version your page shows. When the approved version is out of date, the
-  button names that version, for example **Approve v13**.
-- **Request changes** asks you for a reason, which goes back to the agent.
+- **Approve** names the version your page shows. When the approved version is out of date, the
+  button says which one that is, for example **Approve v13**.
+- **Request changes** names that version too. It asks you for a reason, which goes back to the agent.
 
 If a new version is saved before Dispatch gets your review, Dispatch records nothing. The page says
 so, and the review stays in **Pending changes** with the reason you wrote, until you review the

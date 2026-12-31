@@ -118,7 +118,7 @@ export function IssueHeader({
   state,
 }: {
   documentArtifact: Artifact | undefined;
-  documentPageVersion?: number | undefined;
+  documentPageVersion: number | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   priorityWrite: IssuePriorityWrite;

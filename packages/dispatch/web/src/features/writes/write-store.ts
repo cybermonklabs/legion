@@ -152,6 +152,7 @@ export interface WriteKind<D, K = D> {
     awaited: boolean
   ) => Promise<void> | void;
   readonly undone?: (client: QueryClient, write: Write<D>) => void;
+  readonly refused?: (client: QueryClient, write: Write<D>) => void;
   readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
   readonly draft?: (write: Write<D>) => string | undefined;
   readonly supersedes?: (refused: Write<D>, unsent: Write<D>) => boolean;
@@ -1293,6 +1294,7 @@ export class Writes {
     else this.#remove(entry);
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
     kinds.get(write.kind)?.undone?.(this.#client, write);
+    kinds.get(write.kind)?.refused?.(this.#client, write);
     const readBack = this.#reread(entry.rereads);
     this.#emit({
       kind: "refused",
