@@ -484,32 +484,87 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 	}
 }
 
+// R24: inputs that share one pull request share its checks, so a failed check there fails each of
+// them, and the report needs no failed_tasks. Control: trace a failure only to a pull request of
+// exactly one input, and the report is refused for want of failed_tasks.
+func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+	producer := f.Worker(t, "session-implementer")
+	inputs := map[string]string{}
+	for _, task := range []string{"left", "right"} {
+		input := f.Take(t, task, f.Team)
+		f.ReportFor(t, input, f.ConfirmAt(t, input, producer, apitest.TaskWorkflowHead), producer,
+			report.Facts{Summary: "Input " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+		inputs[task] = input
+	}
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+		Check: "proof", State: "no", Reason: "fail", Version: 1}))
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	requireInputsReturned(t, f, inputs)
+}
+
 // R24: when the checks of a test of several inputs cannot show which input a failure belongs to,
 // Dispatch refuses a report that names no failed task and asks for failed_tasks, also while the
-// checks wait. Control: accept the waiting report, and its later failure is never decided.
+// checks wait. A check that fails after such a report passed fails every input, since the checks
+// cannot tell them apart. Control: accept the waiting report, or leave the later failure
+// undecided, and the report is never decided.
 func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
 	producer := f.Worker(t, "session-implementer")
-	for _, task := range []string{"left", "right"} {
+	inputs := map[string]string{}
+	for task, pull := range map[string]int{"left": apitest.SettlementPull + 1, "right": apitest.SettlementPull + 2} {
+		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+		apitest.SeedExec(t, f.Database, "give the "+task+" pull request its own branch",
+			`update pull_request_heads set head_ref = $4 where repo = $1 and issue_key = $2 and number = $3`, apitest.SettlementRepo, f.Issue.Key, pull, task)
+		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
 		input := f.Take(t, task, f.Team)
-		f.ReportFor(t, input, f.ConfirmAt(t, input, producer, apitest.TaskWorkflowHead), producer,
-			report.Facts{Summary: "Input " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+		binding := uuid.NewString()
+		apitest.WantStatus(t, "confirm the "+task+" input on its own pull request", f.Call(t, http.MethodPut, "/runs/"+input+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+			"team_run": f.Team, "session": producer.Token, "binding_id": binding, "agent_key": producer.Token,
+			"repository": apitest.SettlementRepo, "pull_request": pull, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, input),
+		}), http.StatusOK)
+		f.ReportFor(t, input, binding, producer, report.Facts{Summary: "Produced the " + task + " work", Commit: apitest.TaskWorkflowHead, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
+		inputs[task] = input
 	}
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
-	facts := report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+	proof := func(state, reason string) api.CheckStateAtForTest {
+		return *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: state, Reason: reason, Version: 1})
+	}
+	facts := report.Facts{Summary: "Ran the test's own pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"}
 	for _, reason := range []string{"no_result", "fail"} {
-		f.PublishAt(t, apitest.TaskWorkflowHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
-			Check: "proof", State: "no", Reason: reason, Version: 1}))
+		f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", reason))
 		apitest.RequireRefusedNaming(t, "a report with the check "+reason+" and no failed_tasks", f.Submit(t, attempt, binding, tester, facts),
 			http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
 	}
-	facts.FailedTasks = []string{"right"}
-	f.RequireStoredDecision(t, f.ReportFor(t, attempt, binding, tester, facts).ID, "fail")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("yes", ""))
+	receipt := f.ReportFor(t, attempt, binding, tester, facts)
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	requireInputsReturned(t, f, inputs)
+}
+
+func requireInputsReturned(t *testing.T, f testserver.TaskSettlementFixture, inputs map[string]string) {
+	t.Helper()
+	after := f.Workflow(t)
+	for task, input := range inputs {
+		if next := apitest.TaskSlotIn(t, after, task).Attempt; next == input || apitest.TaskAttemptIn(t, after, next).Previous != input {
+			t.Fatalf("the failure did not return the %s input %s: %+v", task, input, after.Tasks)
+		}
+	}
 }
 
 // R7 and v-testing-no-single-verdict: the recorded checks decide a tester's report whatever verdict it
@@ -596,6 +651,25 @@ func TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion(t *
 				t.Fatalf("after a later push the dependent is ready=%t, want the %s decision kept", ready, tc.want)
 			}
 		})
+	}
+}
+
+// R7: a tester's pass that names no commit stands on the commit Dispatch tested, so the merge of
+// that work can count it. Control: require the commit named in the report, and the pass of a
+// separately merged input's test never stands.
+func TestTaskTesterPassWithoutACommitStandsOnTheTestedCommit(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
+	source := f.Take(t, "join", f.Team)
+	f.ReportJoin(t, source, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !a.PassStands || a.TestedCommit != apitest.TaskWorkflowHead {
+		t.Fatalf("the pass of a report without a commit does not stand on the tested commit: %+v", a)
 	}
 }
 

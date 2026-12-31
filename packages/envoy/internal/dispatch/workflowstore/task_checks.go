@@ -26,11 +26,15 @@ func TestedHead(placement *report.Placement, commit string) string {
 }
 
 // CompletionHead is the commit whose checks decide a testing report that arrives now: the commit
-// it names, or else the current head of the launch's own pull request.
+// it names, or else the current head of the launch's own pull request. A pull request that a
+// repository rename or reuse put under the launch's name is not the launch's own.
 func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string) string {
 	if commit == "" && placement.PullRequest > 0 {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) {
-			return pull.Head
+			facts := w.pullFacts(pull)
+			if (report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
+				return pull.Head
+			}
 		}
 	}
 	return TestedHead(placement, commit)
@@ -43,6 +47,18 @@ func testedHead(a *TaskAttempt, placement *report.Placement) string {
 		return a.TestedCommit
 	}
 	return TestedHead(placement, a.Report.Commit)
+}
+
+// checkedCommit is the commit a checking task's current report stands on: the commit it names, or
+// for a testing report that names none, the commit Dispatch tested.
+func checkedCommit(a *TaskAttempt) string {
+	switch {
+	case a.Report == nil:
+		return ""
+	case a.Report.Commit != "":
+		return a.Report.Commit
+	}
+	return a.TestedCommit
 }
 
 func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
