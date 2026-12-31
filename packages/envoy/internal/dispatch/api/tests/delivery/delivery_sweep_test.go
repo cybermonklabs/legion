@@ -1075,6 +1075,95 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 	})
 }
 
+// TestAResumePassNamesEachSweepThatItsEndCutsOff ends a resume pass after one statement, or in the
+// claim of a stopped Define. The log names once each sweep that still has work then, and each that
+// the pass has not begun. A stop of the process names none.
+//
+//nolint:paralleltest // it swaps the default logger (apitest.CaptureLog, logtest.SetDefault).
+func TestAResumePassNamesEachSweepThatItsEndCutsOff(t *testing.T) {
+	strandQuestion := func(rig testserver.SweepRig, _, document string) { rig.StrandSideQuestions(document, 1, "30 seconds") }
+	strandDefine := func(rig testserver.SweepRig, _, document string) { rig.StrandStoppedDefine(document) }
+	strandMentions := func(rig testserver.SweepRig, issue, _ string) { rig.StrandMentions(issue, 2, "10 minutes", false) }
+	for _, test := range []struct {
+		name, after     string
+		claim, shutdown bool
+		strand          func(rig testserver.SweepRig, issue, document string)
+		want            []string
+	}{
+		{name: "before the read of the owed side questions", after: "update definitions set", strand: strandQuestion,
+			want: []string{"owed side questions", "stopped Defines", "undeliverable mentions", "superseded mentions"}},
+		{name: "before the send of the owed side questions", after: "select id::text from definitions", strand: strandQuestion,
+			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions", "owed side questions"}},
+		{name: "between the read of the stopped Defines and a resume", after: "select id::text, person from definitions", strand: strandDefine,
+			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions"}},
+		{name: "in the claim of the last stopped Define", after: "select id::text, person from definitions", claim: true, strand: strandDefine,
+			want: []string{"stopped Defines", "undeliverable mentions", "superseded mentions"}},
+		{name: "between two undeliverable mentions", after: "commit", strand: strandMentions,
+			want: []string{"undeliverable mentions", "superseded mentions"}},
+		{name: "between two undeliverable mentions at a shutdown", after: "commit", shutdown: true, strand: strandMentions},
+		{name: "between two superseded mentions", after: "commit", strand: func(rig testserver.SweepRig, issue, _ string) {
+			rig.Exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+				select id::uuid, 'session:s1', 2, 'steer', 's1', 'sent' from unnest($1::text[]) id`,
+				rig.StrandMentions(issue, 2, "10 minutes", true))
+		}, want: []string{"superseded mentions"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ticks := clocktest.New(time.Now())
+			process, shutDown := context.WithCancel(t.Context())
+			defer shutDown()
+			var claiming, ended atomic.Bool
+			end := func() {
+				switch {
+				case !ended.CompareAndSwap(false, true):
+				case test.shutdown:
+					shutDown()
+				default:
+					ticks.Advance(api.MaintenanceSweepInterval)
+				}
+			}
+			trace := acquireTrace{
+				SweepQueryTrace: &apitest.SweepQueryTrace{
+					Match: func(ctx context.Context, sql string) bool {
+						return ctx.Value(resumeSweepTraceKey{}) == true && strings.HasPrefix(sql, test.after)
+					},
+					End: func(string, pgx.TraceQueryEndData) {
+						if test.claim {
+							claiming.Store(true)
+						} else {
+							end()
+						}
+					},
+				},
+				acquire: func(ctx context.Context) {
+					if claiming.Load() && ctx.Value(resumeSweepTraceKey{}) == nil {
+						end()
+					}
+				},
+			}
+			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
+				RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+			})
+			issue := testserver.CreateTestIssue(t, handler, "CUT", "Resume cutoff")
+			document := testserver.CreateProjectDocument(t, handler, "CUT", "Glossary", "# Glossary\n\nA word.\n").ID
+			test.strand(testserver.SweepRig{T: t, Database: database}, issue, document)
+			pass, stop := core.WithSweepCutoffForTest(process, ticks, api.MaintenanceSweepInterval)
+			defer stop()
+			logged := apitest.CaptureLog(t)
+			if err := api.ServerSettleOwedDeliveriesForTest(served, context.WithValue(pass, resumeSweepTraceKey{}, true)); err != nil {
+				t.Fatalf("the stopped pass answered %v, want no failure", err)
+			}
+			if !ended.Load() {
+				t.Fatalf("control: the pass never came to its end after a statement that starts with %q", test.after)
+			}
+			if named := apitest.SweepsCutOff(t, logged); !slices.Equal(named, test.want) {
+				t.Errorf("the log names the cut-off sweeps %q, want %q:\n%s", named, test.want, logged)
+			}
+		})
+	}
+}
+
 type settlementLockTrace struct {
 	t      *testing.T
 	wall   clock.Clock
@@ -1535,6 +1624,9 @@ func TestAnOwedSideQuestionWhosePassEndsBeforeItsSendIsSentOnceByTheNext(t *test
 			}
 			if strings.Contains(logged.String(), "dispatch: resume an owed side question") {
 				t.Errorf("the pass logged its own end as a failure:\n%s", logged)
+			}
+			if named := apitest.SweepsCutOff(t, logged); !slices.Contains(named, "owed side questions") {
+				t.Errorf("the log names the cut-off sweeps %q, want the owed side questions among them", named)
 			}
 
 			rig.Exec(`update definitions set side_question_claimed_at = side_question_claimed_at - interval '10 seconds'`)

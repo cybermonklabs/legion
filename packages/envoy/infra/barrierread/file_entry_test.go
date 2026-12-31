@@ -22,7 +22,7 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 		return string(file)
 	}
 	level := hubAuthorization(t)
-	level.LoginLevel = new(1)
+	level.LoginLevel = new(hubLevel)
 	for text, plain := range map[string]string{"a level": render(t, level), "accounts and a level": stepRender(t)} {
 		for _, name := range sortedRows(both) {
 			t.Run(name+" of "+text, func(t *testing.T) {
@@ -41,7 +41,7 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 	require.NoError(t, err)
 	for _, name := range sortedRows(both) {
 		for _, beside := range []string{`"envoy-file": "example-nats-config"`, `"region": "` + entry + `"`} {
-			const level = `server_metadata: {"envoy-login-level": "1"`
+			level := `server_metadata: {` + levelMark(hubLevel)
 			require.Equal(t, 1, strings.Count(stepRender(t), level))
 			_, err := both[name](newRolledStack(t, strings.Replace(stepRender(t), level, level+", "+beside, 1), stepRender(t), mainRender(t)))
 			require.ErrorContains(t, err, "server_metadata", name)

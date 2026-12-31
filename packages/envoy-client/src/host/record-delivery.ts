@@ -98,13 +98,20 @@ export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
   readonly records: Records;
   readonly now?: () => number;
   readonly recordId?: () => string;
-  readonly awaitRetry?: (reason: string) => Promise<void>;
+  readonly awaitRetry?: (reason: string, tries?: number) => Promise<void>;
   readonly hold?: StoreHold;
   readonly starters?: CommandStarters | undefined;
 };
 
 function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
   return answer.kind === "unavailable";
+}
+
+export const STORE_RETRY_MS = 250;
+const RETRY_PAUSE_MAX_MS = 30_000;
+
+export function retryPauseMs(tries: number, firstMs = STORE_RETRY_MS): number {
+  return Math.min(firstMs * 2 ** tries, RETRY_PAUSE_MAX_MS);
 }
 
 const SILENCE_MS = 5_000;
@@ -288,9 +295,9 @@ export function createDeliveryCoordinator(
   const recordId = options.recordId ?? (() => crypto.randomUUID());
   const awaitRetry =
     options.awaitRetry ??
-    (() => {
+    ((_reason: string, tries = 0) => {
       const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 250);
+      setTimeout(resolve, retryPauseMs(tries));
       return promise;
     });
   const hold = options.hold ?? createStoreHold({ awaitRetry });
@@ -346,9 +353,11 @@ export function createDeliveryCoordinator(
         admission.resolve();
         released.resolve();
       };
+      let rowTries = 0;
       const retryRow = async (reason: string) => {
         admit();
-        await until(awaitRetry(reason));
+        await until(awaitRetry(reason, rowTries));
+        rowTries += 1;
         check();
       };
       const ask = async <Answer extends { readonly kind: string }>(

@@ -92,6 +92,7 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 		"--replay-user-messages",
 		"--thinking-display", "summarized",
 		"--permission-mode", "bypassPermissions",
+		"--system-prompt-snapshot", "off",
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
