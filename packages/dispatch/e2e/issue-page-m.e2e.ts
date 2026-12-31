@@ -191,6 +191,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
+import { viewButton } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -7894,8 +7895,8 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 
     await page.goto(`/issues/${issue.key}`);
     await expect(
-      page.getByRole("tab", { exact: true, name: "Spec" }),
-      "the address without the parameter drew no tab of today's page"
+      viewButton(page, "Spec"),
+      "the address without the parameter drew no view of today's page"
     ).toBeVisible();
     await expect(
       issuePage(page),

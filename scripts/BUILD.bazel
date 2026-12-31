@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
+load("//bazel/images:tags.bzl", "built_image_tag")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
@@ -249,13 +249,9 @@ tool_harness_test(
     env = {
         "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
         "LEGION_HARNESS_READONLY_RUNFILES": "yes",
-        "LEGION_TEST_BUSYBOX_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
         "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:dispatch_proof_image_built_load"),
     },
-    images = [
-        "//bazel/images:ci_busybox",
-        "//packages/envoy:dispatch_proof_image_built_load",
-    ],
+    images = ["//packages/envoy:dispatch_proof_image_built_load"],
     services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
