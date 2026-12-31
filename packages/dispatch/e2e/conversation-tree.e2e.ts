@@ -67,6 +67,7 @@ interface ReadNode {
   readonly kind: string;
   readonly id: string;
   readonly parent: { readonly kind: string; readonly id: string } | null;
+  readonly revision: string;
   readonly state: string;
   readonly text: string;
 }
@@ -635,6 +636,89 @@ for (const going of GOING_ON) {
     ).not.toContain(`editor:${rowIdOf(seeded.second.address)}`);
   });
 }
+
+async function refusedInRow(page: Page, seeded: Seeded, written: Written): Promise<void> {
+  const row = rowOf(page, written);
+  const editor = page.locator(`[data-tree-editor="${rowIdOf(written.address)}"]`);
+  await act(row, "Edit").click();
+  await expect(editor).toBeFocused();
+  const standing = storedOf(await readTree(seeded.key), written);
+  await nodeOperations(seeded.key, [
+    { node: written.address, op: "text", revision: standing?.revision, text: OTHER },
+  ]);
+  await editor.fill(REFUSED);
+  await page.keyboard.press("Escape");
+  await expect(row).toContainText(CHANGED);
+  await page.waitForTimeout(1_000);
+  if ((await editor.count()) > 0) {
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+  }
+  await page.waitForTimeout(500);
+}
+
+// SLOW(>=2s): a seeded issue, a stored edit, a change by a session, a refused save, two undos and their reads.
+test("tree-undo-refused: a row shows refused words and its person presses Ctrl+Z; nothing is written and the row keeps the words with the note; once the row is emptied, Ctrl+Z puts back the words from before the person's stored edit", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await openTree(page, seeded);
+  const id = rowIdOf(seeded.second.address);
+  const row = rowOf(page, seeded.second);
+  const editor = page.locator(`[data-tree-editor="${id}"]`);
+  const earlier = "A read sees each earlier write in order.";
+  await act(row, "Edit").click();
+  await expect(editor).toBeFocused();
+  await editor.fill(earlier);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => storedText(seeded.key, id)).toBe(earlier);
+  await page.waitForTimeout(1_500);
+  await refusedInRow(page, seeded, seeded.second);
+  const seen = trafficOf(page);
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(1_500);
+  expect(
+    seen.filter((each) => each === "write"),
+    "the undo wrote over words the row does not show"
+  ).toEqual([]);
+  expect(await storedText(seeded.key, id)).toBe(OTHER);
+  await expect(row.locator("[data-tree-words]")).toHaveText(REFUSED);
+  await expect(row).toContainText(CHANGED);
+
+  await act(row, "Edit").click();
+  await expect(editor).toBeFocused();
+  await editor.fill("");
+  await page.keyboard.press("Escape");
+  await expect(row.locator("[data-tree-words]")).toHaveText(OTHER);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => storedText(seeded.key, id)).toBe(WORDS.second);
+});
+
+// SLOW(>=2s): a seeded issue, a change by a session, a refused save, a stored reject and restore, and their reads.
+test("tree-reject-refused: a check shows refused words, Reject of its requirement takes it along, and Ctrl+Z brings it back with those words and the note; the server keeps the session's words", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await openTree(page, seeded);
+  const first = rowOf(page, seeded.first);
+  const only = rowOf(page, seeded.only);
+  await refusedInRow(page, seeded, seeded.only);
+  await act(first, "Reject").click();
+  await expect(first).toHaveAttribute("data-tree-state", "rejected");
+  await expect(only).toHaveAttribute("data-tree-state", "rejected");
+  await expect
+    .poll(async () => storedOf(await readTree(seeded.key), seeded.only)?.state)
+    .toBe("rejected");
+  await expect(only.locator("[data-tree-words]"), "the refused words are gone").toHaveText(REFUSED);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(first).toHaveAttribute("data-tree-state", "proposed");
+  await expect(only).toHaveAttribute("data-tree-state", "proposed");
+  await expect(only.locator("[data-tree-words]")).toHaveText(REFUSED);
+  await expect(only).toContainText(CHANGED);
+  expect(await storedText(seeded.key, rowIdOf(seeded.only.address))).toBe(OTHER);
+});
 
 // SLOW(>=2s): a seeded issue, a held save, two saves of one row, typing at 100 ms a key, and their reads.
 test("tree-edit-again-alone: one person leaves a proposal, opens it again while its save is not answered, changes it again and goes on to the next row; both rows store the person's words and nothing is refused", async ({
