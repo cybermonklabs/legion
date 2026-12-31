@@ -43,7 +43,7 @@ import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
-import { SAME_SPOT_PX, SECOND_PRESS_MS } from "../inbox/second-press";
+import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
@@ -213,9 +213,10 @@ function useOneBackPress(box: HTMLElement | null, reading: boolean): void {
       if (first.target.closest("[data-inbox-back]") === null) return;
       let held = false;
       const drop = (event: MouseEvent) => {
-        if (event.type === "pointerdown") {
+        if (event instanceof PointerEvent && event.type === "pointerdown") {
           const apart = Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY);
-          held = event.timeStamp - first.timeStamp < SECOND_PRESS_MS && apart <= SAME_SPOT_PX;
+          const near = event.pointerType === "touch" ? SAME_TOUCH_PX : SAME_SPOT_PX;
+          held = event.timeStamp - first.timeStamp < SECOND_PRESS_MS && apart <= near;
         }
         if (!held || event.type === "pointercancel") return stop.current();
         event.preventDefault();
