@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -118,7 +120,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	}
 	if err := delivery.UpsertRunJobs(t.Context(), rig.Database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started},
-	}, delivery.ListedWhileRunning()); err != nil {
+	}, delivery.JobsListing{}); err != nil {
 		t.Fatalf("upsert the running production job: %v", err)
 	}
 	conn := testserver.NewFakeLiveConn()
@@ -130,7 +132,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	success := delivery.DeliveryJobConclusionSuccess
 	if err := delivery.UpsertRunJobs(t.Context(), rig.Database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &success},
-	}, delivery.ListedWhileRunning()); err != nil {
+	}, delivery.JobsListing{}); err != nil {
 		t.Fatalf("finish the production job: %v", err)
 	}
 	deliverytest.ShipAsALinearHistory(t, rig.Database.Pool)
@@ -420,7 +422,7 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	t.Parallel()
 	var blind atomic.Bool
-	var dials apitest.ListenerDials
+	var dials relaytest.ListenerDials
 	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) {
 		dial := (*core.DeliveryHubDialForTest(hub))
 		(*core.DeliveryHubDialForTest(hub)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
@@ -445,7 +447,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, rig.Clock.Now().Add(-time.Hour)))
 	merge := latestChange(t, rig.Database)
 	var listening int
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.Pids()).Scan(&listening); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.PIDs()).Scan(&listening); err != nil {
 		t.Fatalf("count the listener's backends: %v", err)
 	}
 	cursor, owes := rig.ChangeCursor(), rig.IntakeOwes()
@@ -651,16 +653,14 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 
 	start := rig.Mark()
 	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
-		model.Actor{Kind: "session", ID: "session-not-shown"}, map[string]any{}))
+		model.Actor{Kind: "session", ID: "session-not-shown"}, model.UserStateEventPayload{}))
 	rig.WaitForEvent(t, start, "the session's event on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == written.ID
 	})
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
-	var read struct {
-		SessionTitles map[string]string `json:"session_titles"`
-	}
+	var read core.DeliveryTimelineWithMeasuresForTest
 	if err := json.Unmarshal(snapshot.Body, &read); err != nil {
 		t.Fatalf("decode the snapshot: %v", err)
 	}
@@ -798,7 +798,7 @@ func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	conn.FirstSnapshots(t, "t", "m", "p")
 	rig.SettlePastQuiet(t)
 	start := rig.Mark()
-	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, map[string]any{"commit": "c2"}))
+	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, model.ArchitectureSyncedEventPayload{Commit: "c2"}))
 	rig.PassQuiet(t)
 	for _, kind := range []string{core.DeliveryLiveTimelineForTest, core.DeliveryLiveMeasuresForTest, core.DeliveryLivePipelineForTest} {
 		rig.WaitFor(t, start, "the "+kind+" view's recompute", func(note core.DeliveryHubNoteForTest) bool {
@@ -815,7 +815,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	key := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Ship widgets"})
-	testserver.AppendHubEvents(t, rig, 299, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{}))
+	testserver.AppendHubEvents(t, rig, 299, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{}))
 	apitest.UpsertPR(t, rig.Database, prNaming(1, rig.Clock.Now().Add(-3*time.Hour), key))
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
@@ -1026,7 +1026,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	raise(open, first)
 	low, err := rig.Deps.Events.Append(ctx, open, core.OwnerEventForTest(core.IssueOwnerForTest(first), "issue.updated", alice,
-		map[string]any{"key": first, "priority": 0, "status": "open"}))
+		model.IssueEventPayload{Issue: model.Issue{Key: first, Priority: new(0), ResolvedPriority: new(0), Status: "open"}}))
 	if err != nil {
 		t.Fatalf("append the lower id: %v", err)
 	}
@@ -1037,7 +1037,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	testcleanup.Add(t, func() { _ = committed.Rollback(context.Background()) })
 	raise(committed, second)
 	high, err := rig.Deps.Events.Append(ctx, committed, core.OwnerEventForTest(core.IssueOwnerForTest(second), "issue.updated", alice,
-		map[string]any{"key": second, "priority": 0, "status": "open"}))
+		model.IssueEventPayload{Issue: model.Issue{Key: second, Priority: new(0), ResolvedPriority: new(0), Status: "open"}}))
 	if err != nil {
 		t.Fatalf("append the higher id: %v", err)
 	}
@@ -1187,7 +1187,7 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 // view is open both do, and the subscribe after the drop starts a generation that follows both logs
 // again.
 //
-// The test reads only the hub's and the relay's own listeners, through their dial (listenerDials).
+// The test reads only the hub's and the relay's own listeners, through their dial (relaytest.ListenerDials).
 // The relay's listener dials once its generation's first cursor has awaited the event horizon
 // (firstRelayCursor), which an event write of this database open then holds back, so the wait for
 // it is the horizon's. After the drop the test waits for every goroutine of the hub and of the
@@ -1196,13 +1196,13 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub and the relay
 // in, read before and after the commits: neither runs a generation, and every goroutine of both has
 // returned. Every goroutine of either is a generation's, and only a subscribe starts a generation
-// (deliveryHub.Subscribe, eventStreamRelay.subscribe), so from that state no read and no dial can
+// (deliveryHub.Subscribe, events.EventStreamRelay.Subscribe), so from that state no read and no dial can
 // come, however long the test went on watching.
 func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	deps.Store = storetest.SecondProcess(t, database)
-	var hubDials apitest.ListenerDials
+	var hubDials relaytest.ListenerDials
 	rig := testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
 		(*core.DeliveryHubDialForTest(hub)) = hubDials.Wrap((*core.DeliveryHubDialForTest(hub)))
 	})
@@ -1217,14 +1217,12 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		core.DeliveryHubMuForTest(rig.Hub).Lock()
 		hubRunning := core.DeliveryHubGenerationForTest(rig.Hub) != nil
 		core.DeliveryHubMuForTest(rig.Hub).Unlock()
-		core.EventStreamRelayMuForTest(rig.Relay).Lock()
-		relayRunning := core.EventStreamRelayGenerationForTest(rig.Relay) != nil
-		core.EventStreamRelayMuForTest(rig.Relay).Unlock()
+		relayRunning := rig.Relay.StateForTest().Running
 		if hubRunning || relayRunning {
 			t.Fatalf("a generation runs %s: the hub's = %t, the relay's = %t, want neither", when, hubRunning, relayRunning)
 		}
 		testwait.Returns(t, "every goroutine of the hub to have returned "+when, core.DeliveryHubRunningForTest(rig.Hub).Wait)
-		testwait.Returns(t, "every goroutine of the relay to have returned "+when, core.EventStreamRelayRunningForTest(rig.Relay).Wait)
+		testwait.Returns(t, "every goroutine of the relay to have returned "+when, rig.Relay.AwaitIdleForTest)
 	}
 	idle := func(when string) {
 		t.Helper()
@@ -1251,14 +1249,14 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	first := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(first, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	first.Snapshot(t, "t")
-	apitest.WaitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
+	relaytest.WaitListening(t, database.Pool, "the hub's listener holding a LISTEN", &hubDials)
 	horizontest.PollInProcess(t, "the relay's generation, started for the hub's feed", database, func() bool {
 		return testserver.RelaySubscribers(rig.Relay) > 0
 	})
-	apitest.WaitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
+	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", relayDials)
 	rig.Hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", core.DeliveryHubRunningForTest(rig.Hub).Wait)
-	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", core.EventStreamRelayRunningForTest(rig.Relay).Wait)
+	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.Relay.AwaitIdleForTest)
 	for _, conn := range allDials() {
 		if !conn.IsClosed() {
 			t.Fatalf("the listener connection to backend %d is still open after the last view's drop", conn.PgConn().PID())
@@ -1363,10 +1361,9 @@ func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *tes
 	}
 }
 
-func holdRelay(t *testing.T, relay *core.EventStreamRelayForTest) (letGo func()) {
+func holdRelay(t *testing.T, relay *events.EventStreamRelay) (letGo func()) {
 	t.Helper()
-	core.EventStreamRelayMuForTest(relay).Lock()
-	letGo = sync.OnceFunc(core.EventStreamRelayMuForTest(relay).Unlock)
+	letGo = relay.HoldForTest()
 	testcleanup.Add(t, letGo)
 	return letGo
 }
@@ -1430,7 +1427,7 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	rig.Hub.Close(conn)
 	testwait.Until(t, "the generation's listener, intake and work loop to return once its last view closed, its seed worker still in the relay's subscribe", func() ([]string, bool) {
 		left := goroutinesStartedBy(starter)
-		return left, len(left) == 1 && strings.Contains(left[0], "core.(*EventStreamRelay).Subscribe(")
+		return left, len(left) == 1 && strings.Contains(left[0], "events.(*EventStreamRelay).Subscribe(")
 	})
 	waited := apitest.WaitParkedIn(t, "the hub's wait", core.DeliveryHubWaitFuncForTest(rig.Hub), "core.(*DeliveryHub).Wait", "its seed worker was still held in the relay's subscribe")
 	letRelayGo()
@@ -1466,11 +1463,9 @@ func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 
 	since := rig.Mark()
 	letRelayGo := holdRelay(t, rig.Relay)
-	relayed := core.EventStreamRelayGenerationForTest(rig.Relay)
-	if relayed == nil {
+	if !rig.Relay.EndHeldForTest() {
 		t.Fatal("the relay runs no generation while the hub holds its feed")
 	}
-	core.EventStreamRelayEndLockedForTest(rig.Relay, relayed)
 	rig.WaitFor(t, since, "the intake's note that its feed closed", func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "feed closed"
 	})
@@ -1977,50 +1972,6 @@ func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) 
 	rig.RequireNothingSent(t, conn, "the pass's freshness frame")
 }
 
-// A freshness-only write committed while the listener has no connection is notified to no
-// connection of the hub's either, and the catch-up of the change log after the reconnection finds
-// no change it logged: the hub hears it by reading the freshness row after the new LISTEN
-// (readFreshness). The listener's connection is ended here, and its next dial held, until a
-// reconcile error has committed; only a hub that heard it sends the page the verdict naming it.
-func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing.T) {
-	t.Parallel()
-	var blind atomic.Bool
-	recorded := make(chan struct{})
-	var dials apitest.ListenerDials
-	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) {
-		dial := dials.Wrap((*core.DeliveryHubDialForTest(hub)))
-		(*core.DeliveryHubDialForTest(hub)) = func(ctx context.Context) (*pgx.Conn, error) {
-			if blind.Load() {
-				select {
-				case <-recorded:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			}
-			return dial(ctx)
-		}
-	})
-	apitest.SeedHubSettings(t, rig.Database)
-	conn := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
-	conn.Snapshot(t, "m")
-	rig.WaitFor(t, 0, "the listener's first connection", testserver.ListenerConnected)
-	start := rig.Mark()
-
-	blind.Store(true)
-	apitest.TerminateListener(t, rig.Database, &dials)
-	if err := delivery.RecordReconcileError(t.Context(), rig.Database.Pool, "GitHub answered 502"); err != nil {
-		t.Fatalf("record a reconcile error: %v", err)
-	}
-	close(recorded)
-	rig.WaitFor(t, start, "the listener's reconnection", testserver.ListenerConnected)
-	fresh := conn.Freshness(t, "the freshness frame naming the error recorded while the listener was down")
-	if fresh.Freshness.LastError == nil || *fresh.Freshness.LastError != "GitHub answered 502" || len(fresh.Stale) != 0 {
-		t.Fatalf("the error's freshness frame = %+v, want last_error \"GitHub answered 502\" and nothing stale", fresh)
-	}
-	rig.RequireNothingSent(t, conn, "the error's freshness frame")
-}
-
 // The first recompute sets the hub's first verdict from its own read of the settings, while the
 // listener may already apply a freshness notification: one applied after that read and before
 // the recompute installs its answer is of a newer row, and an install that put the read's row in
@@ -2067,29 +2018,25 @@ func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testi
 	rig.RequireNothingSent(t, conn, "the error's freshness frame")
 }
 
-// A delivery_freshness notification carries the first 1,000 characters of last_error (migration
-// 0156's left(new.last_error, 1000)), while a stored error runs to delivery's maxLastErrorLength
-// bytes and the note on its cut. The hub judges whether the verdict changed by the error's text,
-// so it takes the same cut from its own reads of the row: a read that gave it the whole of a
-// longer error would send every open page the whole text, and the next notification the cut text
-// back, while the error stood. Each row records an error of 1,200 two-byte runes, which a cut by
-// bytes would leave 500 of, and has the hub take it in through one read: the read after a LISTEN,
-// of an error recorded while the listener was down, whose frame must name the first 1,000 runes;
-// and the first recompute's read, of an error recorded before the first subscribe, whose verdict,
-// set silently, must name them. In that row the listener's dials are held until the verdict has
-// been read, so no read after a LISTEN sets it first. Each row then records a GitHub event
-// (delivery.RecordEventAt), which writes last_event_at alone, so its notification carries the
-// standing error cut and changes nothing of the verdict: the page must be sent nothing.
-func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.T) {
+// Each row records a reconcile error of 1,200 two-byte runes and has the hub take it in through one
+// read of the freshness row: the read after a LISTEN, of an error recorded while the listener was
+// down, which was notified to no connection of the hub's and is no change that the change log holds,
+// and whose frame must name the whole of it; and the first recompute's read, of an error recorded
+// before the first subscribe, whose verdict, set silently, must name the whole of it. In that row
+// the listener's dials are held until the verdict has been read, so no read after a LISTEN sets it
+// first. Each row then records a GitHub event (delivery.RecordEventAt), which writes last_event_at
+// alone, so the read that its notification asks for finds the standing error and changes nothing of
+// the verdict: the page must be sent nothing.
+func TestALongReconcileErrorReachesThePageWhole(t *testing.T) {
 	t.Parallel()
-	long, cut := strings.Repeat("é", 1200), strings.Repeat("é", 1000)
-	requireCut := func(t *testing.T, got *string, what string) {
+	long := strings.Repeat("é", 1200)
+	requireWhole := func(t *testing.T, got *string, what string) {
 		t.Helper()
 		if got == nil {
-			t.Fatalf("%s is none, want the first 1000 runes of the error's 1200", what)
+			t.Fatalf("%s is none, want the error's 1200 runes", what)
 		}
-		if *got != cut {
-			t.Fatalf("%s holds %d runes in %d bytes, want the first 1000 runes of the error's 1200 (2000 bytes)",
+		if *got != long {
+			t.Fatalf("%s holds %d runes in %d bytes, want the error's 1200 runes (2400 bytes)",
 				what, utf8.RuneCountInString(*got), len(*got))
 		}
 	}
@@ -2109,13 +2056,13 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 		rig.WaitFreshnessHeard(t, "the hub to hear the GitHub event's notification", func(heard core.DeliveryFreshnessHeardForTest) bool {
 			return core.DeliveryFreshnessHeardLastEventAtForTest(&heard) != nil && !core.DeliveryFreshnessHeardLastEventAtForTest(&heard).Before(*settings.LastEventAt)
 		})
-		rig.RequireNothingSent(t, conn, "the notification of a GitHub event, which carries the standing error cut")
+		rig.RequireNothingSent(t, conn, "the notification of a GitHub event beside the standing error")
 	}
 
 	t.Run("the read after a LISTEN", func(t *testing.T) {
 		var blind atomic.Bool
 		recorded := make(chan struct{})
-		var dials apitest.ListenerDials
+		var dials relaytest.ListenerDials
 		rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) {
 			dial := dials.Wrap((*core.DeliveryHubDialForTest(hub)))
 			(*core.DeliveryHubDialForTest(hub)) = func(ctx context.Context) (*pgx.Conn, error) {
@@ -2144,7 +2091,10 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 		close(recorded)
 		rig.WaitFor(t, start, "the listener's reconnection", testserver.ListenerConnected)
 		fresh := conn.Freshness(t, "the freshness frame naming the error recorded while the listener was down")
-		requireCut(t, fresh.Freshness.LastError, "the freshness frame's last_error")
+		requireWhole(t, fresh.Freshness.LastError, "the freshness frame's last_error")
+		if len(fresh.Stale) != 0 {
+			t.Fatalf("the error's freshness frame names %v stale, want nothing", fresh.Stale)
+		}
 		requireNothingOnANotification(t, rig, conn)
 	})
 
@@ -2177,11 +2127,229 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 			}
 			return core.HubGenerationSentForTest(g), true
 		})
-		requireCut(t, core.DeliveryFreshnessVerdictLastErrorForTest(&first), "the first verdict's last_error")
+		requireWhole(t, core.DeliveryFreshnessVerdictLastErrorForTest(&first), "the first verdict's last_error")
 		close(listen)
 		rig.WaitFor(t, 0, "the listener's connection", testserver.ListenerConnected)
 		requireNothingOnANotification(t, rig, conn)
 	})
+}
+
+func listenWithNoRights(t *testing.T, database *store.Store, channel string) *pgx.Conn {
+	t.Helper()
+	ctx := testwait.Context(t)
+	role, password := "listener_"+strings.ReplaceAll(uuid.NewString(), "-", ""), uuid.NewString()
+	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
+		t.Fatalf("create the listening login (this test needs a role that may create roles): %v", err)
+	}
+	testcleanup.Add(t, func() {
+		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
+			t.Errorf("drop the listening login: %v", err)
+		}
+	})
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.User, config.Password = role, password
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect the listening login: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
+		t.Fatalf("listen on %s: %v", channel, err)
+	}
+	return conn
+}
+
+func TestALoginThatListensHearsNoReconcileErrorAndThePageShowsItWhole(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := testserver.NewHubRig(t, nil)
+	apitest.SeedHubSettings(t, rig.Database)
+	pool := rig.Database.Pool
+	login := listenWithNoRights(t, rig.Database, "delivery_freshness")
+	conn := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
+	conn.Snapshot(t, "m")
+	rig.WaitConnected(t)
+
+	reconcileError := "GitHub answered 502 for acme/quillfeather" + strings.Repeat(" marmalade", 120)
+	if err := delivery.RecordReconcileError(ctx, pool, reconcileError); err != nil {
+		t.Fatalf("record a reconcile error: %v", err)
+	}
+	failed := conn.Freshness(t, "the freshness frame naming the error")
+	if failed.Freshness.LastError == nil || *failed.Freshness.LastError != reconcileError {
+		t.Fatalf("the error's freshness frame = %+v, want the whole of the error, %q", failed, reconcileError)
+	}
+	if err := delivery.RecordEventAt(ctx, pool); err != nil {
+		t.Fatalf("record a GitHub event: %v", err)
+	}
+	if err := delivery.RecordReconcileSuccess(ctx, pool, rig.Clock.Now()); err != nil {
+		t.Fatalf("record the pass that clears the error: %v", err)
+	}
+	cleared := conn.Freshness(t, "the freshness frame clearing the error")
+	if cleared.Freshness.LastError != nil {
+		t.Fatalf("the clearing freshness frame = %+v, want no last_error", cleared)
+	}
+
+	for _, write := range []struct {
+		name  string
+		error bool
+	}{{"the reconcile error", true}, {"the GitHub event beside the error", true}, {"the pass that clears the error", false}} {
+		notification, err := login.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("hear the notification of %s: %v", write.name, err)
+		}
+		var heard map[string]any
+		if err := json.Unmarshal([]byte(notification.Payload), &heard); err != nil {
+			t.Fatalf("the notification of %s, %q, is not JSON: %v", write.name, notification.Payload, err)
+		}
+		if said, named := heard["last_error"]; !named || (said != nil) != write.error {
+			t.Errorf("the notification of %s names last_error %v, so a server that takes the error from it shows the wrong thing: want one: %t", write.name, said, write.error)
+		}
+		for _, word := range []string{"GitHub", "502", "acme", "quillfeather", "marmalade"} {
+			if strings.Contains(notification.Payload, word) {
+				t.Errorf("a login with no right in the database hears %q in the notification of %s: %.200s", word, write.name, notification.Payload)
+			}
+		}
+	}
+}
+
+func TestTheHubTakesAnErrorFromItsRowWhateverTextTheNotificationCarries(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := testserver.NewHubRig(t, nil)
+	apitest.SeedHubSettings(t, rig.Database)
+	conn := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
+	conn.Snapshot(t, "m")
+	rig.WaitConnected(t)
+
+	reconcileError := strings.Repeat("é", 1200)
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `alter table delivery_settings disable trigger delivery_settings_changed`); err != nil {
+		t.Fatalf("keep the schema from sending its own notification: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update delivery_settings set last_error = $1 where singleton`, reconcileError); err != nil {
+		t.Fatalf("record the error: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `select pg_notify('delivery_freshness', json_build_object(
+		'last_event_at', last_event_at, 'last_reconcile_at', last_reconcile_at, 'last_error', left(last_error, 1000))::text)
+		from delivery_settings where singleton`); err != nil {
+		t.Fatalf("send a notification that carries the start of the error: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the error and its notification: %v", err)
+	}
+	failed := conn.Freshness(t, "the freshness frame naming the error")
+	if failed.Freshness.LastError == nil || *failed.Freshness.LastError != reconcileError {
+		t.Fatalf("the error's freshness frame names %d runes of the error, want its 1200, which only the row holds",
+			utf8.RuneCountInString(core.Deref(failed.Freshness.LastError)))
+	}
+}
+
+func TestAPassRecordedWhileTheHubReadsAnErrorLeavesNoErrorOnThePage(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	held := apitest.NewHeldStatement(t, "from delivery_settings")
+	rig := testserver.HubOnStore(t, handler, database, deps, storetest.TracedStore(t, database, held), testserver.NewStillHubClock(), nil)
+	apitest.SeedHubSettings(t, rig.Database)
+	conn := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
+	conn.Snapshot(t, "m")
+	rig.WaitConnected(t)
+	rig.Settle(t)
+
+	held.Armed.Store(true)
+	if err := delivery.RecordReconcileError(t.Context(), rig.Database.Pool, "GitHub answered 502"); err != nil {
+		t.Fatalf("record a reconcile error: %v", err)
+	}
+	testwait.Receive(t, "the hub's read of the row that holds the error", held.Reached)
+	passed := rig.Clock.Now()
+	if err := delivery.RecordReconcileSuccess(t.Context(), rig.Database.Pool, passed); err != nil {
+		t.Fatalf("record the pass that clears the error: %v", err)
+	}
+	rig.WaitFreshnessHeard(t, "the hub to hear the pass while it still holds what it read before", reconciledAt(passed))
+	held.Let()
+	rig.RequireNothingSent(t, conn, "a pass that cleared the error before the hub had read it")
+}
+
+// TestFailedReadsOfTheFreshnessRowAreTriedAgainOnceASecond: while the row cannot be read, each notification of a standing
+// error asks for a read that fails, 100 ms apart on a clock that stands still, so retries of their own would come due apart
+// and be counted apart.
+func TestFailedReadsOfTheFreshnessRowAreTriedAgainOnceASecond(t *testing.T) {
+	t.Parallel()
+	const (
+		events  = 5
+		seconds = 3
+		step    = 100 * time.Millisecond
+	)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	recorder := &storetest.StatementRecorder{}
+	rig := testserver.HubOnStore(t, handler, database, deps, storetest.TracedStore(t, database, recorder), testserver.NewStillHubClock(), nil)
+	apitest.SeedHubSettings(t, rig.Database)
+	pool := rig.Database.Pool
+	conn := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
+	conn.Snapshot(t, "m")
+	rig.WaitConnected(t)
+	rig.SettlePastQuiet(t)
+	reads := func() int {
+		n := 0
+		for _, statement := range recorder.Statements() {
+			if strings.HasSuffix(statement, " from delivery_settings where singleton") {
+				n++
+			}
+		}
+		return n
+	}
+	rename := func(column, to string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), "alter table delivery_settings rename column "+column+" to "+to); err != nil {
+			t.Fatalf("rename a column that only the hub's read names: %v", err)
+		}
+	}
+
+	rename("production_apply_step_name", "renamed")
+	before := reads()
+	for event := range events {
+		write := delivery.RecordEventAt
+		if event == 0 {
+			write = func(ctx context.Context, pool *store.Pool) error {
+				return delivery.RecordReconcileError(ctx, pool, "GitHub answered 502")
+			}
+		}
+		if err := write(t.Context(), pool); err != nil {
+			t.Fatalf("write %d of the freshness row: %v", event+1, err)
+		}
+		testwait.Until(t, "the hub's read of the row for the notification", func() (int, bool) {
+			made := reads() - before
+			return made, made > event
+		})
+		rig.Settle(t)
+		if made := reads() - before; made != event+1 {
+			t.Fatalf("the hub read the freshness row %d times for %d notifications within a second, want once for each", made, event+1)
+		}
+		rig.Clock.Advance(step)
+	}
+	before = reads()
+	for range seconds * int(time.Second/step) {
+		rig.Clock.Advance(step)
+		rig.Settle(t)
+	}
+	if made := reads() - before; made != seconds {
+		t.Fatalf("after %d reads of the freshness row had failed, the hub read it %d times in %d s without an event, want once a second", events, made, seconds)
+	}
+
+	rename("renamed", "production_apply_step_name")
+	rig.Clock.Advance(time.Second)
+	fresh := conn.Freshness(t, "the freshness frame naming the error, once the row can be read again")
+	if fresh.Freshness.LastError == nil || *fresh.Freshness.LastError != "GitHub answered 502" {
+		t.Fatalf("the error's freshness frame = %+v, want last_error \"GitHub answered 502\"", fresh)
+	}
+	rig.RequireNothingSent(t, conn, "the error's freshness frame")
 }
 
 // TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing: a reconcile pass writes a failed run's
@@ -2484,7 +2652,8 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 // TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt: a view of a project
 // that does not exist is told what GET /api/v1/projects/{key}/legion/board answers it,
 // loadProject's PROJECT_NOT_FOUND with its words, once, rather than LEGION_NOT_CONFIGURED: what is
-// missing is the project, not its daemon.
+// missing is the project, not its daemon. The refusal ends the subscription, so a timeline on another
+// connection keeps the hub running while the test looks for a second frame.
 func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2493,6 +2662,7 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 	if routed.Code != http.StatusNotFound || answer.Code != "PROJECT_NOT_FOUND" {
 		t.Fatalf("GET the board of NOPE: status=%d body=%s, want 404 PROJECT_NOT_FOUND", routed.Code, routed.Body.String())
 	}
+	rig.Hub.Subscribe(testserver.NewFakeLiveConn(), testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("NOPE")))
 	if refusal := conn.Refusal(t, "b", answer.Code); refusal.Message != answer.Error {

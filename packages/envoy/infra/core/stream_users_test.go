@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 var streamConfigurationCalls = []string{
@@ -134,7 +135,7 @@ func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	}
 	require.Contains(t, rules["example-listener"].Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events")
 	users := renderedPublish(t, text)
-	require.Equal(t, natsgrant.ForCallout(natsgrant.ListenerHost("example-hub")).Publish, users["example-listener"],
+	require.Equal(t, natsgrant.ForCallout(natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords())).Publish, users["example-listener"],
 		"the listener's rendered list beside a callout is not its grant less its stream calls")
 	require.Equal(t, []string{"$SYS._INBOX.>"}, users["example-auth"], "the auth service's own user was changed")
 }
@@ -163,6 +164,54 @@ func TestAStaticUserThatHoldsOnlyStreamWritesIsRefusedBesideACallout(t *testing.
 	})
 }
 
+// The auth service's own user renders as given, so once the hub's streamsOperatorMade input is true a
+// grant wider than the auth service's is refused, naming the setting, the field and the entry, and the
+// auth service's own grant renders byte for byte as with the input unset. With the input unset a wider
+// grant renders as given, so no hub that has not set it changes. Control: validateCallout asking
+// for the refusal with privateProjects alone; each wide row renders with the setting on.
+func TestTheAuthServicesUserIsRefusedAWiderGrantWhileStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	const publish, subscribe = `"publish": {"allow": ["$SYS._INBOX.>"]}`, `"subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}`
+	for _, row := range []struct {
+		name, from, to, refusal string
+		widen                   func(service *core.User)
+	}{
+		{"every JetStream call", publish, `"publish": {"allow": ["$SYS._INBOX.>", "$JS.API.>"]}`, `publish.allow[1] "$JS.API.>"`,
+			func(service *core.User) { service.Publish.Allow = append(service.Publish.Allow, "$JS.API.>") }},
+		{"one stream's update", publish, `"publish": {"allow": ["$JS.API.STREAM.UPDATE.KV_example", "$SYS._INBOX.>"]}`, `publish.allow[0] "$JS.API.STREAM.UPDATE.KV_example"`,
+			func(service *core.User) {
+				service.Publish.Allow = append([]string{"$JS.API.STREAM.UPDATE.KV_example"}, service.Publish.Allow...)
+			}},
+		{"an inbox to read answers on", subscribe, `"subscribe": {"allow": ["$SYS.REQ.USER.AUTH", "_INBOX.>"]}`, `subscribe.allow[1] "_INBOX.>"`,
+			func(service *core.User) { service.Subscribe.Allow = append(service.Subscribe.Allow, "_INBOX.>") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			wide := func(a core.Authorization) core.Authorization {
+				row.widen(&a.Users[len(a.Users)-1])
+				return a
+			}
+			_, err := wide(operatorMade()).Render(hubHeader)
+			requireInputError(t, err, "streamsOperatorMade", `streamsOperatorMade: callout.serviceUser "example-auth": `+row.refusal+
+				" is wider than the auth service's grant, which subscribes $SYS.REQ.USER.AUTH and publishes only its replies under $SYS._INBOX.")
+			text, err := wide(withCallout()).Render(hubHeader)
+			require.NoError(t, err, "a wider auth service was refused with streamsOperatorMade unset")
+			requireSameText(t, replacedOnce(t, golden(t, "authorization-callout.golden"), row.from, row.to), text)
+		})
+	}
+
+	alone := func(made bool, request string) string {
+		a := core.Authorization{Users: []core.User{authService()}, Callout: withCallout().Callout, StreamsOperatorMade: made}
+		a.Users[0].Subscribe.Allow = []string{request}
+		text, err := a.Render(hubHeader)
+		require.NoError(t, err, "the auth service's own grant, subscribing %q, with streamsOperatorMade %t", request, made)
+		return text
+	}
+	for _, request := range []string{"$SYS.REQ.USER.AUTH", "$SYS.REQ.USER.AUTH envoy-auth"} {
+		requireSameText(t, alone(false, request), alone(true, request))
+	}
+}
+
 // Without a callout a static listener renders natsgrant's own set, with no stream right narrowed
 // away: a hub with no auth service keeps its programs making their own streams. A hub beside a
 // callout whose streamsOperatorMade input is unset renders the same users with the same publish
@@ -175,7 +224,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	text, err := static.Render(hubHeader)
 	require.NoError(t, err)
 	want := renderedPublishRules(t, text)
-	require.Equal(t, natsgrant.ListenerHost("example-hub").Publish, want["example-listener"].Allow, "a static listener was narrowed with no callout")
+	require.Equal(t, natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords()).Publish, want["example-listener"].Allow, "a static listener was narrowed with no callout")
 
 	beside := withCallout()
 	beside.Users = append(slices.Clone(grants), authService())
@@ -183,7 +232,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	text, err = beside.Render(hubHeader)
 	require.NoError(t, err)
 	got := renderedPublishRules(t, text)
-	require.Equal(t, natsgrant.ListenerHost("example-hub").Publish, got["example-listener"].Allow,
+	require.Equal(t, natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords()).Publish, got["example-listener"].Allow,
 		"a static listener beside a callout was narrowed with streamsOperatorMade unset")
 	want["example-auth"] = *authService().Publish
 	require.Equal(t, want, got, "a static user beside a callout renders other rules than without one, with streamsOperatorMade unset")

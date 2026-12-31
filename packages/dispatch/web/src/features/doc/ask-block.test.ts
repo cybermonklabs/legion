@@ -278,7 +278,7 @@ test("a role task draws whole issues and documentless default tasks with its oth
     attributes: {
       role: { kind: "string" },
       steps: { kind: "string" },
-      needs: { kind: "block[]", targets: ["plan_task"], issue_tree_creatable_since: 26 },
+      needs: { kind: "block[]", targets: ["plan_task"], issue_tree_creatable_since: 27 },
       attests: { kind: "block[]", targets: ["plan_task"] },
     },
   };

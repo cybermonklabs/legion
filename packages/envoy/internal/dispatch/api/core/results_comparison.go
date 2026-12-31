@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -675,7 +676,7 @@ func (c *ComparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 	slices.Sort(shas)
 	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.Deps.Store.Pool, slices.Compact(shas), c.server.ResultsNow())
 	if err != nil {
-		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
+		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", apirefusal.LogFields(err)...)
 		return
 	}
 	c.answeredElsewhere = answered
@@ -954,11 +955,6 @@ func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 		return c.server.Deps.Attributor.ReadCommitPulls(
 			ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
 	}
-	for index := range read.pulls.Heads {
-		if read.pulls.Heads[index].CheckedAt != nil {
-			read.pulls.Heads[index].CheckedAt = &now
-		}
-	}
 	return read.pulls, read.err
 }
 
@@ -988,7 +984,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	switch {
 	case storeErr != nil:
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
-			"repo", repo, "commit", sha, "error", storeErr)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(storeErr)...)...)
 		c.answers.Add(pulls)
 		if failed {
 			claims.Fail(repo, sha, claimed)
@@ -1025,7 +1021,7 @@ func (c *ComparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 	if c.eventsArrive == nil {
 		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.Deps.Store.Pool)
 		if err != nil {
-			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", apirefusal.LogFields(err)...)
 			if ctx.Err() != nil {
 				return false
 			}
@@ -1046,7 +1042,7 @@ func (c *ComparisonReader) recordAnswered(ctx, recordOn context.Context, repo, s
 	renamed := c.server.Branches.RepositoryFacts(c.branchCarry(), repo).Renamed
 	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.Deps.Store.Pool, repo, sha, notBefore, c.server.ResultsNow(), renamed); err != nil {
 		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
-			"repo", repo, "commit", sha, "error", err)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 }
 
@@ -1085,7 +1081,7 @@ func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
 
 func logFailedDiscovery(repo, sha string, err error) {
 	slog.Info("dispatch: GitHub did not answer the pull requests of a result's commit",
-		"repo", repo, "commit", sha, "error", err)
+		append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 }
 
 func (c *ComparisonReader) discoveryFailed(issueKey, repo string) {
@@ -1124,7 +1120,7 @@ func (c *ComparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
-			"repo", repo, "commit", sha, "error", err)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 	return stored, unattributed, err
 }

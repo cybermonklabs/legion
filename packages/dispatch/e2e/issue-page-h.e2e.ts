@@ -90,6 +90,7 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { assigneeTrigger } from "./issue-page-p";
+import { modKey } from "./keyboard-palette";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -793,7 +794,7 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
   });
 });
 
-test("Add's menu opens where it is in view, and End, a name and Tab move in it as in every shared menu", async ({
+test("Add's menu opens in view in the page's colours, and End, a name and Tab move in it as in every shared menu", async ({
   browser,
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
@@ -810,38 +811,9 @@ test("Add's menu opens where it is in view, and End, a name and Tab move in it a
     const entries = openMenu(page).getByRole("menuitem");
     await expect(entries.first(), "Enter on Add does not reach the first entry").toBeFocused();
     await expect(openMenu(page), "Add's menu opens out of view").toBeInViewport({ ratio: 1 });
-    await page.keyboard.press("End");
-    await expect(entries.last(), "End does not reach the last entry").toBeFocused();
-    await page.keyboard.type(PROPERTY_LABELS.labels.slice(0, 3));
-    await expect(
-      openMenu(page).getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.labels }),
-      "typing a name does not reach its entry"
-    ).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(openMenu(page), "Tab leaves Add's menu open").toHaveCount(0);
-    await expect
-      .poll(
-        () => after.evaluate((control) => control === document.activeElement),
-        "Tab in Add's menu does not go to the control after Add"
-      )
-      .toBe(true);
-  });
-});
-
-test("Add's menu has the page's paper, border and ink, and the page's mark under the entry in focus", async ({
-  browser,
-}) => {
-  await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
-    await openDetails(page);
-    await addControl(page).focus();
-    await page.keyboard.press("Enter");
-    const menu = openMenu(page);
-    const entry = menu.getByRole("menuitem").first();
-    await expect(entry).toBeFocused();
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
-      const { drawn, page: own } = await menu.evaluate((list) => {
+      const { drawn, page: own } = await openMenu(page).evaluate((list) => {
         const focused = document.activeElement;
         if (focused === null || !list.contains(focused)) throw new Error("no entry has the focus");
         const probe = document.createElement("span");
@@ -863,6 +835,21 @@ test("Add's menu has the page's paper, border and ink, and the page's mark under
       });
       expect(drawn, `Add's menu without the page's colours in ${colorScheme}`).toEqual(own);
     }
+    await page.keyboard.press("End");
+    await expect(entries.last(), "End does not reach the last entry").toBeFocused();
+    await page.keyboard.type(PROPERTY_LABELS.labels.slice(0, 3));
+    await expect(
+      openMenu(page).getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.labels }),
+      "typing a name does not reach its entry"
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(openMenu(page), "Tab leaves Add's menu open").toHaveCount(0);
+    await expect
+      .poll(
+        () => after.evaluate((control) => control === document.activeElement),
+        "Tab in Add's menu does not go to the control after Add"
+      )
+      .toBe(true);
   });
 });
 
@@ -896,11 +883,11 @@ for (const width of [1440, 1024]) {
   });
 }
 
-test("with a mouse in a low window Add's menu keeps its entries 34 px high and scrolls to the last", async ({
+test("with a mouse in a low window Add's menu keeps its entries 28 px high and scrolls to the last", async ({
   browser,
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    await page.setViewportSize({ height: 500, width: 1440 });
+    await page.setViewportSize({ height: 400, width: 1440 });
     await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
     await openDetails(page);
     await addControl(page).click();
@@ -910,7 +897,7 @@ test("with a mouse in a low window Add's menu keeps its entries 34 px high and s
     const heights = await entries.evaluateAll((all) =>
       all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
     );
-    expect(heights).toEqual(heights.map(() => 34));
+    expect(heights).toEqual(heights.map(() => 28));
     expect(
       await menu.evaluate((list) => list.scrollHeight > list.clientHeight),
       "the menu does not scroll"
@@ -936,6 +923,25 @@ test("a press in the composer while Add's menu is open shuts the menu and leaves
     await expect(openMenu(page)).toHaveCount(0);
     await nextFrames(page);
     await expect(words, "Add's menu took the focus from the pressed composer").toBeFocused();
+  });
+});
+
+test("one Escape shuts the search opened over Add's menu, and the focus is on Add again", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(openMenu(page).getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const palette = page.getByRole("combobox", { name: "Search" });
+    await expect(palette).toBeFocused();
+    await expect(openMenu(page), "Add's menu stayed open under the search").toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(palette, "one Escape did not shut the search").toHaveCount(0);
+    await expect(addControl(page), "the search did not give the focus back").toBeFocused();
   });
 });
 
@@ -2388,7 +2394,7 @@ test("a marked card that reaches Details after the reader's first act leaves Det
 });
 
 // SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
-test("History says the comments could not be read, in the drawer at a narrow width @phone", async ({
+test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
@@ -2419,44 +2425,6 @@ test("History says the comments could not be read, in the drawer at a narrow wid
   });
 });
 
-// SLOW(>=2s): the issue page loads with Details open, and its connection goes and comes back.
-test("a Retry in History pressed without a connection hands the focus to History once the comments read", async ({
-  browser,
-}) => {
-  await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    const { two } = seeded.keys;
-    let refused = true;
-    await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
-      if (route.request().method() !== "GET" || !refused) return route.fallback();
-      return route.fulfill({
-        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
-        status: 403,
-      });
-    });
-    await gotoIssue(page, `/issues/${two}/conversation`);
-    await openDetails(page);
-    const history = page.getByTestId("issue-history");
-    const failed = history.getByText(STATE_LINES.comments_unreadable);
-    await expect(failed).toBeVisible();
-
-    refused = false;
-    await page.context().setOffline(true);
-    const retry = history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
-    await retry.press("Enter");
-    await nextFrames(page);
-    await nextFrames(page);
-    await expect(retry, "the paused read took the focus from Retry").toBeFocused();
-    await expect(failed).toBeVisible();
-
-    await page.context().setOffline(false);
-    await expect(failed).toHaveCount(0);
-    await expect(
-      history.getByRole("heading", { exact: true, name: CONTROL_LABELS.history }),
-      "the focus was lost with Retry"
-    ).toBeFocused();
-  });
-});
-
 // SLOW(>=2s): the issue page loads with Details open, and the comments' refresh fails through every
 // attempt the page makes at it before a Retry reads them.
 test("History keeps the comments it read and says that their refresh failed, until a keyboard Retry reads them", async ({
@@ -2481,9 +2449,7 @@ test("History keeps the comments it read and says that their refresh failed, unt
 
     refused = true;
     await createComment(two, { body: "Written while the read fails." }, asPlanner);
-    const failed = history.getByText(
-      "Could not refresh the comments. Showing what was last loaded."
-    );
+    const failed = history.getByText(STATE_LINES.comments_not_refreshed);
     await expect(failed, "History said nothing of the refresh that failed").toBeVisible({
       timeout: 30_000,
     });
@@ -2494,8 +2460,8 @@ test("History keeps the comments it read and says that their refresh failed, unt
     await expect(failed).toHaveCount(0);
     await expect(history.getByText("Written while the read fails.")).toBeVisible();
     await expect(
-      marginShell(page).locator(":focus"),
-      "the focus stays in Details once Retry goes"
-    ).toHaveCount(1);
+      history.getByRole("heading", { exact: true, name: CONTROL_LABELS.history }),
+      "the focus was lost with Retry"
+    ).toBeFocused();
   });
 });
