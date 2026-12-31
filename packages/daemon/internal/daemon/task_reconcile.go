@@ -2229,7 +2229,7 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.Work
 // only checking tasks that attest it merge has no implementer of its own, so a checker that
 // merges it hears next; a merging task of another role, such as an acceptance, hears through its launch, and the
 // architect until it launches. Then any tester, any reviewer, and last the architect.
-func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) (claim.Role, []dispatch.WorkflowTaskSlot) {
+func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (claim.Role, []dispatch.WorkflowTaskSlot) {
 	definitions := make(map[string]dispatch.WorkflowTask, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
 		definitions[task.ID] = task
@@ -2253,7 +2253,7 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		held[role] = append(held[role], slot)
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
-		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, definitions, implementers)
+		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, check, definitions, implementers)
 	}
 	delivering := func(slots []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
 		return slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
@@ -2283,20 +2283,22 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 }
 
 // taskHeadHolders orders the implementers whose work can be the failing head. Dispatch's own decision comes first: the
-// tasks whose current attempt is the fix or the source of a CI failure Dispatch recorded at this head. Then the evidence
-// that the work is the head: those whose attempt reported the head, then those whose attempt still runs, then those
-// with no attempt, such as a task not yet started or one whose custody was released. Among those that reported the
-// head, a producer that carries another's input comes before that input. The plan's order holds otherwise.
-func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, definitions map[string]dispatch.WorkflowTask, implementers []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
+// tasks whose current attempt is the fix or the source of the open repair of this check's failure, as
+// taskCIFailureRepairs reads it, and whose latest launch still has a session. A notice goes to the claim of the first
+// task's launch, at most once per head and check, so a fix whose launch ended, or that has not launched and would take
+// an earlier launch's claim, does not come first: no live session would hear it. Then the evidence that the work is
+// the head: those whose attempt reported the head, then those whose attempt still runs, then those with no attempt,
+// such as a task not yet started or one whose custody was released. Among those that reported the head, a producer
+// that carries another's input comes before that input. The plan's order holds otherwise.
+func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string, definitions map[string]dispatch.WorkflowTask, implementers []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
 	var decided, reported, running, unheld []dispatch.WorkflowTaskSlot
 	for _, slot := range implementers {
 		at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
 		switch {
 		case slot.Attempt == "" || at < 0:
 			unheld = append(unheld, slot)
-		case slices.ContainsFunc(snapshot.CIFailures, func(failure dispatch.WorkflowCIFailure) bool {
-			return (failure.Fix == slot.Attempt || failure.Source == slot.Attempt) &&
-				strings.EqualFold(failure.Repository, pull.Repository) && strings.EqualFold(failure.Head, pull.Head)
+		case taskLaunchLive(snapshot.Attempts[at]) && slices.ContainsFunc(snapshot.CIFailures, func(failure dispatch.WorkflowCIFailure) bool {
+			return (failure.Fix == slot.Attempt || failure.Source == slot.Attempt) && taskCIFailureRepairs(snapshot, failure, pull, check)
 		}):
 			decided = append(decided, slot)
 		case snapshot.Attempts[at].Report == nil || snapshot.Attempts[at].Report.Commit == "":
@@ -2313,6 +2315,25 @@ func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowP
 	}
 	inputs := slices.DeleteFunc(slices.Clone(reported), func(slot dispatch.WorkflowTaskSlot) bool { return !carried(slot) })
 	return slices.Concat(decided, slices.DeleteFunc(slices.Clone(reported), carried), inputs, running, unheld)
+}
+
+// taskCIFailureRepairs reports whether Dispatch's failure record is the repair of this check's failure on this pull
+// request at its head, in a round that is still open. Dispatch keeps the records of finished rounds and of other
+// checks, and another pull request can share the head; the pull request is the one the failure's source reported.
+func taskCIFailureRepairs(snapshot dispatch.WorkflowSnapshot, failure dispatch.WorkflowCIFailure, pull dispatch.WorkflowPull, check string) bool {
+	if failure.Check != check || !strings.EqualFold(failure.Repository, pull.Repository) || !strings.EqualFold(failure.Head, pull.Head) ||
+		!slices.ContainsFunc(snapshot.FailureRounds, func(round dispatch.WorkflowFailureRound) bool { return round.ID == failure.Round }) {
+		return false
+	}
+	source, found := taskAttemptOf(snapshot, failure.Source)
+	reported := taskCloseReportedPull(source)
+	return found && reported != nil && reported.Number == pull.Number && strings.EqualFold(reported.Repository, pull.Repository)
+}
+
+// taskLaunchLive reports whether the attempt's latest launch still has a session.
+func taskLaunchLive(attempt dispatch.WorkflowAttempt) bool {
+	n := len(attempt.Launches)
+	return n > 0 && attempt.Launches[n-1].Session != "" && !attempt.Launches[n-1].Retired && attempt.Launches[n-1].EndedAt == nil
 }
 
 // taskCheckerDelivery reports whether the work of task id reaches main only through checking tasks that attest it and
@@ -2473,7 +2494,7 @@ func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx
 }
 
 func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) error {
-	role, slots := taskCheckFailureRecipient(snapshot, pull)
+	role, slots := taskCheckFailureRecipient(snapshot, pull, check)
 	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
 	if err != nil {
 		return err

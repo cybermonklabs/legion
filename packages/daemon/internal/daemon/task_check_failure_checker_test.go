@@ -103,18 +103,30 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 // another pull request leaves the notice to this one's tester; work that reaches the merging tester through an unmerged
 // joiner, or through a joiner that needs its replacement's key, has no implementer either, while a joiner that merges
 // itself is the head's implementer before the input it carries, and unrelated work keeps the plan's order behind a
-// running fix; work that a merging tester needs but does not attest keeps its implementer; delegated work that names
-// no merge choice is delivered by the reviewer that merges it; a merging acceptance hears through its launch; shared
-// carriers name each checker once; and only a merger with a session on this pull request holds the notice back.
+// running fix; the open repair of this check's failure that Dispatch started on this pull request comes before a
+// reported input, while a fix of the same head on another pull request, a fix of another check or of a finished round,
+// and a fix with no live launch keep the evidence order; work that a merging tester needs but does not attest keeps its
+// implementer; delegated work that names no merge choice is delivered by the reviewer that merges it; a merging
+// acceptance hears through its launch; shared carriers name each checker once; and only a merger with a session on this
+// pull request holds the notice back.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
+	// fix is the failure Dispatch recorded with the task's attempt as its fix: by default this check's failure on this
+	// pull request, in an open round, with a fix whose launch has a session and names no pull request yet.
+	type fix struct {
+		pull       int
+		check      string
+		finished   bool
+		unlaunched bool
+		retired    bool
+	}
 	type task struct {
 		definition dispatch.WorkflowTask
 		commit     string
 		onPull     int
 		replaced   bool
-		fixing     bool
+		fixing     *fix
 	}
 	merges := func(merges bool) *bool { return &merges }
 	for _, row := range []struct {
@@ -160,7 +172,18 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, commit: reloadFailureHead}}},
 		{name: "the fix Dispatch started before a reported input", role: "implementer", slots: []string{"z-join", "a-source"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "a-source", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
-			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, onPull: reloadFailurePull, fixing: true}}},
+			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, fixing: &fix{}}}},
+		{name: "a fix of the same head on another pull request after the reporter", role: "implementer", slots: []string{"z-report", "a-fix"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "a-fix", Role: "implementer", Merges: merges(true)}, fixing: &fix{pull: reloadFailurePull + 1}},
+			{definition: dispatch.WorkflowTask{ID: "z-report", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead}}},
+		{name: "the open repair of this check before fixes of another check or a finished round", role: "implementer", slots: []string{"z-build", "a-compile", "b-done"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "a-compile", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead, fixing: &fix{check: "compile"}},
+			{definition: dispatch.WorkflowTask{ID: "b-done", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead, fixing: &fix{finished: true}},
+			{definition: dispatch.WorkflowTask{ID: "z-build", Role: "implementer", Merges: merges(true)}, fixing: &fix{}}}},
+		{name: "fixes with no live launch after the reporter", role: "implementer", slots: []string{"z-report", "a-unlaunched", "b-retired"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "a-unlaunched", Role: "implementer", Merges: merges(true)}, fixing: &fix{unlaunched: true}},
+			{definition: dispatch.WorkflowTask{ID: "b-retired", Role: "implementer", Merges: merges(true)}, fixing: &fix{retired: true}},
+			{definition: dispatch.WorkflowTask{ID: "z-report", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead}}},
 		{name: "the control: a merging tester that only needs the work", role: "implementer", slots: []string{"work"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Needs: []string{"work"}, Merges: merges(true)}}}},
@@ -184,23 +207,34 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 					snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: slot.ID, Key: slot.Key + "@replaced", Role: slot.Role, Cancelled: true})
 				}
 				snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, spec.definition)
-				if spec.commit != "" || spec.onPull != 0 {
+				if spec.commit != "" || spec.onPull != 0 || spec.fixing != nil {
 					attempt := dispatch.WorkflowAttempt{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), Task: slot.ID, TaskKey: slot.Key,
 						Current: true, Definition: spec.definition, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "session-" + slot.ID,
 							Placement: &report.Placement{Repository: liveRepo, PullRequest: cmp.Or(spec.onPull, reloadFailurePull)}}}}
 					if spec.commit != "" {
 						attempt.Report = &report.Receipt{Facts: report.Facts{Summary: "Reported " + slot.ID, Commit: spec.commit}}
 					}
+					if fix := spec.fixing; fix != nil {
+						attempt.Launches[0].Placement.PullRequest, attempt.Launches[0].Retired = 0, fix.retired
+						if fix.unlaunched {
+							attempt.Launches = nil
+						}
+						source := dispatch.WorkflowAttempt{ID: "source-" + slot.ID, Task: slot.ID, TaskKey: slot.Key, Definition: spec.definition,
+							Report: &report.Receipt{Facts: report.Facts{Summary: "Reported " + slot.ID, Commit: reloadFailureHead,
+								PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: cmp.Or(fix.pull, reloadFailurePull)}}}}
+						snapshot.Attempts = append(snapshot.Attempts, source)
+						if !fix.finished {
+							snapshot.FailureRounds = append(snapshot.FailureRounds, dispatch.WorkflowFailureRound{ID: "round-" + slot.ID})
+						}
+						snapshot.CIFailures = append(snapshot.CIFailures, dispatch.WorkflowCIFailure{Source: source.ID, Fix: attempt.ID,
+							Round: "round-" + slot.ID, Repository: liveRepo, Head: reloadFailureHead, Check: cmp.Or(fix.check, reloadFailureCheck)})
+					}
 					slot.Attempt = attempt.ID
 					snapshot.Attempts = append(snapshot.Attempts, attempt)
-					if spec.fixing {
-						snapshot.CIFailures = append(snapshot.CIFailures, dispatch.WorkflowCIFailure{Source: "reported-" + slot.ID, Fix: attempt.ID,
-							Repository: liveRepo, Head: reloadFailureHead, Check: reloadFailureCheck})
-					}
 				}
 				snapshot.Tasks = append(snapshot.Tasks, slot)
 			}
-			role, slots := taskCheckFailureRecipient(snapshot, pull)
+			role, slots := taskCheckFailureRecipient(snapshot, pull, reloadFailureCheck)
 			var got []string
 			for _, slot := range slots {
 				got = append(got, slot.ID)
