@@ -204,9 +204,14 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"NOT of an AND of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check (not (counter >= 0 and abs(counter) >= 0));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
 		{"OR of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check (counter >= 0 or abs(counter) >= 0);", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
 		{"NOT BETWEEN whose low bound the default fails and whose high bound it cannot decide", "alter table claims add column counter bigint default -1 check (counter not between 0 and abs(5));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
-		{"NOT IN whose list holds the default and a value it cannot decide", "alter table claims add column counter bigint default 0 check (counter not in (0, abs(1)));", "adds a CHECK constraint to public.claims.counter that is false for its default 0"},
+		{"NOT IN whose list holds the default and a value it cannot decide, whose type can change the list's operator", "alter table claims add column counter bigint default 0 check (counter not in (0, abs(1)));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
+		{"NOT IN whose list holds the default and a numeric literal, which can change the list's operator", "alter table claims add column counter bigint default 0 check (counter not in (0, 1.0));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it has the number 1.0, which is not a decimal integer within bigint"},
 		{"IN whose list holds a value other than the default and a value it cannot decide", "alter table claims add column counter bigint default 0 check (counter in (5, abs(1)));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
 		{"AND of a part it cannot decide and an AND of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check (abs(1) > 0 and (abs(counter) >= 0 and counter >= 0));", "adds a CHECK constraint to public.claims.counter that is false for its default -1"},
+		{"OR of a false part and an AND of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check ((counter >= 0 and abs(counter) >= 0) or counter > 0);", "adds a CHECK constraint to public.claims.counter that is false for its default -1"},
+		{"OR of a part it cannot decide and an AND of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check ((counter >= 0 and abs(counter) >= 0) or abs(counter) > 0);", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
+		{"NOT of an OR of a true part and a part it cannot decide", "alter table claims add column counter bigint default -1 check (not (counter < 0 or abs(counter) < 0));", "adds a CHECK constraint to public.claims.counter that is false for its default -1"},
+		{"NOT of an OR of a false part and a part it cannot decide", "alter table claims add column counter bigint default -1 check (not (counter > 0 or abs(counter) < 0));", "adds a CHECK constraint to public.claims.counter whose result for its default the rollback check cannot decide: it calls abs"},
 		{"check that NULL fails on an added column with an explicit DEFAULT NULL", "alter table claims add column counter bigint default null check (counter is not null);", "adds a CHECK constraint to public.claims.counter that is false for its default NULL"},
 		{"check on a text column with a COLLATE clause", `alter table claims add column label text collate "C" not null default 'A' check (label <> 'a');`, "adds a CHECK constraint to public.claims.label whose result for its default the rollback check cannot decide: the column has a COLLATE clause"},
 		{"check on a column whose type a schema other than pg_catalog qualifies", "alter table claims add column n public.int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose result for its default the rollback check cannot decide: the column's type is not smallint, integer, bigint or text"},
@@ -216,6 +221,11 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"default that a later statement sets after a CHECK", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0); alter table issues alter column links_seq set default -1;", "changes the default of public.issues.links_seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column links_seq set default -1;"},
 		{"default that a later statement drops after a CHECK", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0); alter table issues alter column links_seq drop default;", "changes the default of public.issues.links_seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column links_seq drop default;"},
 		{"default set after a CHECK on a column the migration renames", "alter table issues add column links_seq bigint default 0 check (links_seq >= 0); alter table issues rename column links_seq to seq; alter table issues alter column seq set default -1;", "changes the default of public.issues.seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column seq set default -1;"},
+		{"default set after a CHECK on a table the migration moves to another schema", "create schema scratch; alter table public.issues add column x bigint default 0 check (x >= 0); alter table public.issues set schema scratch; alter table scratch.issues alter column x set default -1; alter table scratch.issues set schema public;", "changes the default of scratch.issues.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table scratch.issues alter column x set default -1;"},
+		{"default set with a schema after a CHECK added without one", "alter table issues add column x bigint default 0 check (x >= 0); alter table tenant.issues alter column x set default -1;", "changes the default of tenant.issues.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table tenant.issues alter column x set default -1;"},
+		{"default set after a CHECK on a table the migration renames", "alter table issues add column x bigint default 0 check (x >= 0); alter table issues rename to issues_old; alter table issues_old alter column x set default -1;", "changes the default of public.issues_old.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues_old alter column x set default -1;"},
+		{"default set after a CHECK on a table whose name a renamed table of another schema had", "alter table public.issues add column x bigint default 0 check (x >= 0); alter table scratch.issues rename to other; alter table public.issues alter column x set default -1;", "changes the default of public.issues.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table public.issues alter column x set default -1;"},
+		{"type changed after a CHECK on the column", "alter table issues add column x text default 'a' check (x <> 'b'); alter table issues alter column x type varchar(1);", "changes the type of public.issues.x, and the rollback check read the CHECK that this migration adds to that column for the type it was added with, so no record can accept it: alter table issues alter column x type varchar(1);"},
 		{"check on a column of type int8 after a domain pg_temp.int8", "create domain pg_temp.int8 as bigint; alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates, which PostgreSQL can find before pg_catalog's"},
 		{"check on a column of type text after CREATE TABLE AS of a temporary table text", "create temp table text as select 1 as n; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
 		{"check on a column of type text after SELECT INTO a temporary table text", "select 1 as n into temp table text; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
@@ -2261,6 +2271,44 @@ func TestNoRecordAcceptsADefaultChangeOfAColumnWithAnAddedCheck(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "accepted by record") {
 				t.Errorf("output = %q, want no refusal accepted", out.String())
+			}
+		})
+	}
+}
+
+// TestOnlyAnExplainThatRunsItsStatementShadowsATypeName classifies a CREATE TABLE AS of a temporary
+// table text under EXPLAIN, then a CHECK on an added text column. EXPLAIN runs the statement, and so
+// creates the table, only with ANALYZE on; a plan-only EXPLAIN creates nothing, so the CHECK takes no
+// type-shadow refusal from it.
+func TestOnlyAnExplainThatRunsItsStatementShadowsATypeName(t *testing.T) {
+	t.Parallel()
+	const shadow = "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"
+	for _, tc := range []struct {
+		name, explain string
+		shadows       bool
+	}{
+		{"EXPLAIN", "explain", false},
+		{"EXPLAIN (ANALYZE false)", "explain (analyze false)", false},
+		{"EXPLAIN (ANALYZE off, VERBOSE)", "explain (analyze off, verbose)", false},
+		{"EXPLAIN (ANALYZE 0)", "explain (analyze 0)", false},
+		{"EXPLAIN ANALYZE", "explain analyze", true},
+		{"EXPLAIN (ANALYZE)", "explain (analyze)", true},
+		{"EXPLAIN (ANALYZE true)", "explain (analyze true)", true},
+		{"EXPLAIN (ANALYZE on)", "explain (analyze on)", true},
+		{"EXPLAIN (ANALYZE 1)", "explain (analyze 1)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.explain + " create temp table text as select 1 as n; alter table public.issues add column p text check (p is null);"
+			result, err := classifyMigration(sql, "")
+			var diagnostics []string
+			if err != nil {
+				diagnostics = append(diagnostics, err.Error())
+			}
+			for _, change := range result.changes {
+				diagnostics = append(diagnostics, change.description())
+			}
+			if got := strings.Contains(strings.Join(diagnostics, "\n"), shadow); got != tc.shadows {
+				t.Errorf("diagnostics = %q, want the type-shadow refusal %t", diagnostics, tc.shadows)
 			}
 		})
 	}
