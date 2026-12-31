@@ -216,7 +216,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, c clock.C
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	grace := shutdownGrace(boot)
+	grace := stopGrace
 	exitDeadline := c.Now().Add(grace - shutdownExitReserve)
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
