@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,12 @@ func bodyBesideIDAndTime(response *httptest.ResponseRecorder, id string) string 
 //
 // rita may read OPEN alone, so VAULT stays hidden from her when it is public again; bob may read
 // every public project; alice owns VAULT.
+//
+// The searches of one read go out searchesAtOnce at a time. That is below the server's meaning slots
+// (core.DefaultMeaningSlots), so no search waits for another's, and three searches with their
+// helpers and the writes of their records stay within one slot of the test connection budget
+// (testdb.SlotConnections). One form alone filters, so the server's one place for a filtered search
+// is free when it asks.
 func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	t.Parallel()
 	const alice, bob, rita = "alice", "bob", "rita@example.com"
@@ -72,18 +79,34 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		{testserver.WithAsOf(t, "/api/v1/search/results"+word+"&kind=issue", f.Cut), false},
 	}
 	type answer struct{ body, degraded string }
+	const searchesAtOnce = 3
 	read := func(login string, readsVault bool) []answer {
 		t.Helper()
+		next := make(chan int, len(forms))
+		for index := range forms {
+			next <- index
+		}
+		close(next)
+		responses := make([]*httptest.ResponseRecorder, len(forms))
+		var searching sync.WaitGroup
+		for range searchesAtOnce {
+			searching.Go(func() {
+				for index := range next {
+					responses[index] = apitest.DispatchRequest(t, f.Handler, http.MethodGet, forms[index].target, nil, login)
+				}
+			})
+		}
+		searching.Wait()
+		api.ServerDetachedForTest(f.Served).Wait()
 		answers := make([]answer, len(forms))
 		for index, form := range forms {
-			response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, form.target, nil, login)
+			response := responses[index]
 			id := apitest.SearchIDOf(t, form.target+" as "+login, response)
 			body := bodyBesideIDAndTime(response, id)
 			mark := apitest.DecodeBody[struct {
 				Degraded string `json:"degraded"`
 			}](t, response)
 			answers[index] = answer{body, mark.Degraded}
-			api.ServerDetachedForTest(f.Served).Wait()
 			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
 			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
 				if shape != core.SearchShapeKeywordForTest {
