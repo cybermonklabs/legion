@@ -36,6 +36,7 @@ go_library(
         "blocks_respelled.go",
         "catalogue_nodes.go",
         "closure.go",
+        "comment_anchor_spelling.go",
         "comment_nodes.go",
         "comment_scopes.go",
         "decision_nodes.go",
