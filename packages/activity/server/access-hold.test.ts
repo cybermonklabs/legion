@@ -941,7 +941,10 @@ function exploreWith(sql: string, onRows?: () => void) {
     },
   });
 }
-const exploratory = { question: "List the linked sessions with their titles.", mode: "exploratory" };
+const exploratory = {
+  question: "List the linked sessions with their titles.",
+  mode: "exploratory",
+};
 const titlesWithPulls =
   "SELECT l.issue_key, l.host, l.session_id, l.title, count(p.number) AS pulls FROM session_links l LEFT JOIN pull_request_events p ON p.issue_key = l.issue_key GROUP BY l.issue_key, l.host, l.session_id, l.title ORDER BY l.session_id";
 
@@ -957,7 +960,9 @@ function linkFreeRunToGhost() {
      FROM memberships WHERE session_id = 'free-run'`
   );
   return () =>
-    service.db.run("DELETE FROM memberships WHERE issue_key = 'GHOST-9' AND session_id = 'free-run'");
+    service.db.run(
+      "DELETE FROM memberships WHERE issue_key = 'GHOST-9' AND session_id = 'free-run'"
+    );
 }
 
 // Fails if status, cancel or a follow-up still serves a saved Ask answer that names a session's
@@ -1049,7 +1054,9 @@ test("a hold recorded while Ask reads a transcript withholds that transcript", a
             async transcript() {
               if (holdDuringRead) holdDemo();
               traces.push({ sql: "SELECT planted transcript", params: {}, queryId: "planted" });
-              return [{ at: windowMs.to - 60_000, id: "entry-1", kind: "message", text: "Planted entry" }];
+              return [
+                { at: windowMs.to - 60_000, id: "entry-1", kind: "message", text: "Planted entry" },
+              ];
             },
           },
           traces,

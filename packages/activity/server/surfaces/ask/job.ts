@@ -307,7 +307,11 @@ export function shownCollector(limit = shownSessionLimit) {
     result(): ShownSessions {
       if (shown.size <= limit) return { sessions: [...shown.values()] };
       if (firstRead) return firstRead;
-      throw new HttpError(500, "answer_unavailable", "Ask could not record what this answer shows.");
+      throw new HttpError(
+        500,
+        "answer_unavailable",
+        "Ask could not record what this answer shows."
+      );
     },
   };
 }
