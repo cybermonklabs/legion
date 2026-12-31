@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { filterDecisionRead } from "../../../skills/owner-proxy/scripts/lib/learning-decision-evidence.ts";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { filterDecisionRead } from "../../../skills/owner-proxy/scripts/lib/decision-read-qualification.ts";
 
 const owner = "owner@example.test";
 const id = (suffix: string) => `4020115a-e76c-4685-8366-978988bb6a${suffix}`;
@@ -28,21 +28,22 @@ const native = {
 };
 
 test("decision support reads personal decisions and only proof-bound sampled disagreements", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "t7-decision-evidence-"));
+  const directory = await mkdtemp(join(memoryRoot(), "t7-decision-evidence-"));
   try {
+    const dispatch = join(directory, "dispatch-fixture.mjs");
     await writeFile(
-      join(directory, "dispatch"),
-      String.raw`#!${process.execPath}
-const data = ${JSON.stringify(native)};
-const [, , command, flag, target, ...extra] = Bun.argv;
-function refuse(code) {
-  console.error(JSON.stringify({ code, error: code }));
-  process.exit(1);
-}
-if (command !== "api" || flag !== "--path" || extra.length) refuse("INVALID_COMMAND");
+      dispatch,
+      String.raw`const data = ${JSON.stringify(native)};
+function request([, command, flag, target, ...extra]) {
+const respond = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
+const refuse = (code, status = 400) => ({
+  code: 1, stdout: JSON.stringify({ code, error: code }), stderr: "dispatch: status: " + status,
+});
+if (command !== "api" || flag !== "--path" || extra.length || !target?.startsWith("/api/v1/"))
+  return refuse("INVALID_COMMAND");
 const { pathname, searchParams: query } = new URL(target, "http://localhost");
 const at = query.get("as_of");
-if (query.getAll("as_of").length !== 1 || at !== ${JSON.stringify(cut)}) refuse("INVALID_AS_OF");
+if (query.getAll("as_of").length !== 1 || at !== ${JSON.stringify(cut)}) return refuse("INVALID_AS_OF");
 const issue = { key: "TEST-1", title: "Choose a lease length", status: "open" };
 const author = { kind: "user", id: ${JSON.stringify(owner)}, proven: true };
 const reply = {
@@ -58,10 +59,10 @@ if (pathname === "/api/v1/search/results") {
   const limit = Number(rawLimit ?? 20);
   if (([...q].length < 2 && !/^\d$/.test(q)) ||
       kinds.some((kind) => !["issue", "document", "comment", "ask", "message"].includes(kind)))
-    refuse("INVALID_QUERY");
-  if (q.length > 1000) refuse("CAP_EXCEEDED");
-  if (rawLimit !== null && (!/^\+?\d+$/.test(rawLimit) || limit < 1 || limit > 50)) refuse("INVALID_LIMIT");
-  if (project && !/^[A-Z][A-Z0-9]{1,9}$/.test(project)) refuse("INVALID_PROJECT");
+    return refuse("INVALID_QUERY");
+  if (q.length > 1000) return refuse("CAP_EXCEEDED");
+  if (rawLimit !== null && (!/^\+?\d+$/.test(rawLimit) || limit < 1 || limit > 50)) return refuse("INVALID_LIMIT");
+  if (project && !/^[A-Z][A-Z0-9]{1,9}$/.test(project)) return refuse("INVALID_PROJECT");
   const hit = (kind, id, snippet, state) => ({
     kind, id, snippet, issue, owner: { kind: "issue", ...issue }, rank: 1,
     href: "/issues/TEST-1#" + kind + "-" + id, ...(state && { ask: state }),
@@ -74,51 +75,78 @@ if (pathname === "/api/v1/search/results") {
     ) : []),
     ...(!kinds.length || kinds.includes("comment") ? [hit("comment", reply.id, reply.body)] : []),
   ] : [];
-  console.log(JSON.stringify({
+  return respond({
     results: hits.slice(0, limit), total: hits.length, reachable: hits.length, limit, offset: 0, took_ms: 1,
     query: { operators: [], broadened: false }, filters: {},
-  }));
+  });
 } else if (pathname === "/api/v1/comments/" + reply.id) {
-  console.log(JSON.stringify({ comment: reply, replies: [] }));
+  return respond({ comment: reply, replies: [] });
 } else if (/^\/api\/v1\/asks\/[a-f0-9-]{36}$/.test(pathname)) {
   const id = pathname.split("/").at(-1);
-  if (!Object.hasOwn(data, id)) refuse("NOT_FOUND");
+  if (!Object.hasOwn(data, id)) return refuse("NOT_FOUND", 404);
   const answer = data[id].at <= at ? data[id] : null;
-  console.log(JSON.stringify({
+  return respond({
     ask: { id, issue_key: issue.key, artifact_id: null, kind: "question", state: answer ? "answered" : "open",
       question: "Which lease?", answer, created_at: "2025-12-30T00:00:00.000001Z", author, options: [] },
     replies: [], edits: [], answers: answer ? [answer] : [], followers: [], claimant: null, route: null,
-  }));
-} else {
-  refuse("NOT_FOUND");
+  });
 }
-`,
-      { mode: 0o700 }
+return refuse("NOT_FOUND", 404);
+}
+
+const spawn = Bun.spawn;
+Bun.spawn = (options, ...rest) => {
+  const command = Array.isArray(options) ? options : options?.cmd;
+  if (command?.[0] !== "dispatch") return Reflect.apply(spawn, Bun, [options, ...rest]);
+  const { code, stdout, stderr } = request(command);
+  return {
+    exited: Promise.resolve(code),
+    stdout: new Response(stdout).body,
+    stderr: new Response(stderr).body,
+    kill() {},
+  };
+};
+`
     );
     await writeFile(
       join(directory, "omp"),
       `#!${process.execPath}
+import ${JSON.stringify(dispatch)};
+import { createInterface } from "node:readline";
 const flags = Bun.argv.slice(2);
 const {default: activate} = await import(flags[flags.indexOf("--extension") + 1]);
 const tools = new Map();
 activate({on() {}, registerTool(tool) { tools.set(tool.name, tool); }});
-for await (const line of console) {
+for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   for (const name of ["dispatch-decision-support", "using-dispatch"])
     await tools.get("decision_read_skill").execute("fixture", {uri: "skill://"+name});
   const read = tools.get("decision_dispatch_read");
   const response = await read.execute("fixture", {path:"/api/v1/search/results?q=lease&kind=ask&kind=comment"});
   for (const badQuery of ["q=x&kind=ask", "q=lease&kind=ask,comment"]) {
-    let refusal;
-    try {
-      await read.execute("fixture", {path:"/api/v1/search/results?" + badQuery});
-    } catch (error) {
-      refusal = String(error);
-    }
-    if (!refusal?.includes("Could not read")) throw new Error("Invalid search query was accepted: " + badQuery);
+    const refusal = await read.execute("fixture", {path:"/api/v1/search/results?" + badQuery});
+    if (JSON.parse(refusal.content[0].text).status !== 400)
+      throw new Error("Invalid search query was accepted: " + badQuery);
   }
+  const native = ${JSON.stringify(native)};
+  const cite = (id, answer) => ({
+    kind: "answer",
+    link: "dispatch://TEST-1/ask/" + id,
+    date: answer.at,
+    quotes: [answer.text],
+    context: "Which lease?",
+    same_question: false,
+  });
+  const records = [];
+  for (const id of ${JSON.stringify([direct, delegated, disagrees])}) {
+    const response = await read.execute("fixture", {path:"/api/v1/asks/" + id});
+    const observed = JSON.parse(response.content[0].text);
+    if (observed.ask?.answer) records.push(cite(observed.ask.id, observed.ask.answer));
+  }
+  for (const id of ${JSON.stringify([agrees, afterCut])}) records.push(cite(id, native[id]));
+  records.sort((left, right) => right.date.localeCompare(left.date));
   await Bun.write("decision-results.json", response.content[0].text);
-  console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"[]"}]}}));
+  console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(records)}]}}));
   console.log(JSON.stringify({type:"prompt_result",id:message.id,status:"completed"}));
 }
 `,
@@ -129,6 +157,7 @@ for await (const line of console) {
       import.meta.url
     ).pathname;
     const script = `
+import ${JSON.stringify(dispatch)};
 import { decisionContext } from ${JSON.stringify(module)};
 const directory = ${JSON.stringify(directory)};
 const work = { id: "${judged}", item:"dispatch://TEST-1/ask/${judged}", issue:"TEST-1", project:"TEST", kind:"approvals", revision:null, arrived:"${future}", documents:[] };

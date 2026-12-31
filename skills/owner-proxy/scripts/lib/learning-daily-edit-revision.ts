@@ -1,6 +1,6 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { type DailyEdit, projectSpec, readSpecText } from "./learning-daily-documents.ts";
 import { ownerHasRecentSpecEdit } from "./learning-daily-edit-receipt.ts";
 import {
@@ -31,7 +31,7 @@ export async function readDailySpecApproval(
     try {
       return await hasOwnerSpecApproval(edit.artifact, owner, async () => body);
     } catch (error) {
-      throw new UnreadableDispatchFact(String(error), { cause: error });
+      throw new UnreadableJudgeFact(String(error), { cause: error });
     }
   });
 }
@@ -50,9 +50,7 @@ export async function prepareDailyEditRevision(
       value.project !== edit.project ||
       !Array.isArray(value.versions)
     )
-      throw new UnreadableDispatchFact(
-        `Dispatch did not identify the Spec and revisions at ${root}`
-      );
+      throw new UnreadableJudgeFact(`Dispatch did not identify the Spec and revisions at ${root}`);
     return value;
   });
   if (!projectSpec(metadata, edit.project)) return "stale";

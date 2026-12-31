@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { expect, onTestFinished, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,6 +14,7 @@ import {
   dailyEditKey,
 } from "../../../skills/owner-proxy/scripts/lib/learning-daily-batches.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const owner = "owner@example.test";
@@ -58,23 +59,39 @@ const unreadable = card(3, 3);
 const ordinary = card(4, 3);
 const delegatedCard = card(5, 3);
 
-const transport = `#!${process.execPath}
+const transport = `
 import assert from "node:assert/strict";
-const args = Bun.argv.slice(2);
-const path = args.at(-1);
 const { ownerReads, writerReads } = await Bun.file(process.env.APPROVAL_HOLD_FIXTURE).json();
-assert.equal(args[0], "api");
-assert.equal(args.at(-2), "--path");
-const ownerRead = args.length === 5;
-assert.deepEqual(args.slice(1, -2), ownerRead ? ["--expect-owner", ${JSON.stringify(owner)}] : []);
-const reads = ownerRead ? ownerReads : writerReads;
-assert.ok(Object.hasOwn(reads, path), path);
-const result = reads[path];
-console.log(JSON.stringify(result));
+const spawn = Bun.spawn;
+Bun.spawn = (options, ...rest) => {
+  const command = options?.cmd;
+  if (command?.[0] !== "dispatch" && command?.[0] !== "agent-secrets")
+    return Reflect.apply(spawn, Bun, [options, ...rest]);
+  const ownerRead = command[0] === "agent-secrets";
+  const separator = command.indexOf("--");
+  if (ownerRead) {
+    assert.equal(command[1], "FIXTURE_DISPATCH=DISPATCH_TOKEN");
+    assert.equal(command[separator + 1], "dispatch");
+  }
+  const args = command.slice(ownerRead ? separator + 2 : 1);
+  const path = args.at(-1);
+  assert.deepEqual(args.slice(0, -1), ownerRead
+    ? ["api", "--expect-owner", ${JSON.stringify(owner)}, "--path"]
+    : ["api", "--path"]);
+  const reads = ownerRead ? ownerReads : writerReads;
+  assert.ok(Object.hasOwn(reads, path), path);
+  return {
+    exited: Promise.resolve(0),
+    stdout: new Response(JSON.stringify(reads[path])).body,
+    stderr: new Response("").body,
+    kill() {},
+  };
+};
 `;
 
 test("a wake leaves receipts and recovered daily approvals with the owner while learning is off", async () => {
   const dir = await mkdtemp(join(tmpdir(), "t7-daily-approval-holds-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const ledgerPath = join(dir, "records.md");
   const config = join(dir, "proxy.yaml");
   const fixture = join(dir, "fixture.json");
@@ -182,10 +199,21 @@ test("a wake leaves receipts and recovered daily approvals with the owner while 
     author: entry === delegatedCard ? delegated : prior,
     created_at: `${at(-1_400 + index).slice(0, -1)}123Z`,
   }));
+  const keys = rows.map(({ id, kind, artifact_id, approval, created_at, document }) => ({
+    id,
+    kind,
+    artifact_id,
+    approval,
+    created_at,
+    revision: 1,
+    project: document.project,
+    document,
+  }));
   const ownerReads = {
     "/auth/whoami": { kind: "person", email: owner, event_head: "400" },
-    "/api/v1/events/log?after=400&limit=1000": [],
-    "/api/v1/inbox?assignee=me": rows,
+    "/api/v1/events/log?view=ids&after=400&limit=1000": [],
+    "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&view=keys&confirm_empty=true": keys,
+    "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&confirm_empty=true": rows,
   };
   await Promise.all([
     writeFile(
@@ -203,6 +231,7 @@ test("a wake leaves receipts and recovered daily approvals with the owner while 
         owner: { email: owner, github: "fixture-owner" },
         model: "example/model",
         ledger: ledgerPath,
+        report_to: `file:${join(dir, "reports.jsonl")}`,
         credentials: { dispatch: "FIXTURE_DISPATCH" },
         kinds: {
           approvals: "shadow",
@@ -215,31 +244,33 @@ test("a wake leaves receipts and recovered daily approvals with the owner while 
       })
     ),
     writeFile(fixture, JSON.stringify({ ownerReads, writerReads })),
-    writeFile(join(dir, "dispatch"), transport, { mode: 0o700 }),
-    writeFile(
-      join(dir, "agent-secrets"),
-      `#!/bin/sh
-while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
-[ "$#" -gt 0 ] || exit 97
-shift
-exec "$@"
-`,
-      { mode: 0o700 }
-    ),
+    writeFile(join(dir, "dispatch-preload.mjs"), transport),
+    writeFile(join(dir, "dispatch"), "#!/bin/sh\nexit 97\n", { mode: 0o700 }),
+    writeFile(join(dir, "agent-secrets"), "#!/bin/sh\nexit 97\n", { mode: 0o700 }),
   ]);
-  const child = Bun.spawn([process.execPath, cli, "wake", "--config", config], {
-    env: {
-      ...process.env,
-      DISPATCH_URL: "http://127.0.0.1:1",
-      OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: "http://127.0.0.1:1",
-      PATH: `${dir}:${process.env.PATH}`,
-      XDG_STATE_HOME: dir,
-      OMP_SESSION_ID: wakeSession,
-      APPROVAL_HOLD_FIXTURE: fixture,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--preload",
+      join(dir, "dispatch-preload.mjs"),
+      cli,
+      "wake",
+      "--config",
+      config,
+    ],
+    {
+      env: {
+        ...process.env,
+        ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
+        PATH: `${dir}:${process.env.PATH}`,
+        XDG_STATE_HOME: dir,
+        OMP_SESSION_ID: wakeSession,
+        APPROVAL_HOLD_FIXTURE: fixture,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),

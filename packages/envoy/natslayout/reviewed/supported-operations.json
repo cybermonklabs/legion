@@ -56,6 +56,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -141,6 +147,12 @@
     "kind": "listener",
     "operation": "core-publish",
     "subject": "dispatch.session-access.v1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy._waiting_edge.example-machine.x",
     "crosses": false
   },
   {
@@ -276,6 +288,12 @@
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
     "crosses": true
   },
   {
@@ -420,6 +438,30 @@
   },
   {
     "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_waiting_items.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0",
     "crosses": true
@@ -518,6 +560,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -577,6 +625,12 @@
   },
   {
     "kind": "webhook-listener",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy._waiting_edge.example-machine.x",
+    "crosses": false
+  },
+  {
+    "kind": "webhook-listener",
     "operation": "kv-put",
     "subject": "$KV.envoy_ci_state.k1",
     "crosses": true
@@ -621,6 +675,30 @@
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_waiting_items.k1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
     "crosses": true
   },
   {
@@ -880,6 +958,12 @@
   {
     "kind": "dispatch",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.notice._.s1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -959,6 +1043,12 @@
     "kind": "dispatch",
     "operation": "kv-put",
     "subject": "$KV.envoy_privacy_answer.answer",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_privacy_answer.session_use_floor",
     "crosses": true
   },
   {
@@ -1277,8 +1367,26 @@
   },
   {
     "kind": "edge-listener",
+    "operation": "core-publish",
+    "subject": "envoy.waiting.edge.example-machine.v1",
+    "crosses": false
+  },
+  {
+    "kind": "edge-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
     "crosses": true
   },
   {
@@ -1497,6 +1605,12 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_merge_state",
     "crosses": true
   },
@@ -1700,6 +1814,13 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_waiting_items",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_privacy_answer",
     "crosses": true,
     "steps": ["first-hold"]
@@ -1785,6 +1906,13 @@
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_waiting_items",
     "crosses": true,
     "steps": ["first-hold"]
   },

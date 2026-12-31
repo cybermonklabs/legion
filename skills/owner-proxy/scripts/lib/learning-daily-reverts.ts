@@ -1,6 +1,6 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, isStrings } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { batchRows, type DailyPlan, dailyBatches, dailyEditKey } from "./learning-daily-batches.ts";
 import { type DailyEdit, readSpecText } from "./learning-daily-documents.ts";
 import { editResult } from "./learning-daily-drafts.ts";
@@ -79,7 +79,7 @@ export async function planDeselectedLearningReverts(
                 getDailyFact
               );
               if (snapshot.version === null || snapshot.version < version)
-                throw new UnreadableDispatchFact(
+                throw new UnreadableJudgeFact(
                   `Dispatch did not return current Spec text at or after version ${version} of ${edit.artifact}`
                 );
               return snapshot;

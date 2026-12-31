@@ -1,0 +1,14 @@
+# nats-session-list-id-kept: the next list gets the id of the one before, so the labels of both lead to one row.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/one-login
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -64,7 +64,7 @@
+ 	return `insert into ` + s.table() + ` as held (session, id, access, projects, identity, ends_at)
+ 		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval)
+ 		on conflict (session) do update set
+-			id = case when ` + same + ` then held.id else excluded.id end,
++			id = held.id,
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+ 			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+ 		where ` + same + ` or held.ends_at <= clock_timestamp()

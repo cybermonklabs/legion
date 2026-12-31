@@ -10,6 +10,15 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
+export interface SourceReadObservation {
+  request: string;
+  item?: string;
+  error?: string;
+}
+
+export type SourceContinuations = Readonly<Record<string, JsonValue>>;
+export type SourceDelivery = Readonly<Record<string, JsonValue>>;
+
 export interface SourceScope {
   config: ProxyConfig;
   mode?(project?: string): Mode;
@@ -17,6 +26,8 @@ export interface SourceScope {
   dispatchFallback?: ShadowDispatchFallback;
   projects?: readonly string[];
   excludeProjects?: readonly string[];
+  observeRead?(observation: SourceReadObservation): void;
+  namedContinuations?: SourceContinuations;
 }
 
 export function sourceScopeForMode(
@@ -34,14 +45,31 @@ export interface SourceItem {
   project: string;
   revision: JsonValue;
   arrived: string | null;
+  revision_arrived?: string;
+  request_seq?: number;
   observed_at?: string;
+  source_observed_at?: string;
   observation_source?: string;
   keys?: readonly string[];
   ownerWait?: boolean;
 }
 
+export interface SourcePartial {
+  unread: string[];
+  failures?: string[];
+  continuation?: JsonValue;
+}
+
 export type SourceResult =
-  | { ok: true; count: number; items: SourceItem[]; emptyConfirmed?: true; [key: string]: unknown }
+  | {
+      ok: true;
+      count: number;
+      items: SourceItem[];
+      emptyConfirmed?: true;
+      partial?: SourcePartial;
+      population_count?: number;
+      [key: string]: unknown;
+    }
   | { ok: false; error: string; [key: string]: unknown };
 
 export interface EventIndexRow {
@@ -49,7 +77,7 @@ export interface EventIndexRow {
   type: string;
   kind?: string;
   project?: string;
-  shadowDetail?: { row: Record<string, unknown>; pageUrl: string };
+  shadowDetail?: { row: Record<string, unknown>; pageUrl: string; sourceObservedAt?: string };
 }
 
 export interface SourceEvent {
@@ -67,24 +95,40 @@ export interface SourceEvent {
   };
 }
 
-export interface GitHubReviewDelivery {
+export interface GitHubReviewDelivery extends SourceDelivery {
   repository: string;
   number: number;
   at: string;
   action: string;
 }
 
+export interface NamedSourceResult {
+  item: SourceItem | null;
+  revision?: JsonValue;
+  projectAmbiguity?: readonly string[];
+  failure?: string;
+  continuation?: JsonValue;
+}
+
+export interface NamedSourceRead {
+  item: string;
+  matchesItem?(item: string): boolean;
+  projectScope?: string;
+  read(scope: SourceScope, continuation?: JsonValue): Promise<NamedSourceResult | undefined>;
+}
+
 export interface Source {
   kind: string;
-  readWaiting(scope: SourceScope): Promise<SourceResult>;
-  readFull(scope: SourceScope): Promise<SourceResult>;
+  readWaiting(scope: SourceScope, continuation?: JsonValue): Promise<SourceResult>;
+  readFull(scope: SourceScope, continuation?: JsonValue): Promise<SourceResult>;
+  fullFromWaiting?: true;
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
-  readGitHubEvent?(scope: SourceScope, delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  namedRead?(delivery: SourceDelivery): NamedSourceRead | undefined;
   scopeWork?(scope: SourceScope): (item: string, project: string) => Promise<boolean>;
   claimDispatchQuestions?(scope: SourceScope): Promise<ReadonlySet<string>>;
 }
 
-export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "review";
+export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "teach" | "review";
 
 export interface WorkItem {
   kind: string;
@@ -93,7 +137,10 @@ export interface WorkItem {
   reason: WorkReason;
   revision: JsonValue;
   arrived: string | null;
+  revision_arrived?: string;
+  request_seq?: number;
   observed_at?: string;
+  source_observed_at?: string;
   observation_source?: string;
   free_at: string | null;
   project: string;

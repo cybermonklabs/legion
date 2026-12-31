@@ -92,7 +92,7 @@ func fixedConsumerName(t *testing.T, sessionID string) string {
 func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the listener on port %d to list %s as registered through %s", p.port, sessionID, machineID), func() (string, bool) {
-		status, body := callListener(t, p.port, http.MethodGet, "/v1/sessions", "")
+		status, body := p.list(t, "/v1/sessions")
 		var listed []struct {
 			SessionID string `json:"session_id"`
 			MachineID string `json:"machine_id"`

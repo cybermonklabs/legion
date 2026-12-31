@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -48,7 +49,7 @@ func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage 
 func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.RawMessage {
 	t.Helper()
 	members := map[string]any{}
-	written, err := json.Marshal(route.Body.Arms[arm])
+	written, err := json.Marshal(reflect.Zero(route.Body.Arms[arm]).Interface())
 	if err == nil {
 		err = json.Unmarshal(written, &members)
 	}

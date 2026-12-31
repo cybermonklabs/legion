@@ -630,11 +630,12 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
-		if status == http.StatusServiceUnavailable && bytes.Equal(bytes.TrimSpace(read), []byte(`{"error":"state changed while reading"}`)) {
-			return false
+		answered, err := stateAnswered(status, read)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if status != http.StatusOK {
-			t.Fatalf("GET the state = %d; body %s", status, body)
+		if !answered {
+			return false
 		}
 		state = api.State{}
 		if err := json.Unmarshal(body, &state); err != nil {

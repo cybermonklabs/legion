@@ -14,18 +14,13 @@ interface ActiveWake {
 interface WakeHooks {
   onPeriodicWake?(input: ActiveWake): Promise<void>;
   beforeModes?(input: ActiveWake): Promise<void>;
-  beforeWork?(input: ActiveWake, state: WakeState): Promise<void>;
+  beforeWork?(input: ActiveWake, state?: WakeState): Promise<void> | Promise<readonly string[]>;
   scheduledWork?(input: {
     config: ProxyConfig;
     records: readonly ProxyEntry[];
     now: Date;
-  }): readonly WorkItem[] | Promise<readonly WorkItem[]>;
-  learningWork?(
-    config: ProxyConfig,
-    ledger: Ledger,
-    now: Date,
-    reviewOnly?: boolean
-  ): Promise<readonly WorkItem[]>;
+  }): readonly WorkItem[];
+  learningWork?(config: ProxyConfig, ledger: Ledger, now: Date): Promise<readonly WorkItem[]>;
 }
 
 type DecisionObserver = (
@@ -33,7 +28,7 @@ type DecisionObserver = (
   event: SourceEvent,
   scope: WakeScope,
   config: ProxyConfig
-) => Promise<boolean | undefined>;
+) => Promise<boolean | undefined> | Promise<void>;
 type OverdueWork = (state: WakeState, config: ProxyConfig) => Promise<ReadonlySet<string>>;
 
 export const wakeHooks: WakeHooks[] = [];
@@ -42,22 +37,6 @@ let overdueWork: OverdueWork | undefined;
 
 export function registerWakeHooks(hooks: WakeHooks): void {
   wakeHooks.push(hooks);
-}
-
-export async function scheduledWakeWork({ config, ledger, now }: ActiveWake, reviewOnly: boolean) {
-  const scheduleDailyWork = !reviewOnly || config.learning === "propose";
-  const records =
-    scheduleDailyWork && wakeHooks.some(({ scheduledWork }) => scheduledWork)
-      ? await ledger.readDays()
-      : [];
-  const work: WorkItem[] = [];
-  if (scheduleDailyWork) {
-    for (const hook of wakeHooks)
-      work.push(...((await hook.scheduledWork?.({ config, records, now })) ?? []));
-  }
-  for (const hook of wakeHooks)
-    work.push(...((await hook.learningWork?.(config, ledger, now, reviewOnly)) ?? []));
-  return work;
 }
 
 export function registerDispatchDecisionObserver(
@@ -89,7 +68,7 @@ export async function observeDispatchDecision(
   let handled = false;
   for (const { handler, handlesOwnerAnswer } of decisionObservers) {
     const result = await handler(state, event, scope, config);
-    handled ||= result === true || handlesOwnerAnswer;
+    if (handlesOwnerAnswer || result === true) handled = true;
   }
   return handled;
 }

@@ -5,12 +5,13 @@ import { captureCommand } from "./commands.ts";
 import { loadConfig } from "./config.ts";
 import { runDailyLearning } from "./learning-daily.ts";
 import { openLedger } from "./ledger.ts";
-import { requireCurrentLedger } from "./lifecycle-location.ts";
+import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
 import { remainingWakeMs, withWakeDeadline } from "./wake-deadline.ts";
 
 export async function dailyRunCommand(args: string[], configPath?: string) {
   if (args.length) throw new Error("Usage: owner-proxy daily-run [--config <path>]");
   const config = loadConfig(configPath);
+  await requireReportDestination(config);
   if (config.learning === "off") return { state: "off" };
   const ledger = requireCurrentLedger(config);
   const dir = join(
@@ -39,6 +40,7 @@ if (import.meta.main) {
     if (!configPath) throw new Error("Daily learning needs a config");
     const day = startedAt.toISOString().slice(0, 10);
     const config = loadConfig(configPath);
+    await requireReportDestination(config);
     const ledger = openLedger(requireCurrentLedger(config));
     const result = await withWakeDeadline({}, () =>
       runDailyLearning(config, ledger, day, startedAt)

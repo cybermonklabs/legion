@@ -3,7 +3,7 @@ import type { ProxyConfig } from "./config.ts";
 import {
   PersistentJudgeReadFailure,
   requireDispatchReadAnswer,
-  UnreadableDispatchFact,
+  UnreadableJudgeFact,
   withJudgeRead,
 } from "./judge-read-failures.ts";
 import {
@@ -17,12 +17,15 @@ import { VersionTextMismatch } from "./learning-version-text.ts";
 import type { RequestBinding } from "./request-binding.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
-export type DailyReadConfig = Pick<ProxyConfig, "path" | "owner">;
+export type DailyReadConfig = Pick<ProxyConfig, "path" | "owner"> & {
+  onTerminalRead?: (failure: DailyReadFailure) => Promise<void>;
+};
 type DailyReadScope = RequestBinding & { revision: string | number };
 
 export type DailyFactRead = <T>(
   path: string,
-  decode: (body: unknown) => T | Promise<T>
+  decode: (body: unknown) => T | Promise<T>,
+  read?: string
 ) => Promise<T>;
 
 export class DailyReadFailure extends Error {
@@ -33,11 +36,13 @@ export class DailyReadFailure extends Error {
     readonly project: string,
     readonly revision: string | number,
     readonly read: string,
-    cause: unknown
+    cause: unknown,
+    path?: string
   ) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    const message = cause instanceof Error ? cause.message : String(cause);
+    super(path && !message.includes(path) ? `${message} GET ${path}` : message, { cause });
     this.terminal =
-      cause instanceof PersistentJudgeReadFailure || cause instanceof UnreadableDispatchFact;
+      cause instanceof PersistentJudgeReadFailure || cause instanceof UnreadableJudgeFact;
   }
 }
 
@@ -49,7 +54,8 @@ export async function readDailyFact<T>(
   config: DailyReadConfig,
   scope: DailyReadScope,
   read: string,
-  operation: () => Promise<T>
+  operation: () => Promise<T>,
+  path?: string
 ) {
   try {
     return await withJudgeRead(
@@ -61,7 +67,7 @@ export async function readDailyFact<T>(
           return await operation();
         } catch (error) {
           if (error instanceof VersionTextMismatch)
-            throw new UnreadableDispatchFact(error.message, { cause: error });
+            throw new UnreadableJudgeFact(error.message, { cause: error });
           throw error;
         }
       },
@@ -70,13 +76,22 @@ export async function readDailyFact<T>(
     );
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
-    throw new DailyReadFailure(scope.item, scope.project, scope.revision, read, error);
+    const failure = new DailyReadFailure(
+      scope.item,
+      scope.project,
+      scope.revision,
+      read,
+      error,
+      path
+    );
+    if (failure.terminal) await config.onTerminalRead?.(failure);
+    throw failure;
   }
 }
 
 export function dailyFactReader(config: DailyReadConfig, scope: DailyReadScope): DailyFactRead {
-  return (path, decode) =>
-    readDailyFact(config, scope, path, async () => decode(await getDailyFact(path)));
+  return (path, decode, read = path) =>
+    readDailyFact(config, scope, read, async () => decode(await getDailyFact(path)), path);
 }
 
 export function dailyReadKey(owner: string, item: string, revision: string | number, read: string) {
@@ -111,7 +126,7 @@ export function readDailySpecMetadata(
     async () => {
       const spec = projectSpec(await getDailyFact(path), project);
       if (spec?.artifact !== artifact)
-        throw new UnreadableDispatchFact(`Dispatch did not return Spec metadata for ${artifact}`);
+        throw new UnreadableJudgeFact(`Dispatch did not return Spec metadata for ${artifact}`);
       return spec;
     }
   );

@@ -3,8 +3,13 @@ import { appendFileSync, closeSync, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { field, parseModelReply, stringField } from "./json.ts";
-import { type LateJudgement, LateStageUnavailable, type ProposedRevision } from "./judge-stages.ts";
-import { parseLateVerdict } from "./judge-verdict.ts";
+import type { JudgeVerdict, LateJudgement, ProposedRevision } from "./judge-stages.ts";
+import {
+  InvalidJudgement,
+  type LateVerdictContext,
+  parseLateVerdict,
+  UnrecognizedHold,
+} from "./judge-verdict.ts";
 
 export { ATTRIBUTION, FIRST_PROMPT, parseVerdict } from "./judge-verdict.ts";
 
@@ -53,8 +58,8 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
     ...process.env,
     ...reader?.env,
     OWNER_PROXY_JUDGE_DIRECTORY: directory,
+    OMP_SESSION_STORAGE: "file",
   };
-  delete env.OMP_SESSION_STORAGE;
   delete env.OMP_SESSION_SQL_DSN_FILE;
   const stderr = openSync(join(directory, "omp.stderr"), "a", 0o600);
   let child: ReturnType<typeof spawn>;
@@ -147,9 +152,17 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
         throw new Error(stringField(frame, "error") || "Oh My Pi refused the prompt");
       }
       if (type !== "prompt_result" || field(frame, "id") !== id) continue;
-      if (field(frame, "status") !== "completed" || !answer)
+      if (field(frame, "status") !== "completed")
         throw new Error("Judgement produced no completed response");
-      return parseModelReply(answer);
+      if (!answer) throw new InvalidJudgement("Judgement produced no completed response");
+      if (verification) return parseModelReply(answer);
+      try {
+        return parseModelReply(answer);
+      } catch (error) {
+        throw new InvalidJudgement(error instanceof Error ? error.message : String(error), {
+          cause: error,
+        });
+      }
     }
   }
   return {
@@ -170,25 +183,36 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
 export async function readRevisionJudgement(
   prompt: () => Promise<unknown>,
   alwaysAsk: readonly string[],
-  late: { argument: string; item: string }
+  late: LateVerdictContext,
+  decode?: (output: unknown) => JudgeVerdict
 ): Promise<LateJudgement> {
   const unreadable = "The late judgement response was unreadable or incomplete";
+  const incomplete = "The late judgement response did not complete";
   let output: unknown;
   try {
     output = await prompt();
   } catch (error) {
-    const reason =
-      error instanceof SyntaxError ? unreadable : "The late judgement response did not complete";
-    throw new LateStageUnavailable(reason);
+    const malformed =
+      error instanceof SyntaxError ||
+      (error instanceof InvalidJudgement && error.cause instanceof SyntaxError);
+    if (malformed || error instanceof InvalidJudgement)
+      throw new InvalidJudgement(malformed ? unreadable : incomplete, { cause: error });
+    throw new Error(incomplete, { cause: error });
   }
   try {
-    return {
-      verdict: parseLateVerdict(output, alwaysAsk, late),
-      new_fact: stringField(output, "new_fact"),
-      new_fact_span: stringField(output, "new_fact_span"),
-    };
-  } catch {
-    throw new LateStageUnavailable(unreadable);
+    const verdict = decode ? decode(output) : parseLateVerdict(output, alwaysAsk, late);
+    const newFact = field(output, "new_fact");
+    const newFactSpan = field(output, "new_fact_span");
+    if (
+      (newFact !== undefined && typeof newFact !== "string") ||
+      (newFactSpan !== undefined && typeof newFactSpan !== "string")
+    ) {
+      throw new Error("A proposed fact and its excerpt must be text");
+    }
+    return { verdict, new_fact: newFact, new_fact_span: newFactSpan };
+  } catch (error) {
+    if (error instanceof UnrecognizedHold) throw error;
+    throw new InvalidJudgement(unreadable, { cause: error });
   }
 }
 

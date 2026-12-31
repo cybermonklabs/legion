@@ -1,7 +1,7 @@
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import { approvalFollowupEvent, approvalFollowupKey } from "./learning-daily-followups-native.ts";
 import { followupSettled } from "./learning-daily-followups-send.ts";
@@ -60,7 +60,7 @@ export function pendingSourceApprovals(
         (event.artifact_id != null && event.artifact_id !== artifact) ||
         (event.project != null && event.project !== project)
       )
-        throw new UnreadableDispatchFact(`Dispatch returned events outside ${item}`);
+        throw new UnreadableJudgeFact(`Dispatch returned events outside ${item}`);
     });
     for await (const event of events) {
       for (const attempt of batch) {

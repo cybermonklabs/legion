@@ -236,10 +236,22 @@ func (s *server) tryIntent(
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
 	}
-	if answer.cutoff != nil {
+	again := false
+	if answer.outcome.queueUnanswered {
+		now, err := s.relayNow(ctx)
+		if err != nil {
+			return model.IntentOutcome{}, err
+		}
+		deadline := state.deadline(intent, attempt.createdAt(), now)
+		again = s.intentShouldRetry(intent, attempt.createdAt(), deadline, answer.outcome, now)
+	}
+	if again || answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
 		if err != nil || settled.Settled {
 			return settled, err
+		}
+		if again {
+			return s.recordIntentRetry(ctx, intent, answer.outcome, fence)
 		}
 		return model.IntentOutcome{}, answer.cutoff
 	}
@@ -627,7 +639,8 @@ func (s *server) intentShouldRetry(
 }
 
 func waitsForItsLimit(outcome sendOutcome) bool {
-	return intentMayRetry(outcome) && !outcome.roleNotKept && !strings.HasPrefix(outcome.failure, contracts.NoLiveSession)
+	return intentMayRetry(outcome) && !outcome.roleNotKept &&
+		(outcome.queueUnanswered || !strings.HasPrefix(outcome.failure, contracts.NoLiveSession))
 }
 
 func intentMayRetry(outcome sendOutcome) bool {

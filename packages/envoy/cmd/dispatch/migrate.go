@@ -69,7 +69,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := openConfiguredStore(ctx, boot)
+	database, err := openConfiguredStore(ctx, boot, storeOpenOptions(boot)...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -87,6 +87,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		return fmt.Errorf("install the block schema from the store: %w", err)
 	}
@@ -140,7 +141,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 	}
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
-		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
+		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine, deferred: searchIndexesMigrateDeferredLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})

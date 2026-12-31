@@ -10,9 +10,11 @@ go_library(
     name = "launcher",
     srcs = [
         "agentlogin.go",
+        "agentorders.go",
         "agentrun.go",
         "claude.go",
         "claude_save.go",
+        "claude_sources.go",
         "gitlocks.go",
         "gitpack.go",
         "homelayers.go",
@@ -135,6 +137,7 @@ go_test(
     srcs = [
         "agentanswer_test.go",
         "agentend_test.go",
+        "agentended_test.go",
         "agentgone_test.go",
         "agenthold_test.go",
         "agentimage_test.go",
@@ -142,15 +145,19 @@ go_test(
         "agentlogin_namespace_test.go",
         "agentlogin_review_test.go",
         "agentlogin_test.go",
+        "agentorders_test.go",
         "agentprocess_test.go",
         "agentrun_test.go",
         "agentstart_test.go",
         "agentstopped_test.go",
+        "agentstray_linux_test.go",
         "agentturnend_test.go",
         "claude_opening_test.go",
         "claude_opens_linux_test.go",
         "claude_orders_test.go",
         "claude_save_test.go",
+        "claude_source_order_test.go",
+        "claude_sources_test.go",
         "claude_start_test.go",
         "claude_test.go",
         "codex_test.go",
@@ -201,11 +208,14 @@ go_test(
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",
+        "rolespace_linux_test.go",
+        "savedreport_test.go",
         "session_shutdown_test.go",
         "session_store_test.go",
         "sessionpeer_linux_test.go",
         "sessionpeer_test.go",
         "testpg_disk_test.go",
+        "testpg_recovery_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
         "virtual_test.go",
@@ -237,6 +247,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         ":testpg_cluster",  # keep
+        "//packages/contracts:fixtures/claude-pane/moved-sources.ndjson",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -303,12 +314,14 @@ go_test(
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "//conditions:default": [],
     }),

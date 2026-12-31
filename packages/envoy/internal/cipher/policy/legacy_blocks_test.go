@@ -299,48 +299,177 @@ func TestAFileOfKindsServesItsProfilesByTheKinds(t *testing.T) {
 	}
 }
 
-// TestAFileOfKindsNeverReadsAProxyBlockTheOldWay: in a file that declares kinds, a proxy block of
-// kind "", aws or azure is the form the kinds replaced, and the reading a file of no kinds gets is
-// never taken for it. ParseProfiles refuses the file, naming kinds; DecodeProfiles, which `profiles
-// check --against` reads the file in force with, answers the block by LegacyProxy alone and serves
-// the profile behind no kind, its rules the file's kinds and no other. The control is each block in
-// a file that declares no kinds, which both readers serve behind a kind of its own: a reading that
-// took the old way for a file of kinds fails here, rather than passing because it never serves a
-// block at all.
-// If this test fails because it is brittle, delete it.
-func TestAFileOfKindsNeverReadsAProxyBlockTheOldWay(t *testing.T) {
+func TestAFileOfKindsAlsoServesLegacyProxyBlocks(t *testing.T) {
 	for _, c := range []struct{ name, profile string }{
 		{"GITHUB_ADMIN_PAT", legacyPAT},
 		{"AIRLOCK_AWS_PROBE", legacyAWS},
 		{"AZURE_ADMIN", legacyAzure},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			withKinds := policytest.KindsFile(readProfile, c.profile)
-			if _, err := policy.ParseProfiles([]byte(withKinds)); err == nil || !strings.Contains(err.Error(), "a proxy block is no longer read") || !strings.Contains(err.Error(), "declare the kind under kinds") {
-				t.Errorf("ParseProfiles of a file of kinds with %s's proxy block = %v; want the refusal naming kinds", c.name, err)
-			}
-			decoded, err := policy.DecodeProfiles([]byte(withKinds))
-			if err != nil {
-				t.Fatalf("DecodeProfiles: %v", err)
-			}
-			rules := decoded.FileRules()
-			if decoded.LegacyProxy(c.name) == nil || policy.ProfileKind(decoded.Lookup(c.name), "") != "" || rules.Lookup(c.name) != nil {
-				t.Errorf("DecodeProfiles serves %s behind %q, bound %+v, its block %+v; want its block answered and the profile behind no kind", c.name, policy.ProfileKind(decoded.Lookup(c.name), ""), rules.Lookup(c.name), decoded.LegacyProxy(c.name))
-			}
-			if len(rules.Kinds) != 6 || !reflect.DeepEqual(rules.Kinds, decoded.Kinds()) {
-				t.Errorf("DecodeProfiles' rules hold kinds %+v; want the file's 6 and no other", rules.Kinds)
-			}
-			t.Run("the control: the block in a file of no kinds", func(t *testing.T) {
-				for reader, read := range map[string]func([]byte) (policy.Profiles, error){"ParseProfiles": policy.ParseProfiles, "DecodeProfiles": policy.DecodeProfiles} {
-					profiles, err := read([]byte(policytest.ProfilesFile(c.profile)))
-					if err != nil {
-						t.Fatalf("%s of a file of no kinds: %v", reader, err)
-					}
-					if kind := policy.ProfileKind(profiles.Lookup(c.name), ""); kind == "" || profiles.FileRules().Kind(kind) == nil {
-						t.Errorf("%s serves %s behind %q, of rules %+v; want a kind of its own", reader, c.name, kind, profiles.FileRules())
-					}
+			for reader, read := range map[string]func([]byte) (policy.Profiles, error){"ParseProfiles": policy.ParseProfiles, "DecodeProfiles": policy.DecodeProfiles} {
+				legacy, err := read([]byte(policytest.ProfilesFile(c.profile)))
+				if err != nil {
+					t.Fatalf("%s of a file of no kinds: %v", reader, err)
 				}
-			})
+				mixed, err := read([]byte(policytest.KindsFile(readProfile, c.profile)))
+				if err != nil {
+					t.Fatalf("%s of a mixed file: %v", reader, err)
+				}
+				kind := policy.ProfileKind(legacy.Lookup(c.name), "")
+				if got := policy.ProfileKind(mixed.Lookup(c.name), ""); kind == "" || got != kind {
+					t.Errorf("%s serves %s behind %q, want its legacy kind %q", reader, c.name, got, kind)
+				}
+				rules := mixed.FileRules()
+				if len(mixed.Kinds()) != 6 || len(rules.Kinds) != 7 || !reflect.DeepEqual(rules.Kinds[:6], mixed.Kinds()) {
+					t.Errorf("%s mixed rules = %+v, want the file's 6 declared kinds followed by the derived kind", reader, rules.Kinds)
+				}
+				if mixed.LegacyProxy(c.name) == nil || rules.Lookup(c.name) != nil || rules.Kind(kind) == nil || !reflect.DeepEqual(rules.Kind(kind), legacy.FileRules().Kind(kind)) {
+					t.Errorf("%s mixed rules = %+v, want the same legacy kind before binding the stored source", reader, rules)
+				}
+				if want, got := legacy.Digest(c.name), mixed.Digest(c.name); want == "" || got != want {
+					t.Errorf("%s digest in a mixed file = %q, want legacy-only digest %q", reader, got, want)
+				}
+			}
 		})
+	}
+}
+
+func TestMixedProfilesRefuseMalformedProxyDefinitions(t *testing.T) {
+	const (
+		named   = `{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}`
+		kinds   = `[` + named + `,{"name":"eqxample","hosts":["other.example.test"],"ways":["swap"]}]`
+		block   = `{"hosts":["legacy.example.test"]}`
+		legacy  = `{"name":"OTHER_LEGACY","proxy":` + block + `}`
+		example = `{"name":"EXAMPLE","proxy":` + block + `}`
+	)
+	for _, row := range []struct {
+		name, profile, want string
+	}{
+		{"block before name", `{"name":"LEGACY_TOKEN","proxy":` + block + `,"proxy":"example"}`, "proxy is written more than once"},
+		{"name before block", `{"name":"LEGACY_TOKEN","proxy":"example","proxy":` + block + `}`, "proxy is written more than once"},
+		{"null before block", `{"name":"LEGACY_TOKEN","proxy":null,"Proxy":` + block + `}`, "proxy is written more than once"},
+		{"unsupported block kind", `{"name":"LEGACY_TOKEN","proxy":{"hosts":["legacy.example.test"],"kind":"unknown"}}`, `proxy.kind is "unknown"`},
+		{"explicit kind collides with derived kind", example, `proxy derives kind "eqxample", which the file already declares`},
+		{"proxy string names a derived kind", `{"name":"EXAMPLE_READ","proxy":"otherxlegacy"}`, `proxy names the kind "otherxlegacy", which the file's kinds do not declare`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds, legacy, row.profile)))
+			if err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("ParseProfiles = %v, want an error containing %q", err, row.want)
+			}
+		})
+	}
+	t.Run("different declared and derived names", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.KindsFileOf("["+named+"]", example)))
+		if err != nil {
+			t.Fatalf("ParseProfiles of EXAMPLE with the declared kind example: %v", err)
+		}
+		profile := profiles.Lookup("EXAMPLE")
+		if profile == nil {
+			t.Fatal("ParseProfiles lost the EXAMPLE legacy profile")
+		}
+		if kind := policy.ProfileKind(profile, ""); kind != "eqxample" {
+			t.Errorf("EXAMPLE's derived kind = %q, want eqxample", kind)
+		}
+		if declared := profiles.Kinds(); len(declared) != 1 || declared[0].Name != "example" {
+			t.Errorf("declared kinds = %+v, want example", declared)
+		}
+	})
+}
+
+func TestDecodeProfilesKeepsRepeatedProxyForComparison(t *testing.T) {
+	const (
+		kinds   = `[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}]`
+		profile = `{"name":"EXAMPLE_READ","proxy":null,"proxy":{"hosts":["legacy.example.test"]}}`
+	)
+	file := []byte(policytest.KindsFileOf(kinds, profile))
+	decoded, err := policy.DecodeProfiles(file)
+	if err != nil {
+		t.Fatalf("DecodeProfiles of the old file: %v", err)
+	}
+	const name = "EXAMPLE_READ"
+	if block := decoded.LegacyProxy(name); block == nil || !reflect.DeepEqual(block.Hosts, []string{"legacy.example.test"}) {
+		t.Fatalf("DecodeProfiles lost the old file's block: %+v", block)
+	}
+	if got := policy.ProfileKind(decoded.Lookup(name), ""); got != "" {
+		t.Errorf("DecodeProfiles put the repeated block behind %q", got)
+	}
+	if _, err := policy.ParseProfiles(file); err == nil || !strings.Contains(err.Error(), "proxy is written more than once") {
+		t.Errorf("ParseProfiles = %v, want a repeated proxy refusal", err)
+	}
+}
+
+func TestParseProfilesRefusesRepeatedTopLevelProfiles(t *testing.T) {
+	const (
+		kinds = `[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}]`
+		block = `[{"name":"LEGACY_TOKEN","proxy":null,"Proxy":{"hosts":["legacy.example.test"]}}]`
+		plain = `[{"name":"LEGACY_TOKEN"}]`
+	)
+	for _, row := range []struct{ name, members string }{
+		{"same spelling", `"profiles":` + block + `,"profiles":` + plain},
+		{"lowercase first", `"profiles":` + block + `,"Profiles":` + plain},
+		{"capitalized first", `"Profiles":` + block + `,"profiles":` + plain},
+		{"block in the later list", `"profiles":` + plain + `,"Profiles":` + block},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			file := []byte(`{"kinds":` + kinds + `,` + row.members + `}`)
+			decoded, err := policy.DecodeProfiles(file)
+			if err != nil {
+				t.Fatalf("DecodeProfiles of the old file: %v", err)
+			}
+			if held := decoded.LegacyProxy("LEGACY_TOKEN"); held == nil || !reflect.DeepEqual(held.Hosts, []string{"legacy.example.test"}) {
+				t.Fatalf("DecodeProfiles lost the old file's block: %+v", held)
+			}
+			if _, err := policy.ParseProfiles(file); err == nil || !strings.Contains(err.Error(), `"profiles" is written more than once`) {
+				t.Errorf("ParseProfiles = %v, want a repeated top-level profiles refusal", err)
+			}
+		})
+	}
+
+	file := []byte(`{"namespaces":["sample"],"Namespaces":["sample"],"Profiles":[{"name":"LEGACY_TOKEN","proxy":{"hosts":["legacy.example.test"]}}]}`)
+	profiles, err := policy.ParseProfiles(file)
+	if err != nil || profiles.LegacyProxy("LEGACY_TOKEN") == nil {
+		t.Errorf("ParseProfiles of one capitalized profiles member with repeated namespaces = %v, want the legacy block", err)
+	}
+}
+
+func TestParseProfilesRefusesRepeatedProfilesHidingAliasOverride(t *testing.T) {
+	const alias = `[{"name":"EXAMPLE_ALIAS","source":"EXAMPLE_SOURCE","loginAlias":true,"tier":null}]`
+	file := []byte(`{"Profiles":` + alias + `,"profiles":[{"name":"EXAMPLE_ALIAS"}]}`)
+	decoded, err := policy.DecodeProfiles(file)
+	if err != nil {
+		t.Fatalf("DecodeProfiles of the old alias file: %v", err)
+	}
+	if held := decoded.Lookup("EXAMPLE_ALIAS"); held == nil || !held.LoginAlias || held.Source != "EXAMPLE_SOURCE" {
+		t.Fatalf("DecodeProfiles of the old alias file gave %+v, want the alias of EXAMPLE_SOURCE", held)
+	}
+	if _, err := policy.ParseProfiles(file); err == nil || !strings.Contains(err.Error(), `"profiles" is written more than once`) {
+		t.Errorf("ParseProfiles of the repeated list = %v, want a repeated top-level profiles refusal", err)
+	}
+	if _, err := policy.ParseProfiles([]byte(`{"profiles":` + alias + `}`)); err == nil || !strings.Contains(err.Error(), "tier is written on a login alias") {
+		t.Errorf("ParseProfiles of one list = %v, want the null tier override refused", err)
+	}
+}
+
+func TestLegacyProxyBlockRefusesTaggedSource(t *testing.T) {
+	const (
+		kinds    = `[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}]`
+		legacy   = `{"name":"EXAMPLE_READ","source":"EXAMPLE_SOURCE","proxy":{"hosts":["legacy.example.test"]}}`
+		explicit = `{"name":"EXAMPLE_READ","source":"EXAMPLE_SOURCE","proxy":"example"}`
+	)
+	plain := policytest.Secret("EXAMPLE_SOURCE", appOwner, policy.TierAgent, "example-value")
+	tagged := policytest.Proxied(policytest.Secret("EXAMPLE_SOURCE", appOwner, policy.TierAgent, "example-value"), "example")
+	set := kindsProfiled(t, kinds, []memory.Secret{tagged}, legacy)
+	refusal := refusedProfile(t, set, "EXAMPLE_READ", policy.ReasonProxyKindConflict)
+	for _, want := range []string{"legacy proxy block", "EXAMPLE_SOURCE", "proxy", "example"} {
+		if !strings.Contains(refusal.Detail, want) {
+			t.Errorf("refusal %q does not contain %q", refusal.Detail, want)
+		}
+	}
+	if hosts := kindsProfiled(t, kinds, []memory.Secret{plain}, legacy).ProxyRules().HostsOf("EXAMPLE_READ"); !reflect.DeepEqual(hosts, []string{"legacy.example.test"}) {
+		t.Errorf("untagged source uses hosts %q, want [legacy.example.test]", hosts)
+	}
+	if hosts := kindsProfiled(t, kinds, []memory.Secret{tagged}, explicit).ProxyRules().HostsOf("EXAMPLE_READ"); !reflect.DeepEqual(hosts, []string{"explicit.example.test"}) {
+		t.Errorf("explicit profile of a tagged source uses hosts %q, want [explicit.example.test]", hosts)
 	}
 }

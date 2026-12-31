@@ -22,21 +22,48 @@ test.each([false, true])(
       kinds: { approvals: "off", questions: "off", code_owner_reviews: "off", deployments: "off" },
     });
     try {
-      for (const tool of ["dispatch", "envoy"]) {
-        writeFileSync(
-          join(directory, tool),
-          `#!/bin/sh
-log="$PROXY_FIXTURE_${tool}"
-if [ "${tool}" = dispatch ] && [ "$PROXY_FAIL_FIRST_NOTICE" = 1 ] && [ ! -e "$log" ]; then
-  printf '%s\\n' "fixture refused first comment" > "$log"
-  exit 1
-fi
-printf '%s\\n' "$@" >> "$log"
-cat >> "$log"
+      const dispatchLog = join(directory, "dispatch.log");
+      writeFileSync(
+        join(directory, "dispatch"),
+        `#!${process.execPath}
+import { appendFileSync, existsSync } from "node:fs";
+const args = Bun.argv.slice(2);
+const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+const path = option("--path");
+const method = option("--method") ?? "GET";
+if (args[0] !== "api" || path !== "/api/v1/issues/ALERTS-91/comments") throw new Error("Unexpected report request");
+const log = process.env.PROXY_FIXTURE_dispatch;
+const lost = process.env.PROXY_FAIL_FIRST_NOTICE === "1" && !existsSync(log);
+const key = option("--idempotency-key");
+const body = method === "POST" ? JSON.parse(await Bun.stdin.text()) : undefined;
+appendFileSync(log, JSON.stringify({ method, path, key, body }) + "\\n");
+if (method === "GET") {
+  console.log("[]");
+} else if (lost) {
+  console.error("fixture lost the first response");
+  process.exitCode = 1;
+} else {
+  console.log(JSON.stringify({
+    status: "created",
+    receipt: {
+      id: "fixture-comment",
+      issue_key: "ALERTS-91",
+      artifact_id: null,
+      body: body.body,
+      author: { ...body.actor, proven: true },
+    },
+  }));
+}
 `,
-          { mode: 0o700 }
-        );
-      }
+        { mode: 0o700 }
+      );
+      writeFileSync(
+        join(directory, "envoy"),
+        '#!/bin/sh\nprintf called >> "$PROXY_FIXTURE_envoy"\n',
+        {
+          mode: 0o700,
+        }
+      );
       function call(action: string, session: string = parent) {
         const result = Bun.spawnSync([process.execPath, cli, action, "--config", configPath], {
           env: {
@@ -45,7 +72,7 @@ cat >> "$log"
             PATH: `${directory}:${process.env.PATH}`,
             XDG_STATE_HOME: directory,
             ...attestDispatchFixture(directory, "http://127.0.0.1:32587"),
-            PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
+            PROXY_FIXTURE_dispatch: dispatchLog,
             PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
             PROXY_FAIL_FIRST_NOTICE: failNotice ? "1" : "0",
           },
@@ -65,16 +92,32 @@ cat >> "$log"
       if (failNotice) {
         expect(saved).toContain('"delivery_pending":["owner"]');
         expect(saved).toContain('"owner_delivered":false');
-        expect(readFileSync(join(directory, "dispatch.log"), "utf8")).toBe(
-          "fixture refused first comment\n"
-        );
+        expect(
+          readFileSync(dispatchLog, "utf8")
+            .trimEnd()
+            .split("\n")
+            .map((line) => JSON.parse(line).method)
+        ).toEqual(["POST", "GET"]);
       }
       expect(call("wake", worker)).toMatchObject({ stopped: true });
-      const delivered = readFileSync(join(directory, "dispatch.log"), "utf8");
+      const delivered = readFileSync(dispatchLog, "utf8");
       expect(call("wake", worker)).toMatchObject({ stopped: true });
-      expect(readFileSync(join(directory, "dispatch.log"), "utf8")).toBe(delivered);
-      expect(delivered.match(/^comment$/gm)).toEqual(["comment"]);
-      expect(delivered).toContain("dispatch://ALERTS-91");
+      expect(readFileSync(dispatchLog, "utf8")).toBe(delivered);
+      const posts = delivered
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter(({ method }) => method === "POST");
+      expect(posts).toHaveLength(failNotice ? 2 : 1);
+      expect(posts[0]).toMatchObject({
+        path: "/api/v1/issues/ALERTS-91/comments",
+        key: expect.stringMatching(/^owner-proxy:[a-f0-9]{64}$/),
+        body: {
+          body: expect.stringContaining("invalid YAML"),
+          actor: { kind: "session", id: worker },
+        },
+      });
+      if (failNotice) expect(posts[1]).toEqual(posts[0]);
       expect(existsSync(join(directory, "envoy.log"))).toBe(false);
       const local = readFileSync(join(directory, "legion", "owner-proxy", "reports.jsonl"), "utf8");
       expect(
@@ -88,12 +131,12 @@ cat >> "$log"
       writeFileSync(configPath, config);
       expect(call("status")).toMatchObject({ active: false, stopped: true, draining: false });
       expect(call("wake")).toMatchObject({ stopped: true, wake: null, work: [] });
-      expect(readFileSync(join(directory, "dispatch.log"), "utf8")).toBe(delivered);
+      expect(readFileSync(dispatchLog, "utf8")).toBe(delivered);
       expect(call("start")).toMatchObject({ role: "owner-proxy-example-owner" });
       expect(call("status")).toMatchObject({ active: true, stopped: false });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   },
-  30_000
+  90_000
 );

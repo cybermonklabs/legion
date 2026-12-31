@@ -143,8 +143,15 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertEqual([(f"{path}:2", "64001 bytes")], self.findings_of(path, "#\n#" + "é" * 31_999))
 
 
+# A step that runs a step script (workflow-lint.sh) is read as the script it runs.
+STEP_SCRIPT = re.compile(r"exec bash -e (\.github/scripts/ci-steps/[\w.-]+\.sh)")
+
+
 def shell_run(step):
-    return step.get("run", "").replace("\\\n", "")
+    run = step.get("run", "")
+    if called := STEP_SCRIPT.fullmatch(run.strip()):
+        run = (ROOT / called[1]).read_text()
+    return run.replace("\\\n", "")
 
 
 STOP_RECORD = "Record why the job stopped"
@@ -321,3 +328,8 @@ class BackgroundStepsTest(unittest.TestCase):
                             shell_run(step), RUNNER_FILE_WRITE,
                             "background step must not write to $GITHUB_ENV, $GITHUB_PATH or $GITHUB_OUTPUT",
                         )
+
+    def test_the_guards_read_the_script_a_step_runs(self):
+        # The selection step writes $GITHUB_ENV in its script, so the guard above refuses it as a background step.
+        step = {"run": "exec bash -e .github/scripts/ci-steps/select-affected-targets.sh\n"}
+        self.assertRegex(shell_run(step), RUNNER_FILE_WRITE)

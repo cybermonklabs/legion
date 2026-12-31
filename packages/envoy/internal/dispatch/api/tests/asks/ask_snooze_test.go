@@ -12,8 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
 
 func inboxSnoozes(t *testing.T, handler http.Handler, login string) map[string]*string {
@@ -65,7 +66,7 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		if saved.Code != http.StatusOK {
 			t.Fatalf("snooze %s: status=%d body=%s", askID, saved.Code, saved.Body.String())
 		}
-		if got := apitest.DecodeBody[core.UserAskSnoozeForTest](t, saved); !apitest.ParseTimestamp(t, got.SnoozedUntil).Equal(until) {
+		if got := apitest.DecodeBody[askroutes.UserAskSnooze](t, saved); !apitest.ParseTimestamp(t, got.SnoozedUntil).Equal(until) {
 			t.Fatalf("snooze %s answered %q, want %s", askID, got.SnoozedUntil, until.Format(time.RFC3339Nano))
 		}
 	}
@@ -190,6 +191,7 @@ func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 		if len(event) != 2 || event["login"] != "alice" || len(changed) != 1 || changed[0] != "snoozed" {
 			t.Fatalf("%s of %s announced %s, want exactly alice's login and changed [snoozed]", write, askID, payload)
 		}
+		payloadcases.Require(t, apitest.RecordedPayloads+"user_state.updated-writer-snooze.json", payload, map[string]any{"login": "alice"})
 		if strings.Contains(string(payload), askID) {
 			t.Fatalf("%s of %s names the ask: %s", write, askID, payload)
 		}

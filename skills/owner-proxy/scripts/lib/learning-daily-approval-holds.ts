@@ -1,6 +1,6 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { PersistentJudgeReadFailure, UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { PersistentJudgeReadFailure, UnreadableJudgeFact } from "./judge-read-failures.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import {
@@ -151,14 +151,14 @@ export async function holdDailyApprovals(
       });
       const events = dailyWriteEvents(root, after, read, (event) => {
         if (event.artifact_id !== artifact)
-          throw new UnreadableDispatchFact(`Dispatch returned an approval event outside ${item}`);
+          throw new UnreadableJudgeFact(`Dispatch returned an approval event outside ${item}`);
         if (
           (event.type === "ask.opened" || event.type === "ask.handed_back") &&
           (typeof event.project !== "string" ||
             !asObject(event.payload) ||
             typeof asObject(event.actor)?.id !== "string")
         )
-          throw new UnreadableDispatchFact(
+          throw new UnreadableJudgeFact(
             `Dispatch returned an incomplete approval event for ${item}`
           );
       });

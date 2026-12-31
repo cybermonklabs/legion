@@ -1,8 +1,13 @@
-import { captureNonReportDispatchCreate } from "./commands.ts";
+import { captureKeyedDispatchCreate } from "./commands.ts";
 import { DispatchDestinationRefused } from "./dispatch-visible-write.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { DailyReadFailure } from "./learning-daily-history-read.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
+import {
+  type DailyReadConfig,
+  DailyReadFailure,
+  readDailyFact,
+} from "./learning-daily-history-read.ts";
 import { appendRunReportOnce } from "./run-report-file.ts";
 
 const failureType = "dispatch_committed_unattributed";
@@ -55,7 +60,7 @@ export async function postLearningCreate(
   requestKey = key
 ): Promise<LearningCreateOutcome> {
   const options = { timeoutMs: 30_000, keyedOutcome: true } as const;
-  const result = await captureNonReportDispatchCreate(parent, requestKey, body, options);
+  const result = await captureKeyedDispatchCreate(parent, requestKey, body, options);
   if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
 
   let outcome: Record<string, unknown> | null;
@@ -118,13 +123,23 @@ export async function attributeCommittedLearningCreate<T>(
   write: LearningDispatchCreate,
   previous: ProxyEntry | undefined,
   readback: () => Promise<T | undefined>,
-  append: (fields: Record<string, unknown>) => Promise<ProxyEntry>
+  append: (fields: Record<string, unknown>) => Promise<ProxyEntry>,
+  proof?: {
+    config: DailyReadConfig;
+    scope: Parameters<typeof readDailyFact>[1];
+    read: string;
+    diagnostic: string;
+  }
 ): Promise<T> {
   const { key, ref, operation } = write;
   let receipt: T | undefined;
   let readError: unknown;
   try {
     receipt = await readback();
+    if (receipt === undefined && proof)
+      await readDailyFact(proof.config, proof.scope, proof.read, async () => {
+        throw new UnreadableJudgeFact(proof.diagnostic);
+      });
   } catch (error) {
     readError = error;
   }

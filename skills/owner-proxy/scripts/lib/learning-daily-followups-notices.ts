@@ -1,7 +1,7 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import {
   followupID,
@@ -83,14 +83,14 @@ export async function specNoticeTargets(
       parent.id !== edit.artifact ||
       !Array.isArray(graph?.edges)
     )
-      throw new UnreadableDispatchFact(`Dispatch did not identify the changed paragraph at ${ref}`);
+      throw new UnreadableJudgeFact(`Dispatch did not identify the changed paragraph at ${ref}`);
     if (
       pinned &&
       (pin?.version !== pinned.version ||
         typeof pin.text !== "string" ||
         pin.text.trim() !== edit.old)
     )
-      throw new UnreadableDispatchFact(
+      throw new UnreadableJudgeFact(
         `Dispatch did not prove the text of the removed paragraph at ${ref}`
       );
     return graph.edges;
@@ -149,9 +149,7 @@ export async function specNoticeTargets(
           (result.primary_artifact_id !== null && typeof result.primary_artifact_id !== "string") ||
           (result.assignee !== null && typeof result.assignee !== "string")
         )
-          throw new UnreadableDispatchFact(
-            `Dispatch did not identify issue ${issue} and its owner`
-          );
+          throw new UnreadableJudgeFact(`Dispatch did not identify issue ${issue} and its owner`);
         return result;
       });
       const spec = fact.primary_artifact_id;

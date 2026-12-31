@@ -20,7 +20,7 @@ test("learning evidence includes the first shadow answer after readiness and ide
     const operator = { actor: "agent:fixture", session: "fixture" };
     await writeFile(
       config,
-      `owner:\n  email: owner@example.test\n  github: example-owner\nmodel: example/model\nledger: ${target}\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`
+      `owner:\n  email: owner@example.test\n  github: example-owner\nmodel: example/model\nledger: ${target}\nreport_to: file:${join(dir, "reports.jsonl")}\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`
     );
     await ledger.append(newEntry({ ...operator, kind: "proxy", type: "wake", at: before }));
     const answer = await ledger.append(

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, isStrings } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { type Batch, batchRows } from "./learning-daily-batches.ts";
 import { scopedLearningEvents } from "./learning-daily-events.ts";
@@ -22,6 +22,7 @@ function verifyChoices(value: unknown, batch: Batch) {
 }
 
 type DailySelection =
+  | { retry: true }
   | { selected: string[]; answer_event_id: null }
   | {
       selected: string[];
@@ -71,7 +72,7 @@ export async function dailySelection(
       !verifyChoices(ask.options, batch) ||
       (ask.state !== "open" && ask.state !== "answered" && ask.state !== "resolved")
     )
-      throw new UnreadableDispatchFact(`The approved choices cannot be established at ${askPath}`);
+      throw new UnreadableJudgeFact(`The approved choices cannot be established at ${askPath}`);
     const answer = asObject(ask.answer);
     if (
       ask.state === "answered" &&
@@ -81,7 +82,7 @@ export async function dailySelection(
         !isStrings(answer.selected) ||
         !answer.selected.every((value) => choices.has(value)))
     )
-      throw new UnreadableDispatchFact(`The recorded answer cannot be read at ${askPath}`);
+      throw new UnreadableJudgeFact(`The recorded answer cannot be read at ${askPath}`);
     return { ask, answer };
   }
   const choices = new Set(batch.options.map(({ label }) => label));
@@ -118,9 +119,7 @@ export async function dailySelection(
       !verifyChoices(opened.options, batch) ||
       opened.multiple !== true
     )
-      throw new UnreadableDispatchFact(
-        `The original choices cannot be established at ${openingPath}`
-      );
+      throw new UnreadableJudgeFact(`The original choices cannot be established at ${openingPath}`);
     return { id: eventId, seq: event.seq, openedAt };
   });
   if (ask.state === "resolved" && !answer) return { selected: [], answer_event_id: null };
@@ -134,12 +133,12 @@ export async function dailySelection(
     !isStrings(answer.selected)
   )
     return;
-  const history = await learningAnswerHistory(
+  const proof = await learningAnswerHistory(
     scopedLearningEvents(root, opening.seq, read),
     id,
     issue,
     journal.owner,
-    opening.id,
+    opening,
     answer,
     choices,
     (payload) =>
@@ -153,21 +152,19 @@ export async function dailySelection(
       payload.restored !== true &&
       verifyChoices(payload.options, batch)
   );
-  const first = history?.[0];
-  const latest = history?.at(-1);
-  if (!first || !latest || first.answer.orderAt < opening.openedAt) {
+  if (!proof) {
     await readDailyFact(
       journal.readConfig,
       scope,
       `${root}/events?after=${opening.seq}&order=asc&limit=100 answer proof`,
       async () => {
-        throw new UnreadableDispatchFact(
-          `Cannot attribute the owner's selection in ${saved.ask_ref}`
-        );
+        throw new UnreadableJudgeFact(`Cannot attribute the owner's selection in ${saved.ask_ref}`);
       }
     );
     return;
   }
+  if (proof.kind === "advanced") return { retry: true };
+  const { latest } = proof;
   return {
     selected: [...latest.answer.selected].sort(),
     answer_event_id: latest.id,

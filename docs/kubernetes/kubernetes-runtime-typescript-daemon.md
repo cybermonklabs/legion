@@ -189,6 +189,9 @@ Under Kubernetes the daemon names the id to the role's launcher (`resumeSession`
 The launcher reads the newest row whose session header names the id: one that `omp_session_files_ids` names under the id, or, where that table is missing or leads to no such row, one whose path ends in `_<id>.jsonl`.
 It reads the header of each from its first bytes, so a file that holds another session is passed over.
 Where the table is there and only the name finds the session, the launcher logs a warning with the id and the file.
+Where that table names several files whose headers name the id, the launcher logs one warning with the id, the path and the file time (`mtime_ms`) of each, and the file it picked.
+It reads the headers after the picked file's in a second transaction, for at most two seconds within the caller's remaining deadline; this can delay the next start step by up to that much, but a failed read changes no pick.
+The warning then holds the error and the files whose headers it read before the failure.
 It starts Oh My Pi with `--resume=<that row's path>`, which also resumes a session whose recorded directory no longer exists.
 A table that holds no such row is that session gone, and the claim forgets it and starts the fresh agent above in the same try.
 Where the session is found, the claim records its file again at the agent's registration.

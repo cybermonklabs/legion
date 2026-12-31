@@ -20,12 +20,12 @@ function isRequestKey(value: unknown) {
   return hasText(value) && requestKey.test(value);
 }
 
-registerEntryType("learning_source", (entry) => {
+registerEntryType("learning_source", (entry): undefined => {
   if (!hasText(entry.learning_owner)) throw new Error("A learning source window needs its owner");
   utcTime(entry.source_from, "source_from");
 });
 
-registerEntryType("learning_day", (entry) => {
+registerEntryType("learning_day", (entry): undefined => {
   const boundary = utcTime(entry.arrived, "arrived");
   if (
     !hasText(entry.learning_owner) ||
@@ -85,7 +85,7 @@ registerEntryType("learning_day", (entry) => {
   }
 });
 
-registerEntryType("learning_batch", (entry) => {
+registerEntryType("learning_batch", (entry): undefined => {
   if (
     !isRequestKey(entry.batch_key) ||
     !["asking", "receipt", "open", "answer", "closed", "refused"].includes(entry.state ?? "")
@@ -118,7 +118,7 @@ registerEntryType("learning_batch", (entry) => {
   }
 });
 
-registerEntryType("learning_proposal", (entry) => {
+registerEntryType("learning_proposal", (entry): undefined => {
   if (
     !isRequestKey(entry.proposal_key) ||
     !["sending", "receipt", "fixed", "refused"].includes(entry.state ?? "")
@@ -135,7 +135,7 @@ registerEntryType("learning_proposal", (entry) => {
     throw new Error("A fixed proposal document needs its native artifact and writer");
 });
 
-registerEntryType("learning_edit", (entry) => {
+registerEntryType("learning_edit", (entry): undefined => {
   if (
     !isRequestKey(entry.batch_key) ||
     !isRequestKey(entry.edit_key) ||
@@ -174,7 +174,7 @@ registerEntryType("learning_edit", (entry) => {
     throw new Error("A raced draft edit needs its exact approval and edit receipts");
 });
 
-registerEntryType("learning_draft_decision", (entry) => {
+registerEntryType("learning_draft_decision", (entry): undefined => {
   if (
     !isRequestKey(entry.edit_key) ||
     !isRequestKey(entry.decision_key) ||

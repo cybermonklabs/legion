@@ -4,6 +4,7 @@ import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProxyConfig } from "./config.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import type { RequestBinding } from "./request-binding.ts";
 import { timestampMicros } from "./timestamp.ts";
 
@@ -12,30 +13,68 @@ const retryWindowMs = 30 * 60_000;
 type ReadConfig = Pick<ProxyConfig, "path" | "owner">;
 type ReadRequest = RequestBinding & { revision_arrived?: string };
 type ReadFailure = { first_failure_at: string; last_failure_at: string };
+type ReadSource = "Dispatch" | "GitHub";
 
-export class UnreadableDispatchFact extends Error {}
+export class UnreadableJudgeFact extends Error {}
+
+export class JudgeReadHttpAnswer extends UnreadableJudgeFact {
+  constructor(
+    readonly read: string,
+    readonly status: 404 | 410,
+    readonly source: ReadSource = "Dispatch"
+  ) {
+    super(`${source} answered ${status} for ${read}`);
+  }
+}
+
+export class JudgeReadHttpFailure extends Error {
+  constructor(
+    read: string,
+    readonly status: number,
+    readonly source: ReadSource = "Dispatch"
+  ) {
+    super(`${source} answered ${status} for ${read}`);
+  }
+}
+
+export function requireJudgeReadAnswer(
+  path: string,
+  answer: { status: number; body: unknown },
+  source: ReadSource
+): unknown {
+  if (answer.status === 404 || answer.status === 410)
+    throw new JudgeReadHttpAnswer(path, answer.status, source);
+  if (answer.status < 200 || answer.status >= 300)
+    throw new JudgeReadHttpFailure(path, answer.status, source);
+  return answer.body;
+}
 
 export function requireDispatchReadAnswer(
   path: string,
   answer: { status: number; body: unknown }
 ): unknown {
-  if (answer.status === 404 || answer.status === 410)
-    throw new UnreadableDispatchFact(`Dispatch answered ${answer.status} for ${path}`);
-  if (answer.status < 200 || answer.status >= 300)
-    throw new Error(`Dispatch answered ${answer.status} for ${path}`);
-  return answer.body;
+  return requireJudgeReadAnswer(path, answer, "Dispatch");
 }
 
 export class PersistentJudgeReadFailure extends Error {
   constructor(
     readonly read: string,
     readonly firstFailureAt: string,
-    readonly lastFailureAt: string
+    readonly lastFailureAt: string,
+    readonly status?: number,
+    readonly source: ReadSource = "Dispatch"
   ) {
     super(
-      `The required read ${read} has failed since ${firstFailureAt}, most recently at ${lastFailureAt}.`
+      `The required read ${read} has failed since ${firstFailureAt}, most recently at ${lastFailureAt}.` +
+        (status === undefined ? "" : ` ${source} answered ${status}.`)
     );
   }
+}
+
+export function isUnreadableJudgeRead(
+  error: unknown
+): error is UnreadableJudgeFact | PersistentJudgeReadFailure {
+  return error instanceof UnreadableJudgeFact || error instanceof PersistentJudgeReadFailure;
 }
 
 function failurePath(config: ReadConfig, work: ReadRequest, read: string): string {
@@ -129,12 +168,8 @@ async function withReadHistory<T>(path: string, run: () => Promise<T>): Promise<
     const stat = await lock.stat();
     if (!stat.isFile() || stat.uid !== parent.uid || stat.nlink !== 1 || stat.mode & 0o077)
       throw new Error(`Unsafe owner proxy judge read lock: ${path}`);
-    const acquired = await Bun.spawn(["flock", "--exclusive", "--wait", "5", "0"], {
-      stdin: lock.fd,
-      stdout: "ignore",
-      stderr: "ignore",
-    }).exited;
-    if (acquired !== 0) throw new Error(`Cannot lock owner proxy judge read history: ${path}`);
+    if (!(await acquireExclusiveFlock(lock.fd, 5_000)))
+      throw new Error(`Cannot lock owner proxy judge read history: ${path}`);
     return await run();
   } finally {
     await lock.close();
@@ -161,7 +196,7 @@ export async function withJudgeRead<T>(
     try {
       value = await run();
     } catch (error) {
-      if (error instanceof UnreadableDispatchFact) {
+      if (error instanceof UnreadableJudgeFact) {
         await clearFailure(path);
         throw error;
       }
@@ -172,8 +207,16 @@ export async function withJudgeRead<T>(
         first_failure_at: firstFailureAt,
         last_failure_at: lastFailureAt,
       });
-      if (Date.parse(lastFailureAt) - Date.parse(firstFailureAt) >= retryWindowMs)
-        throw new PersistentJudgeReadFailure(read, firstFailureAt, lastFailureAt);
+      if (Date.parse(lastFailureAt) - Date.parse(firstFailureAt) >= retryWindowMs) {
+        const http = error instanceof JudgeReadHttpFailure ? error : undefined;
+        throw new PersistentJudgeReadFailure(
+          read,
+          firstFailureAt,
+          lastFailureAt,
+          http?.status,
+          http?.source
+        );
+      }
       throw error;
     }
     await clearFailure(path);

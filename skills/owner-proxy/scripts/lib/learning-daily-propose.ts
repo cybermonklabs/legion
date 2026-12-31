@@ -1,7 +1,7 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { dailyCitedContext } from "./learning-daily-context.ts";
 import { type DailyEdit, type ProjectSpec, projectSpec } from "./learning-daily-documents.ts";
 import { type DailySpecDocument, findAndCheckDailyEdits } from "./learning-daily-find-check.ts";
@@ -28,7 +28,8 @@ export async function proposeEdits(
   unreadProjects: ReadonlySet<string>,
   unreadArtifacts: ReadonlySet<string>,
   readSnapshot: SpecReaders["readSnapshot"],
-  sourceUnavailable: (ref: string, error: DailyReadFailure) => void
+  sourceUnavailable: (ref: string, error: DailyReadFailure) => void,
+  possiblyOwnAsk: (ref: string) => boolean | Promise<boolean>
 ) {
   const start = input.bounds.from.toISOString();
   const owner = config.owner.email.toLowerCase();
@@ -55,7 +56,7 @@ export async function proposeEdits(
         async () => {
           const items = await getDailyFact(path);
           if (!Array.isArray(items))
-            throw new UnreadableDispatchFact("Dispatch did not return the project documents");
+            throw new UnreadableJudgeFact("Dispatch did not return the project documents");
           return items;
         }
       );
@@ -104,7 +105,7 @@ export async function proposeEdits(
     config.model,
     readySources,
     readyDocs,
-    dailyCitedContext(config, start, excludedAsks),
+    dailyCitedContext(config, start, excludedAsks, possiblyOwnAsk),
     (error) => {
       throw error;
     },

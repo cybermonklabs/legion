@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import type { HandledIdentity } from "./identity";
-import { createDeliveryCoordinator, type DeliveryRequest } from "./record-delivery";
+import { turn } from "@legion/test-fixtures/fake-clock";
+import type { HandledIdentity, PersonIdentity } from "./identity";
+import {
+  type BeginCommand,
+  createDeliveryCoordinator,
+  type DeliveryRequest,
+  StartRefusedError,
+} from "./record-delivery";
 import type { CommandPayload, ConfirmedHostRecords, ConfirmedOutcome, HostRecord } from "./records";
 import {
   ANSWER,
@@ -150,6 +156,87 @@ describe("durable command boundaries", () => {
     }
   );
 
+  const correctedRetry = (eventId: string): HandledIdentity => ({
+    ...PERSON,
+    eventId,
+    person: { ...PERSON.person, attempt: 2, edited_at: "2026-12-27T12:01:00Z" },
+  });
+  const saved = { format: 1, required: true, ...BINDING, recordedAt: T0 } as const;
+
+  test.each(["withdrawn", "refused"] as const)(
+    "a command that was %s before it started runs in a Retry with corrected words, and once",
+    async (kind) => {
+      const store = deterministicStore(false);
+      await store.open().append(BINDING, [
+        initialization,
+        {
+          ...saved,
+          id: "queued",
+          kind: "command-state",
+          payload: { identity: PERSON, command: "!onec", state: "queued" },
+        },
+        {
+          ...saved,
+          id: "ended",
+          kind: "completion",
+          payload: {
+            identity: PERSON,
+            confirmation: "confirmed",
+            outcome: { kind, shown: false, reason: "it never started" },
+          },
+        },
+      ]);
+      let launches = 0;
+      const coordinator = createDeliveryCoordinator({
+        records: store.open(),
+        now: () => T0 + HOUR,
+      });
+      for (const eventId of ["retry", "retry-again"]) {
+        const outcome = await coordinator.deliver({
+          binding: BINDING,
+          identity: correctedRetry(eventId),
+          command: { text: "!once", authoritativeCreatedAt: T0 + HOUR },
+          effect: () => {
+            launches += 1;
+            return immediate(answer);
+          },
+        }).effect;
+        expect(outcome).toEqual(answer);
+      }
+      expect(launches).toBe(1);
+    }
+  );
+
+  test.each([{ state: "started" }, { state: "answered", answer: ANSWER }] as const)(
+    "a Retry whose corrected words are no command shows, though the command was $state",
+    async (command) => {
+      const store = deterministicStore(false);
+      await store.open().append(BINDING, [
+        initialization,
+        {
+          ...saved,
+          id: "command",
+          kind: "command-state",
+          payload: { identity: PERSON, command: "!once", ...command },
+        },
+      ]);
+      let effects = 0;
+      const coordinator = createDeliveryCoordinator({
+        records: store.open(),
+        now: () => T0 + HOUR,
+      });
+      await coordinator.deliver({
+        binding: BINDING,
+        identity: correctedRetry("retry"),
+        effect: () => {
+          effects += 1;
+          return immediate({ kind: "passed-over", shown: false, reason: "the words were shown" });
+        },
+      }).effect;
+      expect(effects).toBe(1);
+    }
+  );
+
   test("holds failed reservation save before launch and preserves original binding", async () => {
     const store = deterministicStore(false);
     await store.open().append(BINDING, [initialization]);
@@ -224,7 +311,7 @@ describe("guarded command start", () => {
     expect(launches).toBe(1);
   });
 
-  test("Stop during reservation save retains started evidence without spawning and later only recovers", async () => {
+  test("a kill after a Stop during the reservation save retains started evidence, and a Retry only recovers", async () => {
     const store = deterministicStore(false);
     await store.open().append(BINDING, [initialization]);
     store.setOutage("append");
@@ -232,17 +319,16 @@ describe("guarded command start", () => {
     let stopped = false;
     let launches = 0;
     let recovered = 0;
-    const withdrawn: ConfirmedOutcome = {
-      kind: "withdrawn",
-      shown: false,
-      reason: "Stop during save",
-    };
+    const untilStopped = Promise.withResolvers<void>();
+    const killed = Promise.withResolvers<ConfirmedOutcome>();
     const command: GuardedCommand = {
       text: "!once",
       authoritativeCreatedAt: T0,
       async withStart(reserve, start) {
         await reserve();
-        return stopped ? immediate(withdrawn) : start();
+        if (!stopped) return start();
+        untilStopped.resolve();
+        return { admitted: Promise.resolve(), effect: killed.promise };
       },
     };
     const coordinator = createDeliveryCoordinator({
@@ -250,7 +336,7 @@ describe("guarded command start", () => {
       now: () => T0,
       awaitRetry: retry.awaitRetry,
     });
-    const work = coordinator.deliver({
+    coordinator.deliver({
       binding: BINDING,
       identity: PERSON,
       command,
@@ -263,7 +349,7 @@ describe("guarded command start", () => {
     stopped = true;
     store.setOutage();
     retry.release();
-    expect(await work.effect).toEqual(withdrawn);
+    await untilStopped.promise;
     expect(launches).toBe(0);
     expect([...found(await store.open().read(BINDING)).commands.values()][0]?.state).toBe(
       "started"
@@ -399,4 +485,313 @@ test("rejects a host start callback before confirmed reservation without spawnin
   await expect(work.effect).rejects.toThrow("Command start requires a confirmed reservation");
   expect(launches).toBe(0);
   expect(found(await store.open().read(BINDING)).commands.size).toBe(0);
+});
+
+describe("a command is decided where it starts", () => {
+  const { person } = PERSON;
+  const correctedAt = "2026-12-27T12:01:00Z";
+  const OTHER_COPIES = [
+    { other: "with corrected words", person: { ...person, edited_at: correctedAt } },
+    { other: "for another recipient", person: { ...person, target: "session:recipient-b" } },
+    { other: "in another mode", person: { ...person, mode: "steer", edited_at: correctedAt } },
+    {
+      other: "of a later attempt, which Dispatch never accepts,",
+      person: { ...person, attempt: 2, edited_at: correctedAt },
+    },
+  ] as const;
+  const copyOf = (copy: PersonIdentity): HandledIdentity => ({
+    ...PERSON,
+    eventId: "copy",
+    dedupeKey: "dispatch:comment:copy",
+    person: copy,
+  });
+
+  async function opened(savingStart: () => Promise<void> = () => Promise.resolve()) {
+    const store = deterministicStore(false);
+    const records = store.open();
+    await records.append(BINDING, [initialization]);
+    const retry = retryGate();
+    const coordinator = createDeliveryCoordinator({
+      records: {
+        ...records,
+        async append(binding, batch) {
+          if (batch.some(({ kind }) => kind === "command-state")) await savingStart();
+          return await records.append(binding, batch);
+        },
+      },
+      now: () => T0,
+      awaitRetry: retry.awaitRetry,
+    });
+    const states = async () =>
+      [...found(await store.open().read(BINDING)).commands.values()].map(({ state }) => state);
+    const waiting = (identity: HandledIdentity, isKnownCommand = true) => {
+      const cleared = Promise.withResolvers<BeginCommand>();
+      const ended = Promise.withResolvers<ConfirmedOutcome>();
+      const handOver = (begin: BeginCommand) => {
+        cleared.resolve(begin);
+        return { admitted: Promise.resolve(), effect: ended.promise };
+      };
+      const work = coordinator.deliver({
+        binding: BINDING,
+        identity,
+        effect: handOver,
+        ...(isKnownCommand && {
+          command: {
+            text: "!once",
+            authoritativeCreatedAt: T0,
+            withStart: async (reserve: () => Promise<void>) => handOver(reserve),
+          },
+        }),
+      });
+      const start = async (): Promise<string> => {
+        const begin = await cleared.promise;
+        return await begin("!once").then(
+          () => "runs",
+          (error: unknown) => {
+            if (!(error instanceof StartRefusedError)) throw error;
+            return error.isTakenBack ? "taken back" : "has started";
+          }
+        );
+      };
+      const end = async (outcome: ConfirmedOutcome): Promise<void> => {
+        ended.resolve(outcome);
+        await work.effect;
+      };
+      const giveBack = async (): Promise<void> => {
+        ended.reject(new Error("the Stop failed"));
+        await work.effect.catch(() => undefined);
+        for (let step = 0; step < 5; step += 1) await turn();
+      };
+      return { cleared: cleared.promise, end, giveBack, start, work };
+    };
+    return { coordinator, retry, states, store, waiting };
+  }
+
+  test.each(
+    OTHER_COPIES.flatMap((copy) => [
+      { ...copy, isKnownCommand: true, found: "known as a command at once" },
+      { ...copy, isKnownCommand: false, found: "found to be a command late" },
+    ])
+  )(
+    "a copy $other, $found and cleared beside the first one, does not run",
+    async ({ person: copy, isKnownCommand }) => {
+      const { states, waiting } = await opened();
+      const first = waiting(PERSON);
+      const second = waiting(copyOf(copy), isKnownCommand);
+      await Promise.all([first.cleared, second.cleared]);
+      expect(await Promise.all([first.start(), second.start()])).toEqual(["runs", "has started"]);
+      expect(await states()).toEqual(["started"]);
+    }
+  );
+
+  test.each(OTHER_COPIES)(
+    "a copy $other that comes after a kill is recovered and does not run",
+    async ({ person: copy }) => {
+      const { store, waiting } = await opened();
+      expect(await waiting(PERSON).start()).toBe("runs");
+      let launches = 0;
+      const recovered: CommandPayload["state"][] = [];
+      await createDeliveryCoordinator({ records: store.open(), now: () => T0 }).deliver({
+        binding: BINDING,
+        identity: copyOf(copy),
+        command: { text: "!once", authoritativeCreatedAt: T0 },
+        effect: () => {
+          launches += 1;
+          return immediate(answer);
+        },
+        recoverCommand: ({ state }) => {
+          recovered.push(state);
+          return immediate(answer);
+        },
+      }).effect;
+      expect({ launches, recovered }).toEqual({ launches: 0, recovered: ["result-not-known"] });
+    }
+  );
+
+  test("a copy that the coordinator starts itself is recovered where another one starts first", async () => {
+    const { coordinator, waiting } = await opened();
+    const first = waiting(PERSON);
+    const begin = await first.cleared;
+    let launches = 0;
+    let recoveries = 0;
+    const second = coordinator.deliver({
+      binding: BINDING,
+      identity: copyOf(OTHER_COPIES[0].person),
+      command: {
+        text: "!once",
+        authoritativeCreatedAt: T0,
+        withStart: async (reserve, start) => {
+          await begin("!once");
+          await reserve();
+          return start();
+        },
+      },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
+      recoverCommand: () => {
+        recoveries += 1;
+        return immediate(answer);
+      },
+    });
+    expect(await second.effect).toEqual(answer);
+    expect({ launches, recoveries }).toEqual({ launches: 0, recoveries: 1 });
+  });
+
+  test("a Stop takes back a command that waits, nothing of it is saved, and its Retry runs", async () => {
+    const { coordinator, states, waiting } = await opened();
+    const first = waiting(PERSON);
+    await first.cleared;
+    expect(coordinator.takeBack(first.work)).toBe(true);
+    expect(await first.start()).toBe("taken back");
+    expect(await states()).toEqual([]);
+    await first.end({ kind: "withdrawn", shown: false, reason: "a Stop took it back" });
+    expect(await waiting(copyOf({ ...person, attempt: 2 })).start()).toBe("runs");
+  });
+
+  const WITHDRAWN = { kind: "withdrawn", shown: false, reason: "a Stop took it back" } as const;
+  const SAME_ATTEMPT = OTHER_COPIES.filter(({ person: copy }) => copy.attempt === person.attempt);
+  test.each(
+    SAME_ATTEMPT.flatMap((copy) => [
+      { ...copy, isSaved: false, when: "before the Stop's end is saved" },
+      { ...copy, isSaved: true, when: "after the Stop's end is saved" },
+    ])
+  )(
+    "a copy $other does not run $when, where the Stop took back the first one",
+    async ({ person: copy, isSaved }) => {
+      const { coordinator, states, waiting } = await opened();
+      const [first, second] = [waiting(PERSON), waiting(copyOf(copy))];
+      await Promise.all([first.cleared, second.cleared]);
+      expect(coordinator.takeBack(first.work)).toBe(true);
+      if (isSaved) await first.end(WITHDRAWN);
+      expect(await second.start()).toBe("taken back");
+      expect(await states()).toEqual([]);
+    }
+  );
+
+  test("a copy runs where the Stop failed and gave the first one back", async () => {
+    const { coordinator, waiting } = await opened();
+    const [first, second] = [waiting(PERSON), waiting(copyOf(OTHER_COPIES[0].person))];
+    await Promise.all([first.cleared, second.cleared]);
+    expect(coordinator.takeBack(first.work)).toBe(true);
+    await first.giveBack();
+    expect(await second.start()).toBe("runs");
+  });
+
+  test("a copy that the coordinator starts itself ends as withdrawn after a Stop", async () => {
+    const { coordinator, waiting } = await opened();
+    const first = waiting(PERSON);
+    await first.cleared;
+    expect(coordinator.takeBack(first.work)).toBe(true);
+    await first.end(WITHDRAWN);
+    let launches = 0;
+    const second = await coordinator.deliver({
+      binding: BINDING,
+      identity: copyOf(OTHER_COPIES[0].person),
+      command: { text: "!once", authoritativeCreatedAt: T0 },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
+    }).effect;
+    expect({ kind: second.kind, launches }).toEqual({ kind: "withdrawn", launches: 0 });
+  });
+
+  test("a Stop takes back a command while its start is being saved", async () => {
+    const { coordinator, retry, states, store, waiting } = await opened();
+    const { cleared, end, start, work } = waiting(PERSON);
+    await cleared;
+    store.setOutage("append");
+    const started = start();
+    await retry.blocked;
+    expect(coordinator.takeBack(work)).toBe(true);
+    const ended = end({ kind: "withdrawn", shown: false, reason: "a Stop took it back" });
+    store.setOutage();
+    retry.release();
+    expect(await started).toBe("taken back");
+    await ended;
+    expect(await states()).toEqual(["queued"]);
+    expect(await waiting(copyOf({ ...person, attempt: 2 })).start()).toBe("runs");
+  });
+
+  test("a Stop's end of a command is saved after a start that is still on its way", async () => {
+    const saving = Promise.withResolvers<void>();
+    const store = Promise.withResolvers<void>();
+    const { coordinator, states, waiting } = await opened(async () => {
+      saving.resolve();
+      await store.promise;
+    });
+    const { end, start, work } = waiting(PERSON);
+    const started = start();
+    await saving.promise;
+    expect(coordinator.takeBack(work)).toBe(true);
+    const ended = end({ kind: "withdrawn", shown: false, reason: "a Stop took it back" });
+    for (let step = 0; step < 20; step += 1) await turn();
+    store.resolve();
+    expect(await started).toBe("taken back");
+    await ended;
+    expect(await states()).toEqual(["queued"]);
+  });
+
+  test("the withdrawal of a Retry takes back no start of an earlier attempt", async () => {
+    const { states, store, waiting } = await opened();
+    expect(await waiting(PERSON).start()).toBe("runs");
+    const retried = { ...PERSON, eventId: "retry", person: { ...person, attempt: 2 } };
+    const outcome = { kind: "withdrawn", shown: false, reason: "a Stop took it back" } as const;
+    await store.open().append(BINDING, [
+      {
+        format: 1,
+        required: true,
+        ...BINDING,
+        id: "retry-withdrawn",
+        recordedAt: T0,
+        kind: "completion",
+        payload: { identity: retried, confirmation: "confirmed", outcome },
+      },
+    ]);
+    expect(await states()).toEqual(["started"]);
+  });
+
+  test("a Stop takes back a message that the records still hold up", async () => {
+    const { coordinator, retry, store, waiting } = await opened();
+    store.setOutage("read");
+    const { start, work } = waiting(PERSON);
+    await retry.blocked;
+    expect(coordinator.takeBack(work)).toBe(true);
+    store.setOutage();
+    retry.release();
+    expect(await start()).toBe("taken back");
+  });
+
+  test("a Stop does not take back a copy that is recovered, since the command may have run", async () => {
+    const { store, waiting } = await opened();
+    expect(await waiting(PERSON).start()).toBe("runs");
+    const asked = Promise.withResolvers<void>();
+    const told = Promise.withResolvers<ConfirmedOutcome>();
+    const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
+    const work = coordinator.deliver({
+      binding: BINDING,
+      identity: copyOf(OTHER_COPIES[1].person),
+      command: { text: "!once", authoritativeCreatedAt: T0 },
+      effect: () => immediate(answer),
+      recoverCommand: () => {
+        asked.resolve();
+        return { admitted: Promise.resolve(), effect: told.promise };
+      },
+    });
+    await asked.promise;
+    expect(coordinator.takeBack(work)).toBe(false);
+    told.resolve(answer);
+    expect(await work.effect).toEqual(answer);
+  });
+
+  test("a Stop takes back no command whose start is saved, and none twice", async () => {
+    const { coordinator, waiting } = await opened();
+    const { end, start, work } = waiting(PERSON);
+    expect(await start()).toBe("runs");
+    expect(coordinator.takeBack(work)).toBe(false);
+    await end(answer);
+    expect(coordinator.takeBack(work)).toBe(false);
+  });
 });

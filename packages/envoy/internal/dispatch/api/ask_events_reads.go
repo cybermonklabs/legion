@@ -10,10 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type eventIDRead struct {
@@ -67,7 +69,7 @@ type askEventDetailQuery struct {
 	Kind     string `query:"kind" enum:"approval,ask" required:"true"`
 }
 
-var askEventPerson = `(select ` + inboxsql.AskedOfPersonExpression + `
+var askEventPerson = `(select ` + rows.AskedOfPersonExpression + `
 	from (select e.payload->>'asked_of' as asked_of, ` + eventProject + ` as project_key) a
 	left join lateral (
 		select h.payload->>'assignee' as assignee
@@ -93,7 +95,17 @@ var askEventPerson = `(select ` + inboxsql.AskedOfPersonExpression + `
 		where project.key = a.project_key
 	) p on a.asked_of is null and i.assignee is null)`
 
-var askEventWaitingOn = `(select ` + inboxsql.WaitingOnExpression + `
+var askEventOpeningTurn = `case when e.payload->>'kind' = 'question' and e.payload->'author'->>'kind' = 'user' then (
+	select case h.type when 'ask.opened' then 'agent' end
+	from events h
+	where h.payload->>'id' = e.payload->>'id' and h.id <= e.id
+	  and h.type in ` + askStateEventList + ` and h.created_at is not null
+	  and (h.type = 'ask.asked_of' or (h.type = 'ask.opened'
+	       and h.payload->>'under' <> '' and h.payload->>'asked_of' is null))
+	order by h.id desc limit 1
+) end`
+
+var askEventWaitingOn = `(select ` + rows.WhoseTurn + `
 	from (select ` + store.CastableUUID(`e.payload->>'id'`) + ` as id) ask
 	left join lateral (
 		select c.id, c.turn, reply.id as event_id
@@ -107,7 +119,7 @@ var askEventWaitingOn = `(select ` + inboxsql.WaitingOnExpression + `
 		order by reply.id desc limit 1
 	) lr on true
 	cross join lateral (
-		select e.payload->>'kind' as kind, e.payload->'approval' as approval,
+		select e.payload->>'kind' as kind, e.payload->'approval' as approval, ` + askEventOpeningTurn + ` as turn,
 			case when exists (select from events h
 				where h.type = 'ask.handed_back' and h.created_at is not null
 				  and h.payload->>'id' = e.payload->>'id' and h.id > lr.event_id and h.id <= e.id)
@@ -121,7 +133,7 @@ var askEventDocumentSlug = `(select d.slug from artifacts d
 var askEventDetailPayload = `case
 	when e.payload->>'kind' = 'approval' and jsonb_typeof(e.payload->'approval'->'documents') = 'array'
 	then jsonb_set(e.payload, '{approval,documents}', ` +
-	approvalDocumentSlugsSQL("(e.payload->'approval')", eventProject, "requested.document") + `)
+	asks.ApprovalDocumentSlugsSQL("(e.payload->'approval')", eventProject, "requested.document") + `)
 	when e.payload->>'kind' = 'question'
 	then e.payload || jsonb_strip_nulls(jsonb_build_object('artifact_slug', coalesce(ar.slug, ` + askEventDocumentSlug + `)))
 	else e.payload
@@ -131,7 +143,7 @@ var askEventDetailStatement = workflowRecordVisibilitySQL("$8") +
 	eventHeaderColumns + `, ` + askEventDetailPayload + eventFrom + `
 	where e.id = $1 and e.id <= $2 and e.type in ` + askStateEventList + `
 	  and e.payload->>'kind' = $3 and ` + eventOwnerVisible + `
-	  and ` + askProjectScopePredicate(eventProject, "$5", "$6") + `
+	  and ` + asks.ProjectScopePredicate(eventProject, "$5", "$6") + `
 	  and ($7 = '' or $3 <> 'question' or not starts_with(coalesce(e.payload->>'question', ''), $7))
 	  and ` + askEventPerson + ` = $4 and ` + askEventWaitingOn + ` = 'human'`
 
@@ -176,7 +188,7 @@ func (s *server) getAskEvent(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NotFound, "event not found")
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, events[0])

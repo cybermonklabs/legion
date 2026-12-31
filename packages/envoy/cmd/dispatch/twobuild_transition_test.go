@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -154,5 +155,115 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 	if alone := builds.fleet(t); alone.minVersion != this.manifest.Version || alone.maxCreatable != this.page.creatable {
 		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but its manifest reads %d and creates up to %d: the row compared the fleet with numbers this build does not register",
 			alone.minVersion, alone.maxCreatable, this.manifest.Version, this.page.creatable)
+	}
+}
+
+// A page of each build is open at each server while the previous release serves beside this build,
+// and stays open after either has gone: this build once the roll has ended, the previous release
+// once the roll was taken back. Each page writes all the time. A server that serves alone holds a
+// page read-only that creates more than the server does, so a build that creates more than the
+// release before it loses its open pages when a roll is taken back.
+func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		staying  func(*twoBuilds) *dispatchProcess
+		departed func(*twoBuilds) *dispatchProcess
+	}{
+		{"the roll ends", (*twoBuilds).current, (*twoBuilds).previous},
+		{"the roll is taken back", (*twoBuilds).previous, (*twoBuilds).current},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			b := newTwoBuilds(t)
+			dispatchSlots.reserve(t, 2)
+			b.startPrevious(t, nil)
+			b.startCurrent(t, nil)
+			sides := b.documentSides(t)
+			fleet := b.fleet(t)
+			t.Logf("the %s reads version %d and its page sends schema_creatable %d; this build reads %d and its page sends %d; the fleet reads %d and creates up to %d",
+				b.previousName(), sides[0].manifest.Version, sides[0].page.creatable, sides[1].manifest.Version, sides[1].page.creatable, fleet.minVersion, fleet.maxCreatable)
+			project := uniqueProjectKey(t, "BOTH")
+			b.current().createProject(t, project, "Two builds and their pages")
+
+			type openPage struct {
+				server         *dispatchProcess
+				writer         documentSide
+				document, text string
+				editor         *docstest.Peer
+			}
+			var pages []*openPage
+			writes := func(page *openPage, when string) {
+				t.Helper()
+				select {
+				case <-page.editor.Ended:
+					t.Fatalf("%s, the %s has closed the open page of the %s (%s) with code %d, and whoever types loses the cursor",
+						when, b.buildName(page.server), page.writer.name, page.writer.page, page.editor.CloseCode())
+				default:
+				}
+				next := "typed " + when
+				replaceText(t, page.editor, page.text, next)
+				requireEditLands(t, page.server, page.document, next+"\n", when)
+				page.text = next
+			}
+			staying, departed := row.staying(b), row.departed(b)
+			own := sides[slices.IndexFunc(sides, func(side documentSide) bool { return side.process == staying })]
+			for _, server := range []*dispatchProcess{staying, departed} {
+				for _, writer := range sides {
+					_, document := createDocument(t, b.current(), project, "A document open at the "+b.buildName(server)+" on a page of the "+writer.name, transitionRender)
+					if scope := openDocumentSocket(t, server, document, writer.page).scope; scope != writableScope {
+						t.Fatalf("while both serve, the %s admits a page of the %s (%s) as %q, want %q: a page writes where every server reads what it creates, and it reads what every server creates. "+
+							"Let this release read what is new and leave its creation to the next one: raise that element's creatable_since in pmdoc/schema/blocks.json.",
+							b.buildName(server), writer.name, writer.page, scope, writableScope)
+					}
+					page := &openPage{server: server, writer: writer, document: document, text: transitionSeed, editor: openPageEditor(t, server, document, writer.page, transitionRender)}
+					writes(page, "while both serve")
+					pages = append(pages, page)
+				}
+			}
+
+			stop(t, departed)
+			waitForThePreviousBuildToLeaveTheFleet(t, b)
+			time.Sleep(admissionRecheck())
+			for _, page := range pages {
+				if page.writer.page.creatable > own.page.creatable {
+					if scope := openDocumentSocket(t, staying, page.document, page.writer.page).scope; scope != readOnlyScope {
+						t.Errorf("once it serves alone, the %s admits a page of the %s (%s), which creates more than it, as %q, want %q", own.name, page.writer.name, page.writer.page, scope, readOnlyScope)
+					}
+					continue
+				}
+				if page.server != staying {
+					page.server, page.editor = staying, openPageEditor(t, staying, page.document, page.writer.page, page.text+"\n")
+				}
+				writes(page, "after more than a live window of one server alone")
+			}
+		})
+	}
+}
+
+// A document that holds the link around a picture is read-only for a page of the previous release
+// that does not know the link, since the page would drop it. A page of this build writes there.
+func TestADocumentThatHoldsALinkedPictureIsReadOnlyForAPageThatWouldDropTheLink(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "LPG")
+	current.createProject(t, project, "A linked picture and two pages")
+	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")\n"
+	current.createImageLinks(t, true)
+	_, artifactID := createDocument(t, current, project, "A document that holds a linked picture", linked)
+	current.createImageLinks(t, false)
+	for _, side := range builds.documentSides(t) {
+		want := readOnlyScope
+		if side.manifest.readsLinkedImages() {
+			want = writableScope
+		}
+		if held := openDocumentSocket(t, current, artifactID, side.page); held.scope != want {
+			t.Errorf("this build admits a page of the %s (%s) to a document that holds a linked picture as %q, want %q", side.name, side.page, held.scope, want)
+		}
+	}
+	if text := current.documentText(t, artifactID); text != linked {
+		t.Errorf("the document that holds a linked picture reads %q at the end, want %q", text, linked)
 	}
 }

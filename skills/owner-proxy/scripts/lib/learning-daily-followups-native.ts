@@ -1,6 +1,6 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { projectSpec } from "./learning-daily-documents.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
@@ -114,10 +114,10 @@ export function specApproval(
           doc.slug !== edit.slug ||
           !Array.isArray(metadata?.versions)
         )
-          throw new UnreadableDispatchFact(`Dispatch did not identify ${ref} and its versions`);
+          throw new UnreadableJudgeFact(`Dispatch did not identify ${ref} and its versions`);
         const versions = metadata.versions.map((version) => asObject(version)?.number);
         if (!versions.length || !versions.every(positiveFollowupNumber))
-          throw new UnreadableDispatchFact(`Dispatch did not return settled versions for ${ref}`);
+          throw new UnreadableJudgeFact(`Dispatch did not return settled versions for ${ref}`);
         return versions.reduce((head, version) => Math.max(head, version), 0);
       });
       if (latest !== edit.version)

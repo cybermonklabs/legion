@@ -48,7 +48,7 @@ test.each([
     await withDailyLearningFixture(
       async (fixture) => {
         const disabled = await fixture.run();
-        expect(disabled.exitCode, disabled.stderr).toBe(0);
+        expect(disabled.exitCode, disabled.stderr || disabled.stdout).toBe(0);
         expect(JSON.parse(disabled.stdout)).toMatchObject({ state: "off" });
         expect((await fixture.read()).calls).toEqual([]);
       },
@@ -336,7 +336,7 @@ test("daily learning off makes no source reads, model calls, asks or edits", asy
     await withDailyLearningFixture(
       async (fixture) => {
         const process = await fixture.run();
-        expect(process.exitCode, process.stderr).toBe(0);
+        expect(process.exitCode, process.stderr || process.stdout).toBe(0);
         expect((await fixture.read()).calls).toEqual([]);
       },
       mode,
@@ -407,22 +407,20 @@ test.each(["wrong key", "wrong session", "delegated writer", "wrong receipt", "c
         failure_key: posts[0],
       });
       expect(rows.filter(({ failure_key }) => failure_key === posts[0])).toEqual([report]);
+      const verdicts = rows.filter(({ verdict }) => verdict === "cannot_judge");
+      expect(verdicts).toHaveLength(1);
       if (fault === "wrong receipt") {
-        const verdicts = rows.filter(({ verdict }) => verdict === "cannot_judge");
-        expect(verdicts).toEqual([
-          expect.objectContaining({ required_read: "/api/v1/issues/CASE-88/events?ids=999" }),
-        ]);
-        expect(rows.filter(({ failure_type }) => failure_type === "cannot_judge")).toEqual([
-          expect.objectContaining({ failure_key: verdicts[0]?.failure_key }),
-        ]);
-        expect(
-          (await fixture.reports()).filter(({ failure_key }) => failure_key === posts[0])
-        ).toEqual([]);
-      } else {
-        expect(
-          (await fixture.reports()).filter(({ failure_key }) => failure_key === posts[0])
-        ).toEqual([report]);
+        expect(verdicts[0]?.required_read).toBe("/api/v1/issues/CASE-88/events?ids=999");
       }
+      expect(rows.filter(({ failure_type }) => failure_type === "cannot_judge")).toEqual([
+        expect.objectContaining({ failure_key: verdicts[0]?.failure_key }),
+      ]);
+      expect(await fixture.reports()).toEqual([
+        expect.objectContaining({
+          type: "report",
+          failure: expect.objectContaining({ type: "cannot_judge", key: verdicts[0]?.failure_key }),
+        }),
+      ]);
     });
   }
 );

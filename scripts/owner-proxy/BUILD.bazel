@@ -7,6 +7,8 @@ _DATA = glob(
     exclude = ["**/*.test.ts"],
 ) + [
     "//packages/contracts:srcs",
+    "//packages/dispatch-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
     "//skills:owner_proxy_files",
     "//skills:owner_proxy_reader_skills",
@@ -23,67 +25,33 @@ _ROW_DEADLINE = [
     "./packages/test-fixtures/src/row-deadline.ts",
 ]
 
-_SEPARATE_TESTS = {
-    "judge-processes": [],
-    "ledger-switch": [],
-    "lifecycle-config": [],
-    "lifecycle-start-boundary": [],
-    "lifecycle-write-grants": [],
-    "t7-daily-required-reads": [],
-    "t7-required-authority": [],
-    "t7-required-discovery": [],
-    "t7-required-followups": [],
-    "wake-report-limit": [],
-}
-
-_GROUPED_TEST_FILES = {
-    "judge-processes": [
-        "__tests__/judge-decision-support.test.ts",
-        "__tests__/judge-resume-ledger.test.ts",
-    ],
-    "lifecycle-config": [
-        "__tests__/ledger-file.test.ts",
-        "__tests__/lifecycle-config.test.ts",
-    ],
-}
-
-_SEPARATE_TEST_FILES = {
-    name: _GROUPED_TEST_FILES.get(
-        name,
-        ["__tests__/%s.test.ts" % name],
-    )
-    for name in _SEPARATE_TESTS
-}
-
-_SEPARATE_TEST_PATHS = [test_file for test_files in _SEPARATE_TEST_FILES.values() for test_file in test_files]
-
-bun_test(
-    name = "bun_test",
-    size = "small",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = _SEPARATE_TEST_PATHS + T7_TEST_FILES,
-    ),
-    bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/"],
-    data = _DATA,
-    directory = "",
-    script = None,
+_PER_FILE_TESTS = glob(
+    ["**/*.test.ts"],
+    exclude = T7_TEST_FILES,
 )
 
 [
     bun_test(
-        name = "bun_test_" + name.replace("-", "_"),
+        name = "bun_test_" + test_file.removeprefix("__tests__/").removesuffix(".test.ts").replace("/", "_").replace("-", "_"),
         size = "small",
-        srcs = _SEPARATE_TEST_FILES[name],
-        bun_args = _ROW_DEADLINE + args + ["scripts/owner-proxy/" + test_file for test_file in _SEPARATE_TEST_FILES[name]],
+        srcs = [test_file],
+        bun_args = _ROW_DEADLINE + [
+            "--preload",
+            "./scripts/owner-proxy/test-environment.ts",
+            "scripts/owner-proxy/" + test_file,
+        ] + (["--max-concurrency=8"] if test_file == "__tests__/judge-live-stages.test.ts" else []),
         data = _DATA,
         directory = "",
+        env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
         script = None,
     )
-    for name, args in _SEPARATE_TESTS.items()
+    for test_file in _PER_FILE_TESTS
 ]
 
-owner_proxy_learning_tests(data = _DATA, separate_files = _SEPARATE_TEST_PATHS)
+owner_proxy_learning_tests(
+    data = _DATA,
+    separate_files = _PER_FILE_TESTS,
+)
 
 bun_script_test(
     name = "lint",
@@ -116,7 +84,7 @@ bun_script_test(
         "-p",
         "scripts/owner-proxy",
     ],
-    data = _CHECK_DATA,
+    data = _CHECK_DATA + ["//packages/envoy-client:srcs"],
     directory = "",
     overlay = API_GENERATED,
     tools = ["node"],

@@ -35,7 +35,7 @@ func (f *fakePresence) StreamPresence(context.Context) (bus.StreamPresence, erro
 	return f.state, nil
 }
 
-func (f *fakePresence) ReadSequencePresence(_ context.Context, _ bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult {
+func (f *fakePresence) ReadSequencePresence(_ context.Context, _ string, _ bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	results := make([]bus.SequenceResult, len(targets))

@@ -1,5 +1,7 @@
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { onTestFinished } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { mkdir, open, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { EVENT_TYPE_MEMBERS } from "../../../../packages/contracts/src/dispatch-api-event-members.ts";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -9,9 +11,16 @@ import {
   renderEntry,
 } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../../skills/owner-proxy/scripts/lib/entry-format.ts";
+import { acquireExclusiveFlock } from "../../../../skills/owner-proxy/scripts/lib/file-flock.ts";
 import { readJudgeInstructions } from "../../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
+import { DISPATCH_QUESTION_SUBJECT } from "../../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import {
+  type JudgeJob,
+  judgeFields,
+} from "../../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { attestDispatchFixture } from "./dispatch-attestation.ts";
+import { runInPrivateJudgeWorker } from "./private-judge-environment.ts";
 
 const cli = new URL("../../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
@@ -114,8 +123,10 @@ type State = {
   searchResults?: { kind: string; id: string; author?: unknown; ask?: unknown }[];
   answers?: Record<string, { answer: NativeAnswer; fault?: string }>;
   changeAskMetadataOnRead?: boolean;
-  missingRead?: { path: string; after?: number; once?: boolean };
+  missingRead?: { path: string; after?: number; once?: boolean; status?: number };
+  interruptModelPhase?: "find" | "check";
   previousAnswers?: Record<string, NativeAnswer[]>;
+  replaceAnswerOnHistoryRead?: { path: string; askId: string; answer: NativeAnswer };
   withdrawAfterFirstEdit?: string[];
   insertParagraph?: string;
   commentReadStatus?: 404 | 503;
@@ -252,6 +263,10 @@ if (command === 'omp') {
   state.calls.push('model');
   const data = JSON.parse(stdin.split('\n').at(-1));
   (state.modelPhases ??= []).push(data.phase);
+  if (state.interruptModelPhase === data.phase) {
+    save();
+    interrupt();
+  }
   assert(data.sources.length > 0);
   if (data.phase === 'find') {
     (state.modelInputs ??= []).push(data.sources.map(({ text }) => text));
@@ -350,8 +365,9 @@ try {
 if (method === 'GET' && state.missingRead?.path === arg('--path')) {
   state.missingRead.after ??= 0;
   if (state.missingRead.after === 0) {
+    const status = state.missingRead.status ?? 404;
     if (state.missingRead.once) delete state.missingRead;
-    return refuse(404, 'NOT_FOUND');
+    return refuse(status, status === 404 ? 'NOT_FOUND' : 'INTERNAL');
   }
   state.missingRead.after--;
 }
@@ -790,6 +806,14 @@ if (method === 'POST') {
   ]);
 } else if (specArtifact && route === root + '/events' || issue && route === issueRoot + '/events') {
   const cut = params('ids after before order limit as_of exclude_types');
+  const replacement = state.replaceAnswerOnHistoryRead;
+  if (replacement?.path === arg('--path')) {
+    const prior = state.answers?.[replacement.askId]?.answer;
+    assert(prior && prior.user === owner);
+    ((state.previousAnswers ??= {})[replacement.askId] ??= []).push(prior);
+    state.answers[replacement.askId] = { answer: replacement.answer };
+    delete state.replaceAnswerOnHistoryRead;
+  }
   const excludes = query.get('exclude_types')?.trim();
   const kinds = excludes ? excludes.split(',').map((type) => type.trim()) : [];
   bad(kinds.length <= 50 && kinds.every((type) => eventTypes.has(type)));
@@ -968,7 +992,7 @@ return finish(0);
 }
 }
 
-export function installNativeFixture() {
+export function installNativeFixture(interrupt) {
 const actualDate = Date;
 if (process.env.T7_DAILY_NOW) {
   const now = actualDate.parse(process.env.T7_DAILY_NOW);
@@ -978,7 +1002,6 @@ if (process.env.T7_DAILY_NOW) {
   };
 }
 const spawn = Bun.spawn;
-const interrupt = () => process.kill(process.pid, 'SIGKILL');
 const fixtureCommands = ['dispatch', 'omp', 'gh', 'tq'];
 Bun.spawn = (options, ...rest) => {
   if (Array.isArray(options) && options[0] === 'flock') {
@@ -1014,6 +1037,12 @@ Bun.spawn = (options, ...rest) => {
 }
 `;
 
+interface DailyRunResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
 interface Fixture {
   read(): Promise<State>;
   run(
@@ -1021,7 +1050,7 @@ interface Fixture {
     session?: string,
     startedAt?: string,
     options?: { interruptReportDelivery?: boolean }
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  ): Promise<DailyRunResult>;
   request(
     path: string,
     write?: { key: string; body: Record<string, unknown> }
@@ -1045,9 +1074,13 @@ interface Fixture {
     generated?: string[];
     disagreements?: Record<string, unknown>;
   }>;
+  qualifyThroughJudge(
+    item: string
+  ): Promise<{ exitCode: number; stderr: string; decisionRequest: boolean }>;
   holds(
     refs: string[],
-    includeGenerated?: boolean
+    includeGenerated?: boolean,
+    stage?: "wake"
   ): Promise<{ held: boolean[]; generated: string[] }>;
 }
 
@@ -1058,7 +1091,8 @@ export async function withDailyLearningFixture(
   seedReviews = true,
   options?: { learningTo?: string | null; reportTo?: string }
 ) {
-  const dir = await mkdtemp(join(memoryRoot(), "owner-proxy-daily-learning-"));
+  const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-daily-learning-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
   try {
     const config = join(dir, "proxy.yaml");
     const ledger = join(dir, "record.md");
@@ -1088,7 +1122,7 @@ export async function withDailyLearningFixture(
       writeFile(fixtureModule, nativePreload),
       writeFile(
         preload,
-        'import { installNativeFixture } from "./native-fixture.mjs";\ninstallNativeFixture();\n'
+        'import { installNativeFixture } from "./native-fixture.mjs";\ninstallNativeFixture(() => process.kill(process.pid, "SIGKILL"));\n'
       ),
     ]);
     for (const name of ["dispatch", "omp", "gh", "tq"]) {
@@ -1154,6 +1188,7 @@ export async function withDailyLearningFixture(
         })
       );
     }
+    let useProcessForRestarts = false;
     await run({
       read,
       async record(fields) {
@@ -1168,6 +1203,66 @@ export async function withDailyLearningFixture(
         const active = await Bun.file(config).text();
         const enabled =
           /^learning: propose$/m.test(active) && /^learning_to: dispatch:\/\//m.test(active);
+        const workerEnv = {
+          ...env,
+          OMP_SESSION_ID: session,
+          T7_DAILY_NOW: startedAt,
+          T7_DAILY_INTERRUPT_REPORT: options?.interruptReportDelivery ? reportPath : undefined,
+        };
+        if (enabled && !useProcessForRestarts) {
+          const {
+            faults,
+            editFaults,
+            approvalFaults,
+            noticeFaults,
+            proposalFaults,
+            interruptModelPhase,
+          } = await read();
+          useProcessForRestarts =
+            options?.interruptReportDelivery === true ||
+            interruptModelPhase !== undefined ||
+            faults.includes("before post") ||
+            [faults, editFaults, approvalFaults, noticeFaults, proposalFaults].some((queue) =>
+              queue?.includes("commit then die")
+            );
+        }
+        if (enabled && !useProcessForRestarts) {
+          const production = (name: string) =>
+            JSON.stringify(new URL(`./${name}.ts`, scheduling).href);
+          return runInPrivateJudgeWorker<DailyRunResult>(
+            `
+import { installNativeFixture } from ${JSON.stringify(fixtureModule)};
+let interruption;
+installNativeFixture(() => {
+  interruption = new Error("This run needs an isolated process to interrupt");
+  throw interruption;
+});
+const { loadConfig } = await import(${JSON.stringify(configuration)});
+const { openLedger } = await import(${JSON.stringify(ledgers)});
+const { requireCurrentLedger, requireReportDestination } = await import(${production("lifecycle-location")});
+const { withWakeDeadline } = await import(${production("wake-deadline")});
+const { runDailyLearning } = await import(${production("learning-daily")});
+let result;
+try {
+  const startedAt = new Date();
+  const day = startedAt.toISOString().slice(0, 10);
+  const config = loadConfig(workerData);
+  await requireReportDestination(config);
+  const ledger = openLedger(requireCurrentLedger(config));
+  const response = await withWakeDeadline({}, () =>
+    runDailyLearning(config, ledger, day, startedAt)
+  );
+  result = { exitCode: 0, stdout: JSON.stringify(response) + "\\n", stderr: "" };
+} catch (error) {
+  result = { exitCode: 1, stdout: "", stderr: (error instanceof Error ? error.message : String(error)) + "\\n" };
+}
+if (interruption) throw interruption;
+parentPort.postMessage(result);
+`,
+            { ...workerEnv, BUN_OPTIONS: "" },
+            config
+          );
+        }
         const argv = enabled
           ? [
               "flock",
@@ -1179,22 +1274,29 @@ export async function withDailyLearningFixture(
               config,
             ]
           : [process.execPath, cli, "daily-run", "--config", config];
-        const child = Bun.spawn(argv, {
-          env: {
-            ...env,
-            OMP_SESSION_ID: session,
-            T7_DAILY_NOW: startedAt,
-            T7_DAILY_INTERRUPT_REPORT: options?.interruptReportDelivery ? reportPath : undefined,
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const [exitCode, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        return { exitCode, stdout, stderr };
+        const reportFile = options?.interruptReportDelivery
+          ? workerEnv.T7_DAILY_INTERRUPT_REPORT
+          : undefined;
+        if (reportFile) await mkdir(dirname(reportFile), { recursive: true, mode: 0o700 });
+        const held = reportFile ? await open(reportFile, "a", 0o600) : undefined;
+        try {
+          if (held && !(await acquireExclusiveFlock(held.fd, 0))) {
+            throw new Error("The fixture could not hold the report lock before the interruption");
+          }
+          const child = Bun.spawn(argv, {
+            env: workerEnv,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [exitCode, stdout, stderr] = await Promise.all([
+            child.exited,
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+          ]);
+          return { exitCode, stdout, stderr };
+        } finally {
+          await held?.close();
+        }
       },
       async request(path, write) {
         const args = ["api", "--path", path];
@@ -1341,9 +1443,7 @@ export async function withDailyLearningFixture(
         const { instructions } = await readJudgeInstructions(
           loadConfig(config),
           "CASE",
-          await records.readDays(),
-          undefined,
-          "example/service"
+          await records.readDays()
         );
         return {
           instructions,
@@ -1366,7 +1466,12 @@ export async function withDailyLearningFixture(
         });
       },
       async qualify(item) {
-        const code = `
+        return runInPrivateJudgeWorker<Awaited<ReturnType<Fixture["qualify"]>>>(
+          `
+          import { installNativeFixture } from ${JSON.stringify(fixtureModule)};
+          installNativeFixture(() => {
+            throw new Error("The qualification probe cannot interrupt its private worker");
+          });
           import { decisionQualification } from ${JSON.stringify(evidence)};
           import { loadConfig } from ${JSON.stringify(configuration)};
           import { openLedger } from ${JSON.stringify(ledgers)};
@@ -1377,39 +1482,108 @@ export async function withDailyLearningFixture(
               kind: "questions", item: ${JSON.stringify(item)}, project: "CASE",
               revision: null, arrived: "2026-12-30T00:00:00Z"
             });
-            console.log(JSON.stringify(result));
+            parentPort.postMessage(result);
           } catch (error) {
-            console.log(JSON.stringify({ error: error.message }));
+            parentPort.postMessage({ error: error.message });
           }
-        `;
-        const child = Bun.spawnSync([process.execPath, "-e", code], {
-          env: { ...env, OMP_SESSION_ID: "qualification-reader" },
-        });
-        if (child.exitCode !== 0) throw new Error(child.stderr.toString());
-        return JSON.parse(child.stdout.toString());
+          `,
+          { ...env, BUN_OPTIONS: "", OMP_SESSION_ID: "qualification-reader" }
+        );
       },
-      async holds(refs, includeGenerated = false) {
+      async qualifyThroughJudge(item) {
+        const session = crypto.randomUUID();
+        const directory = join(dir, "legion", "owner-proxy", "judges", session);
+        const packetDir = join(directory, "packet");
+        const request = join(directory, "decision-request.json");
+        const job: JudgeJob = {
+          work: {
+            kind: "questions",
+            project: "CASE",
+            item,
+            entry_id: null,
+            revision: null,
+            arrived: "2026-12-30T00:00:00.000Z",
+            free_at: null,
+            mode: "shadow",
+            packetDir,
+          },
+          session,
+          configPath: config,
+          checkout: dir,
+          ledger,
+          started: new Date().toISOString(),
+          standalone: true,
+        };
+        await mkdir(packetDir, { recursive: true, mode: 0o700 });
+        const configText = await Bun.file(config).text();
+        await Promise.all([
+          writeFile(join(directory, "job.json"), JSON.stringify(job), { mode: 0o600 }),
+          writeFile(
+            join(packetDir, "facts.json"),
+            JSON.stringify({
+              item: {
+                ...job.work,
+                id: item.split("/").at(-1),
+                issue: "CASE-24",
+                documents: [],
+                evidence_at: "2026-12-29T23:59:59.999999Z",
+              },
+              facts: { subject: DISPATCH_QUESTION_SUBJECT, evidence: [] },
+              withheld: [],
+            }),
+            { mode: 0o600 }
+          ),
+          records.append(newEntry({ ...judgeFields(job), type: "judging", state: "judging" })),
+          writeFile(config, configText.replace(/^ {2}questions: off$/m, "  questions: shadow")),
+        ]);
+        try {
+          const runner = new URL("./judge-run.ts", scheduling).pathname;
+          const child = Bun.spawn([process.execPath, runner, session], {
+            env: { ...env, OMP_SESSION_ID: session, OWNER_PROXY_OMP: "/bin/false" },
+            stdout: "ignore",
+            stderr: "pipe",
+          });
+          const [exitCode, stderr] = await Promise.all([
+            child.exited,
+            new Response(child.stderr).text(),
+          ]);
+          return { exitCode, stderr, decisionRequest: await Bun.file(request).exists() };
+        } finally {
+          await writeFile(config, configText);
+        }
+      },
+      async holds(refs, includeGenerated = false, stage) {
         const code = `
-          import { holdUnreceiptedLearningAsks } from ${JSON.stringify(scheduling)};
+          import { installNativeFixture } from ${JSON.stringify(fixtureModule)};
+          installNativeFixture(() => {
+            throw new Error("The hold probe cannot interrupt its private worker");
+          });
+          import { holdDailyLearningCards, holdUnreceiptedLearningAsks } from ${JSON.stringify(scheduling)};
           import { decisionQualification } from ${JSON.stringify(evidence)};
           import { loadConfig } from ${JSON.stringify(configuration)};
           import { openLedger } from ${JSON.stringify(ledgers)};
-          const state = { ownerHolds: [], report: (failure) => { throw new Error(failure.message); } };
+          const state = {
+            ownerHolds: [],
+            latest: new Map(),
+            runtime: { sources: [] },
+            report: (failure) => { throw new Error(failure.message); },
+          };
           const refs = ${JSON.stringify(refs)};
           const config = loadConfig(${JSON.stringify(config)});
           const ledger = openLedger(${JSON.stringify(ledger)});
-          await holdUnreceiptedLearningAsks(config, ledger, state, refs[0]);
+          if (${stage === "wake"}) await holdDailyLearningCards(config, ledger, state);
+          else await holdUnreceiptedLearningAsks(config, ledger, state, refs[0]);
           const held = refs.map((ref) => state.ownerHolds.some((holds) => holds('questions', ref)));
           const generated = ${JSON.stringify(includeGenerated)}
             ? (await decisionQualification(config, await ledger.readDays())).generated
             : [];
-          console.log(JSON.stringify({ held, generated }));
+          parentPort.postMessage({ held, generated });
         `;
-        const child = Bun.spawnSync([process.execPath, "-e", code], {
-          env: { ...env, OMP_SESSION_ID: "next-session" },
+        return runInPrivateJudgeWorker<{ held: boolean[]; generated: string[] }>(code, {
+          ...env,
+          BUN_OPTIONS: "",
+          OMP_SESSION_ID: "next-session",
         });
-        if (child.exitCode !== 0) throw new Error(child.stderr.toString());
-        return JSON.parse(child.stdout.toString());
       },
     });
   } finally {

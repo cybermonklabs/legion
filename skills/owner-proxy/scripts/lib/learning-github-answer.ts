@@ -3,7 +3,7 @@ import type { JsonValue } from "../kinds/registry.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { hasProxyAttribution } from "./judge-verdict.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { dailyReadKey, readDailyFact } from "./learning-daily-history-read.ts";
@@ -222,7 +222,7 @@ export async function observeGitHubLearning(
             typeof login !== "string" ||
             (action !== "APPROVED" && action !== "CHANGES_REQUESTED")
           )
-            throw new UnreadableDispatchFact(`${read} did not return the requested review`);
+            throw new UnreadableJudgeFact(`${read} did not return the requested review`);
           return { login, action, body: typeof result.body === "string" ? result.body : "" };
         }
       );

@@ -207,7 +207,7 @@ func nativeClaudeForBridge(t *testing.T) string {
 	t.Helper()
 	claude := os.Getenv("LEGION_TEST_CLAUDE")
 	if claude == "" {
-		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("the test target did not supply the pinned Claude Code")
 		}
 		t.Skip("set LEGION_TEST_CLAUDE to the pinned native executable")

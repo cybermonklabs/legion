@@ -21,6 +21,7 @@ const base = `owner:
   github: example-owner
 model: provider/model
 ledger: dispatch://RECORDS
+report_to: dispatch://REPORTS-1
 kinds:
   approvals: decide
   questions: shadow
@@ -84,27 +85,6 @@ function hold(type: "mode_hold" | "mode_hold_cleared", at: string, project?: str
   });
 }
 
-const dispatchCredentials = "credentials: { dispatch: FIXTURE_WRITE }\n";
-
-function checkedGrant(configAt = editedAt): ProxyEntry[] {
-  const actor = { session: "grant-session", actor: "grant-agent" };
-  const start = newEntry({ ...actor, type: "start", kind: "proxy", at: configAt });
-  return [
-    start,
-    newEntry({
-      ...actor,
-      type: "grant_status",
-      kind: "proxy",
-      at: configAt,
-      start_id: start.id,
-      config_at: configAt,
-      write_grants: { FIXTURE_WRITE: "fixture-grant" },
-      write_grant_expiries: { FIXTURE_WRITE: null },
-      write_holds: {},
-    }),
-  ];
-}
-
 const projects = `projects:
   LOCAL:
     kinds: { approvals: decide }
@@ -133,6 +113,7 @@ test("reads the file and its modification time with per-kind timing defaults", (
     owner: { email: "owner@example.org", github: "example-owner" },
     model: "provider/model",
     ledger: "dispatch://RECORDS",
+    report_to: "dispatch://REPORTS-1",
     kinds: {
       approvals: "decide",
       questions: "shadow",
@@ -164,9 +145,7 @@ test("normalizes owner and project YAML settings without losing instructions or 
   expect(
     config(
       base +
-        `report_to: dispatch://REPORTS-1
-report_project: REPORTS
-instructions: |-
+        `instructions: |-
   Preserve the recorded option.
   Link the evidence.
 principles: { path: /var/owner/principles.md }
@@ -198,7 +177,6 @@ projects:
     )
   ).toMatchObject({
     report_to: "dispatch://REPORTS-1",
-    report_project: "REPORTS",
     instructions: "Preserve the recorded option.\nLink the evidence.",
     principles: { path: "/var/owner/principles.md" },
     github: {
@@ -301,62 +279,86 @@ test("surfaces a graph parser error through the config loader", () => {
   );
 });
 
+const dispatchWriteCredential = "credentials: { dispatch: FIXTURE_WRITER }\n";
+
+function dispatchModeConfig(text = base) {
+  return config(text + dispatchWriteCredential);
+}
+
+function withWriteGrant(
+  records: ProxyEntry[],
+  configAt = editedAt,
+  grant: Partial<ProxyEntry> = {}
+): ProxyEntry[] {
+  const session = "proxy-fixture";
+  const start = newEntry({ type: "start", kind: "proxy", at: roundAt, session, actor: session });
+  const status = newEntry({
+    type: "grant_status",
+    kind: "proxy",
+    at: configAt,
+    session,
+    actor: session,
+    start_id: start.id,
+    config_at: configAt,
+    write_holds: {},
+    write_grants: { FIXTURE_WRITER: "fixture-grant" },
+    write_grant_expiries: { FIXTURE_WRITER: null },
+    ...grant,
+  });
+  return [...records, start, status];
+}
+
 test("requires a met round and the report answered before the same file was edited", () => {
   const measured = round();
   const receipt = report(measured);
   const history = historicalRound();
-  const path = writeConfig(base + dispatchCredentials, roundAt);
+  const path = writeConfig(base + dispatchWriteCredential, roundAt);
   const first = loadConfig(path);
   expect(
-    effectiveMode(first, [history, measured, receipt, ...checkedGrant(roundAt)], "approvals")
+    effectiveMode(first, withWriteGrant([history, measured, receipt], roundAt), "approvals")
   ).toBe("shadow");
-  writeConfig(base + dispatchCredentials, editedAt, first.path);
+  writeConfig(base + dispatchWriteCredential, editedAt, first.path);
   const loaded = loadConfig(first.path);
-  const grant = checkedGrant();
-  expect(effectiveMode(loaded, [receipt, history, measured, ...grant], "approvals")).toBe("decide");
-  expect(effectiveMode(loaded, [history, measured, ...grant], "approvals")).toBe("shadow");
-  expect(effectiveMode(loaded, [history, receipt, ...grant], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, withWriteGrant([receipt, history, measured]), "approvals")).toBe(
+    "decide"
+  );
+  expect(effectiveMode(loaded, withWriteGrant([history, measured]), "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, withWriteGrant([history, receipt]), "approvals")).toBe("shadow");
   const sameTime = report(measured, { answered_at: roundAt });
-  expect(effectiveMode(loaded, [history, measured, sameTime, ...grant], "approvals")).toBe(
+  expect(effectiveMode(loaded, withWriteGrant([history, measured, sameTime]), "approvals")).toBe(
     "decide"
   );
   for (const at of ["2026-05-31T23:00:00.000Z", editedAt, "2026-06-05T00:00:00.000Z"]) {
-    const records = [history, measured, report(measured, { answered_at: at }), ...grant];
-    expect(effectiveMode(loaded, records, "approvals")).toBe("shadow");
+    const records = [history, measured, report(measured, { answered_at: at })];
+    expect(effectiveMode(loaded, withWriteGrant(records), "approvals")).toBe("shadow");
   }
 });
 
 test("a qualifying historical round and its own receipt cannot replace a shadow round", () => {
   const history = historicalRound();
   expect(
-    effectiveMode(
-      config(base + dispatchCredentials),
-      [history, report(history), ...checkedGrant()],
-      "approvals"
-    )
+    effectiveMode(dispatchModeConfig(), withWriteGrant([history, report(history)]), "approvals")
   ).toBe("shadow");
 });
 
 test("a met round without a measurement type cannot qualify as shadow", () => {
   const measured = round({ measurement: undefined });
-  const records = [historicalRound(), measured, report(measured), ...checkedGrant()];
-  expect(effectiveMode(config(base + dispatchCredentials), records, "approvals")).toBe("shadow");
+  const records = [historicalRound(), measured, report(measured)];
+  expect(effectiveMode(dispatchModeConfig(), withWriteGrant(records), "approvals")).toBe("shadow");
 });
 
 test("a shadow round and receipt for the wrong kind cannot qualify", () => {
   const measured = round({ kind: "questions" });
-  const records = [historicalRound(), measured, report(measured), ...checkedGrant()];
-  expect(effectiveMode(config(base + dispatchCredentials), records, "approvals")).toBe("shadow");
+  const records = [historicalRound(), measured, report(measured)];
+  expect(effectiveMode(dispatchModeConfig(), withWriteGrant(records), "approvals")).toBe("shadow");
 });
 
 test.each(["approvals", "questions"] as const)(
   "%s requires a separate met historical round at owner scope",
   (kind) => {
-    const loaded = config(
-      base.replace("questions: shadow", "questions: decide") + dispatchCredentials
-    );
+    const loaded = dispatchModeConfig(base.replace("questions: shadow", "questions: decide"));
     const measured = round({ kind });
-    const records = [measured, report(measured), ...checkedGrant()];
+    const records = withWriteGrant([measured, report(measured)]);
     expect(effectiveMode(loaded, records, kind)).toBe("shadow");
     for (const history of [
       historicalRound({ kind: kind === "approvals" ? "questions" : "approvals" }),
@@ -376,23 +378,66 @@ test.each([
   ["questions", "unmet"],
   ["questions", "unmeasured"],
 ] as const)("%s stays in shadow when the latest historical round is %s", (kind, state) => {
-  const loaded = config(
-    base.replace("questions: shadow", "questions: decide") + dispatchCredentials
-  );
+  const loaded = dispatchModeConfig(base.replace("questions: shadow", "questions: decide"));
   const measured = round({ kind });
   const older = historicalRound({ kind });
   const newer = historicalRound({ kind, state, at: "2026-06-03T00:00:00.000Z" });
   expect(
-    effectiveMode(loaded, [newer, measured, older, report(measured), ...checkedGrant()], kind)
+    effectiveMode(loaded, withWriteGrant([newer, measured, older, report(measured)]), kind)
   ).toBe("shadow");
 });
 
-test.each(["code_owner_reviews", "deployments"] as const)(
-  "%s can qualify from a shadow round and receipt alone",
-  (kind) => {
-    const loaded = config(base.replace(`${kind}: off`, `${kind}: decide`));
+test.each([
+  ["code_owner_reviews", "review-org", "REVIEW_READER", "REVIEW_WRITER", "DEPLOY_WRITER"],
+  ["deployments", "deploy-org", "DEPLOY_READER", "DEPLOY_WRITER", "REVIEW_WRITER"],
+] as const)(
+  "%s needs current read and write grants for its GitHub scope",
+  (kind, org, reader, writer, other) => {
+    const loaded = config(
+      base.replace(`${kind}: off`, `${kind}: decide`) +
+        `github:
+  orgs: [review-org]
+  deploy_repositories: [deploy-org/service]
+credentials:
+  github:
+    Review-Org: { read: REVIEW_READER, write: REVIEW_WRITER }
+    deploy-org: { read: DEPLOY_READER, write: DEPLOY_WRITER }
+`
+    );
     const measured = round({ kind, owner_answers: 10 });
-    expect(effectiveMode(loaded, [measured, report(measured)], kind)).toBe("decide");
+    const records = [measured, report(measured)];
+    const [start, prior] = withWriteGrant([]);
+    const checked = {
+      ...prior,
+      github_project_repositories: { LOCAL: `${org}/service` },
+      read_grants: { [reader]: "read-grant" },
+      read_grant_expiries: { [reader]: null },
+      write_grants: { [writer]: "write-grant" },
+      write_grant_expiries: { [writer]: null },
+    };
+    const stop = newEntry({
+      type: "stop",
+      kind: "proxy",
+      session: start.session,
+      actor: start.actor,
+      at: editedAt,
+    });
+    const scope = (status: ProxyEntry) =>
+      effectiveMode(loaded, [...records, start, status], kind, "LOCAL");
+    expect([
+      effectiveMode(loaded, records, kind),
+      scope({ ...checked, write_grants: { [other]: "outside-grant" } }),
+      scope({ ...checked, write_grant_expiries: { [writer]: roundAt } }),
+      scope({ ...checked, read_grants: {} }),
+      scope({ ...checked, read_grant_expiries: { [reader]: roundAt } }),
+      scope({ ...checked, start_id: "previous-start" }),
+      scope({ ...checked, write_holds: { [kind]: "The kind has a write hold" } }),
+      scope(checked),
+    ]).toEqual(["shadow", "shadow", "shadow", "shadow", "shadow", "shadow", "shadow", "decide"]);
+    expect(
+      effectiveMode(loaded, [...records, start, checked], kind, "github:outside/service")
+    ).toBe("shadow");
+    expect(effectiveMode(loaded, [...records, start, checked, stop], kind, "LOCAL")).toBe("shadow");
   }
 );
 
@@ -402,8 +447,8 @@ test.each([{ state: "unmet" }, { state: "unmeasured" }, { owner_answers: 19 }])(
     const earlier = round();
     const later = round({ at: "2026-06-01T12:00:00.000Z", ...fields });
     const result = effectiveModeResult(
-      config(base + dispatchCredentials),
-      [later, report(later), historicalRound(), earlier, report(earlier), ...checkedGrant()],
+      dispatchModeConfig(),
+      withWriteGrant([later, report(later), historicalRound(), earlier, report(earlier)]),
       "approvals"
     );
     expect(result.mode).toBe("shadow");
@@ -416,21 +461,27 @@ test("rejects a report about another round, project or kind", () => {
   const measured = round();
   const other = round();
   const history = historicalRound();
-  const loaded = config(base + dispatchCredentials);
+  const loaded = dispatchModeConfig();
   for (const receipt of [
     report(other),
     report(measured, { project: "LOCAL" }),
     report(measured, { kind: "questions" }),
   ]) {
-    expect(
-      effectiveMode(loaded, [history, measured, receipt, ...checkedGrant()], "approvals")
-    ).toBe("shadow");
+    expect(effectiveMode(loaded, withWriteGrant([history, measured, receipt]), "approvals")).toBe(
+      "shadow"
+    );
   }
 });
 
 test("an acknowledgement for a different report cannot qualify the mode key's round", () => {
   const read = "dispatch://LOCAL/artifact/live-deployment-report@v1";
-  const loaded = config(base + "projects: { LOCAL: { kinds: { deployments: decide } } }\n");
+  const loaded = config(
+    base +
+      `projects: { LOCAL: { kinds: { deployments: decide } } }
+github: { deploy_repositories: [example/release] }
+credentials: { github: FIXTURE_WRITER }
+`
+  );
   const measured = round({
     kind: "deployments",
     project: "LOCAL",
@@ -440,25 +491,49 @@ test("an acknowledgement for a different report cannot qualify the mode key's ro
   const wrongReport = report(measured, {
     report: "dispatch://LOCAL/artifact/previous-deployment-report@v1",
   });
-  expect(effectiveMode(loaded, [measured, wrongReport], "deployments", "LOCAL")).toBe("shadow");
+  const grant = {
+    github_project_repositories: { LOCAL: "example/release" },
+    read_grants: { FIXTURE_WRITER: "fixture-grant" },
+    read_grant_expiries: { FIXTURE_WRITER: null },
+  };
   expect(
-    effectiveMode(loaded, [measured, report(measured, { report: read })], "deployments", "LOCAL")
+    effectiveMode(
+      loaded,
+      withWriteGrant([measured, wrongReport], editedAt, grant),
+      "deployments",
+      "LOCAL"
+    )
+  ).toBe("shadow");
+  expect(
+    effectiveMode(
+      loaded,
+      withWriteGrant([measured, report(measured, { report: read })], editedAt, grant),
+      "deployments",
+      "LOCAL"
+    )
   ).toBe("decide");
 });
 
 test("a shadow round and its acknowledgement must identify the report", () => {
   const measured = round({ report: undefined });
   expect(
-    effectiveMode(config(), [historicalRound(), measured, report(measured)], "approvals")
+    effectiveMode(
+      dispatchModeConfig(),
+      withWriteGrant([historicalRound(), measured, report(measured)]),
+      "approvals"
+    )
   ).toBe("shadow");
 });
 
-test("an explicit decide override requires a project shadow round", () => {
+test("an explicit decide uses the owner round until a project round exists", () => {
   const owner = round();
   const local = round({ project: "LOCAL", state: "unmet" });
-  const loaded = config(base + projects + dispatchCredentials);
-  const ownerRecords = [historicalRound(), owner, report(owner), ...checkedGrant()];
-  expect(effectiveMode(loaded, ownerRecords, "approvals", "LOCAL")).toBe("shadow");
+  const loaded = dispatchModeConfig(base + projects);
+  const ownerRecords = withWriteGrant([historicalRound(), owner, report(owner)]);
+  expect(effectiveModeResult(loaded, ownerRecords, "approvals", "LOCAL")).toStrictEqual({
+    mode: "decide",
+    scope: "owner",
+  });
   expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "LOCAL")).toBe(
     "shadow"
   );
@@ -471,39 +546,32 @@ test("an explicit decide override requires a project shadow round", () => {
   expect(effectiveMode(loaded, ownerRecords, "approvals", "CLOSED")).toBe("off");
 });
 
-test("a project that inherits a kind's mode uses the owner shadow round", () => {
+test("a project round overrides the owner round even when the mode is inherited", () => {
   const owner = round();
   const local = round({ project: "INHERITED", state: "unmet" });
-  const loaded = config(base + projects + dispatchCredentials);
-  const records = [
-    historicalRound(),
-    local,
-    report(local),
-    owner,
-    report(owner),
-    ...checkedGrant(),
-  ];
-  expect(effectiveModeResult(loaded, records, "approvals", "INHERITED")).toStrictEqual({
-    mode: "decide",
-    scope: "owner",
+  const loaded = dispatchModeConfig(base + projects);
+  const records = withWriteGrant([historicalRound(), local, report(local), owner, report(owner)]);
+  expect(effectiveModeResult(loaded, records, "approvals", "INHERITED")).toMatchObject({
+    mode: "shadow",
+    reason: "Latest shadow round is unmet",
   });
   const localOnly = round({ project: "INHERITED" });
   expect(
-    effectiveMode(
+    effectiveModeResult(
       loaded,
-      [historicalRound(), localOnly, report(localOnly), ...checkedGrant()],
+      withWriteGrant([historicalRound(), localOnly, report(localOnly)]),
       "approvals",
       "INHERITED"
     )
-  ).toBe("shadow");
+  ).toStrictEqual({ mode: "decide", scope: "project" });
 });
 
 test("a met project round can enable its own decide override while the owner is in shadow", () => {
   const local = round({ project: "LOCAL" });
-  const loaded = config(
-    base.replace("approvals: decide", "approvals: shadow") + projects + dispatchCredentials
+  const loaded = dispatchModeConfig(
+    base.replace("approvals: decide", "approvals: shadow") + projects
   );
-  const records = [historicalRound(), local, report(local), ...checkedGrant()];
+  const records = withWriteGrant([historicalRound(), local, report(local)]);
   expect(effectiveMode(loaded, records, "approvals", "LOCAL")).toBe("decide");
   expect(effectiveMode(loaded, records, "approvals", "OTHER")).toBe("shadow");
 });
@@ -512,16 +580,15 @@ test("a project hold caps only that project until its own clear", () => {
   const measured = round();
   const local = round({ project: "LOCAL" });
   const localHold = hold("mode_hold", "2026-06-03T00:00:00.000Z", "LOCAL");
-  const loaded = config(base + projects + dispatchCredentials);
-  const records = [
+  const loaded = dispatchModeConfig(base + projects);
+  const records = withWriteGrant([
     localHold,
     historicalRound(),
     measured,
     report(measured),
     local,
     report(local),
-    ...checkedGrant(),
-  ];
+  ]);
   expect(effectiveMode(loaded, records, "approvals", "LOCAL")).toBe("shadow");
   expect(effectiveMode(loaded, records, "approvals", "OTHER")).toBe("decide");
   const localClear = hold("mode_hold_cleared", editedAt, "LOCAL");
@@ -533,19 +600,71 @@ test("an owner hold caps every decide override and leaves off overrides off", ()
   const local = round({ project: "LOCAL" });
   const ownerHold = hold("mode_hold", "2026-06-03T00:00:00.000Z");
   const localClear = hold("mode_hold_cleared", editedAt, "LOCAL");
-  const loaded = config(base + projects + dispatchCredentials);
-  const records = [
+  const loaded = dispatchModeConfig(base + projects);
+  const records = withWriteGrant([
     historicalRound(),
     measured,
     report(measured),
     local,
     report(local),
     ownerHold,
-    ...checkedGrant(),
-  ];
+  ]);
   expect(effectiveMode(loaded, [...records, localClear], "approvals", "LOCAL")).toBe("shadow");
   expect(effectiveMode(loaded, records, "approvals", "OTHER")).toBe("shadow");
   expect(effectiveMode(loaded, records, "approvals", "CLOSED")).toBe("off");
   const ownerClear = hold("mode_hold_cleared", editedAt);
   expect(effectiveMode(loaded, [ownerClear, ...records], "approvals", "LOCAL")).toBe("decide");
+});
+
+test("the Dispatch answer time controls the gate when the local receipt clock differs", () => {
+  const loaded = dispatchModeConfig();
+  const shadow = round();
+  const records = withWriteGrant([historicalRound(), shadow]);
+  const ask = "dispatch://EXAMPLE-1/ask/01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const lateAnswer = "2026-06-05T00:00:00.000Z";
+  const lateReceipt = report(shadow, {
+    ask,
+    opened_at: roundAt,
+    answered_at: answeredAt,
+    at: lateAnswer,
+  });
+  const earlyReceipt = report(shadow, {
+    ask,
+    opened_at: roundAt,
+    answered_at: lateAnswer,
+    at: answeredAt,
+  });
+  const answeredBeforeOpening = report(shadow, {
+    ask,
+    opened_at: editedAt,
+    answered_at: answeredAt,
+  });
+  expect(effectiveMode(loaded, [...records, lateReceipt], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, earlyReceipt], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, answeredBeforeOpening], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, records, "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, lateReceipt, earlyReceipt], "approvals")).toBe(
+    "decide"
+  );
+  expect(effectiveMode(loaded, [...records, earlyReceipt, lateReceipt], "approvals")).toBe(
+    "decide"
+  );
+});
+
+test("a late receipt for an older historical measurement cannot restore decide", () => {
+  const loaded = dispatchModeConfig();
+  const shadow = round();
+  const records = withWriteGrant([shadow, report(shadow)]);
+  const older = historicalRound({
+    at: "2026-06-07T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00.000001Z",
+  });
+  const newer = historicalRound({
+    state: "unmet",
+    at: "2026-06-06T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00.000002Z",
+  });
+  expect(effectiveMode(loaded, [...records, older], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, newer, older], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, older, newer], "approvals")).toBe("shadow");
 });

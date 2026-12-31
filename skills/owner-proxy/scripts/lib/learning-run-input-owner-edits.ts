@@ -1,5 +1,5 @@
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import {
   type DailyReadConfig,
   getDailyFact,
@@ -93,7 +93,7 @@ async function immutableSpecVersion(
       typeof version.created_at !== "string" ||
       !Number.isFinite(Date.parse(version.created_at))
     ) {
-      throw new UnreadableDispatchFact(
+      throw new UnreadableJudgeFact(
         `Dispatch did not return immutable version ${number} of the Spec`
       );
     }
@@ -102,7 +102,7 @@ async function immutableSpecVersion(
       (version.created_at !== expected.createdAt ||
         !soleDirectAuthor(version.authors, expected.owner))
     ) {
-      throw new UnreadableDispatchFact(
+      throw new UnreadableJudgeFact(
         `Immutable Spec version ${number} disagrees with its owner event`
       );
     }
@@ -134,7 +134,7 @@ async function unreadableOwnerEdit(
   message: string
 ): Promise<never> {
   const fail = async () => {
-    throw new UnreadableDispatchFact(message);
+    throw new UnreadableJudgeFact(message);
   };
   return config ? readDailyFact(config, ownerEditRead(spec, revision), read, fail) : fail();
 }

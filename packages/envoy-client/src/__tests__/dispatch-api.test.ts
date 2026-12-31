@@ -344,6 +344,11 @@ describe("a request", () => {
   });
 
   test.each([
+    ["/api/v1/issues/CASE-88/events?after=119&order=asc&limit=100", [{ id: 120 }]],
+    [
+      "/api/v1/artifacts/843b4aec-2804-42a5-9459-c60603000003/events?order=desc&limit=1",
+      [{ id: 42 }],
+    ],
     ["/api/v2/events?sort=-id&limit=1", { items: [{ id: 42 }], total: null }],
     [
       "/api/v2/events?sort=id&after=40&before=43&limit=100",
@@ -403,9 +408,22 @@ describe("a request", () => {
       expect(requests).toEqual(["GET /auth/whoami"]);
 
       requests.length = 0;
-      const write = await dispatch(["api", "--method", "POST", "--path", path], env);
+      const scoped = path.startsWith("/api/v1/");
+      const write = await dispatch(
+        [
+          "api",
+          "--method",
+          "POST",
+          "--path",
+          path,
+          ...(scoped ? ["--expect-owner", "owner@example.com"] : []),
+        ],
+        env
+      );
       expect(write.code).toBe(2);
-      expect(write.stdout).toContain("requires a GET");
+      expect(write.stdout).toContain(
+        scoped ? "expect_owner goes only with a GET." : "requires a GET"
+      );
       expect(requests).toEqual([]);
     }
   );

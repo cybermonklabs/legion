@@ -124,7 +124,7 @@ test("the backtest leaves out an answer the judge's caller would refuse, and cou
 
   expect(run.code).toBe(2);
   expect(report).toContain("whose answer the judge's caller would refuse 2");
-}, 30_000);
+});
 
 const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";

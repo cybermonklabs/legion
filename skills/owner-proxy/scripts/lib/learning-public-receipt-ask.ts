@@ -85,13 +85,13 @@ export async function learningAnswerHistory(
   askId: string,
   issue: string,
   owner: string,
-  openingId: number,
+  opening: { id: number; openedAt: string },
   current: unknown,
   choices: ReadonlySet<string>,
   sameAsk: (payload: Record<string, unknown>) => boolean
 ) {
-  const latest = learningAnswer(current, choices);
-  if (!latest || latest.user !== owner || latest.act !== null) return;
+  const snapshot = learningAnswer(current, choices);
+  if (!snapshot || snapshot.user !== owner || snapshot.act !== null) return;
   const history: { id: number; answer: LearningAnswer; direct: boolean }[] = [];
   for await (const event of events) {
     if (event.type !== "ask.answered") continue;
@@ -103,7 +103,7 @@ export async function learningAnswerHistory(
     if (
       event.issue_key !== issue ||
       event.artifact_id !== null ||
-      event.id <= (prior?.id ?? openingId) ||
+      event.id <= (prior?.id ?? opening.id) ||
       !sameAsk(payload) ||
       !answer ||
       answer.user !== owner ||
@@ -118,8 +118,12 @@ export async function learningAnswerHistory(
       return;
     history.push({ id: event.id, answer, direct: directOwner(actor, owner) });
   }
-  const last = history.at(-1);
-  if (last?.direct && isDeepStrictEqual(last.answer, latest)) return history;
+  const latest = history.at(-1);
+  if (!latest?.direct || history[0].answer.orderAt < opening.openedAt) return;
+  if (isDeepStrictEqual(latest.answer, snapshot))
+    return { kind: "current", latest, history } as const;
+  if (history.some(({ answer, direct }) => direct && isDeepStrictEqual(answer, snapshot)))
+    return { kind: "advanced" } as const;
 }
 
 function askOptions(value: unknown) {
@@ -217,19 +221,19 @@ export async function provePublicLearningChoice(
   )
     return;
 
-  const history = await learningAnswerHistory(
+  const proof = await learningAnswerHistory(
     nativeEvents(read, root, opening.seq),
     askId,
     issue,
     owner,
-    opening.id,
+    { id: opening.id, openedAt },
     answer,
     new Set(options.map(({ label }) => label)),
     sameAsk
   );
-  if (!history || history[0].answer.orderAt < openedAt) return;
+  if (proof?.kind !== "current") return;
   let selection: LearningAnswer | undefined;
-  for (const entry of history) {
+  for (const entry of proof.history) {
     if (!entry.answer.selected.includes(label)) selection = undefined;
     else if (entry.direct && selection === undefined) selection = entry.answer;
   }

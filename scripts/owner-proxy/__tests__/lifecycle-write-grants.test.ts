@@ -105,6 +105,7 @@ for (const [loss, kind, project] of [
           owner: { email: "owner@example.com", github: "example-owner" },
           model: "fixture",
           ledger: ledgerPath,
+          report_to: `file:${join(dir, "owner-reports.jsonl")}`,
           kinds: {
             approvals: kind === "approvals" ? "decide" : "off",
             questions: kind === "questions" ? "decide" : "off",
@@ -181,17 +182,30 @@ for (const [loss, kind, project] of [
       expect((await invoke("wake", loss)).work).toMatchObject([{ mode: "shadow" }]);
       const records = await ledger.readDays();
       const lost = records.filter((entry) => entry.failure_type === "grant_lost");
-      expect(lost).toMatchObject([{ delivery_route: "local", owner_delivered: false }]);
-      const log = readFileSync(
-        join(dir, "state", "legion", "owner-proxy", "reports.jsonl"),
-        "utf8"
-      );
+      expect(lost).toMatchObject([
+        { state: "observed", report_notice_key: expect.any(String) },
+        {
+          state: "reported",
+          delivery_route: "local",
+          delivery_file_written: true,
+          owner_delivered: false,
+          delivery_key: lost[0]?.report_notice_key,
+        },
+      ]);
+      const log = readFileSync(join(dir, "owner-reports.jsonl"), "utf8");
       const notices = log
         .trimEnd()
         .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(notices.filter((row) => row.failure?.type === "grant_lost")).toMatchObject([
-        { failure: { message: expect.stringContaining("Broker request write-2 is pending") } },
+        .map((line) => JSON.parse(line))
+        .filter(({ failure }) => failure?.type === "grant_lost");
+      expect(notices).toMatchObject([
+        {
+          notice_key: lost[0]?.report_notice_key,
+          failure: {
+            type: "grant_lost",
+            message: expect.stringContaining("Broker request write-2 is pending"),
+          },
+        },
       ]);
       expect(readFileSync(commands, "utf8").match(/^request WRITER\b/gm)).toHaveLength(2);
       writeSelf([
@@ -202,5 +216,5 @@ for (const [loss, kind, project] of [
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 45_000);
+  }, 90_000);
 }

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import type { JsonValue } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
@@ -284,12 +285,14 @@ test.each([
   "C9 learning intake uses the durable journal for %s",
   async (name, first, last, session, revision, teaches) => {
     const directory = await mkdtemp(join(tmpdir(), "t7-sample-learning-"));
+    const restore = captureEnvironment(["OMP_SESSION_ID"]);
     try {
+      process.env.OMP_SESSION_ID = publisher;
       const path = join(directory, "proxy.yaml");
       const ledgerPath = join(directory, "records.md");
       await Bun.write(
         path,
-        `owner:\n  email: ${owner}\n  github: fixture-owner\nmodel: fixture/model\nledger: ${ledgerPath}\nprinciples:\n  text: Keep rollouts reversible.\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`
+        `owner:\n  email: ${owner}\n  github: fixture-owner\nmodel: fixture/model\nledger: ${ledgerPath}\nreport_to: file:${join(directory, "reports.jsonl")}\nprinciples:\n  text: Keep rollouts reversible.\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`
       );
       const config = loadConfig(path);
       const ledger = openLedger(ledgerPath);
@@ -468,6 +471,7 @@ test.each([
         ).toBe(false);
       }
     } finally {
+      restore();
       await rm(directory, { recursive: true, force: true });
     }
   }
@@ -523,7 +527,9 @@ test.each([
   "C9 %s sample with proxy choice %s and owner choice %s",
   async (kind, proxyChoice, ownerChoice, action, teaches) => {
     const directory = await mkdtemp(join(tmpdir(), "t7-sample-learning-"));
+    const restore = captureEnvironment(["OMP_SESSION_ID"]);
     try {
+      process.env.OMP_SESSION_ID = publisher;
       const path = join(directory, "proxy.yaml");
       const ledgerPath = join(directory, "records.md");
       await Bun.write(
@@ -533,6 +539,7 @@ test.each([
   github: fixture-owner
 model: fixture/model
 ledger: ${ledgerPath}
+report_to: file:${join(directory, "reports.jsonl")}
 principles:
   text: Keep rollouts reversible.
 kinds:
@@ -621,6 +628,7 @@ kinds:
           : []
       );
     } finally {
+      restore();
       await rm(directory, { recursive: true, force: true });
     }
   }

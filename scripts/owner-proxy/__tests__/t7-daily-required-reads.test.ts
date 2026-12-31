@@ -134,12 +134,21 @@ test("a required qualification read answers cannot judge instead of returning li
       learning_issue: issue,
     });
     const item = "dispatch://CASE-24/ask/91465b29-8b2e-482b-b73f-e510c48a1bd7";
-    await fixture.update({ missingRead: { path: missingOpening, once: true } });
-    const refused = await fixture.qualify(item);
-    expect(
-      (await fixture.read()).requests?.some(({ argv }) => argv.at(-1) === missingOpening)
-    ).toBe(true);
-    expect(refused).toEqual({ error: `Dispatch answered 404 for ${missingOpening}` });
     expect(await fixture.qualify(item)).toEqual({ generated: [], disagreements: {} });
+    const before = (await fixture.read()).requests?.length ?? 0;
+    await fixture.update({ missingRead: { path: missingOpening, once: true } });
+    const judged = await fixture.qualifyThroughJudge(item);
+    const reads = (await fixture.read()).requests?.slice(before) ?? [];
+    expect(reads.some(({ argv }) => argv.at(-1) === missingOpening)).toBe(true);
+    expect(judged.exitCode, judged.stderr).toBe(0);
+    expect(judged.decisionRequest).toBe(false);
+    expect(
+      (await fixture.rows()).filter(({ type, item: ref }) => type === "verdict" && ref === item)
+    ).toEqual([
+      expect.objectContaining({
+        verdict: "cannot_judge",
+        cannot_judge_reason: `Dispatch answered 404 for ${missingOpening}`,
+      }),
+    ]);
   });
 });

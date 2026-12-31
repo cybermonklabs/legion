@@ -1,6 +1,6 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { dailyEditKey } from "./learning-daily-batches.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
@@ -252,7 +252,7 @@ export async function applyDailyEdit(
         approvalScope,
         `${lastPage} approval proof`,
         async () => {
-          throw new UnreadableDispatchFact(String(error), { cause: error });
+          throw new UnreadableJudgeFact(String(error), { cause: error });
         }
       );
     });

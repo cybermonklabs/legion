@@ -41,6 +41,7 @@ _SHARDS = {
             "replayed cover cutoffs keep the earliest receipt per scope in time and ID order",
             "GitHub learning gets its cover handoff from the configured ledger",
             "review learning separates owner prose from proxy disclosure and native act receipts",
+            "review learning recognizes the exact final proxy attribution and the legacy footer",
             "an unreadable review is reported and the next project's review is still learned",
             "captured Task 6 receipts teach from the later personal review on the same head",
         ],

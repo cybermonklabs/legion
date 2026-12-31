@@ -14,8 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
@@ -325,6 +326,10 @@ func TestUserStateEventSaysWhichFieldsMoved(t *testing.T) {
 	put(map[string]any{"dismissed": []string{"ask-1"}}, []string{"dismissed"})
 	put(map[string]any{"pinned": true, "last_read_seq": 3}, []string{})
 	put(map[string]any{"pinned": false, "last_read_seq": 5}, []string{"pinned", "last_read_seq"})
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_state.updated-writer.json", map[string]any{
+		"login": "alice", "state.pinned": false, "state.last_read_seq": 5, "state.dismissed": []string{"ask-1"}, "state.seq": 0,
+		"changed": []string{"pinned", "last_read_seq"},
+	})
 }
 
 func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
@@ -334,7 +339,7 @@ func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Null selected events", "A spec")
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
 	first := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
-	firstAt := core.TimestampValueForTest(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 
 	var changedID int64

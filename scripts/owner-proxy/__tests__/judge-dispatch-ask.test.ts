@@ -1,16 +1,24 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
+import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import {
   describeDispatchItem,
   dispatchArgument,
   dispatchAskTarget,
   dispatchFacts,
 } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { withJudgeRead } from "../../../skills/owner-proxy/scripts/lib/judge-read-failures.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+} from "./fixtures/private-judge-environment.ts";
 
 const project = "EXAMPLE";
 const issue = `${project}-12`;
@@ -21,103 +29,183 @@ const at = "2026-04-01T01:00:00Z";
 const askPath = `/api/v1/asks/${askId}`;
 const artifactPath = `/api/v1/artifacts/${artifact}`;
 const ask = { id: askId, kind: "question", created_at: at };
-const cutAt = "2026-04-01T00:59:59.999999Z";
-const versionOne = {
-  number: 1,
-  named: true,
-  summary: null,
-  authors: [{ kind: "user", id: "owner@example.test", proven: true }],
-  created_at: "2026-04-01T00:30:00.000123Z",
-};
-const versionTwo = { ...versionOne, number: 2, created_at: "2026-04-01T01:10:00.000345Z" };
 
-function askRead(value: Record<string, unknown>) {
-  return {
-    ask: { ...ask, state: "open", ...value },
-    replies: [],
-    edits: [],
-    answers: [],
-    followers: [],
-    claimant: null,
-    route: null,
-    route_holder: null,
-  };
+const queuedConfig = JSON.stringify({
+  owner: { email: "owner@example.org", github: "fixture-owner" },
+  model: "fixture/model",
+  ledger: "./ledger.md",
+  report_to: "file:./notices.jsonl",
+  kinds: { approvals: "off", questions: "shadow", code_owner_reviews: "off", deployments: "off" },
+});
+
+const httpError = (status: number) => `printf 'dispatch: status: ${status}\\n' >&2\nexit 1`;
+
+interface InitialReadFixture {
+  response: string;
+  state: string;
+  retry?: boolean;
+  seed?: boolean;
+  reasonText?: string;
 }
 
-test("the judge command leaves a saved learning ask with the owner under either reference", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-judge-learning-"));
-  try {
-    const path = join(dir, "proxy.yaml");
-    const ledgerPath = join(dir, "records.md");
-    await writeFile(
-      path,
-      `owner:\n  email: owner@example.test\n  github: fixture-owner\nmodel: fixture/model\nledger: ${ledgerPath}\nreport_to: file\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`
-    );
-    await writeFile(join(dir, "dispatch"), "#!/bin/sh\nexit 79\n", { mode: 0o700 });
-    const ledger = openLedger(ledgerPath);
-    const uuidRef = `dispatch://${project}/artifact/${artifact}/ask/${askId}`;
-    const slugRef = `dispatch://${project}/artifact/${slug}/ask/${askId}`;
-    await ledger.append(
-      newEntry({
-        type: "learning_batch",
-        kind: "proxy",
-        actor: "agent:fixture",
-        session: "fixture",
+const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
+
+// The worker thread gives each case private state and still launches the real judgement process.
+const queuedJudgeEntry = `
+import { loadConfig } from ${JSON.stringify(join(lib, "config.ts"))};
+import { withJudgeRead } from ${JSON.stringify(join(lib, "judge-read-failures.ts"))};
+import { startJudge } from ${JSON.stringify(join(lib, "judge-runtime.ts"))};
+import { readWork } from ${JSON.stringify(join(lib, "judge-work.ts"))};
+const input = workerData;
+const spawn = Bun.spawn;
+Bun.spawn = (command, options) => Array.isArray(command)
+  ? spawn(command, { ...options, env: options?.env ?? process.env })
+  : spawn({ ...command, env: command.env ?? process.env });
+const config = loadConfig(input.configPath);
+const work = readWork(input.work);
+const outcome = {};
+if (input.seedFailureAt) {
+  const failure = new Error("Fixture transport error");
+  outcome.seed = await withJudgeRead(
+    config,
+    work,
+    input.read,
+    async () => {
+      throw failure;
+    },
+    () => new Date(input.seedFailureAt)
+  ).then(
+    () => "resolved",
+    (error) => (error === failure ? "rejected" : "other: " + String(error))
+  );
+}
+// startJudge unreferences the worker; this keeps the entry alive until the worker exits.
+const keepAlive = setInterval(() => {}, 60_000);
+try {
+  const running = await startJudge(work, config);
+  outcome.completion = await running.completion;
+} catch (error) {
+  outcome.rejection = error instanceof Error ? { message: error.message } : { value: String(error) };
+} finally {
+  clearInterval(keepAlive);
+}
+parentPort.postMessage(outcome);
+`;
+
+const initialReadFixtures: InitialReadFixture[] = [
+  { response: httpError(503), state: "first failure", retry: true },
+  { response: httpError(503), state: "persistent failure", seed: true },
+  { response: "printf '{}\\n'", state: "missing ask" },
+  { response: "printf '{'", state: "malformed body", retry: true },
+  {
+    response: `printf '%s\\n' '${JSON.stringify({ ask: { ...ask, id: artifact, issue_key: issue } })}'`,
+    state: "different ask",
+    reasonText: "other than the requested item",
+  },
+  ...[404, 410].map((status) => ({
+    response: httpError(status),
+    state: `HTTP ${status}`,
+    seed: true,
+    reasonText: String(status),
+  })),
+  ...[401, 403, 408, 429].map((status) => ({
+    response: httpError(status),
+    state: `HTTP ${status}`,
+    retry: true,
+  })),
+];
+
+test.each(initialReadFixtures)(
+  "a queued judgement handles an initial Dispatch read with $state",
+  async ({ response, state, retry, seed, reasonText }) => {
+    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-required-ask-"));
+    try {
+      const configPath = join(directory, "config.json");
+      const ledgerPath = join(directory, "ledger.md");
+      const log = join(directory, "reads");
+      const reading = join(directory, "state", "legion", "owner-proxy", "judge-reads");
+      const first = new Date(Date.now() - 31 * 60_000).toISOString();
+      const ledger = openLedger(ledgerPath);
+      const found = newEntry({
+        type: "found",
         state: "open",
-        batch_key: `owner-proxy:${"a".repeat(64)}`,
-        ask_id: askId,
-        ask_ref: uuidRef,
-        opened_event_id: 19,
-      })
-    );
-    const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
-      .pathname;
-    const env = {
-      ...process.env,
-      DISPATCH_URL: "http://127.0.0.1:1",
-      PATH: `${dir}:${process.env.PATH}`,
-      XDG_STATE_HOME: dir,
-    };
-    const inputs = [
-      { args: ["--item", slugRef, "--ledger", ledgerPath], stdin: undefined },
-      {
-        args: ["--work-json", "-"],
-        stdin: Buffer.from(
-          JSON.stringify({
-            kind: "questions",
-            item: uuidRef,
-            project,
-            revision: null,
-            arrived: at,
-            free_at: at,
-            entry_id: null,
-            mode: "shadow",
-          })
+        kind: "questions",
+        project,
+        item: `dispatch://${issue}/ask/${askId}`,
+        arrived: at,
+        revision: null,
+        mode: "shadow",
+        session: "fixture",
+        actor: "fixture",
+      });
+      await Promise.all([
+        writeFile(ledgerPath, insertInDay("", at.slice(0, 10), found.kind, renderEntry(found))),
+        writeFile(configPath, queuedConfig),
+        writeFile(
+          join(directory, "dispatch"),
+          `#!/bin/sh
+printf '%s\\n' "$3" >> '${log}'
+[ "$3" = '${askPath}' ] || exit 77
+${response}
+`,
+          { mode: 0o700 }
         ),
-      },
-    ];
-    for (const { args, stdin } of inputs) {
-      const response = Bun.spawnSync([process.execPath, cli, "judge", "--config", path, ...args], {
-        env,
-        stdin,
+      ]);
+      const outcome = await runInPrivateJudgeWorker<{
+        seed?: string;
+        completion?: { exitCode: number };
+        rejection?: { message?: string; value?: string };
+      }>(queuedJudgeEntry, privateJudgeEnvironment(directory), {
+        configPath,
+        work: { ...found, entry_id: found.id, free_at: null },
+        read: askPath,
+        seedFailureAt: seed ? first : undefined,
       });
-      expect(response.exitCode).toBe(1);
-      expect(JSON.parse(response.stdout.toString())).toEqual({
-        error: "The owner answers the proxy's learning asks",
-      });
+      if (seed) expect(outcome.seed).toBe("rejected");
+      if (retry) {
+        expect(outcome.rejection?.message).toContain(`Could not read ${askPath}`);
+      } else {
+        expect(outcome.rejection).toBeUndefined();
+        expect(outcome.completion).toMatchObject({ exitCode: 0 });
+      }
+      expect((await Bun.file(log).text()).trim().split("\n")).toEqual([askPath]);
+      const rows = await ledger.readDays();
+      if (retry) {
+        expect(rows.map((row) => row.type)).toEqual(["found"]);
+        expect((await readdir(reading)).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+        return;
+      }
+
+      expect(rows.map((row) => row.type)).toEqual([
+        "found",
+        "judging",
+        "verdict_before",
+        "verdict",
+      ]);
+      const verdict = rows.at(-1);
+      expect(verdict).toMatchObject({ verdict: "cannot_judge", cost: 0 });
+      const reason = verdict?.cannot_judge_reason;
+      expect(reason).toContain(askPath);
+      if (reasonText) expect(reason).toContain(reasonText);
+      if (state === "persistent failure") {
+        expect(reason).toContain(`since ${first}, most recently at`);
+        const [history] = (await readdir(reading)).filter((name) => name.endsWith(".json"));
+        const last = (await Bun.file(join(reading, history)).json()).last_failure_at;
+        expect(reason).toContain(`most recently at ${last}.`);
+      } else if (seed) {
+        expect((await readdir(reading)).filter((name) => name.endsWith(".json"))).toEqual([]);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
-    expect((await ledger.readDays()).map(({ type }) => type)).toEqual(["learning_batch"]);
-  } finally {
-    await rm(dir, { force: true, recursive: true });
   }
-}, 5_000);
+);
 
 test("binds an issue ask to the issue and its project", async () => {
   const ref = `dispatch://${issue}/ask/${askId}`;
-  const get = async (path: string, cut?: string) => {
+  const get = async (path: string) => {
     expect(path).toBe(askPath);
-    expect(cut).toBeUndefined();
-    return askRead({ issue_key: issue });
+    return { ask: { ...ask, issue_key: issue } };
   };
   expect(dispatchAskTarget(ref)).toEqual({ issue, project, id: askId });
   expect(await describeDispatchItem(ref, get)).toMatchObject({ issue, project, item: ref });
@@ -134,45 +222,34 @@ test("binds an issue ask to the issue and its project", async () => {
 });
 
 test("binds a project-document ask to the artifact ID or slug within its project", async () => {
-  function documentRead(anchor: number) {
-    return async (path: string, cut?: string) => {
-      switch (path) {
-        case askPath:
-          expect(cut).toBeUndefined();
-          return askRead({
+  const get = async (path: string) => {
+    switch (path) {
+      case askPath:
+        return {
+          ask: {
+            ...ask,
             issue_key: null,
             artifact_id: artifact,
-            anchor: { version: anchor },
             question: "Publish these notes?",
-          });
-        case artifactPath:
-          expect([undefined, cutAt]).toContain(cut);
-          return {
-            id: artifact,
-            project,
-            issue_key: null,
-            slug,
-            name: "notes.md",
-            versions: cut ? [versionOne] : [versionOne, versionTwo],
-          };
-        case `${artifactPath}/versions/1`:
-          expect(cut).toBe(cutAt);
-          return { ...versionOne, markdown: "A fact from the anchored document." };
-        case `${artifactPath}/versions/2`:
-          expect(cut).toBe(cutAt);
-          throw new Error("404 VERSION_NOT_FOUND: notes.md has no version 2 at the cutoff");
-        case `${artifactPath}/versions/3`:
-          expect(cut).toBe(cutAt);
-          throw new Error("404 VERSION_NOT_FOUND: notes.md has no version 3");
-        case `${artifactPath}/comments`:
-          expect(cut).toBe(cutAt);
-          return [];
-        default:
-          throw new Error(`Unexpected read ${path}`);
-      }
-    };
-  }
-  const get = documentRead(1);
+          },
+        };
+      case artifactPath:
+        return {
+          id: artifact,
+          project,
+          issue_key: null,
+          slug,
+          name: "notes.md",
+          versions: [{ number: 2 }],
+        };
+      case `${artifactPath}/versions/2`:
+        return { number: 2, markdown: "A fact from the document." };
+      case `${artifactPath}/comments`:
+        return [];
+      default:
+        throw new Error(`Unexpected read ${path}`);
+    }
+  };
   const ref = `dispatch://${project}/artifact/${artifact}/ask/${askId}`;
   expect(dispatchAskTarget(ref)).toEqual({ project, artifact, id: askId });
   const described = await describeDispatchItem(ref, get);
@@ -181,48 +258,65 @@ test("binds a project-document ask to the artifact ID or slug within its project
     subject: "Answer the Dispatch question.",
     evidence: [
       {
-        link: `dispatch://${project}/artifact/${artifact}`,
-        text: JSON.stringify({ name: "notes.md", project, slug }),
-      },
-      {
-        link: `dispatch://${project}/artifact/${artifact}@v1`,
-        text: "A fact from the anchored document.",
+        link: `dispatch://${project}/artifact/${artifact}@v2`,
+        text: "A fact from the document.",
       },
     ],
   });
-  for (const [anchor, reason] of [
-    [2, "404 VERSION_NOT_FOUND: notes.md has no version 2 at the cutoff"],
-    [3, "404 VERSION_NOT_FOUND: notes.md has no version 3"],
-  ] as const) {
-    expect(await dispatchFacts(described, "owner", documentRead(anchor))).toEqual({
-      subject: "Answer the Dispatch question.",
-      evidence: [
-        {
-          link: `dispatch://${project}/artifact/${artifact}`,
-          text: JSON.stringify({ name: "notes.md", project, slug }),
-        },
-      ],
-      cannotRead: reason,
-    });
-  }
   const withoutHistory = async (path: string, cut?: string) => {
-    if (path === artifactPath && cut)
-      throw new Error("The document had no readable version at the cutoff");
-    return get(path);
+    const result = await get(path);
+    return path === artifactPath && cut ? { ...result, versions: [] } : result;
   };
   const dated = { ...described, evidence_at: "2026-04-01T00:59:59.999Z" };
   expect(await dispatchFacts(dated, "owner", withoutHistory)).toEqual({
     subject: "Answer the Dispatch question.",
     evidence: [],
-    cannotRead: "The document had no readable version at the cutoff",
+    cannotRead: "Cannot read the version of the question's project document",
   });
   expect(await dispatchArgument(dated, withoutHistory)).toBe("Publish these notes?");
+  for (const message of ["Dispatch returned 503", "The Dispatch command reached its time limit"]) {
+    const failure = new Error(message);
+    await expect(
+      dispatchFacts(dated, "owner", async (path) => {
+        if (path === `${artifactPath}/versions/2`) throw failure;
+        return get(path);
+      })
+    ).rejects.toBe(failure);
+  }
+  const state = await mkdtemp(join(tmpdir(), "owner-proxy-persistent-read-"));
+  try {
+    const config = {
+      path: join(state, "config.json"),
+      owner: { email: "owner@example.org", github: "example-owner" },
+    };
+    const read = `${artifactPath}/versions/2`;
+    const failure = new Error("Synthetic transport details must not reach the verdict");
+    const factsAt = (when: string, answered = false) =>
+      dispatchFacts(dated, config.owner.email, async (path) =>
+        path === read
+          ? withJudgeRead(
+              config,
+              dated,
+              read,
+              () => (answered ? get(path) : Promise.reject(failure)),
+              () => new Date(when)
+            )
+          : get(path)
+      );
+    await expect(factsAt("2026-04-01T01:00:00Z")).rejects.toBe(failure);
+    await expect(factsAt("2026-04-01T01:29:59Z")).rejects.toBe(failure);
+    const persistent = await factsAt("2026-04-01T01:30:00Z");
+    expect(persistent.cannotRead).toContain(read);
+    expect(persistent.cannotRead).toContain("2026-04-01T01:00:00.000Z");
+    expect(persistent.cannotRead).toContain("2026-04-01T01:30:00.000Z");
+    expect(persistent.cannotRead).not.toContain(failure.message);
+    expect((await factsAt("2026-04-01T01:31:00Z", true)).cannotRead).toBeUndefined();
+    await expect(factsAt("2026-04-01T01:32:00Z")).rejects.toBe(failure);
+  } finally {
+    await rm(state, { recursive: true, force: true });
+  }
   const slugRef = `dispatch://${project}/artifact/${slug}/ask/${askId}`;
-  expect(await describeDispatchItem(slugRef, get)).toMatchObject({
-    project,
-    artifact,
-    item: slugRef,
-  });
+  expect(await describeDispatchItem(slugRef, get)).toMatchObject({ project, item: slugRef });
   for (const [owner, document] of [
     ["OTHER", artifact],
     [project, "wrong-document"],
@@ -239,23 +333,19 @@ test.each([
   "Which build should run? I would choose B because it is faster.",
 ])("withholds the entire free-text question before judgement: %s", async (question) => {
   const ref = `dispatch://${issue}/ask/${askId}`;
-  const get = async (path: string, cut?: string) => {
-    if (path === askPath) {
-      expect(cut).toBeUndefined();
-      return askRead({
-        issue_key: issue,
-        question,
-        options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
-      });
-    }
-    if (path === `/api/v1/issues/${issue}`) {
-      expect(cut).toBe(cutAt);
-      return { key: issue, project, title: "Build selection", status: "active", open_asks: [] };
-    }
-    if (path === `/api/v1/issues/${issue}/comments`) {
-      expect(cut).toBe(cutAt);
-      return [];
-    }
+  const get = async (path: string) => {
+    if (path === askPath)
+      return {
+        ask: {
+          ...ask,
+          issue_key: issue,
+          question,
+          options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
+        },
+      };
+    if (path === `/api/v1/issues/${issue}`)
+      return { key: issue, title: "Build selection", status: "active" };
+    if (path === `/api/v1/issues/${issue}/comments`) return [];
     throw new Error(`Unexpected read ${path}`);
   };
   const work = await describeDispatchItem(ref, get);
@@ -271,6 +361,279 @@ test.each([
   );
 });
 
+test("refuses a dated question whose wording is absent from the historical response", async () => {
+  const ref = `dispatch://${issue}/ask/${askId}`;
+  const cuts: (string | undefined)[] = [];
+  const get = async (path: string, cut?: string) => {
+    expect(path).toBe(askPath);
+    cuts.push(cut);
+    return {
+      ask: {
+        ...ask,
+        issue_key: issue,
+        state: "answered",
+        ...(cut === undefined ? { question: "Later restored wording" } : {}),
+      },
+    };
+  };
+  const work = await describeDispatchItem(ref, get);
+  await expect(dispatchArgument(work, get)).rejects.toThrow(
+    "The dated Dispatch question has no readable wording"
+  );
+  expect(cuts).toEqual([undefined, at]);
+});
+
+test("the parent packet reuses a previously bound ask and still checks its identity", async () => {
+  const item = {
+    id: askId,
+    item: `dispatch://${issue}/ask/${askId}`,
+    kind: "questions" as const,
+    issue,
+    project,
+    arrived: at,
+    revision: null,
+    documents: [],
+  };
+  const read = async (path: string) => {
+    if (path === `/api/v1/issues/${issue}`)
+      return { key: issue, title: "Build selection", resolved_repo: "fixture/repo" };
+    if (path === `/api/v1/issues/${issue}/comments`) return [];
+    throw new Error(`The parent already read ${path}`);
+  };
+  const saved = { ...ask, issue_key: issue, question: "Sensitive wording" };
+  const facts = await dispatchFacts(item, "owner", { read, ask: saved });
+  expect(facts.evidence).toEqual([
+    {
+      link: `dispatch://${issue}`,
+      text: '{"title":"Build selection","resolved_repo":"fixture/repo"}',
+    },
+  ]);
+  expect(facts.cannotRead).toBeUndefined();
+  const wrong = await dispatchFacts(item, "owner", { read, ask: { ...saved, id: artifact } });
+  expect(wrong.cannotRead).toContain(`other than the requested item at ${askPath}`);
+});
+
+test.each([
+  { name: "a different key", key: `${project}-13` },
+  { name: "no key", key: undefined },
+])("issue facts with $name cannot supply a guidance repository", async ({ key }) => {
+  const issuePath = `/api/v1/issues/${issue}`;
+  const read = async (path: string) => {
+    if (path === askPath) return { ask: { ...ask, issue_key: issue } };
+    if (path === issuePath)
+      return { key, title: "Unbound issue facts", resolved_repo: "unrelated/repo" };
+    if (path === `${issuePath}/comments`) return [];
+    throw new Error(`Unexpected read ${path}`);
+  };
+  const item = await describeDispatchItem(`dispatch://${issue}/ask/${askId}`, read);
+  const facts = await dispatchFacts(item, "owner", read);
+  expect(facts.evidence).toEqual([]);
+  expect(facts.cannotRead).toContain(issuePath);
+});
+
+test.each([
+  { name: "edited", editedAt: "2026-04-01T03:00:00.000Z", askedOfAt: null },
+  {
+    name: "re-asked after its edit",
+    editedAt: "2026-04-01T01:30:00.000Z",
+    askedOfAt: "2026-04-01T03:00:00.000Z",
+  },
+])(
+  "a question $name serves only evidence available before the revised request",
+  async ({ editedAt, askedOfAt }) => {
+    const ref = `dispatch://${issue}/ask/${askId}`;
+    const created = "2026-04-01T01:00:00.000Z";
+    const comments = [
+      {
+        id: "before-request",
+        created_at: "2026-04-01T02:00:00.000Z",
+        author: { id: "owner" },
+        body: "Use B.",
+      },
+      {
+        id: "at-request",
+        created_at: "2026-04-01T03:00:00.000Z",
+        author: { id: "owner" },
+        body: "Use C.",
+      },
+      {
+        id: "after-request",
+        created_at: "2026-04-01T04:00:00.000Z",
+        author: { id: "owner" },
+        body: "Use D.",
+      },
+    ];
+    const get = async (path: string, cut?: string) => {
+      if (path === askPath)
+        return {
+          ask: {
+            ...ask,
+            issue_key: issue,
+            created_at: created,
+            edited_at: editedAt,
+            asked_of_at: askedOfAt,
+          },
+        };
+      if (path === `/api/v1/issues/${issue}`)
+        return { key: issue, title: "Build selection", status: "active" };
+      if (path === `/api/v1/issues/${issue}/comments`)
+        return comments.filter(
+          (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
+        );
+      throw new Error(`Unexpected read ${path}`);
+    };
+    const work = await describeDispatchItem(ref, get);
+    expect(work.revision).toBe(editedAt);
+    const facts = await dispatchFacts(work, "owner", get);
+    expect(facts.cannotRead).toBeUndefined();
+    const links = facts.evidence.map((evidence) => evidence.link);
+    expect(links).toContain(`dispatch://${issue}/comment/before-request`);
+    expect(links).not.toContain(`dispatch://${issue}/comment/at-request`);
+    expect(links).not.toContain(`dispatch://${issue}/comment/after-request`);
+  }
+);
+
+const microsecondCreation = "2026-04-01T01:00:00.123450Z";
+const microsecondEdit = "2026-04-01T01:00:00.123453Z";
+const microsecondReask = "2026-04-01T01:00:00.123456Z";
+const creationWithoutTrailingZero = "2026-04-01T01:00:00.12345Z";
+const creationWithExtraZero = "2026-04-01T01:00:00.1234500Z";
+
+test.each([
+  {
+    name: "a later re-ask",
+    editedAt: microsecondEdit,
+    askedOfAt: microsecondReask,
+    arrived: microsecondReask,
+    requestTime: microsecondReask,
+    evidenceCut: "2026-04-01T01:00:00.123455Z",
+  },
+  {
+    name: "an edit later than the re-ask",
+    editedAt: microsecondReask,
+    askedOfAt: microsecondEdit,
+    arrived: microsecondReask,
+    requestTime: microsecondReask,
+    evidenceCut: "2026-04-01T01:00:00.123455Z",
+  },
+  {
+    name: "an edit tied with creation",
+    editedAt: creationWithoutTrailingZero,
+    askedOfAt: null,
+    arrived: creationWithoutTrailingZero,
+    requestTime: microsecondCreation,
+    evidenceCut: "2026-04-01T01:00:00.123449Z",
+  },
+  {
+    name: "a re-ask tied with the edit and creation",
+    editedAt: creationWithoutTrailingZero,
+    askedOfAt: creationWithExtraZero,
+    arrived: creationWithExtraZero,
+    requestTime: microsecondCreation,
+    evidenceCut: "2026-04-01T01:00:00.123449Z",
+  },
+])(
+  "a question selects $name at microsecond precision",
+  async ({ editedAt, askedOfAt, arrived, requestTime, evidenceCut }) => {
+    const comments = [
+      { id: "latest-sibling", created_at: evidenceCut, body: "Keep the existing queue." },
+      { id: "at-request", created_at: requestTime, body: "The request just changed." },
+      { id: "after-request", created_at: "2026-04-01T01:00:00.123457Z", body: "Use a new queue." },
+    ];
+    let commentsCut: string | undefined;
+    const get = async (path: string, cut?: string) => {
+      if (path === askPath)
+        return {
+          ask: {
+            ...ask,
+            issue_key: issue,
+            created_at: microsecondCreation,
+            edited_at: editedAt,
+            asked_of_at: askedOfAt,
+          },
+        };
+      if (path === `/api/v1/issues/${issue}`)
+        return { key: issue, title: "Build selection", status: "active" };
+      if (path === `/api/v1/issues/${issue}/comments`) {
+        commentsCut = cut;
+        return comments
+          .filter((comment) => cut === undefined || comment.created_at <= cut)
+          .map((comment) => ({ ...comment, author: { id: "owner" } }));
+      }
+      throw new Error(`Unexpected read ${path}`);
+    };
+    const work = await describeDispatchItem(`dispatch://${issue}/ask/${askId}`, get);
+    const facts = await dispatchFacts(work, "owner", get);
+    expect(facts.cannotRead).toBeUndefined();
+    expect(work.revision).toBe(editedAt);
+    expect({
+      arrived: work.arrived,
+      commentsCut,
+      links: facts.evidence.map(({ link }) => link),
+    }).toEqual({
+      arrived,
+      commentsCut: evidenceCut,
+      links: [`dispatch://${issue}`, `dispatch://${issue}/comment/latest-sibling`],
+    });
+  }
+);
+
+test("dated no-Spec instructions use configured principles and ignore legacy ledger lines", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-dated-instructions-"));
+  try {
+    const configPath = join(directory, "config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: "owner@example.test", github: "fixture-owner" },
+        model: "fixture/model",
+        ledger: join(directory, "ledger.md"),
+        report_to: "file:./notices.jsonl",
+        principles: { text: "Retain a tested rollback route." },
+        kinds: {
+          approvals: "off",
+          questions: "shadow",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
+    const fields = {
+      type: "principle_line",
+      kind: "proxy",
+      session: "learning-session",
+      actor: "learning-session",
+      project,
+    };
+    const prior = newEntry({
+      ...fields,
+      at: "2026-04-01T01:00:00.123455Z",
+      line: "Use the existing queue.",
+    });
+    const later = newEntry({
+      ...fields,
+      at: "2026-04-01T01:00:00.123456Z",
+      line: "Move to the new queue.",
+    });
+    await writeJudgeInstructions(
+      directory,
+      loadConfig(configPath),
+      project,
+      [prior, later],
+      prior.at
+    );
+    const instructions = await Bun.file(join(directory, "instructions.json")).json();
+    expect(instructions.guidance).toEqual([]);
+    expect(instructions.principles).toEqual({
+      source: `${configPath}#principles.text`,
+      text: "Retain a tested rollback route.",
+    });
+    expect(instructions.learned).toBeUndefined();
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
 test("a saved question packet cannot expose the asker's prose to the early reader", async () => {
   const packetDir = await mkdtemp(join(tmpdir(), "owner-proxy-old-question-"));
   try {
@@ -278,7 +641,7 @@ test("a saved question packet cannot expose the asker's prose to the early reade
       item: `dispatch://${issue}/ask/${askId}`,
       kind: "questions" as const,
       project,
-      arrived: "2026-04-01T01:00:00.000001Z",
+      arrived: at,
       revision: null,
     };
     const job = {
@@ -292,6 +655,7 @@ test("a saved question packet cannot expose the asker's prose to the early reade
         ...item,
         packetDir,
         entry_id: null,
+        arrived: at,
         free_at: null,
         mode: "shadow" as const,
       },
@@ -309,13 +673,14 @@ test("a saved question packet cannot expose the asker's prose to the early reade
     const facts = { ...packet.facts, subject: "Answer the Dispatch question." };
     await writeFile(path, JSON.stringify({ ...packet, facts }));
     await expect(readJudgeFacts(job)).rejects.toThrow("does not use the decision evidence cutoff");
-    const dated = {
-      ...packet,
-      item: { ...item, evidence_at: "2026-04-01T01:00:00.000000Z" },
-      facts,
-    };
-    await writeFile(path, JSON.stringify({ ...dated, facts: { ...facts, options: ["Choose B"] } }));
-    await expect(readJudgeFacts(job)).rejects.toThrow("contains withheld options");
+    const dated = { ...packet, item: { ...item, evidence_at: "2026-04-01T00:59:59.999Z" }, facts };
+    for (const field of ["options", "option_labels"]) {
+      await writeFile(
+        path,
+        JSON.stringify({ ...dated, facts: { ...facts, [field]: ["Choose B"] } })
+      );
+      await expect(readJudgeFacts(job)).rejects.toThrow("contains withheld options");
+    }
     await writeFile(path, JSON.stringify(dated));
     expect((await readJudgeFacts(job)).facts.subject).toBe("Answer the Dispatch question.");
   } finally {

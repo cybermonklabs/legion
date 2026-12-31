@@ -1,25 +1,30 @@
-import type { SourceItem, SourceResult } from "../kinds/registry.ts";
+import type { ProxyFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
+import {
+  observationKey,
+  type SourceObservation,
+  type WakeSourceCheckpoints,
+} from "./wake-checkpoint.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { configuredDispatchDecide } from "./wake-grants.ts";
+import type { WakeReadObservations } from "./wake-read-observations.ts";
+import { SourceReadFailures } from "./wake-source-failures.ts";
+import { scopedRead } from "./wake-source-inputs.ts";
+import { priorSourceRead, readPopulation } from "./wake-source-progress.ts";
+import type { SourceRead, SourceReadPath } from "./wake-source-receipts.ts";
 import {
-  type Discovery,
-  itemKey,
-  lastOf,
-  stableRevision,
-  type WakeEntry,
-  type WakeScope,
-  type WakeState,
-} from "./wake-state.ts";
+  type CompletedReads,
+  collectRecoveredObservations,
+  type SourceHistory,
+  type SourceStatus,
+  sourceStatusHealthy,
+  summarizeSource,
+} from "./wake-source-status.ts";
+import { type Discovery, lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
-export type SourceStatus = Record<string, unknown> & { ok: boolean; count: number; error?: string };
+export type { SourceStatus } from "./wake-source-status.ts";
 
 const RECONCILE_MS = 24 * 60 * 60_000;
-
-interface SourceRead {
-  result: SourceResult;
-  at: string;
-}
 
 interface PendingSource {
   scope: WakeScope;
@@ -28,25 +33,13 @@ interface PendingSource {
   gap?: Promise<SourceRead>;
 }
 
-interface SourceObservation {
-  scope: WakeScope;
-  path: Discovery;
-  item: SourceItem;
-  at: string;
-}
-
-function observationKey(kind: string, item: SourceItem): string {
-  return JSON.stringify([kind, item.item, item.project, stableRevision(item.revision)]);
-}
-
-function sourceSnapshot({ sources }: WakeEntry, kind: string) {
-  if (!sources || typeof sources !== "object") return;
-  const value = (sources as Record<string, unknown>)[kind];
-  if (value && typeof value === "object") return value as Record<string, unknown>;
-}
-
-function needsFullRead(state: WakeState, scope: WakeScope): boolean {
-  if (state.runtime.reconcile) return true;
+function needsFullRead(
+  state: WakeState,
+  scope: WakeScope,
+  history: readonly SourceHistory[]
+): boolean {
+  if (state.runtime.reconcile || priorSourceRead(scope.kind, "reconcile", history).incomplete)
+    return true;
   const start = lastOf(state.records, "start");
   const previous = state.records.findLast((entry) => {
     if (entry.type !== "wake" || entry.full !== true) return false;
@@ -57,89 +50,79 @@ function needsFullRead(state: WakeState, scope: WakeScope): boolean {
   return state.runtime.now.getTime() - Date.parse(previous.at) >= RECONCILE_MS;
 }
 
-async function read(
-  { runtime }: WakeState,
-  scope: WakeScope,
-  method: "full" | "waiting"
-): Promise<SourceRead> {
-  let result: SourceResult;
-  try {
-    result = await scope[method]();
-  } catch (error) {
-    result = { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
-  return { result, at: (runtime.clock?.() ?? runtime.now).toISOString() };
-}
-
-function unavailable(
+function recoverReads(
   state: WakeState,
-  scope: WakeScope,
-  path: Discovery,
-  reason: string,
-  previousFailed: boolean,
-  at: string
-): SourceStatus {
-  state.sourceFailures.add(
-    { at, kind: scope.kind, cause: reason, read: `The ${scope.kind} ${path} read` },
-    previousFailed
-  );
-  return { ok: false, count: 0, error: reason, at };
-}
-
-function accept(
-  state: WakeState,
-  scope: WakeScope,
-  path: Discovery,
-  { result, at }: SourceRead,
-  previousFailed: boolean,
-  lastGood: Record<string, unknown> | undefined,
+  checkpoints: WakeSourceCheckpoints,
+  history: SourceHistory[],
   observations: SourceObservation[]
-): SourceStatus {
-  if (!result.ok) return unavailable(state, scope, path, result.error, previousFailed, at);
-  const { items, ...metadata } = result;
-  if (!Array.isArray(items) || result.count !== items.length) {
-    return unavailable(
-      state,
-      scope,
-      path,
-      "Source count does not match its keys",
-      previousFailed,
-      at
-    );
+) {
+  const wakes = new Map<string, Map<string, CompletedReads>>();
+  const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
+  for (const receipt of checkpoints.resumedReads.sort((a, b) => a.at.localeCompare(b.at))) {
+    const sources = wakes.get(receipt.wakeAt) ?? new Map<string, CompletedReads>();
+    const reads = sources.get(receipt.kind) ?? {};
+    reads[receipt.path] = receipt;
+    sources.set(receipt.kind, reads);
+    wakes.set(receipt.wakeAt, sources);
   }
-  if (
-    items.length === 0 &&
-    result.emptyConfirmed !== true &&
-    typeof lastGood?.count === "number" &&
-    lastGood.count > 0
-  ) {
-    return unavailable(
-      state,
-      scope,
-      path,
-      "Source returned no items after a populated read",
-      previousFailed,
-      at
-    );
+  const notices: ProxyFailure[] = [];
+  for (const [at, recovered] of [...wakes].sort(([a], [b]) => a.localeCompare(b))) {
+    const failures = new SourceReadFailures();
+    const sources: Record<string, SourceStatus> = {};
+    const previous = history.filter((entry) => entry.at <= at);
+    for (const scope of state.runtime.sources) {
+      const reads = recovered.get(scope.kind);
+      if (!reads) continue;
+      const status = summarizeSource(scope, reads, previous, failures);
+      if (status) sources[scope.kind] = status;
+    }
+    history.push({ at, sources });
+    history.sort((a, b) => a.at.localeCompare(b.at));
+    notices.push(...failures.notices(at));
   }
-  for (const item of items) observations.push({ scope, path, item, at });
-  return { ...metadata, at };
+  for (const receipt of checkpoints.resumedReads) {
+    const scope = scopes.get(receipt.kind);
+    if (!scope) continue;
+    const previous = history.filter(({ at }) => at < receipt.wakeAt);
+    collectRecoveredObservations(scope, receipt.path, receipt, previous, observations);
+  }
+  return notices;
 }
 
-export function startSourceReads(state: WakeState) {
+export function startSourceReads(
+  state: WakeState,
+  checkpoints: WakeSourceCheckpoints,
+  readObservations: WakeReadObservations
+) {
+  const history: SourceHistory[] = state.records.filter(({ type }) => type === "wake");
+  const observations = [...checkpoints.resumed];
+  const recoveredNotices = recoverReads(state, checkpoints, history, observations);
+  for (const receipt of checkpoints.resumedReads) {
+    readObservations.add(receipt.kind, receipt.at, receipt.requests ?? []);
+  }
   const firstReads = new Map<string, { path: Discovery; at: string }>();
+  for (const { scope, item, path, at } of observations) {
+    const key = observationKey(scope.kind, item);
+    const previous = firstReads.get(key);
+    if (!previous || at < previous.at) firstReads.set(key, { path, at });
+  }
   const legacyDispatch = process.env.OWNER_PROXY_SHADOW_DISPATCH_ORIGIN !== undefined;
   const deferredReads: (() => void)[] = [];
-  const observe = async (scope: WakeScope, path: Exclude<Discovery, "event">) => {
-    const response = await read(state, scope, path === "reconcile" ? "full" : "waiting");
+  const observe = async (scope: WakeScope, path: SourceReadPath) => {
+    const { read: response } = scopedRead(
+      scope,
+      await readPopulation(state.runtime, scope, path, history)
+    );
     const { result, at } = response;
-    if (result.ok && Array.isArray(result.items) && result.count === result.items.length) {
+    readObservations.add(scope.kind, at, response.requests ?? []);
+    if (result.ok) {
       for (const item of result.items) {
         const key = observationKey(scope.kind, item);
         const previous = firstReads.get(key);
         if (!previous || at < previous.at) firstReads.set(key, { path, at });
       }
     }
+    await checkpoints.capture(scope, path, response);
     return response;
   };
   const reads: PendingSource[] = state.runtime.sources.map((scope) => {
@@ -152,9 +135,13 @@ export function startSourceReads(state: WakeState) {
     } else {
       waiting = observe(scope, "waiting_read");
     }
-    const full = needsFullRead(state, scope)
-      ? waiting.then(() => observe(scope, "reconcile"))
+    const full = needsFullRead(state, scope, history)
+      ? scope.fullFromWaiting
+        ? waiting
+        : waiting.then(() => observe(scope, "reconcile"))
       : undefined;
+    void waiting.catch(() => {});
+    void full?.catch(() => {});
     return { scope, waiting, full };
   });
   state.firstSourceObservation = (kind, item, at) => {
@@ -169,79 +156,40 @@ export function startSourceReads(state: WakeState) {
       for (const source of reads) {
         if (DISPATCH_KINDS.some((kind) => kind === source.scope.kind)) {
           source.gap ??= source.waiting.then(() => observe(source.scope, "gap"));
+          void source.gap.catch(() => {});
         }
       }
     },
-    collect: () => collectSources(state, reads),
+    async reportRecoveredFailures() {
+      await checkpoints.reportIssues();
+      for (const failure of recoveredNotices) await state.report(failure);
+    },
+    async collect() {
+      const result = await collectSources(state, reads, history, observations);
+      await checkpoints.reportIssues();
+      return result;
+    },
   };
 }
 
-async function collectSources(state: WakeState, reads: readonly PendingSource[]) {
+async function collectSources(
+  state: WakeState,
+  reads: readonly PendingSource[],
+  history: readonly SourceHistory[],
+  observations: SourceObservation[]
+) {
   const sources: Record<string, SourceStatus> = {};
   const fullSources: string[] = [];
-  const previousWakes = state.records.filter(({ type }) => type === "wake");
-  const observations: SourceObservation[] = [];
-  const latestObservation = new Map<string, number>();
-  for (const entry of state.records) {
-    if (
-      entry.type !== "handled" ||
-      typeof entry.item !== "string" ||
-      typeof entry.event_at !== "string"
-    )
-      continue;
-    const key = itemKey(entry.kind, entry.item);
-    const at = Date.parse(entry.event_at);
-    if (Number.isFinite(at) && at > (latestObservation.get(key) ?? -Infinity)) {
-      latestObservation.set(key, at);
-    }
-  }
   for (const { scope, waiting: waitingRead, full: fullRead, gap } of reads) {
-    const snapshots = previousWakes.map((entry) => sourceSnapshot(entry, scope.kind));
-    const last = snapshots.findLast((result) => result !== undefined);
-    const lastGood = snapshots.findLast((result) => result?.ok === true);
-    let waiting = accept(
-      state,
-      scope,
-      "waiting_read",
-      await waitingRead,
-      (asObject(last?.waiting_read) ?? last)?.ok === false,
-      lastGood,
-      observations
-    );
-    if (gap) {
-      const recovered = accept(
-        state,
-        scope,
-        "gap",
-        await gap,
-        asObject(last?.gap_read)?.ok === false,
-        waiting.ok ? waiting : lastGood,
-        observations
-      );
-      waiting = { ...recovered, waiting_read: waiting, gap_read: recovered };
-    }
-    if (fullRead) {
-      const full = accept(
-        state,
-        scope,
-        "reconcile",
-        await fullRead,
-        asObject(last?.reconcile)?.ok === false,
-        waiting.ok ? waiting : lastGood,
-        observations
-      );
-      if (full.ok) fullSources.push(scope.kind);
-      waiting = { ...waiting, reconcile: full };
-    }
-    sources[scope.kind] = waiting;
+    const completed = {
+      waiting_read: await waitingRead,
+      gap: await gap,
+      reconcile: await fullRead,
+    };
+    const status = summarizeSource(scope, completed, history, state.sourceFailures, observations);
+    if (status) sources[scope.kind] = status;
+    if (fullRead && sourceStatusHealthy(asObject(status?.reconcile))) fullSources.push(scope.kind);
   }
   for (const failure of state.sourceFailures.notices(state.at)) await state.report(failure);
-  for (const { scope, path, item, at } of observations) {
-    const key = itemKey(scope.kind, item.item);
-    const observedAt = Date.parse(at);
-    if (observedAt < (latestObservation.get(key) ?? -Infinity)) continue;
-    await state.discover(scope, item, path, undefined, at);
-    latestObservation.set(key, observedAt);
-  }
-  return { sources, fullSources };
+  return { sources, fullSources, observations };
 }

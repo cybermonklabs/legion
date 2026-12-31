@@ -1,9 +1,10 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -12,14 +13,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/asks"),
 		Description: "List an issue's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), " +
-			"open, answered or resolved. " + core.AskRowText + " " + core.IncludedPageLimitText(core.V2AskList, core.IssueAsksV2Query{}) +
+			"open, answered or resolved. " + core.AskRowText + " " + core.IncludedPageLimitText(core.V2AskList, askroutes.IssueAsksV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&server{Server: s}).listIssueAsksV2,
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       core.IssueAsksV2Query{},
+		Query:       askroutes.IssueAsksV2Query{},
 		List:        core.V2AskList,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.AskV2]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.AskV2]{}},
 		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
 		Refusals:    core.ListRefusals(core.IssueMissingRefusal, core.ActingSessionMismatchRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

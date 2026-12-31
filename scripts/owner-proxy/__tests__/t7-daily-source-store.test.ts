@@ -538,6 +538,7 @@ test("daily source intake excludes proxy receipts and daily writes while admitti
         owner: { email: bounds.owner, github: "fixture-owner" },
         model: "fixture/model",
         ledger: "records.md",
+        report_to: "file:reports.jsonl",
         kinds: {
           approvals: "off",
           questions: "off",

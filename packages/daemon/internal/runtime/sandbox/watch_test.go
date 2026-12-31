@@ -157,7 +157,7 @@ func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
 		withoutController())
-	session := g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+	session := g.r.launchers.Accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
 		shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
 	launcher, _ := serveLauncherPipe(t, session)
 	running := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}}
@@ -272,7 +272,7 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 		t.Fatalf("Stop returned with the claim still in the watch, at %s", recorded.Incarnation)
 	}
 	g.eventually("the launcher to report the child gone", func() bool {
-		state, connected := g.r.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := g.r.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child == nil
 	})
 	if g.pod(loc.Sandbox.Name) == nil {
@@ -452,7 +452,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 
 	g.connectRunning(workerToken, issue.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, issue.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, issue.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession

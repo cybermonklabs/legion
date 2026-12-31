@@ -1,6 +1,6 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { type Batch, batchRows } from "./learning-daily-batches.ts";
 import { readLearning, scopedLearningEvents } from "./learning-daily-events.ts";
 import {
@@ -55,20 +55,27 @@ function receiptOf(value: unknown, batch: Batch): AskReceipt | undefined {
   return { id: ask.id, event: ask.opened_event_id, ref: `${batch.write.ref}/ask/${ask.id}` };
 }
 
-export function savedDailyAskId(rows: readonly ProxyEntry[]) {
-  const id = rows.findLast(({ state }) => state === "receipt")?.ask_id;
+function receiptAskId(row?: ProxyEntry) {
+  const id = row?.ask_id;
   return typeof id === "string" && uuid.test(id) ? id.toLowerCase() : undefined;
 }
 
-function openingReader(batch: Batch, config?: DailyReadConfig, id?: string) {
-  if (!config) return readLearning;
-  return dailyFactReader(config, {
-    kind: "proxy",
+export function savedDailyAskId(rows: readonly ProxyEntry[]) {
+  return receiptAskId(rows.findLast(({ state }) => state === "receipt"));
+}
+
+function openingScope(batch: Batch, id?: string) {
+  return {
+    kind: "proxy" as const,
     item: id ? `${batch.write.ref}/ask/${id}` : batch.write.ref,
     project: batch.issue?.split("-")[0] ?? batch.edits[0].project,
     revision: batch.write.key,
     arrived: null,
-  });
+  };
+}
+
+function openingReader(batch: Batch, config?: DailyReadConfig, id?: string) {
+  return config ? dailyFactReader(config, openingScope(batch, id)) : readLearning;
 }
 
 async function findLegacyOpening(
@@ -81,24 +88,32 @@ async function findLegacyOpening(
 ) {
   const root = `/api/v1/artifacts/${batch.artifact}`;
   const read = readOverride ?? openingReader(batch, config, knownId);
-  const asks = await read(`${root}/asks?state=all`, (body) => {
-    if (!Array.isArray(body) || (knownId && !body.some((value) => asObject(value)?.id === knownId)))
-      throw new UnreadableDispatchFact(`Cannot read asks at ${batch.write.ref}`);
-    return body;
+  const path = `${root}/asks?state=all`;
+  const asks = await read(path, (body) => {
+    if (!Array.isArray(body))
+      throw new UnreadableJudgeFact(`Cannot read asks at ${batch.write.ref}`);
+    const candidates = body.flatMap((value) => {
+      const ask = asObject(value);
+      const received = receiptOf(ask, batch);
+      if (
+        !received ||
+        (knownId && received.id !== knownId) ||
+        ask?.kind !== "question" ||
+        typeof ask.question !== "string" ||
+        !ask.question.endsWith(`\n\nOwner proxy request key: ${batch.write.key}`) ||
+        !sessions.some((session) => learningWriter(ask.author, session))
+      )
+        return [];
+      return [{ ask, received }];
+    });
+    if (knownId && candidates.length !== 1)
+      throw new UnreadableJudgeFact(
+        `Dispatch did not identify the opening for ${batch.write.ref}/ask/${knownId} at ${path}`
+      );
+    return candidates;
   });
   const matches: AskReceipt[] = [];
-  for (const value of asks) {
-    const ask = asObject(value);
-    const received = receiptOf(ask, batch);
-    if (
-      !received ||
-      (knownId && received.id !== knownId) ||
-      ask?.kind !== "question" ||
-      typeof ask.question !== "string" ||
-      !ask.question.endsWith(`\n\nOwner proxy request key: ${batch.write.key}`) ||
-      !sessions.some((session) => learningWriter(ask.author, session))
-    )
-      continue;
+  for (const { ask, received } of asks) {
     const readOpening = readOverride ?? openingReader(batch, config, received.id);
     const proven = await readOpening(`${root}/events?ids=${received.event}`, (events) => {
       const event = Array.isArray(events) && events.length === 1 ? asObject(events[0]) : null;
@@ -120,7 +135,7 @@ async function findLegacyOpening(
             learningWriter(opening.author, session)
         )
       )
-        throw new UnreadableDispatchFact(`Dispatch did not prove the opening for ${received.ref}`);
+        throw new UnreadableJudgeFact(`Dispatch did not prove the opening for ${received.ref}`);
       return received;
     });
     matches.push(proven);
@@ -134,22 +149,22 @@ async function findIssueOpening(
   owner: string,
   sessions: string[],
   saved?: ProxyEntry,
-  complete = false,
+  mode: "discovery" | "uncertain" | "committed" = "discovery",
   config?: DailyReadConfig,
   readOverride?: DailyFactRead
 ) {
   const root = `/api/v1/issues/${batch.issue}`;
-  const knownId =
-    typeof saved?.ask_id === "string" && uuid.test(saved.ask_id) ? saved.ask_id : undefined;
+  const knownId = receiptAskId(saved);
   const knownEvent = saved?.opened_event_id;
   const read = readOverride ?? openingReader(batch, config, knownId);
+  const uncertain = mode === "uncertain";
   function matchingOpening(event: Record<string, unknown> & { id: number }) {
     if (event?.type !== "ask.opened") return;
     const body = asObject(event.payload);
-    if (complete && (!body || typeof body.kind !== "string"))
+    if (uncertain && (!body || typeof body.kind !== "string"))
       throw new Error(`Dispatch returned an incomplete opening event for ${batch.write.ref}`);
     if (body?.kind !== "question" || body.restored === true) return;
-    if (complete && typeof body.question !== "string")
+    if (uncertain && typeof body.question !== "string")
       throw new Error(`Dispatch omitted the opening question for ${batch.write.ref}`);
     if (
       typeof body.question !== "string" ||
@@ -168,7 +183,7 @@ async function findIssueOpening(
       );
     const receipt = receiptOf({ ...body, opened_event_id: event.id }, batch);
     if (proven && receipt) return receipt;
-    if (complete)
+    if (uncertain)
       throw new Error(`Dispatch did not prove the matching opening event for ${batch.write.ref}`);
   }
   if (typeof knownEvent === "number" && Number.isSafeInteger(knownEvent) && knownEvent > 0) {
@@ -181,19 +196,20 @@ async function findIssueOpening(
         Number.isSafeInteger(event.seq) &&
         event.seq > 0 &&
         matchingOpening({ ...event, id: knownEvent });
-      if (!matched)
-        throw new UnreadableDispatchFact(`Dispatch did not prove the opening at ${path}`);
+      if (!matched) throw new UnreadableJudgeFact(`Dispatch did not prove the opening at ${path}`);
       return matched;
     });
   }
   const matches: AskReceipt[] = [];
-  const events = complete ? dailyWriteEvents(root, 0, read) : scopedLearningEvents(root, 0, read);
+  const events =
+    mode === "discovery" ? scopedLearningEvents(root, 0, read) : dailyWriteEvents(root, 0, read);
   for await (const event of events) {
     const receipt = matchingOpening(event);
     if (receipt) matches.push(receipt);
   }
-  if (matches.length > 1) throw new Error(`More than one opening event matches ${batch.write.ref}`);
-  return matches[0];
+  if (matches.length > 1 && mode !== "committed")
+    throw new Error(`More than one opening event matches ${batch.write.ref}`);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export async function recoverDailyAsk(
@@ -215,7 +231,7 @@ export async function recoverDailyAsk(
       readOverride
     );
   const saved = rows.findLast(({ state }) => state === "receipt");
-  return findIssueOpening(batch, owner, sessions, saved, false, readConfig, readOverride);
+  return findIssueOpening(batch, owner, sessions, saved, "discovery", readConfig, readOverride);
 }
 
 export async function ensureDailyAsk(journal: LearningJournal, batch: Batch) {
@@ -235,12 +251,10 @@ export async function ensureDailyAsk(journal: LearningJournal, batch: Batch) {
       state,
     });
   let returned = rows.findLast(({ state }) => state === "receipt");
-  const lookup = () =>
-    findIssueOpening(batch, owner, sessions, returned, false, journal.readConfig);
   let receipt =
     !committed && !returned && attempts.length
       ? await recoverDailyWrite(journal, write, () =>
-          findIssueOpening(batch, owner, sessions, undefined, true, journal.readConfig)
+          findIssueOpening(batch, owner, sessions, undefined, "uncertain", journal.readConfig)
         )
       : undefined;
   if (!receipt) {
@@ -265,7 +279,20 @@ export async function ensureDailyAsk(journal: LearningJournal, batch: Batch) {
         opened_event_id: expected?.event ?? null,
       });
     }
-    receipt = await attributeCommittedLearningCreate(write, committed, lookup, append);
+    const scope = openingScope(batch, receiptAskId(returned));
+    const read = `/api/v1/issues/${issue}/events opening proof`;
+    receipt = await attributeCommittedLearningCreate(
+      write,
+      committed,
+      () => findIssueOpening(batch, owner, sessions, returned, "committed", journal.readConfig),
+      append,
+      {
+        config: journal.readConfig,
+        scope,
+        read,
+        diagnostic: `Dispatch did not prove the opening for ${scope.item} at ${read}`,
+      }
+    );
   }
   return save("open", {
     ask_id: receipt.id,

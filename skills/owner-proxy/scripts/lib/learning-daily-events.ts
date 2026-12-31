@@ -1,6 +1,6 @@
 import { getOk } from "./commands.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import type { DailyFactRead } from "./learning-daily-history-read.ts";
 import { learningDispatchGet } from "./learning-dispatch-read.ts";
 import { timestampMicros } from "./timestamp.ts";
@@ -16,36 +16,41 @@ async function eventPage(
   params: URLSearchParams,
   limit: number,
   read: DailyFactRead,
-  verify: (rows: SourceEvent[]) => void = () => {}
+  verify: (rows: SourceEvent[]) => void = () => {},
+  identity?: string
 ): Promise<SourceEvent[]> {
   params.set("limit", String(limit));
-  return read(`/api/v2/events?${params}`, (body) => {
-    const items = asObject(body)?.items;
-    if (!Array.isArray(items) || items.length > limit)
-      throw new UnreadableDispatchFact("Dispatch did not return a valid source event page");
-    const rows = items.map((item) => {
-      const event = asObject(item);
-      const { id, created_at } = event ?? {};
-      if (
-        typeof id !== "number" ||
-        !Number.isSafeInteger(id) ||
-        id < 1 ||
-        typeof created_at !== "string" ||
-        timestampMicros(created_at) === undefined
-      )
-        throw new UnreadableDispatchFact("Dispatch returned an invalid source event");
-      return { ...event, id, created_at };
-    });
-    verify(rows);
-    return rows;
-  });
+  return read(
+    `/api/v2/events?${params}`,
+    (body) => {
+      const items = asObject(body)?.items;
+      if (!Array.isArray(items) || items.length > limit)
+        throw new UnreadableJudgeFact("Dispatch did not return a valid source event page");
+      const rows = items.map((item) => {
+        const event = asObject(item);
+        const { id, created_at } = event ?? {};
+        if (
+          typeof id !== "number" ||
+          !Number.isSafeInteger(id) ||
+          id < 1 ||
+          typeof created_at !== "string" ||
+          timestampMicros(created_at) === undefined
+        )
+          throw new UnreadableJudgeFact("Dispatch returned an invalid source event");
+        return { ...event, id, created_at };
+      });
+      verify(rows);
+      return rows;
+    },
+    identity
+  );
 }
 
 export async function learningEventHead(read = readLearning, minimum = 0) {
   const [last] = await eventPage(new URLSearchParams({ sort: "-id" }), 1, read, ([event]) => {
     const head = event?.id ?? 0;
     if (head < minimum || !Number.isSafeInteger(head + 1))
-      throw new UnreadableDispatchFact(
+      throw new UnreadableJudgeFact(
         "The Dispatch source event head cannot extend the saved cursor"
       );
   });
@@ -64,21 +69,22 @@ export async function* learningEvents(
   if (cursor === undefined) {
     // On the first day, use the existing recent-history window to seed the cursor.
     let before = head + 1;
-    for (;;) {
+    for (let pageIndex = 1; ; pageIndex++) {
       const page = await eventPage(
         new URLSearchParams({ sort: "-id", before: String(before) }),
         pageSize,
         read,
         (rows) => {
           if (before === head + 1 && rows[0]?.id !== head)
-            throw new UnreadableDispatchFact("Dispatch did not return the captured source event");
+            throw new UnreadableJudgeFact("Dispatch did not return the captured source event");
           let previous = before;
           for (const { id } of rows) {
             if (id >= previous)
-              throw new UnreadableDispatchFact("Dispatch returned source events out of order");
+              throw new UnreadableJudgeFact("Dispatch returned source events out of order");
             previous = id;
           }
-        }
+        },
+        `/api/v2/events descending page ${pageIndex}`
       );
       let recent = false;
       for (const event of page) {
@@ -100,14 +106,15 @@ export async function* learningEvents(
         let previous = after;
         for (const { id } of rows) {
           if (id <= previous || id > head)
-            throw new UnreadableDispatchFact(
+            throw new UnreadableJudgeFact(
               "Dispatch returned source events outside the requested ID range"
             );
           previous = id;
         }
         if (rows.length < pageSize && previous < head)
           throw new Error("Dispatch did not reach the captured source event");
-      }
+      },
+      `/api/v2/events ascending page after ${after}`
     );
     for (const event of page) {
       after = event.id;
@@ -127,7 +134,7 @@ async function scopedEventPage(
 ) {
   return read(`${root}/events?${query}`, (values) => {
     if (!Array.isArray(values) || values.length > limit)
-      throw new UnreadableDispatchFact(`Dispatch did not return a valid event page for ${root}`);
+      throw new UnreadableJudgeFact(`Dispatch did not return a valid event page for ${root}`);
     const rows = values.map((value): ScopedLearningEvent => {
       const event = asObject(value);
       const { id, seq } = event ?? {};
@@ -139,7 +146,7 @@ async function scopedEventPage(
         !Number.isSafeInteger(seq) ||
         seq < 1
       )
-        throw new UnreadableDispatchFact(
+        throw new UnreadableJudgeFact(
           `Dispatch returned an invalid event ID or sequence for ${root}`
         );
       return { ...event, id, seq };
@@ -157,7 +164,7 @@ export async function scopedLearningEvent(
 ) {
   const [event] = await scopedEventPage(root, `ids=${id}`, 1, read, ([result]) => {
     if (result && result.id !== id)
-      throw new UnreadableDispatchFact(`Dispatch did not return event ${id} for ${root}`);
+      throw new UnreadableJudgeFact(`Dispatch did not return event ${id} for ${root}`);
     verify?.(result);
   });
   return event;
@@ -182,11 +189,9 @@ export async function* scopedLearningEvents(
         for (const event of rows) {
           const { seq, type } = event;
           if (seq <= previous)
-            throw new UnreadableDispatchFact(
-              `Dispatch returned events out of sequence for ${root}`
-            );
+            throw new UnreadableJudgeFact(`Dispatch returned events out of sequence for ${root}`);
           if (through !== undefined && seq <= through && typeof type !== "string")
-            throw new UnreadableDispatchFact(
+            throw new UnreadableJudgeFact(
               `Dispatch omitted the event type at position ${seq} for ${root}`
             );
           if (through === undefined || seq <= through) verify?.(event);

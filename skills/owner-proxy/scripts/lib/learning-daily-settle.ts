@@ -110,8 +110,8 @@ export async function settleLearningBatches(
         )
           continue;
         const selected = await dailySelection(journal, batch, opened);
-        if (!selected) {
-          if (!closed) pending++;
+        if (!selected || "retry" in selected) {
+          if (!closed || selected?.retry) pending++;
           continue;
         }
         const savedAnswer = asObject(rows.findLast(({ state }) => state === "answer")?.answer);

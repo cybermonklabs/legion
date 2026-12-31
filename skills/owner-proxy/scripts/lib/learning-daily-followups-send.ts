@@ -1,6 +1,6 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import { type DailyFactRead, dailyFactReader } from "./learning-daily-history-read.ts";
@@ -175,7 +175,7 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
             ? result === after
             : Array.isArray(result) && result.some((row) => asObject(row)?.seq === head);
         if (complete && !recovering && !match)
-          throw new UnreadableDispatchFact(`Dispatch did not prove the delivery to ${write.ref}`);
+          throw new UnreadableJudgeFact(`Dispatch did not prove the delivery to ${write.ref}`);
         return result;
       });
     for await (const _event of dailyWriteEvents(root, after, readDelivery, verifyEvent)) {
@@ -185,7 +185,7 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
 
     function verifyEvent(event: FollowupEvent) {
       if ((artifact && event.artifact_id !== artifact) || (issue && event.issue_key !== issue))
-        throw new UnreadableDispatchFact(`Dispatch returned an event outside ${write.ref}`);
+        throw new UnreadableJudgeFact(`Dispatch returned an event outside ${write.ref}`);
       const approval = write.operation === "learning_daily_approval";
       if (
         approval
@@ -196,7 +196,7 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
       const payload = asObject(event.payload);
       const actor = asObject(event.actor);
       if (!payload || typeof actor?.id !== "string")
-        throw new UnreadableDispatchFact(
+        throw new UnreadableJudgeFact(
           `Dispatch returned an incomplete delivery event for ${write.ref}`
         );
       if (
@@ -232,20 +232,21 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
           throw new Error(`Dispatch returned an unproven approval event for ${write.ref}`);
         }
         if (recovering && !approval) {
-          const body = payload?.body;
+          const body = typeof payload.body === "string" ? payload.body : undefined;
+          const authorId = asObject(payload.author)?.id;
           if (
-            typeof body === "string"
-              ? body.includes(`Owner proxy request key: ${write.key}`) ||
-                (payload?.body_truncated === true && message.startsWith(body))
-              : writer
+            (body !== undefined &&
+              (body.includes(`Owner proxy request key: ${write.key}`) ||
+                (payload.body_truncated === true && message.startsWith(body)))) ||
+            (!body?.trim() &&
+              sessions.some((candidate) => candidate === actor.id || candidate === authorId))
           )
             throw new Error(`Dispatch returned an unproven notice event for ${write.ref}`);
         }
         return;
       }
       if (returned?.receipt_id != null && id !== returned.receipt_id) return;
-      if (match)
-        throw new UnreadableDispatchFact(`More than one Dispatch event matches ${write.ref}`);
+      if (match) throw new UnreadableJudgeFact(`More than one Dispatch event matches ${write.ref}`);
       match = { receipt_id: id, event_id: event.id };
     }
   }

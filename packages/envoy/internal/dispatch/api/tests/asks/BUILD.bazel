@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "asks_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "answer_agreements_test.go",
         "answer_question_references_test.go",
@@ -44,7 +45,6 @@ go_test(
         "ask_reply_race_test.go",
         "ask_rewrite_instructions_test.go",
         "ask_rewrite_stream_test.go",
-        "ask_rows_test.go",
         "ask_selected_test.go",
         "ask_snooze_test.go",
         "ask_text_unnamed_row_test.go",
@@ -75,9 +75,10 @@ go_test(
         "every_question_reaches_a_person_test.go",
         "later_post_answers_test.go",
         "main_test.go",
-        "own_dismiss_rule_test.go",
         "own_dismiss_test.go",
         "own_dismiss_wait_test.go",
+        "pending_ask_edit_test.go",
+        "personal_token_rls_test.go",
         "plan_cancellations_test.go",
         "plan_default_task_dependencies_test.go",
         "plan_defect_authority_test.go",
@@ -101,6 +102,7 @@ go_test(
         "question_map_cost_hooks_test.go",
         "question_map_cost_test.go",
         "question_map_migration_histories_test.go",
+        "question_map_schema_install_test.go",
         "question_map_snapshot_v2_test.go",
         "question_reference_create_test.go",
         "quote_spans_not_counted_test.go",
@@ -109,6 +111,7 @@ go_test(
         "reasoning_display_trees_test.go",
         "reasoning_routes_test.go",
         "reasoning_write_test.go",
+        "v2_asks_grant_test.go",
         "write_advice_declined_asks_test.go",
     ],
     args = skipped_tests(),  # keep
@@ -120,6 +123,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
@@ -142,6 +146,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/routes",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
@@ -152,6 +158,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -160,9 +167,13 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/answercases",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
@@ -172,6 +183,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
@@ -182,10 +194,8 @@ go_test(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//persistence",
     ],
 )
 
-test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
-)
+test_parts()

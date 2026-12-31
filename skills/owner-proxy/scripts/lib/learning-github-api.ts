@@ -1,5 +1,5 @@
 import { captureCommand, ghAnswer } from "./commands.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 
 export async function github(path: string): Promise<unknown> {
   const env = { ...process.env };
@@ -11,7 +11,7 @@ export async function github(path: string): Promise<unknown> {
   );
   const response = ghAnswer(result.stdout, result.code);
   if (response.status === 404 || response.status === 410)
-    throw new UnreadableDispatchFact(`GitHub GET ${path} returned ${response.status}`);
+    throw new UnreadableJudgeFact(`GitHub GET ${path} returned ${response.status}`);
   if (response.status < 200 || response.status >= 300)
     throw new Error(`GitHub GET ${path} returned ${response.status}`);
   if (typeof response.body === "string")

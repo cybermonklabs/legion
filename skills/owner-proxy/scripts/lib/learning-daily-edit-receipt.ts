@@ -1,6 +1,6 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { type DailyEdit, readSpecText } from "./learning-daily-documents.ts";
 import type { DailyFactRead } from "./learning-daily-history-read.ts";
 import { learningWriter } from "./learning-dispatch-create.ts";
@@ -54,10 +54,10 @@ export async function readWrittenSpecEdit(
         !Array.isArray(meta.versions) ||
         typeof revision.version !== "number"
       )
-        throw new UnreadableDispatchFact(invalid);
+        throw new UnreadableJudgeFact(invalid);
       const versions = meta.versions.map(asObject);
       const baseline = versions.findIndex((point) => point?.number === revision.version);
-      if (baseline < 0) throw new UnreadableDispatchFact(invalid);
+      if (baseline < 0) throw new UnreadableJudgeFact(invalid);
       const later = versions.slice(baseline + 1);
       const base = revision.version;
       if (
@@ -67,11 +67,10 @@ export async function readWrittenSpecEdit(
             (point.summary !== null && typeof point.summary !== "string")
         )
       )
-        throw new UnreadableDispatchFact(invalid);
+        throw new UnreadableJudgeFact(invalid);
       const matched = later.filter((point) => point?.summary === summary);
       if (matched.length === 0) return;
-      if (matched.length !== 1 || !attributable(matched[0]))
-        throw new UnreadableDispatchFact(invalid);
+      if (matched.length !== 1 || !attributable(matched[0])) throw new UnreadableJudgeFact(invalid);
       return matched[0]?.number;
     });
     if (number === undefined) return;
@@ -94,7 +93,7 @@ export async function readWrittenSpecEdit(
       typeof point.markdown !== "string" ||
       dispatchCreateKey("learning-markdown", point.markdown.trimEnd()) !== revision.expected
     )
-      throw new UnreadableDispatchFact(invalid);
+      throw new UnreadableJudgeFact(invalid);
     return { ...point, created_at: point.created_at };
   });
   const path = `${root}/text?blocks=true&as_of=${encodeURIComponent(immutable.created_at)}`;
@@ -104,11 +103,11 @@ export async function readWrittenSpecEdit(
       historical.version !== version ||
       dispatchCreateKey("learning-markdown", historical.markdown.trimEnd()) !== revision.expected
     )
-      throw new UnreadableDispatchFact(invalid);
+      throw new UnreadableJudgeFact(invalid);
     if (edit.text === "") {
       if (edit.block && !historical.paragraphs.has(edit.block))
         return { version, block: edit.block };
-      throw new UnreadableDispatchFact(invalid);
+      throw new UnreadableJudgeFact(invalid);
     }
     const matches = [...historical.paragraphs].filter(([, text]) => text === edit.text);
     const block = matches[0]?.[0];
@@ -118,7 +117,7 @@ export async function readWrittenSpecEdit(
       (edit.block !== null && block !== edit.block) ||
       (Array.isArray(revision.block_ids) && revision.block_ids.includes(block))
     )
-      throw new UnreadableDispatchFact(invalid);
+      throw new UnreadableJudgeFact(invalid);
     return { version, block };
   });
 }

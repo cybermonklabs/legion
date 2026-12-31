@@ -1,6 +1,5 @@
 import { basename } from "node:path";
-import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
-import { claimReportPost } from "./report-post-budget.ts";
+import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -30,9 +29,12 @@ const brokerWorkers = [
   "./datadog-monitoring.ts",
   "../kinds/github/transport.ts",
 ].map((path) => new URL(path, import.meta.url).pathname);
-const lockedWorkers = ["./act.ts", "./learning-daily-command.ts"].map(
-  (path) => new URL(path, import.meta.url).pathname
-);
+const lockedWorkers = [
+  "./act.ts",
+  "./learning-command.ts",
+  "./learning-daily-command.ts",
+  "./learning-file.ts",
+].map((path) => new URL(path, import.meta.url).pathname);
 
 function knownWorker(cmd: readonly string[], paths: readonly string[]): boolean {
   return cmd[0] === process.execPath && typeof cmd[1] === "string" && paths.includes(cmd[1]);
@@ -88,8 +90,19 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
   if (basename(command[0] ?? "") !== "dispatch") return;
   const [, subcommand, ...args] = command;
   if (subcommand && nonInboxCommands.has(subcommand)) return;
+  if (
+    subcommand === "api" &&
+    args.some((argument) => argument === "--method-file" || argument.startsWith("--method-file="))
+  )
+    throw new Error("Owner proxy Dispatch API calls require an explicit command-line method");
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
+  if (
+    subcommand === "api" &&
+    method === "POST" &&
+    option(args, "--path") === "/api/v1/markdown/round-trip"
+  )
+    return;
   return (
     option(args, "--ref") ??
     option(args, "--issue") ??
@@ -104,7 +117,6 @@ export class DispatchDestinationRefused extends Error {
     super(refusal.reason);
   }
 }
-export class DispatchPostOmitted extends Error {}
 
 export async function refuseDispatchDestination(
   destination: string,
@@ -133,55 +145,4 @@ export async function withVisibleDispatchWrite<T>(
     );
   }
   return run();
-}
-
-export function withDispatchPostBudget<T>(
-  destination: string,
-  env: Environment,
-  body: string | undefined,
-  post: () => Promise<T>,
-  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>
-): Promise<T | undefined> {
-  return withVisibleDispatchWrite(
-    destination,
-    async () => {
-      const origin = isolatedReportOrigin(env);
-      const issue = /^(?:dispatch:\/\/|\/api\/v[12]\/issues\/)?([A-Z][A-Z0-9]*-\d+)(?:\/|$)/.exec(
-        destination
-      )?.[1];
-      const { sent, settled } = await claimReportPost(
-        { destination, body },
-        issue && origin ? { issue, origin } : undefined
-      );
-      if (!sent) return undefined;
-      return withVisibleDispatchWrite(
-        destination,
-        async () => {
-          const result = post();
-          if (settled?.target && settled.target.origin === isolatedReportOrigin(env)) {
-            const { target, count, window } = settled;
-            const record = { destination: `dispatch://${target.issue}`, count, window };
-            try {
-              const response = await summarize(
-                target.issue,
-                `${count} additional owner proxy Dispatch posts were omitted in the previous reporting window.`
-              );
-              if (response.code !== 0)
-                throw new Error(response.stderr || `Dispatch exited ${response.code}`);
-              await appendRunReport({ type: "report_omission_posted", ...record });
-            } catch (error) {
-              await appendRunReport({
-                type: "report_omission_post_failed",
-                ...record,
-                error: String(error),
-              }).catch((journalError: unknown) => console.error(String(journalError)));
-            }
-          }
-          return result;
-        },
-        env
-      );
-    },
-    env
-  );
 }

@@ -42,7 +42,7 @@ export function savedSpecNoticePlan(records: readonly ProxyEntry[], editKey: str
   return row && readNoticePlan(row);
 }
 
-registerEntryType("learning_spec_notice_plan", (entry) => {
+registerEntryType("learning_spec_notice_plan", (entry): undefined => {
   if (
     entry.kind !== "proxy" ||
     typeof entry.edit_key !== "string" ||
@@ -62,7 +62,7 @@ function nativeID(value: unknown): value is string {
   return typeof value === "string" && followupID.test(value);
 }
 
-registerEntryType("learning_spec_followup", (entry) => {
+registerEntryType("learning_spec_followup", (entry): undefined => {
   if (
     entry.kind !== "proxy" ||
     typeof entry.followup_key !== "string" ||

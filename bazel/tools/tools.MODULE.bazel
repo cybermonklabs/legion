@@ -283,6 +283,24 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "lean_machcsl_r24_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    pin_file = "//packages/envoy/cmd/event-jobs:leanreader/lean-toolchain",
+    pin_prefix = "theorem-labs/lean4:v",
+    row = "lean-machcsl-r24",
+    strip_prefix = "lean-v4.36-machcsl-r24-linux",
+)
+
+ci_tools_archive(
+    name = "lean_machcsl_r26_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "lean-machcsl-r26",
+    strip_prefix = "lean-v4.36-machcsl-r26-linux",
+)
+
+ci_tools_archive(
     name = "nats_server_2_10_29_linux_amd64",
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -603,7 +621,7 @@ npm_pinned_tarball = use_repo_rule("//bazel:ci_tools.bzl", "npm_pinned_tarball")
 npm_pinned_tarball(
     name = "claude_code_linux_amd64",
     build_file_content = 'exports_files(["claude"])',
-    integrity = {"2.1.311": "sha512-dk1lVMt7n+NlYucKM7dLp/PfrK32pa/4oKQkacfazlSj8rG+hkH67wnDnaFG9Gs2al3OjK8PTVHgZ2WGHXoWUg=="},
+    integrity = {"2.1.355": "sha512-CSrXimA9mQr3AwlocgHq2Z0lIgEx23ISql434RXyrbVCVShcg5UWKJc0whjK9r5rrqsnTHjNV8lUPGOm6u+tjQ=="},
     package = "@anthropic-ai/claude-code-linux-x64",
     pin = "//:.claude-code-pin",
 )
@@ -611,7 +629,7 @@ npm_pinned_tarball(
 npm_pinned_tarball(
     name = "claude_code_linux_arm64",
     build_file_content = 'exports_files(["claude"])',
-    integrity = {"2.1.311": "sha512-yZwDmtXmoZcFcCjCaoznOKqjrjjdQyc6PVuh6brANqQcaKpP+WZGuFlgUjgQh86u8HBybHZBB60WWOumKpO6uQ=="},
+    integrity = {"2.1.355": "sha512-gNPofWp8akdE9/EkbIW+KE+Ib1lLcmmFZ0DatuU1LU4JxlPlVY8omN4Oxq/JfhqzUgCao64spdrxzQCP3jqxag=="},
     package = "@anthropic-ai/claude-code-linux-arm64",
     pin = "//:.claude-code-pin",
 )

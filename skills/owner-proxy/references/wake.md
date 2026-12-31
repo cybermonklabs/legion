@@ -8,7 +8,7 @@ Keep the config path in the session brief.
 
 2. **Start on the owner's message.** Claim `owner-proxy-<owner.github>` with `envoy_role_set` if the session launcher did not claim it. Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" start --config <path>` and reply with the status. Keep the role across ordinary wakes and status requests.
 
-3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped` and `error` before using its work. A stopped result ends this wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
+3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped`, `error` and `deadline_exceeded` before using its work. A stopped result ends this wake. A `deadline_exceeded` result leaves saved observations for the next wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
 
 4. **Route the work in the returned order.** For a `review` row, run `owner-proxy review` and `owner-proxy report`.
    Give the complete work row with a `slot` to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. An `intent` row uses the act command for its kind and phase.

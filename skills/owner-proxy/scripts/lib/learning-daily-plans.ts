@@ -12,6 +12,7 @@ import type { DailyEdit } from "./learning-daily-documents.ts";
 import { editResult, partitionSpecEdits } from "./learning-daily-drafts.ts";
 import { learningEventHead } from "./learning-daily-events.ts";
 import {
+  type DailyReadConfig,
   DailyReadFailure,
   dailyHistoryReader,
   readDailySpecMetadata,
@@ -19,14 +20,20 @@ import {
 } from "./learning-daily-history-read.ts";
 import { proposeEdits } from "./learning-daily-propose.ts";
 import { planDeselectedLearningReverts } from "./learning-daily-reverts.ts";
-import { dayPlans, pendingDailyAsks, unfinishedBatch } from "./learning-daily-schedule.ts";
+import {
+  type DailyAskCandidate,
+  dayPlans,
+  pendingDailyAsks,
+  possibleDailyAsk,
+  unfinishedBatch,
+} from "./learning-daily-schedule.ts";
 import { dailySourceRead, ownerWords } from "./learning-daily-sources.ts";
 import { readLandedDraftEdit } from "./learning-draft-history-resolution.ts";
 import { learningReviewAskId } from "./learning-review-ref.ts";
 import { dailyRunInput } from "./learning-run-input.ts";
 
 export async function planDailyEdits(
-  config: ProxyConfig,
+  config: ProxyConfig & DailyReadConfig,
   records: ProxyEntry[],
   day: string,
   startedAt: Date,
@@ -71,21 +78,26 @@ export async function planDailyEdits(
     if (!noteReadFailure(ref, error)) deferredProjects.add(project);
   };
   const pendingAsks = new Set<string>();
-  const unreadableRoots: string[] = [];
-  for await (const pending of pendingDailyAsks(records, owner, undefined, config)) {
+  const askCandidates: DailyAskCandidate[] = [];
+  for await (const pending of pendingDailyAsks(
+    records,
+    owner,
+    undefined,
+    config,
+    undefined,
+    (candidate) => askCandidates.push(candidate)
+  )) {
     if ("error" in pending) {
       const [root] = pending.roots;
       if (pending.knownId) pendingAsks.add(pending.knownId);
       if (pending.error instanceof DailyReadFailure)
         askReadFailures.set(pending.key, pending.error);
-      if (!noteReadFailure(root, pending.error)) {
-        unreadProjects.add(pending.project);
-        unreadableRoots.push(...pending.roots.map((ref) => ref.toLowerCase()));
-      }
+      noteReadFailure(root, pending.error);
     } else {
       pendingAsks.add(pending.id);
     }
   }
+  const possiblyOwnAsk = possibleDailyAsk(askCandidates);
   const sources = sourceWindowOpen
     ? await ownerWords(
         config,
@@ -97,7 +109,7 @@ export async function planDailyEdits(
         (_project, ref, error) => noteReadFailure(ref, error),
         {
           ids: pendingAsks,
-          unreadableRoots,
+          possiblyOwnAsk,
         },
         { storeFrom: bounds.from, storeTo: bounds.to }
       )
@@ -124,7 +136,8 @@ export async function planDailyEdits(
     unreadProjects,
     unreadArtifacts,
     (artifact, version, immutable, project) => readHistory(artifact, project, version, immutable),
-    noteReadFailure
+    noteReadFailure,
+    possiblyOwnAsk
   );
   const beforeSettlement = records.length;
   await settlePrevious();

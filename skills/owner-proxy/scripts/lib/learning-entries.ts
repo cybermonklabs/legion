@@ -13,7 +13,7 @@ function fields(entry: ProxyEntry, names: string[]) {
   }
 }
 
-registerEntryType("owner_answer", (entry) => {
+registerEntryType("owner_answer", (entry): undefined => {
   if (entry.trigger === undefined) return;
   fields(entry, ["answer", "link", "source", "trigger", "project"]);
   if (entry.decision_interval === undefined) {
@@ -26,7 +26,7 @@ registerEntryType("owner_answer", (entry) => {
     throw new Error("A bounded owner answer needs a deployment interval and its observation time");
   }
 });
-registerEntryType("principle_line", (entry) => {
+registerEntryType("principle_line", (entry): undefined => {
   fields(entry, ["line"]);
   if (entry.destination !== undefined || entry.answer_id !== undefined) {
     fields(entry, ["answer_id", "answer_link", "destination"]);
@@ -60,14 +60,14 @@ registerEntryType("principle_line", (entry) => {
     throw new Error("An unverified draft can only go to review and cannot replace a principle");
   }
 });
-registerEntryType("principle_retired", (entry) => {
+registerEntryType("principle_retired", (entry): undefined => {
   if (entry.principle_id === undefined && hasText(entry.line_id)) return;
   fields(entry, ["principle_id", "reason"]);
 });
-registerEntryType("principle_file_restored", (entry) => {
+registerEntryType("principle_file_restored", (entry): undefined => {
   fields(entry, ["principle_id", "link"]);
 });
-registerEntryType("principle_file_change", (entry) => {
+registerEntryType("principle_file_change", (entry): undefined => {
   fields(entry, ["principle_id", "path"]);
   if (entry.operation !== "publish" && entry.operation !== "restore")
     throw new Error("A principles file change needs a supported operation");
@@ -85,19 +85,19 @@ registerEntryType("principle_file_change", (entry) => {
       throw new Error("A principles file change needs a valid transaction state");
   }
 });
-registerEntryType("principle_update", (entry) => {
+registerEntryType("principle_update", (entry): undefined => {
   fields(entry, ["principle_id", "destination", "link"]);
 });
-registerEntryType("learning_skipped", (entry) => {
+registerEntryType("learning_skipped", (entry): undefined => {
   fields(entry, ["answer_id", "reason"]);
 });
-registerEntryType("principle_target", (entry) => {
+registerEntryType("principle_target", (entry): undefined => {
   fields(entry, ["principle_id", "publication_id"]);
   if (!entry.target || typeof entry.target !== "object" || Array.isArray(entry.target)) {
     throw new Error("A principle target needs a publication destination");
   }
 });
-registerEntryType("learning_attribution", (entry) => {
+registerEntryType("learning_attribution", (entry): undefined => {
   fields(entry, ["source_entry", "reason", "link", "project"]);
   if (!decisionInterval(entry.decision_interval))
     throw new Error("Learning attribution needs both decision bounds");

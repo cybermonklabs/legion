@@ -1,6 +1,6 @@
 import { PROJECT_KEY, type ProxyConfig } from "./config.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { DailyReadFailure, getDailyFact, readDailyFact } from "./learning-daily-history-read.ts";
 import {
   assertDailySourceCoverage,
@@ -62,9 +62,7 @@ export async function verifyDailySourceCoverage(
           if (access?.project === project && access.visibility === "private") return;
           if (access?.project === project && access.visibility === "public")
             throw new Error(`The public daily source store did not include Dispatch event ${id}`);
-          throw new UnreadableDispatchFact(
-            `Dispatch did not establish access for project ${project}`
-          );
+          throw new UnreadableJudgeFact(`Dispatch did not establish access for project ${project}`);
         }
       );
     } catch (error) {

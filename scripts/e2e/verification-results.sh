@@ -146,7 +146,7 @@ else
 fi
 if [ -z "$nats_bin" ]; then
   nats_bin=$work/bin/natsd
-  go -C "$root/packages/envoy" build -o "$nats_bin" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$nats_bin" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
 fi
 pass
@@ -214,6 +214,7 @@ verification_settings=(
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
   ENVOY_URL="http://127.0.0.1:$envoy_port"
   NATS_URLS="$nats_url"
+  ENVOY_MACHINE_ID=dispatch-local
 )
 if [ -z "$dispatch_port" ]; then
   setting_flags "${verification_settings[@]}"

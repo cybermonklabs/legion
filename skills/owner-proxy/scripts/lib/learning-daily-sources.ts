@@ -43,7 +43,11 @@ export async function ownerWords(
   head: number | undefined,
   seen: ReadonlySet<string>,
   unavailable: (project: string, ref: string, error: unknown) => void,
-  pending: { ids: ReadonlySet<string>; unreadableRoots: readonly string[] },
+  pending: {
+    ids: ReadonlySet<string>;
+    unreadableRoots?: readonly string[];
+    possiblyOwnAsk?: (ref: string) => boolean | Promise<boolean>;
+  },
   window: { storeFrom?: Date; storeTo?: Date } = {}
 ) {
   const owner = config.owner.email.toLowerCase();
@@ -106,11 +110,12 @@ export async function ownerWords(
       id !== undefined &&
       (known.has(id) ||
         pending.ids.has(id) ||
-        pending.unreadableRoots.some((root) => ref.startsWith(`${root}/ask/`)))
+        pending.unreadableRoots?.some((root) => ref.startsWith(`${root}/ask/`)) === true)
     );
   }
   const excluded = {
     ask: (ref: string) => ownAsk(ref) || isGeneratedSampleAsk(samples, ref),
+    possiblyOwnAsk: pending.possiblyOwnAsk,
     seen,
     answers: proxyAnswers,
   };

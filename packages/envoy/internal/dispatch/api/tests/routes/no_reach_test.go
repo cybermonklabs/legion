@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -190,7 +192,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	followerRows := func(ask string) []string {
 		t.Helper()
 		var sessions []string
-		for _, row := range apitest.DecodeBody[api.AskFollowersReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
+		for _, row := range apitest.DecodeBody[askroutes.AskFollowersRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
 			sessions = append(sessions, "session:"+row.SessionID)
 		}
 		sort.Strings(sessions)
@@ -466,7 +468,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		if core.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
-			code, _, _ := core.CodePairForTest(route.Version, apicode.QueryKeyUnknown)
+			code, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal core.QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
@@ -516,6 +518,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"issue": {owned.issue}, "owner": {"acme"}, "repo": {"widgets"},
 		"number": {"17"}, "sha": {strings.Repeat("a", 40)},
 	}.Encode()
+	referencedBy := url.Values{
+		"to": {"dispatch://" + owned.issue}, "surface": {"header"},
+		"kind": {"mentions,child_of,blocked_by,attached_to"}, "node_kind": {"artifact,block,comment,issue"},
+	}.Encode()
 	return map[string]string{
 		"GET /api/v1/search-records":               searchedWindow,
 		"GET /api/v1/search":                       url.Values{"q": {"project"}}.Encode(),
@@ -524,6 +530,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
 		"GET /api/v1/reference-reads":              referenceReads,
 		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
+		"GET /api/v1/reference-rows":               referencedBy,
+		"GET /api/v1/reference-row-count":          referencedBy,
 		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
@@ -542,6 +550,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-reads":       referenceReads,
 		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/reference-rows":        referencedBy,
+		"GET /api/v2/reference-row-count":   referencedBy,
 		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v2/lenses":                url.Values{"on": {spec}}.Encode(),
 		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),

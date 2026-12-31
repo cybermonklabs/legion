@@ -121,6 +121,7 @@ export function registerLearningCommands() {
   registerDispatchDecisionObserver(observeDispatchAnswer);
   registerWakeHooks({
     async beforeWork(input, state) {
+      if (!state) return;
       await holdDailyLearningCards(input.config, input.ledger, state);
       await prepareLearningWake(input, state);
     },

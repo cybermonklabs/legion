@@ -6,13 +6,13 @@ import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { isCompletedRepairAlias, sourceConfirmedDispatchRepair } from "./learning-confirmation.ts";
 import { DailyReadFailure, readDailyFact } from "./learning-daily-history-read.ts";
 import { uuid } from "./learning-daily-store-identity.ts";
 import { savedLearningCommit } from "./learning-dispatch-create.ts";
 import type { Ledger } from "./ledger.ts";
-import { appendRunReportOnce, withDailyReportDelivery } from "./run-report-file.ts";
+import { appendRunReportOnce, runReportPath, withRunReport } from "./run-report-file.ts";
 
 function repairAttempts(
   completion: ProxyEntry,
@@ -90,7 +90,7 @@ async function readNativeRepair(
         typeof ask.artifact_id !== "string" ||
         !uuid.test(ask.artifact_id)
       )
-        throw new UnreadableDispatchFact(`Dispatch did not return the repaired ask ${target.id}`);
+        throw new UnreadableJudgeFact(`Dispatch did not return the repaired ask ${target.id}`);
       return ask.artifact_id;
     });
     await read(`/api/v1/artifacts/${artifact}`, (body) => {
@@ -102,7 +102,7 @@ async function readNativeRepair(
         doc.issue_key !== null ||
         (target.artifact !== artifact && target.artifact !== doc.slug)
       )
-        throw new UnreadableDispatchFact(
+        throw new UnreadableJudgeFact(
           `Dispatch did not identify the repaired ask's document ${artifact}`
         );
     });
@@ -119,7 +119,7 @@ async function readNativeRepair(
       (artifact !== undefined && event.artifact_id !== artifact) ||
       payload?.id !== target.id
     )
-      throw new UnreadableDispatchFact(`Dispatch did not return the repaired answer event ${id}`);
+      throw new UnreadableJudgeFact(`Dispatch did not return the repaired answer event ${id}`);
     return { row: event, payload };
   });
   const actor = asObject(row?.actor);
@@ -179,89 +179,93 @@ export async function recoverCompletedDispatchRepairs(
     return [{ completion, original, ref: original.item }];
   });
   if (!candidates.length) return;
-  await withDailyReportDelivery(async () => {
-    const latest = await ledger.readDays();
-    for (const { completion, original, ref } of candidates) {
-      if (hasBoundCheckpoint(completion, original, latest)) continue;
-      const terminal = latest.find(
-        (row) =>
-          row.verdict === "cannot_judge" && row.item === ref && row.revision === completion.id
-      );
-      if (
-        terminal?.failure_key &&
-        latest.some((row) => row.type === "report" && row.failure_key === terminal.failure_key)
-      )
-        continue;
-      const attempts = repairAttempts(completion, original, latest);
-      const receipt = asObject(completion.repair);
-      let binding: NativeRepairBinding | undefined;
-      try {
-        if (receipt) binding = await readNativeRepair(config, original, receipt, completion.id);
-      } catch (error) {
-        if (!(error instanceof DailyReadFailure)) throw error;
-        onReadError(original, error);
-        continue;
-      }
-      const bound = binding
-        ? attempts.filter((attempt) =>
-            latest.some(
-              (send) =>
-                send.type === "review_repair_attempt" &&
-                send.stage === "sending" &&
-                send.attempt_id === attempt.id &&
-                send.session === binding.session &&
-                send.judge_session === binding.session &&
-                send.token_id === binding.token &&
-                isDeepStrictEqual(send.write_request, attempt.write_request)
-            )
-          )
-        : [];
-      const attempt = bound.length === 1 ? bound[0] : undefined;
-      const session = proxySession();
-      if (attempt && binding && receipt) {
-        const { id: _, at: _at, write_request: _write, ...fields } = attempt;
-        const checkpoint = newEntry({
-          ...fields,
-          stage: "repaired",
-          state: "final",
-          attempt_id: attempt.id,
-          judge_session: binding.session,
-          token_id: binding.token,
-          receipt,
-          recovered_by: session,
-        });
-        if (sourceConfirmedDispatchRepair(checkpoint, original, attempt)) {
-          const saved = await ledger.append(checkpoint, { ifRunning: true });
-          latest.push(saved);
-          records.push(saved);
+  await withRunReport(
+    false,
+    async () => {
+      const latest = await ledger.readDays();
+      for (const { completion, original, ref } of candidates) {
+        if (hasBoundCheckpoint(completion, original, latest)) continue;
+        const terminal = latest.find(
+          (row) =>
+            row.verdict === "cannot_judge" && row.item === ref && row.revision === completion.id
+        );
+        if (
+          terminal?.failure_key &&
+          latest.some((row) => row.type === "report" && row.failure_key === terminal.failure_key)
+        )
+          continue;
+        const attempts = repairAttempts(completion, original, latest);
+        const receipt = asObject(completion.repair);
+        let binding: NativeRepairBinding | undefined;
+        try {
+          if (receipt) binding = await readNativeRepair(config, original, receipt, completion.id);
+        } catch (error) {
+          if (!(error instanceof DailyReadFailure)) throw error;
+          onReadError(original, error);
           continue;
         }
+        const bound = binding
+          ? attempts.filter((attempt) =>
+              latest.some(
+                (send) =>
+                  send.type === "review_repair_attempt" &&
+                  send.stage === "sending" &&
+                  send.attempt_id === attempt.id &&
+                  send.session === binding.session &&
+                  send.judge_session === binding.session &&
+                  send.token_id === binding.token &&
+                  isDeepStrictEqual(send.write_request, attempt.write_request)
+              )
+            )
+          : [];
+        const attempt = bound.length === 1 ? bound[0] : undefined;
+        const session = proxySession();
+        if (attempt && binding && receipt) {
+          const { id: _, at: _at, write_request: _write, ...fields } = attempt;
+          const checkpoint = newEntry({
+            ...fields,
+            stage: "repaired",
+            state: "final",
+            attempt_id: attempt.id,
+            judge_session: binding.session,
+            token_id: binding.token,
+            receipt,
+            recovered_by: session,
+          });
+          if (sourceConfirmedDispatchRepair(checkpoint, original, attempt)) {
+            const saved = await ledger.append(checkpoint, { ifRunning: true });
+            latest.push(saved);
+            records.push(saved);
+            continue;
+          }
+        }
+        const anchor = attempts.length === 1 ? attempts[0]?.id : undefined;
+        const key = `owner-proxy:dispatch-committed-unattributed:review-repair:${anchor ?? `completion:${completion.id}`}`;
+        const write = { key, ref, operation: "review_repair" } as const;
+        const existing = savedLearningCommit(latest, write);
+        const report =
+          existing ??
+          (await ledger.append(
+            newEntry({
+              type: "report",
+              kind: "proxy",
+              state: "committed_unattributed",
+              session,
+              actor: `agent:${session}`,
+              failure_type: "dispatch_committed_unattributed",
+              failure_key: key,
+              failure_item: ref,
+              write_operation: write.operation,
+            }),
+            { ifRunning: true }
+          ));
+        if (!existing) {
+          latest.push(report);
+          records.push(report);
+        }
+        await appendRunReportOnce({ ...report, failure_key: key });
       }
-      const anchor = attempts.length === 1 ? attempts[0]?.id : undefined;
-      const key = `owner-proxy:dispatch-committed-unattributed:review-repair:${anchor ?? `completion:${completion.id}`}`;
-      const write = { key, ref, operation: "review_repair" } as const;
-      const existing = savedLearningCommit(latest, write);
-      const report =
-        existing ??
-        (await ledger.append(
-          newEntry({
-            type: "report",
-            kind: "proxy",
-            state: "committed_unattributed",
-            session,
-            actor: `agent:${session}`,
-            failure_type: "dispatch_committed_unattributed",
-            failure_key: key,
-            failure_item: ref,
-            write_operation: write.operation,
-          }),
-          { ifRunning: true }
-        ));
-      if (!existing) {
-        latest.push(report);
-        records.push(report);
-      }
-      await appendRunReportOnce({ ...report, failure_key: key });
-    }
-  });
+    },
+    `${runReportPath()}.delivery.lock`
+  );
 }

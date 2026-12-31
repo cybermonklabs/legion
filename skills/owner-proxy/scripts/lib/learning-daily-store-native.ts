@@ -2,7 +2,7 @@ import { askItem } from "../kinds/dispatch/shape.ts";
 import { PROJECT_KEY } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import {
   type DailyReadConfig,
   getDailyFact,
@@ -95,7 +95,7 @@ async function ownerPostText(
       binding,
       `Dispatch event ${scope.revision} owner's post`,
       async () => {
-        throw new UnreadableDispatchFact("Dispatch did not return the owner's post text and date");
+        throw new UnreadableJudgeFact("Dispatch did not return the owner's post text and date");
       }
     );
   }
@@ -111,7 +111,7 @@ async function ownerPostText(
       held.body.length <= body.length ||
       !held.body.startsWith(body)
     )
-      throw new UnreadableDispatchFact("Dispatch did not prove the full text at the owner's post");
+      throw new UnreadableJudgeFact("Dispatch did not prove the full text at the owner's post");
     return held.body;
   });
 }
@@ -121,7 +121,12 @@ export async function nativeDailyWords(
   config: DailyReadConfig,
   records: readonly ProxyEntry[],
   samples: LearningSamples,
-  excluded: { ask(ref: string): boolean; seen: ReadonlySet<string>; answers: ReadonlySet<number> }
+  excluded: {
+    ask(ref: string): boolean;
+    possiblyOwnAsk?: (ref: string) => boolean | Promise<boolean>;
+    seen: ReadonlySet<string>;
+    answers: ReadonlySet<number>;
+  }
 ): Promise<OwnerWords | undefined> {
   const owner = config.owner.email.toLowerCase();
   const { id: eventId, type, actor, project, issue_key, artifact_id, payload, created_at } = event;
@@ -171,6 +176,7 @@ export async function nativeDailyWords(
     const kind = message ? "message" : "comment";
     const link = `${root}/${kind}/${body.id}`;
     if (excluded.seen.has(link)) return;
+    if (ref !== root && (await excluded.possiblyOwnAsk?.(ref))) return;
     const path = message
       ? `/api/v1/issues/${issue_key}/messages/${body.id}`
       : `/api/v1/comments/${body.id}`;
@@ -194,6 +200,7 @@ export async function nativeDailyWords(
   const item = askItem({ ...body, project, issue_key, artifact_id }, body.kind);
   const kind = body.kind === "question" ? "questions" : "approvals";
   if (item.item !== ref || isSelectedSample(samples, kind, item.item, item.revision)) return;
+  if (kind === "questions" && (await excluded.possiblyOwnAsk?.(ref))) return;
   const answer = dispatchLesson(
     {
       id: eventId,

@@ -1,7 +1,7 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import {
   readLearning,
@@ -76,7 +76,7 @@ export async function recoverDailyWrite<T>(
 export function dailyWriteEventHead(root: string, read = readLearning, after = 0) {
   return read(`${root}/events?order=desc&limit=1`, (page) => {
     if (!Array.isArray(page) || page.length > 1)
-      throw new UnreadableDispatchFact(`Dispatch did not return the event head for ${root}`);
+      throw new UnreadableJudgeFact(`Dispatch did not return the event head for ${root}`);
     if (page.length === 0 && after === 0) return 0;
     const { id, seq } = asObject(page[0]) ?? {};
     if (
@@ -87,7 +87,7 @@ export function dailyWriteEventHead(root: string, read = readLearning, after = 0
       !Number.isSafeInteger(seq) ||
       seq < 1
     )
-      throw new UnreadableDispatchFact(`Dispatch did not identify the event head for ${root}`);
+      throw new UnreadableJudgeFact(`Dispatch did not identify the event head for ${root}`);
     if (seq < after)
       throw new Error(`Dispatch's event head precedes the saved position for ${root}`);
     return seq;

@@ -1,4 +1,4 @@
-import { registeredKind, type WorkItem } from "./kinds/registry.ts";
+import type { WorkItem } from "./kinds/registry.ts";
 import { registerCommand, runCommand } from "./lib/cli.ts";
 import { judgeCommand } from "./lib/judge.ts";
 import { registerLearningCommands } from "./lib/learning-command.ts";
@@ -9,7 +9,6 @@ import { recordCommand } from "./lib/record.ts";
 registerCommand("judge", (args, configPath) =>
   judgeCommand<WorkItem>(args, configPath, {
     preparePackets: prepareDispatchPackets,
-    registeredJudge: (kind) => registeredKind(kind)?.judge,
   })
 );
 registerCommand("record", recordCommand);

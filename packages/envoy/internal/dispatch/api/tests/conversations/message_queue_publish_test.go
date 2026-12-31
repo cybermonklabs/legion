@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,8 +17,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,8 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func publishedBy(t *testing.T, deps core.Deps) []contracts.Envelope {
@@ -159,7 +165,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 // A send the registry let through and the listener answered 404 is the same fact as the registry's
 // own 404, so it is queued too, as the very envelope the listener's route would have stored had
 // it held the record, and a repeat under the same key is the duplicate the stream reports rather
-// than a second copy. A publish that fails queues nothing: the attempt fails with the publish's
+// than a second copy. A publish that is refused queues nothing: the attempt fails with the publish's
 // own error after the listener's, so the person can retry it.
 func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testing.T) {
 	t.Parallel()
@@ -209,9 +215,9 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		}
 	})
 
-	t.Run("a publish that fails settles failed with both reasons", func(t *testing.T) {
+	t.Run("a publish that is refused settles failed with both reasons", func(t *testing.T) {
 		listener, _ := sendFindsNoSessionListener(t)
-		refusal := errors.New("nats: no responders available for request")
+		refusal := &bus.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20}
 		handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
 			EnvoyURL: listener.URL, AgentPublisher: failingAgentPublisher{err: refusal}, Relay: true,
 		})
@@ -225,9 +231,100 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		if attempt.State != "failed" || attempt.Error == nil ||
 			!strings.HasPrefix(*attempt.Error, "no live session s1") ||
 			!strings.Contains(*attempt.Error, refusal.Error()) || attempt.EnvelopeID != nil {
-			t.Fatalf("delivery whose publish failed = %#v, want it failed naming no live session and the publish's error", attempt)
+			t.Fatalf("delivery whose publish was refused = %#v, want it failed naming no live session and the publish's error", attempt)
 		}
 	})
+}
+
+func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the bus client: %v", err)
+	}
+	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	subject := contracts.LegacyAgentSubject("ghost")
+	stored := func() (copies uint64, last *natsgo.RawStreamMsg) {
+		t.Helper()
+		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		if last, err = js.GetLastMsg(bus.Stream, subject); err != nil {
+			t.Fatalf("read the newest copy on %s: %v", subject, err)
+		}
+		return info.State.Subjects[subject], last
+	}
+
+	var live atomic.Bool
+	var publishes, sends atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case live.Load() && r.Method == http.MethodGet && r.URL.Path == "/v1/registry/ghost":
+			_, _ = w.Write([]byte(`{"session_id":"ghost","title":"planner","capabilities":["aside","btw","steer"]}`))
+		case live.Load() && r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			sends.Add(1)
+			var sent struct {
+				listenerSendBody
+				DirectSend listenerwire.DirectSend `json:"direct_send"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Errorf("decode the listener send: %v", err)
+			}
+			item, err := sent.envelope()
+			if err != nil {
+				t.Error(err)
+			}
+			ack, err := client.PublishEnrolledDirectSend(r.Context(), item.Topic, item, bus.StoredMsgID(item), sent.DirectSend, "epoch")
+			if err != nil {
+				t.Errorf("store the listener's send: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": item.EventID, "recipient": "ghost", "duplicate": ack.Duplicate})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no live session ghost","state":"gone"}`))
+		}
+	}))
+	testcleanup.Add(t, listener.Close)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
+		AgentPublisher: agentPublisherFunc(func(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+			publishes.Add(1)
+			if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
+				t.Errorf("store Dispatch's own copy: %v", err)
+			}
+			return false, bus.ErrUnacknowledged
+		}),
+	})
+	message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "ghost", map[string]any{"body": "Anyone there?", "delivery": "steer"}, "alice"))
+
+	if err := testserver.RelayOnce(t, served, database, message.ID); err != nil {
+		t.Fatalf("the try whose publish got no answer: %v", err)
+	}
+	copies, first := stored()
+	if attempt := testserver.ReadMessageDelivery(t, database, message.ID, 1); copies != 1 || attempt.State != model.DeliveryStatePending {
+		t.Fatalf("after the publish with no answer the stream holds %d copies and the attempt is %#v, want one copy and the attempt pending", copies, attempt)
+	}
+	live.Store(true)
+	if err := testserver.RelayOnce(t, served, database, message.ID); err != nil {
+		t.Fatalf("the try that finds the session live: %v", err)
+	}
+	if copies, last := stored(); copies != 1 || last.Sequence != first.Sequence {
+		t.Fatalf("the stream holds %d copies on %s, stored under %q and %q; want the message once", copies, subject,
+			first.Header.Get(natsgo.MsgIdHdr), last.Header.Get(natsgo.MsgIdHdr))
+	}
+	if publishes.Load() != 1 || sends.Load() != 1 {
+		t.Fatalf("the relay made %d publishes and %d sends, want one of each", publishes.Load(), sends.Load())
+	}
+	if attempt := testserver.ReadMessageDelivery(t, database, message.ID, 1); attempt.State != model.DeliveryStateSent || !attempt.Duplicate || attempt.Error != nil {
+		t.Fatalf("the attempt the listener's send settled = %#v, want it sent as the duplicate of the first copy", attempt)
+	}
 }
 
 // Dispatch queues a message only on the subject of the session its target names. A listener that
@@ -368,7 +465,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: apitest.NewFixedStartFake(), TakeoverWindow: time.Nanosecond, Relay: true,
+		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: time.Nanosecond, Relay: true,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, answerSend)
@@ -819,6 +916,55 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		refusals int
+		want     string
+	}{
+		{name: "the small copy is taken", refusals: 1, want: model.DeliveryStateQueued},
+		{name: "the small copy is refused too", refusals: 2, want: model.DeliveryStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.StoppedAndLive(t)
+			copies := make(chan contracts.Envelope, 3)
+			handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.Url,
+				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+					copies <- envelope
+					if len(copies) <= tc.refusals {
+						return false, fmt.Errorf("a queued copy: %w", bus.ErrTooLarge)
+					}
+					return false, nil
+				}),
+			})
+			message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "ghost", map[string]any{
+				"body": strings.Repeat("a", 2*model.StandInFieldBytes), "delivery": "steer",
+			}, "alice"))
+			attempt := testserver.QueuedAttempt(t, database, message.ID)
+			if attempt.State != tc.want {
+				t.Fatalf("the attempt settled %#v, want %s", attempt, tc.want)
+			}
+			if len(copies) != 2 {
+				t.Fatalf("Dispatch published %d copies, want the whole one and the small one", len(copies))
+			}
+			whole, small := <-copies, <-copies
+			assertQueuedEnvelope(t, whole, "ghost", message, 1, "steer")
+			assertQueuedEnvelope(t, small, "ghost", message, 1, "steer")
+			want := whole
+			want.Payload = model.StandInFrame(whole.Payload)
+			if !reflect.DeepEqual(small, want) || small.Payload == whole.Payload {
+				t.Fatalf("the second copy is %#v, want the first with its payload left out", small)
+			}
+			if tc.want == model.DeliveryStateQueued && (attempt.EnvelopeID == nil || *attempt.EnvelopeID != whole.EventID) {
+				t.Errorf("the attempt names envelope %v, want %s", attempt.EnvelopeID, whole.EventID)
+			}
+		})
+	}
 }
 
 // A targeted message's relay reads its clock again after its fallback renews the attempt's claim,

@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { PROJECT_KEY } from "./config.ts";
 import { asObject, isStrings } from "./json.ts";
-import { requireDispatchReadAnswer, UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { requireDispatchReadAnswer, UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { scopedLearningEvent } from "./learning-daily-events.ts";
 import type { DailyCitedContext } from "./learning-daily-find-check.ts";
 import {
@@ -11,6 +12,7 @@ import {
 import { issueKey, uuid, verifiedOwnerActor } from "./learning-daily-store-identity.ts";
 import { nativeOwnerPost, type OwnerWords } from "./learning-daily-store-native.ts";
 import { learningDispatchGet } from "./learning-dispatch-read.ts";
+import { answerText, dispatchAnswerText } from "./learning-records.ts";
 import { timestampMicros } from "./timestamp.ts";
 
 function location(row: Record<string, unknown>, fallback: string) {
@@ -149,6 +151,64 @@ function citedItemLink(link: string) {
   }
 }
 
+function matchesCitedAnswer(
+  answer: Record<string, unknown> | null | undefined,
+  owner: string,
+  source?: OwnerWords
+) {
+  if (
+    typeof answer?.user !== "string" ||
+    answer.user.toLowerCase() !== owner ||
+    answer.act != null ||
+    typeof answer.at !== "string"
+  )
+    return false;
+  const at = timestampMicros(answer.at);
+  const text = answerText(answer.text);
+  const selected = isStrings(answer.selected) ? [...new Set(answer.selected)].sort() : [];
+  if (at === undefined || (!text && !selected.length)) return false;
+  if (!source) return true;
+  return (
+    (dispatchAnswerText(answer.text) ?? text ?? selected.join(", ")) === source.text &&
+    (source.at === undefined || at === timestampMicros(source.at)) &&
+    (source.selected === undefined ||
+      (isStrings(answer.selected) &&
+        isDeepStrictEqual(selected, [...new Set(source.selected)].sort())))
+  );
+}
+
+function matchesCitedReply(
+  value: unknown,
+  ask: Record<string, unknown>,
+  part: string,
+  source: OwnerWords,
+  owner: string
+) {
+  const reply = asObject(value);
+  const block = asObject(reply?.reply_block);
+  const askId = reply?.ask_id;
+  if (
+    !reply ||
+    typeof reply.id !== "string" ||
+    !uuid.test(reply.id) ||
+    typeof askId !== "string" ||
+    askId !== ask.id ||
+    reply.issue_key !== ask.issue_key ||
+    reply.artifact_id !== ask.artifact_id ||
+    reply.deleted_at != null ||
+    !verifiedOwnerActor(reply.author, owner) ||
+    typeof reply.body !== "string" ||
+    !reply.body.trim() ||
+    reply.body !== source.text ||
+    typeof reply.created_at !== "string" ||
+    block?.block_id !== part ||
+    block.node !== `ask/${askId}#${part}`
+  )
+    return false;
+  const at = timestampMicros(reply.created_at);
+  return at !== undefined && (source.at === undefined || at === timestampMicros(source.at));
+}
+
 async function citedThread(
   source: OwnerWords,
   owner: string,
@@ -158,8 +218,7 @@ async function citedThread(
   if ("specEdit" in source) return JSON.stringify(source.specEdit);
   if (!source.link.startsWith("dispatch://")) return JSON.stringify(source);
   const read = dailyFactReader(config, scope);
-  const unreadable = () =>
-    new UnreadableDispatchFact(`Cannot prove the cited record ${source.link}`);
+  const unreadable = () => new UnreadableJudgeFact(`Cannot prove the cited record ${source.link}`);
   const pinned = /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)\/artifact\/([\da-f-]+)@v(\d+)$/i.exec(
     source.link
   );
@@ -227,24 +286,19 @@ async function citedThread(
     )
       throw unreadable();
     if (kind === "ask") {
+      const current = asObject(item.answer);
       const answer =
-        part === undefined
-          ? asObject(item.answer)
-          : (Array.isArray(envelope.answers) ? envelope.answers : [])
-              .map(asObject)
-              .find((answer) => answer?.id === part);
-      if (
-        typeof item.question !== "string" ||
-        !item.question.trim() ||
-        typeof answer?.user !== "string" ||
-        answer.user.toLowerCase() !== owner ||
-        answer.act != null ||
-        typeof answer.at !== "string" ||
-        timestampMicros(answer.at) === undefined ||
-        (!(typeof answer.text === "string" && answer.text.trim()) &&
-          !(isStrings(answer.selected) && answer.selected.length))
-      )
-        throw unreadable();
+        part === undefined || current?.id === part
+          ? current
+          : Array.isArray(envelope.answers)
+            ? envelope.answers.map(asObject).find((row) => row?.id === part)
+            : undefined;
+      const cited =
+        matchesCitedAnswer(answer, owner, part === undefined ? undefined : source) ||
+        (part !== undefined &&
+          source.selected === undefined &&
+          envelope.replies.some((reply) => matchesCitedReply(reply, item, part, source, owner)));
+      if (!cited || typeof item.question !== "string" || !item.question.trim()) throw unreadable();
     } else if (
       (kind !== "comment" && kind !== "message") ||
       !nativeOwnerPost(body, kind, id, owner)
@@ -258,7 +312,8 @@ async function citedThread(
 export function dailyCitedContext(
   config: DailyReadConfig,
   fallbackAt: string,
-  excludedAsks: ReadonlySet<string>
+  excludedAsks: ReadonlySet<string>,
+  possiblyOwnAsk?: (ref: string) => boolean | Promise<boolean>
 ) {
   const owner = config.owner.email.toLowerCase();
   const threads = new Map<string, Promise<string>>();
@@ -305,6 +360,7 @@ export function dailyCitedContext(
         continue;
       const word = await relatedWord(hit, owner, source.project, read);
       if (!word || word.link === source.link || !Number.isFinite(Date.parse(word.at))) continue;
+      if (asObject(hit)?.kind === "ask" && (await possiblyOwnAsk?.(word.link))) continue;
       (Date.parse(word.at) < at ? earlier : later).push(word);
     }
     return { record, earlier, later, ...(relatedReads.length && { relatedReads }) };

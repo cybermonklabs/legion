@@ -1,0 +1,14 @@
+# nats-session-path-first-side-renews-the-new-path: a listener's word renews the last use of a session on the new path too.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAListenersWordStoresNothingOverAnotherPathOrOneThatIsNotKnown/on-native
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -240,7 +240,7 @@
+ 		case path == "":
+ 			path = Legacy
+ 			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
+-		case path == Legacy:
++		case path == Legacy || path == Native:
+ 			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
+ 		}
+ 		if err != nil {

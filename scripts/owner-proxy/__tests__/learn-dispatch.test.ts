@@ -26,6 +26,16 @@ const sampleJournal = new URL(
   import.meta.url
 ).pathname;
 
+const dispatchRoutes = {
+  "/api/v1/events/log?view=ids&after=10&limit=1000": "index",
+  "/api/v1/events/log?view=ids&after=11&limit=1000": "empty",
+  "/api/v2/events/11?assignee=me&kind=ask": "event",
+  [`/api/v1/issues/${issue}/events?ids=10`]: "repair",
+  "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&view=keys&confirm_empty=true": "inbox",
+  "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&confirm_empty=true": "inbox",
+  [`/api/v1/asks/${ask}`]: "ask",
+};
+
 const dispatchFixture = `#!/bin/sh
 if [ "$#" -ne 5 ] || [ "$1" != api ] || [ "$2" != --expect-owner ] ||
    [ "$3" != '${owner}' ] || [ "$4" != --path ]; then
@@ -33,20 +43,53 @@ if [ "$#" -ne 5 ] || [ "$1" != api ] || [ "$2" != --expect-owner ] ||
   exit 2
 fi
 case "$5" in
-  '/api/v1/events/log?view=ids&after=10&limit=1000') response=index ;;
-  '/api/v1/events/log?view=ids&after=11&limit=1000') printf '%s\\n' '[]'; exit 0 ;;
-  '/api/v2/events/11?assignee=me&kind=ask') response=event ;;
-  '/api/v1/issues/${issue}/events?ids=10')
-    printf '%s' "$5" > "$T7_DISPATCH_FIXTURE.repair-read"
-    response=repair
-    ;;
-  '/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&view=keys&confirm_empty=true'|\
-  '/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&confirm_empty=true') response=inbox ;;
-  '/api/v1/asks/${ask}') response=ask ;;
+${Object.entries(dispatchRoutes)
+  .map(([path, response]) => `  '${path}') response=${response} ;;`)
+  .join("\n")}
   *) printf 'Unserved fixture request %s\\n' "$5" >&2; exit 2 ;;
 esac
+if [ "$response" = empty ]; then printf '%s\\n' '[]'; exit 0; fi
+if [ "$response" = repair ]; then printf '%s' "$5" > "$T7_DISPATCH_FIXTURE.repair-read"; fi
 IFS= read -r body < "$T7_DISPATCH_FIXTURE.$response" || exit 2
 printf '%s\\n' "$body"
+`;
+
+const dispatchPreload = `
+const routes = ${JSON.stringify(dispatchRoutes)};
+const spawn = Bun.spawn;
+Bun.spawn = (options, ...rest) => {
+  const command = options?.cmd;
+  if (command?.[0] !== "agent-secrets" && command?.[0] !== "dispatch")
+    return Reflect.apply(spawn, Bun, [options, ...rest]);
+  const read = async () => {
+    const denied = (stderr) => ({ code: 2, stdout: "", stderr });
+    let args = command;
+    if (command[0] === "agent-secrets") {
+      const separator = command.indexOf("--");
+      if (command[1] !== "FIXTURE_READ=DISPATCH_TOKEN" || separator < 0)
+        return denied("Unexpected fixture credential request");
+      args = command.slice(separator + 1);
+    }
+    const [binary, method, expectOwner, owner, pathFlag, path] = args;
+    if (args.length !== 6 || binary !== "dispatch" || method !== "api" ||
+        expectOwner !== "--expect-owner" || owner !== ${JSON.stringify(owner)} || pathFlag !== "--path")
+      return denied("Unexpected Dispatch command");
+    if (!Object.hasOwn(routes, path)) return denied("Unserved fixture request " + path);
+    const response = routes[path];
+    const file = process.env.T7_DISPATCH_FIXTURE;
+    if (response === "repair") await Bun.write(file + ".repair-read", path);
+    const stdout = response === "empty" ? "[]\\n" : await Bun.file(file + "." + response).text();
+    return { code: 0, stdout, stderr: "" };
+  };
+  const result = read().catch((error) => ({ code: 2, stdout: "", stderr: String(error) }));
+  const output = (channel) => new ReadableStream({
+    async start(controller) {
+      controller.enqueue(Buffer.from((await result)[channel]));
+      controller.close();
+    },
+  });
+  return { exited: result.then(({ code }) => code), stdout: output("stdout"), stderr: output("stderr"), kill() {} };
+};
 `;
 
 test("the native answer fixture refuses unscoped reads and malformed event selectors", async () => {
@@ -78,7 +121,7 @@ test("the native answer fixture refuses unscoped reads and malformed event selec
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 5_000);
+});
 
 async function executable(path: string, content: string) {
   await writeFile(path, content);
@@ -99,277 +142,277 @@ test.each([
   "other_repair_answer",
   "completion_only_repair",
   "native_repair_checkpoint_recovered",
-] as const)(
-  "wake records native Dispatch answers for %s",
-  async (variant) => {
-    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-fixture-"));
-    try {
-      await symlink(process.execPath, join(dir, "bun"));
-      await Promise.all([
-        executable(join(dir, "dispatch"), dispatchFixture),
-        executable(
-          join(dir, "agent-secrets"),
-          '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
-        ),
-      ]);
-      const now = new Date();
-      const opened = new Date(now.getTime() - 500).toISOString().replace("Z", "123Z");
-      const answered = now.toISOString().replace("Z", "456Z");
-      const answer = {
-        id: "fd4ab8db-40b6-4653-abec-64071759f213",
-        user: owner,
-        selected: ["Keep"],
-        text: sourceText,
-        at: answered,
-        ...(variant === "corrected_repair" && {
-          repository: "example/bound-repository",
-          replacement: { id: "the-replacement" },
-        }),
-      };
-      const tokenAct = {
-        session: "delegated-writer",
-        session_proven: true,
-        token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b",
-      };
-      const previous = {
-        user: owner,
-        at: opened,
-        selected: ["Remove"],
-        text: "Remove the old replica as soon as traffic moves.",
-        act: tokenAct,
-      };
-      const delegated = variant === "token";
-      const nativeReceipt =
-        variant === "read_back" || variant === "late_confirmation" || variant === "wrong_token";
-      const completionOnly = variant === "completion_only_repair";
-      const recoverCheckpoint = variant === "native_repair_checkpoint_recovered";
-      const repaired =
-        variant === "corrected_repair" ||
-        variant === "corrected_repair_text" ||
-        variant === "other_repair_answer" ||
-        completionOnly ||
-        recoverCheckpoint;
-      const repairedAnswerId = "93c579e9-acef-4e23-8957-4796f0d6c3f5";
-      const correcting = variant === "correction" || nativeReceipt || repaired;
-      const predecessor = nativeReceipt
+] as const)("wake records native Dispatch answers for %s", async (variant) => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-fixture-"));
+  try {
+    await symlink(process.execPath, join(dir, "bun"));
+    await Promise.all([
+      executable(join(dir, "dispatch"), dispatchFixture),
+      writeFile(join(dir, "dispatch-preload.mjs"), dispatchPreload),
+      executable(
+        join(dir, "agent-secrets"),
+        '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+      ),
+    ]);
+    const now = new Date();
+    const opened = new Date(now.getTime() - 500).toISOString().replace("Z", "123Z");
+    const answered = now.toISOString().replace("Z", "456Z");
+    const answer = {
+      id: "fd4ab8db-40b6-4653-abec-64071759f213",
+      user: owner,
+      selected: ["Keep"],
+      text: sourceText,
+      at: answered,
+      ...(variant === "corrected_repair" && {
+        repository: "example/bound-repository",
+        replacement: { id: "the-replacement" },
+      }),
+    };
+    const tokenAct = {
+      session: "delegated-writer",
+      session_proven: true,
+      token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b",
+    };
+    const previous = {
+      user: owner,
+      at: opened,
+      selected: ["Remove"],
+      text: "Remove the old replica as soon as traffic moves.",
+      act: tokenAct,
+    };
+    const delegated = variant === "token";
+    const nativeReceipt =
+      variant === "read_back" || variant === "late_confirmation" || variant === "wrong_token";
+    const completionOnly = variant === "completion_only_repair";
+    const recoverCheckpoint = variant === "native_repair_checkpoint_recovered";
+    const repaired =
+      variant === "corrected_repair" ||
+      variant === "corrected_repair_text" ||
+      variant === "other_repair_answer" ||
+      completionOnly ||
+      recoverCheckpoint;
+    const repairedAnswerId = "93c579e9-acef-4e23-8957-4796f0d6c3f5";
+    const correcting = variant === "correction" || nativeReceipt || repaired;
+    const predecessor = nativeReceipt
+      ? {
+          ...previous,
+          act: {
+            ...previous.act,
+            session_proven: false,
+            ...(variant === "wrong_token" && {
+              token_id: "8dd598ee-cefc-4292-aa8a-3fedba025985",
+            }),
+          },
+        }
+      : repaired
         ? {
             ...previous,
-            act: {
-              ...previous.act,
-              session_proven: false,
-              ...(variant === "wrong_token" && {
-                token_id: "8dd598ee-cefc-4292-aa8a-3fedba025985",
-              }),
-            },
+            selected: variant === "corrected_repair_text" ? ["Keep"] : previous.selected,
+            id: variant === "other_repair_answer" ? "another-native-answer" : repairedAnswerId,
           }
-        : repaired
-          ? {
-              ...previous,
-              selected: variant === "corrected_repair_text" ? ["Keep"] : previous.selected,
-              id: variant === "other_repair_answer" ? "another-native-answer" : repairedAnswerId,
-            }
-          : previous;
-      const agreeingSample = variant === "agreeing_sample";
-      const empty = variant === "empty_day";
-      const statePath = join(dir, `${variant}.json`);
-      const ledgerPath = join(dir, `${variant}.md`);
-      const config = join(dir, `${variant}.yaml`);
-      const configText = `owner:\n  email: ${owner}\n  github: example-owner\nmodel: example/model\nledger: ${ledgerPath}\ncredentials:\n  dispatch: FIXTURE_READ\nprinciples:\n  text: Keep the rollout reversible.\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`;
-      await writeFile(config, configText);
-      const actor = { kind: "user", id: owner, proven: true, ...(delegated && { act: tokenAct }) };
-      const payload = {
-        id: ask,
-        kind: "question",
-        issue_key: issue,
-        artifact_id: null,
-        created_at: opened,
-        edited_at: null,
-        state: "answered",
-        question: "When should the rollout remove the old replica?",
-        answer,
-      };
-      const event = {
-        id: 11,
-        type: "ask.answered",
-        project: "SMOKE",
-        issue_key: issue,
-        artifact_id: null,
-        seq: 4,
-        notify: false,
-        created_at: answered,
-        actor,
-        payload: {
-          ...payload,
-          ...(correcting && { previous_answer: predecessor }),
+        : previous;
+    const agreeingSample = variant === "agreeing_sample";
+    const empty = variant === "empty_day";
+    const statePath = join(dir, `${variant}.json`);
+    const ledgerPath = join(dir, `${variant}.md`);
+    const config = join(dir, `${variant}.yaml`);
+    const configText = `owner:\n  email: ${owner}\n  github: example-owner\nmodel: example/model\nledger: ${ledgerPath}\nreport_to: file:${join(dir, "reports.jsonl")}\ncredentials:\n  dispatch: FIXTURE_READ\nprinciples:\n  text: Keep the rollout reversible.\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`;
+    await writeFile(config, configText);
+    const actor = { kind: "user", id: owner, proven: true, ...(delegated && { act: tokenAct }) };
+    const payload = {
+      id: ask,
+      kind: "question",
+      issue_key: issue,
+      artifact_id: null,
+      created_at: opened,
+      edited_at: null,
+      state: "answered",
+      question: "When should the rollout remove the old replica?",
+      answer,
+    };
+    const event = {
+      id: 11,
+      type: "ask.answered",
+      project: "SMOKE",
+      issue_key: issue,
+      artifact_id: null,
+      seq: 4,
+      notify: false,
+      created_at: answered,
+      actor,
+      payload: {
+        ...payload,
+        ...(correcting && { previous_answer: predecessor }),
+      },
+    };
+    const responses = {
+      index: empty ? [] : [{ id: 11, type: "ask.answered", kind: "question", project: "SMOKE" }],
+      event,
+      inbox: empty ? { status: "none_waiting" } : [],
+      ask: {
+        ask: payload,
+        replies: [],
+        edits: [],
+        answers: [answer],
+        followers: [],
+        claimant: null,
+        route: null,
+        route_holder: null,
+      },
+      repair: [
+        {
+          ...event,
+          id: 10,
+          seq: 3,
+          created_at: opened,
+          actor: { ...actor, act: predecessor.act },
+          payload: { ...payload, answer: predecessor },
         },
-      };
-      const responses = {
-        index: empty ? [] : [{ id: 11, type: "ask.answered", kind: "question", project: "SMOKE" }],
-        event,
-        inbox: empty ? { status: "none_waiting" } : [],
-        ask: {
-          ask: payload,
-          replies: [],
-          edits: [],
-          answers: [answer],
-          followers: [],
-          claimant: null,
-          route: null,
-          route_holder: null,
-        },
-        repair: [
-          {
-            ...event,
-            id: 10,
-            seq: 3,
-            created_at: opened,
-            actor: { ...actor, act: predecessor.act },
-            payload: { ...payload, answer: predecessor },
-          },
-        ],
-      };
-      await Promise.all(
-        Object.entries(responses).map(([route, response]) =>
-          writeFile(`${statePath}.${route}`, `${JSON.stringify(response)}\n`)
-        )
-      );
-      const ledger = openLedger(ledgerPath);
-      await ledger.append(
-        newEntry({
-          type: "start",
-          kind: "proxy",
-          state: "running",
-          actor: "fixture",
-          session: "fixture",
-        })
-      );
-      await ledger.append(
-        newEntry({
-          type: "cursor",
-          kind: "proxy",
-          cursor: 10,
-          actor: "fixture",
-          session: "fixture",
-        })
-      );
-      const seeded = empty
-        ? await ledger.append(
-            newEntry({
-              type: "principle_line",
-              kind: "proxy",
-              actor: "agent:fixture",
-              session: "fixture",
-              project: "SMOKE",
-              line: "Keep the rollout reversible.",
-              destination: "report",
-              answer_id: "fixture-prior-answer",
-              answer_link: item,
-            })
-          )
-        : undefined;
-      const confirm = async () =>
-        ledger.append(
+      ],
+    };
+    await Promise.all(
+      Object.entries(responses).map(([route, response]) =>
+        writeFile(`${statePath}.${route}`, `${JSON.stringify(response)}\n`)
+      )
+    );
+    const ledger = openLedger(ledgerPath);
+    await ledger.append(
+      newEntry({
+        type: "start",
+        kind: "proxy",
+        state: "running",
+        actor: "fixture",
+        session: "fixture",
+      })
+    );
+    await ledger.append(
+      newEntry({
+        type: "cursor",
+        kind: "proxy",
+        cursor: 10,
+        actor: "fixture",
+        session: "fixture",
+      })
+    );
+    const seeded = empty
+      ? await ledger.append(
           newEntry({
-            type: "confirmed",
-            kind: "questions",
-            item,
-            project: "SMOKE",
-            revision: null,
-            mode: "shadow",
-            state: "final",
-            at: opened,
-            session: "confirmation-recovery-agent",
-            judge_session: tokenAct.session,
+            type: "principle_line",
+            kind: "proxy",
             actor: "agent:fixture",
-            ...(nativeReceipt
-              ? {
-                  at:
-                    variant === "late_confirmation"
-                      ? new Date(Date.parse(answered) + 1).toISOString()
-                      : opened,
-                  acted_at: opened,
-                  source_id: "10",
-                  source_event_id: 10,
-                  source_id_kind: "event",
-                  token_id: tokenAct.token_id,
-                  read_back: {
-                    ask: { id: ask, answer },
-                    answer: {
-                      ...previous,
-                      act: { ...tokenAct, session_proven: false },
-                    },
-                  },
-                }
-              : {
-                  receipt: {
-                    answer: {
-                      ...previous,
-                      id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f",
-                    },
-                  },
-                }),
+            session: "fixture",
+            project: "SMOKE",
+            line: "Keep the rollout reversible.",
+            destination: "report",
+            answer_id: "fixture-prior-answer",
+            answer_link: item,
           })
-        );
-      let confirmed = correcting && variant !== "late_confirmation" ? await confirm() : undefined;
-      const repair = repaired
-        ? await ledger.append(
-            newEntry({
-              type: "review_repaired",
-              kind: "proxy",
-              actor: "agent:fixture",
-              session: "fixture",
-              entry_id: confirmed?.id,
-              correction_id: "authorizing-owner-answer",
-              repair: {
-                id: repairedAnswerId,
-                link: item,
-                at: opened,
+        )
+      : undefined;
+    const confirm = async () =>
+      ledger.append(
+        newEntry({
+          type: "confirmed",
+          kind: "questions",
+          item,
+          project: "SMOKE",
+          revision: null,
+          mode: "shadow",
+          state: "final",
+          at:
+            variant === "late_confirmation"
+              ? new Date(Date.parse(answered) + 1).toISOString()
+              : opened,
+          session: "confirmation-recovery-agent",
+          judge_session: tokenAct.session,
+          actor: "agent:fixture",
+          ...(nativeReceipt
+            ? {
+                acted_at: opened,
+                source_id: "10",
                 source_event_id: 10,
-              },
-            })
-          )
-        : undefined;
-      let checkpoint: ProxyEntry | undefined;
-      if (repair && confirmed && !completionOnly) {
-        const attempt = await ledger.append(
+                source_id_kind: "event",
+                token_id: tokenAct.token_id,
+                read_back: {
+                  ask: { id: ask, answer },
+                  answer: {
+                    ...previous,
+                    act: { ...tokenAct, session_proven: false },
+                  },
+                },
+              }
+            : {
+                receipt: {
+                  answer: {
+                    ...previous,
+                    id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f",
+                  },
+                },
+              }),
+        })
+      );
+    let confirmed = correcting && variant !== "late_confirmation" ? await confirm() : undefined;
+    const repair = repaired
+      ? await ledger.append(
           newEntry({
-            ...confirmed,
-            id: undefined,
-            type: "review_repair_attempt",
-            stage: "repair",
-            session: tokenAct.session,
-            repair_of: confirmed.id,
-            correction_id: repair.correction_id,
-            write_request: {
-              source: "dispatch",
-              authority: "owner",
-              path: `/api/v1/asks/${ask}/answer`,
+            type: "review_repaired",
+            kind: "proxy",
+            actor: "agent:fixture",
+            session: "fixture",
+            entry_id: confirmed?.id,
+            correction_id: "authorizing-owner-answer",
+            repair: {
+              id: repairedAnswerId,
+              link: item,
+              at: opened,
+              source_event_id: 10,
             },
           })
-        );
-        const sender = {
-          ...attempt,
+        )
+      : undefined;
+    let checkpoint: ProxyEntry | undefined;
+    if (repair && confirmed && !completionOnly) {
+      const attempt = await ledger.append(
+        newEntry({
+          ...confirmed,
           id: undefined,
-          state: "final",
-          attempt_id: attempt.id,
-          judge_session: tokenAct.session,
-          token_id: tokenAct.token_id,
-        };
-        if (recoverCheckpoint) {
-          await ledger.append(newEntry({ ...sender, stage: "sending" }));
-        } else {
-          checkpoint = await ledger.append(
-            newEntry({
-              ...sender,
-              write_request: undefined,
-              stage: "repaired",
-              receipt: repair.repair,
-            })
-          );
-        }
+          type: "review_repair_attempt",
+          stage: "repair",
+          session: tokenAct.session,
+          repair_of: confirmed.id,
+          correction_id: repair.correction_id,
+          write_request: {
+            source: "dispatch",
+            authority: "owner",
+            path: `/api/v1/asks/${ask}/answer`,
+          },
+        })
+      );
+      const sender = {
+        ...attempt,
+        id: undefined,
+        state: "final",
+        attempt_id: attempt.id,
+        judge_session: tokenAct.session,
+        token_id: tokenAct.token_id,
+      };
+      if (recoverCheckpoint) {
+        await ledger.append(newEntry({ ...sender, stage: "sending" }));
+      } else {
+        checkpoint = await ledger.append(
+          newEntry({
+            ...sender,
+            write_request: undefined,
+            stage: "repaired",
+            receipt: repair.repair,
+          })
+        );
       }
-      const runBun = async (...args: string[]) => {
-        const child = Bun.spawn([process.execPath, ...args], {
+    }
+    const runBun = async (...args: string[]) => {
+      const child = Bun.spawn(
+        [process.execPath, "--preload", join(dir, "dispatch-preload.mjs"), ...args],
+        {
           stdout: "pipe",
           stderr: "pipe",
           env: {
@@ -380,56 +423,57 @@ test.each([
             XDG_STATE_HOME: dir,
             TMPDIR: dir,
           },
-        });
-        const [exit, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        if (exit !== 0) throw new Error(`${args[0]} fixture failed: ${stdout}${stderr}`);
-        return JSON.parse(stdout);
-      };
-      const invoke = (...args: string[]) => runBun(cli, "--config", config, ...args);
-      if (agreeingSample) {
-        const verdictAt = new Date(now.getTime() - 400).toISOString();
-        const verdict = await ledger.append(
-          newEntry({
-            type: "verdict",
-            kind: "questions",
-            item,
-            project: "SMOKE",
-            revision: null,
-            mode: "shadow",
-            at: verdictAt,
-            session: "judge",
-            actor: "agent:judge",
-            verdict: "act",
-            action: "answer",
-            selected: ["Keep"],
-            act_text: sourceText,
-            judge_session: "judge",
-          })
-        );
-        const candidate = {
-          key: item,
+        }
+      );
+      const [exit, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      if (exit !== 0) throw new Error(`${args[0]} fixture failed: ${stdout}${stderr}`);
+      return JSON.parse(stdout);
+    };
+    const invoke = (...args: string[]) => runBun(cli, "--config", config, ...args);
+    if (agreeingSample) {
+      const verdictAt = new Date(now.getTime() - 400).toISOString();
+      const verdict = await ledger.append(
+        newEntry({
+          type: "verdict",
           kind: "questions",
+          item,
           project: "SMOKE",
-          revision: "null",
-          source: "dispatch",
+          revision: null,
           mode: "shadow",
-          arrivedAt: opened,
-          question: "When should the rollout remove the old replica?",
-          options: ["Keep", "Remove"],
-          verdict: { category: "act", choice: "Keep", text: sourceText },
-          verdictEntry: verdict.id,
-          judgeSession: "judge",
-        };
-        const wokeAt = new Date(now.getTime() - 300).toISOString();
-        const fixedAt = new Date(now.getTime() - 200).toISOString();
-        const openedAt = new Date(now.getTime() - 100).toISOString();
-        const result = await runBun(
-          "-e",
-          `
+          at: verdictAt,
+          session: "judge",
+          actor: "agent:judge",
+          verdict: "act",
+          action: "answer",
+          selected: ["Keep"],
+          act_text: sourceText,
+          judge_session: "judge",
+        })
+      );
+      const candidate = {
+        key: item,
+        kind: "questions",
+        project: "SMOKE",
+        revision: "null",
+        source: "dispatch",
+        mode: "shadow",
+        arrivedAt: opened,
+        question: "When should the rollout remove the old replica?",
+        options: ["Keep", "Remove"],
+        verdict: { category: "act", choice: "Keep", text: sourceText },
+        verdictEntry: verdict.id,
+        judgeSession: "judge",
+      };
+      const wokeAt = new Date(now.getTime() - 300).toISOString();
+      const fixedAt = new Date(now.getTime() - 200).toISOString();
+      const openedAt = new Date(now.getTime() - 100).toISOString();
+      const result = await runBun(
+        "-e",
+        `
           import { runSampleWake } from ${JSON.stringify(sampleDraw)};
           import { withSampleJournal } from ${JSON.stringify(sampleJournal)};
           const id = ${JSON.stringify(sampleId)};
@@ -463,160 +507,156 @@ test.each([
           });
           console.log(JSON.stringify(result.answers));
         `
-        );
-        expect(result).toMatchObject([
-          {
-            ask: `dispatch://${issue}/ask/${sampleId}`,
-            selected: ["Keep"],
-            text: sourceText,
-          },
-        ]);
-      }
-      let wake = await invoke("wake");
-      expect(wake.sources.questions).toMatchObject({
-        ok: true,
-        count: 0,
-        reconcile: { ok: true, count: 0 },
-      });
-      if (seeded) {
-        const entries = await ledger.readDays();
-        expect(entries.filter((entry) => entry.type === "principle_line")).toEqual([seeded]);
-        expect(
-          entries.filter((entry) =>
-            ["owner_answer", "principle_update", "principle_retired"].includes(entry.type)
-          )
-        ).toEqual([]);
-        expect(await readFile(config, "utf8")).toBe(configText);
-        return;
-      }
-      expect(wake.cursor).toBe(11);
-      if (variant === "late_confirmation") {
-        expect((await ledger.readDays()).filter((entry) => learningAnswer(entry, owner))).toEqual(
-          []
-        );
-        confirmed = await confirm();
-        wake = await invoke("wake");
-        expect(wake.sources.questions).toMatchObject({ ok: true, count: 0 });
-        expect(wake.cursor).toBe(11);
-      }
-      const afterWake = await ledger.readDays();
-      expect(afterWake.find((entry) => entry.type === "handled")).toMatchObject({
-        item,
-        event_id: 11,
-        state: "closed",
-      });
-      const teaching = afterWake.filter((entry) => learningAnswer(entry, owner));
-      if (completionOnly) {
-        expect(teaching).toEqual([]);
-        expect(
-          afterWake.filter((row) => row.stage === "repaired" || row.type === "principle_line")
-        ).toEqual([]);
-        if (!repair) throw new Error("The completion fixture needs a repair notice");
-        const failureKey = `owner-proxy:dispatch-committed-unattributed:review-repair:completion:${repair.id}`;
-        expect(await readFile(`${statePath}.repair-read`, "utf8")).toBe(
-          `/api/v1/issues/${issue}/events?ids=10`
-        );
-        const rowsForReceipt = (entries: readonly ProxyEntry[]) =>
-          entries.filter((entry) => entry.failure_key === failureKey);
-        const reports = rowsForReceipt(afterWake);
-        expect(reports).toMatchObject([
-          {
-            type: "report",
-            state: "committed_unattributed",
-            write_operation: "review_repair",
-            failure_type: "dispatch_committed_unattributed",
-            failure_item: item,
-          },
-        ]);
-        const reportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
-        const report = reports[0];
-        if (!report) throw new Error("The completion needs exactly one attribution report");
-        const privateReports = async (): Promise<Record<string, unknown>[]> =>
-          (await readFile(reportPath, "utf8"))
-            .trim()
-            .split("\n")
-            .map((row) => JSON.parse(row))
-            .filter((row) => row.failure_key === failureKey);
-        expect(await privateReports()).toEqual([report]);
-        const legacy = {
-          type: "dispatch_committed_unattributed",
-          at: report.at,
-          failure_key: failureKey,
-          failure_item: item,
-          write_operation: "review_repair",
-        };
-        await writeFile(reportPath, `${JSON.stringify(legacy)}\n`);
-        await invoke("wake");
-        const afterReplay = await ledger.readDays();
-        expect(afterReplay.filter((entry) => learningAnswer(entry, owner))).toEqual([]);
-        expect(rowsForReceipt(afterReplay)).toEqual([report]);
-        expect(await privateReports()).toEqual([legacy]);
-        return;
-      }
-      if (delegated) {
-        expect(teaching).toEqual([]);
-        expect(
-          afterWake.filter(
-            (entry) => entry.type === "owner_answer" || entry.type === "principle_line"
-          )
-        ).toEqual([]);
-      } else if (agreeingSample || variant === "wrong_token" || variant === "other_repair_answer") {
-        expect(teaching).toEqual([]);
-        const recorded = afterWake.filter((entry) => entry.type === "owner_answer");
-        expect(recorded).toHaveLength(1);
-        expect(recorded[0]).toMatchObject({
-          owner_answer: answer,
-          event_id: 11,
-          item,
-        });
-        expect(recorded[0]?.trigger).toBeUndefined();
-      } else {
-        expect(teaching).toHaveLength(1);
-        expect(teaching[0]).toMatchObject({
-          type: "owner_answer",
-          actor: `person:${owner}`,
-          event_id: 11,
-          item,
-          trigger: correcting ? "correction" : "direct",
-          answer: sourceText,
-          ...(variant === "corrected_repair" && {
-            repository: "example/bound-repository",
-          }),
-        });
-        if (confirmed) {
-          if (recoverCheckpoint) {
-            expect(await readFile(`${statePath}.repair-read`, "utf8")).toBe(
-              `/api/v1/issues/${issue}/events?ids=10`
-            );
-            checkpoint = afterWake.find(
-              (row) => row.type === "review_repair_attempt" && row.stage === "repaired"
-            );
-            expect(checkpoint).toMatchObject({
-              judge_session: tokenAct.session,
-              token_id: tokenAct.token_id,
-            });
-            expect(afterWake.filter((row) => row.state === "committed_unattributed")).toEqual([]);
-          }
-          if (repaired && !checkpoint) throw new Error("The correction needs a repair checkpoint");
-          expect(teaching[0]).toMatchObject({
-            corrects: repaired ? checkpoint?.id : confirmed.id,
-            previous_answer: predecessor,
-          });
-        } else {
-          expect(teaching[0]).toMatchObject({
-            source: "dispatch",
-            link: `${item}#b-${answer.id}`,
-            selected: ["Keep"],
-          });
-        }
-      }
-      expect(await readFile(config, "utf8")).toBe(configText);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+      );
+      expect(result).toMatchObject([
+        {
+          ask: `dispatch://${issue}/ask/${sampleId}`,
+          selected: ["Keep"],
+          text: sourceText,
+        },
+      ]);
     }
-  },
-  5_000
-);
+    let wake = await invoke("wake");
+    expect(wake.sources.questions).toMatchObject({
+      ok: true,
+      count: 0,
+      reconcile: { ok: true, count: 0 },
+    });
+    if (seeded) {
+      const entries = await ledger.readDays();
+      expect(entries.filter((entry) => entry.type === "principle_line")).toEqual([seeded]);
+      expect(
+        entries.filter((entry) =>
+          ["owner_answer", "principle_update", "principle_retired"].includes(entry.type)
+        )
+      ).toEqual([]);
+      expect(await readFile(config, "utf8")).toBe(configText);
+      return;
+    }
+    expect(wake.cursor, JSON.stringify(wake)).toBe(11);
+    if (variant === "late_confirmation") {
+      expect((await ledger.readDays()).filter((entry) => learningAnswer(entry, owner))).toEqual([]);
+      confirmed = await confirm();
+      wake = await invoke("wake");
+      expect(wake.sources.questions).toMatchObject({ ok: true, count: 0 });
+      expect(wake.cursor).toBe(11);
+    }
+    const afterWake = await ledger.readDays();
+    expect(afterWake.find((entry) => entry.type === "handled")).toMatchObject({
+      item,
+      event_id: 11,
+      state: "closed",
+    });
+    const teaching = afterWake.filter((entry) => learningAnswer(entry, owner));
+    if (completionOnly) {
+      expect(teaching).toEqual([]);
+      expect(
+        afterWake.filter((row) => row.stage === "repaired" || row.type === "principle_line")
+      ).toEqual([]);
+      if (!repair) throw new Error("The completion fixture needs a repair notice");
+      const failureKey = `owner-proxy:dispatch-committed-unattributed:review-repair:completion:${repair.id}`;
+      expect(await readFile(`${statePath}.repair-read`, "utf8")).toBe(
+        `/api/v1/issues/${issue}/events?ids=10`
+      );
+      const rowsForReceipt = (entries: readonly ProxyEntry[]) =>
+        entries.filter((entry) => entry.failure_key === failureKey);
+      const reports = rowsForReceipt(afterWake);
+      expect(reports).toMatchObject([
+        {
+          type: "report",
+          state: "committed_unattributed",
+          write_operation: "review_repair",
+          failure_type: "dispatch_committed_unattributed",
+          failure_item: item,
+        },
+      ]);
+      const reportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
+      const report = reports[0];
+      if (!report) throw new Error("The completion needs exactly one attribution report");
+      const privateReports = async (): Promise<Record<string, unknown>[]> =>
+        (await readFile(reportPath, "utf8"))
+          .trim()
+          .split("\n")
+          .map((row) => JSON.parse(row))
+          .filter((row) => row.failure_key === failureKey);
+      expect(await privateReports()).toEqual([report]);
+      const legacy = {
+        type: "dispatch_committed_unattributed",
+        at: report.at,
+        failure_key: failureKey,
+        failure_item: item,
+        write_operation: "review_repair",
+      };
+      await writeFile(reportPath, `${JSON.stringify(legacy)}\n`);
+      await invoke("wake");
+      const afterReplay = await ledger.readDays();
+      expect(afterReplay.filter((entry) => learningAnswer(entry, owner))).toEqual([]);
+      expect(rowsForReceipt(afterReplay)).toEqual([report]);
+      expect(await privateReports()).toEqual([legacy]);
+      return;
+    }
+    if (delegated) {
+      expect(teaching).toEqual([]);
+      expect(
+        afterWake.filter(
+          (entry) => entry.type === "owner_answer" || entry.type === "principle_line"
+        )
+      ).toEqual([]);
+    } else if (agreeingSample || variant === "wrong_token" || variant === "other_repair_answer") {
+      expect(teaching).toEqual([]);
+      const recorded = afterWake.filter((entry) => entry.type === "owner_answer");
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toMatchObject({
+        owner_answer: answer,
+        event_id: 11,
+        item,
+      });
+      expect(recorded[0]?.trigger).toBeUndefined();
+    } else {
+      expect(teaching).toHaveLength(1);
+      expect(teaching[0]).toMatchObject({
+        type: "owner_answer",
+        actor: `person:${owner}`,
+        event_id: 11,
+        item,
+        trigger: correcting ? "correction" : "direct",
+        answer: sourceText,
+        ...(variant === "corrected_repair" && {
+          repository: "example/bound-repository",
+        }),
+      });
+      if (confirmed) {
+        if (recoverCheckpoint) {
+          expect(await readFile(`${statePath}.repair-read`, "utf8")).toBe(
+            `/api/v1/issues/${issue}/events?ids=10`
+          );
+          checkpoint = afterWake.find(
+            (row) => row.type === "review_repair_attempt" && row.stage === "repaired"
+          );
+          expect(checkpoint).toMatchObject({
+            judge_session: tokenAct.session,
+            token_id: tokenAct.token_id,
+          });
+          expect(afterWake.filter((row) => row.state === "committed_unattributed")).toEqual([]);
+        }
+        if (repaired && !checkpoint) throw new Error("The correction needs a repair checkpoint");
+        expect(teaching[0]).toMatchObject({
+          corrects: repaired ? checkpoint?.id : confirmed.id,
+          previous_answer: predecessor,
+        });
+      } else {
+        expect(teaching[0]).toMatchObject({
+          source: "dispatch",
+          link: `${item}#b-${answer.id}`,
+          selected: ["Keep"],
+        });
+      }
+    }
+    expect(await readFile(config, "utf8")).toBe(configText);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("an owner correction teaches from the Dispatch repair writer's fallback ID", () => {
   // Captured from dispatchRepairReceipt at 257d19fa with an id-less native answer.
@@ -810,8 +850,8 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
     },
   };
   expect(dispatchLesson(unchanged, "questions", owner, [...journal, repaired])).toBeUndefined();
-}, 5_000);
+});
 
 for (const { name, run } of t7AnswerRegressions) {
-  test(name, run, 5_000);
+  test(name, run);
 }

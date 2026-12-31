@@ -40,6 +40,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
     failed: pageStateText.failed,
     field: `border ${pageField}`,
     frame: `${pagePaperBg} ${pageInkText}`,
+    passed: pageStateText.passed,
     quiet: pageQuietText,
     send: pageSend,
   };
@@ -132,6 +133,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
       const field = getComputedStyle(part(issuePage, "input", classes.field));
       const quietInk = inkOf(part(issuePage, "span", classes.quiet));
       const failedInk = inkOf(part(issuePage, "span", classes.failed));
+      const passedInk = inkOf(part(issuePage, "span", classes.passed));
       const send = getComputedStyle(part(issuePage, "button", classes.send));
       const action = part(issuePage, "button", classes.action);
       action.textContent = "Issue action";
@@ -146,8 +148,10 @@ async function readPalettes(page: Page): Promise<Palettes> {
           "border-strong": field.borderTopColor,
           danger: failedInk,
           "empty-state": quietInk,
+          link: inkOf(issuePage),
           "on-primary": send.color,
           primary: send.backgroundColor,
+          success: passedInk,
           surface: details.backgroundColor,
           "surface-recessed": pageBackground,
           text: inkOf(issuePage),
@@ -178,7 +182,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     }
     const { [CHOICE_BORDER]: appChoice, ...appRoles } = app;
     const inPage = { ...appRoles, ...issue };
-    for (const role of ["accent", "danger", "primary", "text"]) {
+    for (const role of ["accent", "danger", "primary", "success", "text"]) {
       expect(issue[role], `the page's ${role} is the app's`).not.toBe(app[role]);
     }
     for (const [place, { colours, choiceContrast, ink }] of Object.entries(places)) {

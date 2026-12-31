@@ -1,14 +1,29 @@
 import {
   replaceEqualDeep,
+  type UseQueryResult,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
+import {
+  handoffsQuery,
+  issueAsksQuery,
+  issueResultsQuery,
+  issueStepsQuery,
+} from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -20,12 +35,12 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
-import { DetailsErrorLine, retryRead } from "./details-error";
-import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -50,12 +65,40 @@ import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 const PAGE = 200;
 
 const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
+
+function HistoryReadLine({
+  failed,
+  heading,
+  notRefreshed,
+  read,
+  unread,
+}: {
+  failed: boolean;
+  heading: RefObject<HTMLElement | null>;
+  notRefreshed: string;
+  read: UseQueryResult<unknown>;
+  unread: string;
+}): ReactNode {
+  const handOff = useRetryHandOff(() => heading.current);
+  const neverRead = standsFailed(read);
+  if (!neverRead && !failed) return null;
+  return (
+    <DetailsErrorLine
+      failure={read.errorUpdateCount}
+      message={neverRead ? unread : notRefreshed}
+      onRetry={retryRead(read)}
+      {...handOff}
+      retrying={read.isFetching}
+    />
+  );
+}
 
 export function IssueHistory({
   activityFollowing,
@@ -100,21 +143,15 @@ export function IssueHistory({
     enabled: visitMark > 0 && issue.last_seq > visitMark,
   });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
-  const comments = useQuery({
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  const asks = useQuery({
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
+  const commentsQuery = issueCommentsQuery(issueKey);
+  const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
+  const commentsFailed = useFailedRead(commentsQuery.queryKey) !== undefined;
+  const messagesQuery = issueMessagesQuery(issueKey);
+  const messages = useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY });
+  const messagesFailed = useFailedRead(messagesQuery.queryKey) !== undefined;
+  const asksQuery = issueAsksQuery(issueKey);
+  const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
+  const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
@@ -438,6 +475,26 @@ export function IssueHistory({
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   const logFailed = standsFailed(log);
+  const parts = [
+    {
+      failed: commentsFailed,
+      notRefreshed: STATE_LINES.comments_not_refreshed,
+      read: comments,
+      unread: STATE_LINES.comments_unreadable,
+    },
+    {
+      failed: messagesFailed,
+      notRefreshed: STATE_LINES.messages_not_refreshed,
+      read: messages,
+      unread: STATE_LINES.messages_unreadable,
+    },
+    {
+      failed: asksFailed,
+      notRefreshed: STATE_LINES.asks_not_refreshed,
+      read: asks,
+      unread: STATE_LINES.asks_unreadable,
+    },
+  ];
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
     <div ref={failure}>
@@ -488,6 +545,9 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
+      {parts.map((part) => (
+        <HistoryReadLine {...part} heading={heading} key={part.unread} />
+      ))}
       <HistoryTasks
         handoffId={addressedHandoff?.id}
         handoffs={handoffs}
@@ -567,13 +627,11 @@ export function IssueHistory({
           {readsPage ? (
             ANSWER_LINES.loading_older
           ) : (
-            <ShowMoreWords
-              count={
-                <span data-history-left="" {...authorText}>
-                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-                </span>
-              }
-            />
+            <ShowMoreWords>
+              <span data-history-left="" {...authorText}>
+                {log.hasNextPage ? `${drawn.left}+` : drawn.left}
+              </span>
+            </ShowMoreWords>
           )}
         </button>
       ) : null}
