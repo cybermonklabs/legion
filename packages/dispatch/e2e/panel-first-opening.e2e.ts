@@ -15,6 +15,7 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
+const INBOX = /\/assets\/inbox-surface-[\w-]+\.js$/;
 
 test.beforeEach(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -26,10 +27,15 @@ test.beforeEach(async () => {
   );
 });
 
-async function holdPanels(page: Page): Promise<{ asked: Promise<void>; release: () => void }> {
+interface HeldScript {
+  asked: Promise<void>;
+  release: () => void;
+}
+
+async function holdPanels(page: Page, script = PANELS): Promise<HeldScript> {
   const asked = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
-  await page.route(PANELS, async (route) => {
+  await page.route(script, async (route) => {
     asked.resolve();
     await released.promise;
     await route.continue();
@@ -399,6 +405,52 @@ test("a dialog whose script comes after the reader has gone on to type opens not
     await context.close();
   }
 });
+
+for (const first of ["the dialog's", "the Inbox's"] as const) {
+  // SLOW(>=2s): two scripts are held, and each comes after a key that needs it has been pressed.
+  test(`i while New token waits for its script opens the Inbox alone, also when ${first} script is the first to come @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const inbox = await holdPanels(page, INBOX);
+      const { dialog, opener, panels, waiting } = await settingsWithoutDialogs(page);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await expect(waiting).toHaveCount(1);
+      await page.keyboard.press("i");
+      await expect(waiting).toHaveCount(0);
+      await inbox.asked;
+
+      const drawer = page.getByTestId("inbox-drawer");
+      const row = drawer.getByText("Ship the panels?");
+      const arrivals = [
+        async () => {
+          const came = page.waitForResponse((response) => PANELS.test(response.url()));
+          panels.release();
+          await (await came).finished();
+        },
+        async () => {
+          inbox.release();
+          await expect(row.first()).toBeVisible();
+        },
+      ];
+      if (first === "the Inbox's") arrivals.reverse();
+      for (const arrive of arrivals) await arrive();
+
+      expect(await focusWithin(drawer), "the Inbox came without the focus").toBe(true);
+      await expect(dialog).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(drawer).toHaveCount(0);
+      await expect(opener).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(dialog, "UNKNOWN: the dialog's script never came").toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 // SLOW(>=2s): the page is loaded, refused its script, and loaded again.
 test("a dialog whose script is refused says so in a dialog of the same place and width, whose Close gives the focus back and whose Reload to retry brings it @webkit @firefox", async ({

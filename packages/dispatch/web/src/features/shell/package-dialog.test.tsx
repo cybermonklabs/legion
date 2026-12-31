@@ -131,6 +131,27 @@ test("a package dialog without a text field has the focus before the next frame,
   view.unmount();
 });
 
+test("Shift+Tab two times before the next frame stays in a package dialog without a text field", async () => {
+  const view = render(
+    <KeymapProvider>
+      <ConfirmPage />
+    </KeymapProvider>
+  );
+  const user = userEvent.setup();
+  view.getByRole("button", { name: "Ask" }).focus();
+  const release = holdFrames();
+  try {
+    await user.keyboard("{Enter}");
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Revoke" }));
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" }));
+  } finally {
+    await release();
+  }
+  view.unmount();
+});
+
 test("a package dialog without a text field gives its first control the focus with the next frame", async () => {
   const view = render(
     <KeymapProvider>

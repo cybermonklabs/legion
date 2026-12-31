@@ -40,6 +40,9 @@ export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string
   return `fixed inset-0 ${MODAL_LAYER} ${BACKDROPS[backdrop ?? "default"]}`;
 }
 
-export function dialogLook(placement: DialogPlacement, width: DialogWidth): string {
+export function dialogLook(
+  placement: DialogPlacement = "center",
+  width: DialogWidth = "md"
+): string {
   return `fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border border-border bg-surface p-4 text-text`;
 }

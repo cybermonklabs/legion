@@ -3,13 +3,14 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { AppDialog } from "./AppDialog";
 import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
+import { appKeymap } from "./keymap";
 import { dialogOpen, useDialog } from "./useDialog";
 
 let code = Promise.withResolvers<loader.PanelParts>();
@@ -45,7 +46,14 @@ const cannotLoad = () =>
 function Rename({ label, onClose }: { label: string; onClose: () => void }) {
   const field = useRef<HTMLInputElement>(null);
   return (
-    <AppDialog initialFocusRef={field} label={label} onClose={onClose}>
+    <AppDialog
+      backdrop={40}
+      initialFocusRef={field}
+      label={label}
+      onClose={onClose}
+      placement="top-card"
+      width="sm"
+    >
       <button onClick={onClose} type="button">
         Cancel
       </button>
@@ -237,6 +245,67 @@ function RowOrCard() {
   );
 }
 
+for (const [order, codeFirst] of [
+  ["before the other dialog is there", true],
+  ["after the other dialog is there", false],
+] as const) {
+  test(`a shortcut pressed before the code has come opens its own dialog alone, when the code comes ${order}`, async () => {
+    const { openOther, opener, user } = openPage();
+    const pressed: string[] = [];
+    const release = appKeymap.register("global", [
+      {
+        effect: "moves the reader",
+        id: "other",
+        keys: "i",
+        label: "Open the other dialog",
+        run: () => pressed.push("i"),
+      },
+    ]);
+    try {
+      act(() => opener.focus());
+      await user.keyboard("{Enter}i");
+      expect(pressed).toEqual(["i"]);
+      expect(waiting()).toBeNull();
+      expect(opener).toHaveFocus();
+
+      if (codeFirst) await arrives();
+      expect(dialog()).toBeNull();
+      openOther();
+      const action = screen.getByRole("button", { name: "Other action" });
+      await waitFor(() => expect(action).toHaveFocus());
+      if (!codeFirst) await arrives();
+      expect(dialog()).toBeNull();
+      expect(action).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(opener).toHaveFocus();
+    } finally {
+      release();
+    }
+  });
+}
+
+for (const [keys, press] of Object.entries({
+  "Enter held down": "{Enter>3/}",
+  "Space again": " ",
+  "a letter that does nothing": "z",
+  PageDown: "{PageDown}",
+  "Shift alone": "{Shift}",
+  "Tab two times": "{Tab}{Tab}",
+})) {
+  test(`${keys} before the code has come leaves the dialog on its way`, async () => {
+    const { opener, user } = openPage();
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard(press);
+    expect(waiting()).not.toBeNull();
+
+    await arrives();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(opener).toHaveFocus();
+  });
+}
+
 test("a control that a resize takes away before the code has come leaves the focus beside its place as the dialog closes", async () => {
   const user = userEvent.setup();
   render(<RowOrCard />);
@@ -323,6 +392,27 @@ test("code that cannot load says so in a dialog, whose Close gives the focus bac
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
 });
 
+test("the dialog that says so stands where the dialog that it stands for would, with the same backdrop", async () => {
+  const { opener, user } = openPage();
+  const looks = () => ({
+    backdrop: document.querySelector(".inset-0")?.className,
+    dialog: [...(dialog()?.classList ?? [])],
+  });
+  await user.click(opener);
+  await cannotLoad();
+  const failed = looks();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+
+  code = Promise.withResolvers();
+  await user.click(opener);
+  await arrives();
+  const arrived = looks();
+  expect(arrived.backdrop).toContain("bg-backdrop/40");
+  expect(failed.backdrop).toBe(arrived.backdrop);
+  expect(arrived.dialog).toContain("max-w-sm");
+  expect(failed.dialog).toEqual(expect.arrayContaining(arrived.dialog));
+});
+
 function RenameInAPanel() {
   const [shown, setShown] = useState(true);
   const [open, setOpen] = useState(false);
@@ -374,10 +464,17 @@ test("a dialog of a panel that is hidden is gone with its hold on the page, and 
   const opener = screen.getByRole("button", { name: "Rename…" });
   await user.click(opener);
   await arrives();
-  await user.type(screen.getByRole("textbox", { name: "Name" }), "Half typed");
+  const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  await user.type(field, "Half typed");
+  field.setSelectionRange(4, 4);
 
-  moveInHistory();
-  await waitFor(() => expect(dialog()).toBeNull());
+  const release = holdFrames();
+  try {
+    moveInHistory();
+    await waitFor(() => expect(dialog()).toBeNull());
+  } finally {
+    await release();
+  }
   expect(document.body).toHaveFocus();
   expect(dialogOpen()).toBe(false);
   await user.keyboard("{Escape}");
@@ -388,24 +485,30 @@ test("a dialog of a panel that is hidden is gone with its hold on the page, and 
   moveInHistory();
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus());
   await afterFrameAndTasks();
-  expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
-  expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Half typed");
+  expect(field, "Forward built the field anew").toHaveFocus();
+  expect(field).toHaveValue("Half typed");
+  expect(field.selectionStart).toBe(4);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(dialog()).toBeNull());
   expect(opener).toHaveFocus();
 });
 
-test("a dialog whose code comes while its panel is hidden waits for the panel", async () => {
+test("a dialog whose code comes while its panel is hidden waits for the panel, and gives the focus to the control that was pressed", async () => {
   const user = userEvent.setup();
   render(<RenameInAPanel />);
-  await user.click(screen.getByRole("button", { name: "Rename…" }));
+  const opener = screen.getByRole("button", { name: "Rename…" });
+  await user.click(opener);
   expect(waiting()).toBeInTheDocument();
 
   moveInHistory();
   await waitFor(() => expect(waiting()).toBeNull());
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
   await arrives();
   expect(dialog()).toBeNull();
 
   moveInHistory();
   await waitFor(() => expect(dialog()).toBeVisible());
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(opener).toHaveFocus();
 });

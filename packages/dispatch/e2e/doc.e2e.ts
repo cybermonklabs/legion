@@ -326,7 +326,7 @@ test("named versions, the version picker, and the diff stay current across users
 });
 
 // SLOW(>=2s): the issue is read once, and the reader goes back and forward with a dialog open.
-test("Back with Name this version open leaves nothing of it on the tab before, and Forward brings it with its words", async ({
+test("Back with Name this version open leaves nothing of it on the tab before, and Forward brings its field with the words, the caret and what Ctrl+Z takes back", async ({
   browser,
 }) => {
   await createProject({ key: "BACK", name: "Back and forward" });
@@ -349,7 +349,9 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
       await expect(dialog.locator(":focus"), `${key} left the dialog`).toHaveCount(1);
       await expect(save).not.toBeFocused();
     }
-    await summary.fill("Half typed");
+    await summary.pressSequentially("Half typed");
+    await page.keyboard.press("Home");
+    for (const _letter of "Half") await page.keyboard.press("ArrowRight");
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/activity$`));
@@ -362,6 +364,11 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
     await page.goForward();
     await expect(summary).toHaveValue("Half typed");
     await expect(summary).toBeFocused();
+    await page.keyboard.type("way");
+    await expect(summary).toHaveValue("Halfway typed");
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(summary).not.toHaveValue(/typed/);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(page.locator(":focus")).toHaveText("Current version");

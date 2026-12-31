@@ -50,8 +50,35 @@ export interface ReturnTarget {
   readonly readLoss: (() => boolean) | null;
 }
 
-export function returnTarget(element: HTMLElement): ReturnTarget {
+function returnTarget(element: HTMLElement): ReturnTarget {
   return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
+}
+
+function markRowOf(element: HTMLElement): void {
+  const row = element.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+  if (row) markedAncestors.set(element, row);
+  else markedAncestors.delete(element);
+}
+
+function focusReturnTarget({ element, fromPlace }: ReturnTarget): void {
+  const row = markedAncestors.get(element);
+  if (element.isConnected) element.focus({ preventScroll: true });
+  else if (row?.isConnected === true) row.focus({ preventScroll: true });
+  else fromPlace();
+}
+
+export function pressedControl(): ReturnTarget | null {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement) || focused === document.body || takesText(focused)) {
+    return null;
+  }
+  markRowOf(focused);
+  return returnTarget(focused);
+}
+
+export function focusPressedControl(pressed: ReturnTarget): void {
+  if (!pressed.element.isConnected && (!focusLost() || pressed.readLoss?.() === true)) return;
+  focusReturnTarget(pressed);
 }
 
 interface FocusRecord {
@@ -191,14 +218,7 @@ function recordOpening(
     madeFocusable: false,
     namedFieldTookFocus: false,
   };
-  if (before instanceof HTMLElement) {
-    const marked = before.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
-    if (marked) {
-      markedAncestors.set(before, marked);
-    } else {
-      markedAncestors.delete(before);
-    }
-  }
+  if (before instanceof HTMLElement) markRowOf(before);
   if (container === null) {
     return record;
   }
@@ -280,25 +300,13 @@ function giveFocusBack(
       return;
     }
   }
-  const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
-  if (
-    opener !== undefined &&
-    !document.contains(opener) &&
-    returnTo !== undefined &&
-    document.contains(returnTo)
-  ) {
-    returnTo.focus({ preventScroll: true });
+  if (giveBackTo === null) {
+    document.body.focus({ preventScroll: true });
     return;
   }
-  if (opener !== undefined && document.contains(opener)) {
-    opener.focus({ preventScroll: true });
-    if (container !== null && document.activeElement === opener) {
-      armHeldControl(opener, container);
-    }
-  } else if (giveBackTo !== null) {
-    giveBackTo.fromPlace();
-  } else {
-    document.body.focus({ preventScroll: true });
+  focusReturnTarget(giveBackTo);
+  if (container !== null && document.activeElement === opener) {
+    armHeldControl(giveBackTo.element, container);
   }
 }
 
@@ -403,6 +411,7 @@ export interface PackageDialogOptions {
 
 export interface PackageDialogHandle {
   popup: {
+    hidden: boolean;
     initialFocus: false;
     keepMounted?: true;
     ref: (element: HTMLElement | null) => void;
@@ -457,7 +466,12 @@ export function usePackageDialog({
   }, [container, initialFocusRef]);
 
   return {
-    popup: { initialFocus: false, ref: setPopup, ...(away && { keepMounted: true }) },
+    popup: {
+      hidden: away,
+      initialFocus: false,
+      ref: setPopup,
+      ...(popup !== null && { keepMounted: true }),
+    },
     root: {
       onOpenChange: (next, details) => {
         if (next) return;

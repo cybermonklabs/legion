@@ -2,39 +2,41 @@ import { Button, dialogBackdropLook, dialogLook, innermostModal } from "@legion/
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { focusLost, LONE_MODIFIERS } from "../../components/focus-place";
+import { LONE_MODIFIERS } from "../../components/focus-place";
 import { loadPanelParts } from "../../components/panel-parts-store";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
-import { takesText } from "./keymap";
+import type { AppDialogProps } from "./AppDialogBody";
+import { appKeymap, takesText } from "./keymap";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
-import { type ReturnTarget, returnTarget, useDialog } from "./useDialog";
+import { focusPressedControl, type ReturnTarget, useDialog } from "./useDialog";
 
-function pressedControl(): ReturnTarget | null {
-  const focused = document.activeElement;
-  return focused instanceof HTMLElement && focused !== document.body && !takesText(focused)
-    ? returnTarget(focused)
-    : null;
+type FailedDialogProps = Pick<
+  AppDialogProps,
+  "backdrop" | "label" | "onClose" | "placement" | "width"
+>;
+
+const PRESSES: Readonly<Record<string, true>> = { " ": true, Enter: true };
+
+function pressesAgain({ altKey, ctrlKey, key, metaKey, repeat }: KeyboardEvent): boolean {
+  return repeat || (PRESSES[key] === true && !altKey && !ctrlKey && !metaKey);
 }
 
 export function WaitingDialog({
-  label,
   onArrive,
-  onClose,
-}: {
-  label: string;
+  opener,
+  ...dialog
+}: FailedDialogProps & {
   onArrive: () => void;
-  onClose: () => void;
+  opener: ReturnTarget | null;
 }): ReactNode {
+  const { label, onClose } = dialog;
   const [failed, setFailed] = useState(false);
   const [under] = useState(innermostModal);
-  const [opener] = useState(pressedControl);
 
   const focusOpener = () => {
-    if (opener === null) return;
-    if (opener.element.isConnected) opener.element.focus({ preventScroll: true });
-    else if (focusLost() && opener.readLoss?.() !== true) opener.fromPlace();
+    if (opener !== null) focusPressedControl(opener);
   };
   const end = useEffectEvent((loaded: boolean) => {
     if (innermostModal() !== under) {
@@ -56,9 +58,10 @@ export function WaitingDialog({
       onClose();
       return;
     }
-    if (LONE_MODIFIERS[event.key] === true) return;
+    if (LONE_MODIFIERS[event.key] === true || event.key === "Tab") return;
     if (event.key !== "Escape") {
-      moveOn(event);
+      if (!pressesAgain(event) && appKeymap.effectOf(event) !== undefined) onClose();
+      else if (event.target !== document.body) moveOn(event);
       return;
     }
     if (inputMethodKey(event)) return;
@@ -89,7 +92,7 @@ export function WaitingDialog({
 
   return createPortal(
     failed ? (
-      <FailedDialog label={label} onClose={onClose} />
+      <FailedDialog {...dialog} />
     ) : (
       <p className="sr-only" role="status">
         Loading “{label}”…
@@ -99,17 +102,23 @@ export function WaitingDialog({
   );
 }
 
-function FailedDialog({ label, onClose }: { label: string; onClose: () => void }): ReactNode {
+function FailedDialog({
+  backdrop,
+  label,
+  onClose,
+  placement,
+  width,
+}: FailedDialogProps): ReactNode {
   const reload = usePersonReload();
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
     <>
-      <div aria-hidden="true" className={dialogBackdropLook(50)} onClick={onClose} />
+      <div aria-hidden="true" className={dialogBackdropLook(backdrop)} onClick={onClose} />
       {/* biome-ignore lint/plugin: the code of the package's dialog is what could not load */}
       <div
         aria-label={label}
         aria-modal="true"
-        className={`${dialogLook("top", "lg")} space-y-3`}
+        className={`${dialogLook(placement, width)} space-y-3`}
         ref={dialog.containerRef}
         role="dialog"
       >

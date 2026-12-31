@@ -84,9 +84,10 @@ export function moveAcrossModal(
 ): boolean {
   const above = stopsAbove(modal, backwards);
   const inside = tabStopsIn(modal, backwards);
-  const stops = [...inside, ...above];
+  const fromTheBox = active === modal && backwards;
+  const stops = fromTheBox ? [...above, ...inside] : [...inside, ...above];
   const at = stops.indexOf(active);
-  if (at === -1 && (active === modal || !modal.contains(active))) return false;
+  if (at === -1 && !modal.contains(active)) return false;
   const next = at === -1 ? stopsBefore(active, inside) : at + 1;
   const ahead = [...stops.slice(next), ...stops.slice(0, at === -1 ? next : at)];
   if (backwards) ahead.reverse();
