@@ -1014,6 +1014,48 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	}
 }
 
+func TestAGuardedRowEditIsCheckedInTheTreeOfItsCopy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		open bool
+	}{{name: "no page has the document open"}, {name: "a page has the document open", open: true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, _, _, artifactID := newPreloadService(t, preloadedText)
+			if row.open {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("open the document: %v", err)
+				}
+			}
+			loaded, err := loadEdit(context.Background(), service, artifactID)
+			if err != nil {
+				t.Fatalf("prepare the edit before the lock: %v", err)
+			}
+			copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).read.tree.Node()
+			if copied == nil {
+				t.Fatal("the edit read no tree before the lock")
+			}
+			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+				write, err := service.joinLiveWrite(joined, ledgerFrom(joined), artifactID)
+				if err != nil {
+					return err
+				}
+				checked, err := service.prevalidationTree(joined, artifactID)
+				if err != nil {
+					return err
+				}
+				if checked != copied || checked != write.prepared.tree.Node() {
+					t.Error("the row was looked up in another tree than that of the copy that the edit changes")
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("look the row up under the lock: %v", err)
+			}
+		})
+	}
+}
+
 func TestAnEditCatchUpStreamsEachRowBeforeItReadsTheNext(t *testing.T) {
 	t.Parallel()
 	for _, guarded := range []bool{false, true} {

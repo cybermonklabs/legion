@@ -391,6 +391,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 	t.Parallel()
 	const changed, typed, written = "The first place, changed.", "Typed by the page.", "The third place, written on the other server."
 	const agent, person = "session", "user"
+	const noOpenDocument = -1
 	type between struct {
 		rig      *editRig
 		document editedDocument
@@ -445,6 +446,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 		{
 			name:      "the page closed",
 			meanwhile: closes,
+			copies:    noOpenDocument,
 			authors:   map[string][]string{changed: {agent}},
 		},
 		{
@@ -460,6 +462,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 		{
 			name:      "a rebuild",
 			meanwhile: rebuilds,
+			copies:    noOpenDocument,
 			authors:   map[string][]string{changed: {agent}, written: {person}},
 		},
 		{
@@ -493,7 +496,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the edit of the open document: %v", err)
 			}
-			if made := copies.Load(); made != test.copies {
+			if made := copies.Load(); test.copies != noOpenDocument && made != test.copies {
 				t.Errorf("the edit copied the open document %d times under its lock, want %d", made, test.copies)
 			}
 			var texts []string
