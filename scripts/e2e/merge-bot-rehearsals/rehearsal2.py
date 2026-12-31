@@ -56,7 +56,9 @@ ARTIFACTS_RE = re.compile(r"--artifacts: \S+ is (gs://\S+/artifacts\.tar\.gz)")
 EXIT_RE = re.compile(r"^LEGION_REMOTE_TEST_EXIT=(\d+)$", re.M)
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LABEL_RE = re.compile(r"^//[^\s:]*:[^\s]+$")
-lock = threading.Lock()
+# Every change to a shared record and every write of one holds this lock: launch's threads share runs.json,
+# and json.dumps of a dict that another thread changes raises, which ended a part's thread while its Job ran.
+lock = threading.RLock()
 
 
 def now() -> str:
@@ -85,9 +87,11 @@ def read_json(path: Path):
 
 def write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(value, indent=1, sort_keys=False) + "\n")
-    tmp.replace(path)
+    with lock:
+        text = json.dumps(value, indent=1, sort_keys=False) + "\n"
+        tmp = path.with_suffix(path.suffix + f".{threading.get_ident()}.tmp")
+        tmp.write_text(text)
+        tmp.replace(path)
 
 
 def full_sha(value: str, what: str) -> str:
@@ -272,7 +276,6 @@ def cmd_query(a) -> None:
     a.save = lambda: write_json(state_path, state)
     done = [t for t in state.get("tries", []) if t.get("exit") == 0]
     if not done or a.again:
-        state["platforms"] = {"amd64": a.native_platform, "arm64": a.arm_platform}
         script = pod_script("query", commit, base, "query", NATIVE=a.native_platform, ARM=a.arm_platform)
         extra = ["--sh", script, "--artifacts", "/work/tmp/mbrout", "--class", "build-nosandbox-spot", "--cpus", "16",
                  "--mem", "64Gi", "--work-disk", "96Gi", "--deadline", "7200"]
@@ -287,13 +290,20 @@ def cmd_query(a) -> None:
     tags = between(text, "MBR_BEGIN_TAGS", "MBR_END_TAGS")
     if any(v is None for v in lists.values()) or tags is None:
         die(f"the query log {t['log']} lacks a test list; the run is {t.get('run')}", 3)
+    # The platforms of the split are the ones the pod's script named, read from its log, not from this call's flags.
+    used = {arch: re.search(rf"^{var}=(\S+)$", text, re.M) for arch, var in (("amd64", "NATIVE"), ("arm64", "ARM"))}
+    if not all(used.values()):
+        die(f"the query log {t['log']} names no NATIVE= or ARM= platform; the run is {t.get('run')}", 3)
+    state["platforms"] = {arch: m.group(1) for arch, m in used.items()}
+    state["platforms_run"] = t.get("run")
+    a.save()
     for k, v in lists.items():
         (work / f"tests-{k}.txt").write_text("".join(f"{l}\n" for l in v))
     (work / "tests-tags.tsv").write_text("".join(f"{l}\n" for l in tags))
     # The query files come from the run's stored artifacts.
     qdir = Path(a.query_dir)
     qdir.mkdir(parents=True, exist_ok=True)
-    tarball = work / "artifacts.tar.gz"
+    tarball = work / f"artifacts-{t.get('run')}.tar.gz"
     if not tarball.exists():
         if not t.get("artifacts"):
             die(f"the query run {t.get('run')} names no stored artifacts", 3)
@@ -346,7 +356,7 @@ def cmd_parts(a) -> None:
     write_json(work / "parts.json", {"commit": commit, "made_at": now(), "part_size": a.part_size, "parts": parts,
                                      "query_run": [t.get("run") for t in read_json(qwork / "query-run.json").get("tries", []) if t.get("exit") == 0][-1:],
                                      "compatibility_platforms": platforms,
-                                     "run_as": "legion-remote-test --bazel: amd64 parts on the default class, arm64 parts with --arch arm64"})
+                                     "run_as": "legion-remote-test --bazel (its Bazel flags, --config=ci): amd64 parts on its --bazel default class build-nosandbox-spot, arm64 parts with --arch arm64 on build-arm-spot"})
     print(f"{len(parts)} parts of at most {a.part_size} labels, {len(every)} labels: " + " ".join(f"{p['name']}={p['labels']}" for p in parts))
 
 
@@ -375,7 +385,7 @@ def cmd_launch(a) -> None:
             continue
         todo.append(p)
     a.save()
-    print(f"{now()} launching {len(todo)} of {len(wanted)} parts at {commit}, {a.max_jobs} at a time")
+    print(f"{now()} launching {len(todo)} of {len(wanted)} parts at {commit}, {a.max_jobs} at a time", flush=True)
 
     def one(p):
         labels = (work / "parts" / f"{p['name']}.txt").read_text().split()
