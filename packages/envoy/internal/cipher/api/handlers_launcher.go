@@ -165,6 +165,14 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 // it); an account the rosters do not hold 403 POD_IDENTITY_MISMATCH; and a cluster that did not
 // answer 503 CLUSTER_UNAVAILABLE, which the pod sends again. Each names the pod and never the
 // token.
+//
+// A protected (managed) Pod gets a final 403 with a code for each cause: MANAGED_POD_ADOPTED for
+// a launch chain with a warm-pool adoption mark or an extra owner, MANAGED_POD_UNPROTECTED for a
+// worker whose verification settings or pinned admission protection are absent or changed,
+// MANAGED_POD_PROOF_REQUIRED for a missing current projected token, and MANAGED_POD_UNVERIFIED for
+// every other mismatch. A legacy Pod gets 403 LEGACY_OWNER_LABEL_RETIRED after its worker's
+// owner-label window closed, and 403 LEGACY_OWNER_LABEL_AFTER_CUTOVER when it was created at or
+// after the cutover.
 func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavailable bool) {
 	switch {
 	case err == nil || errors.Is(err, machine.ErrTokenInvalid) || errors.Is(err, machine.ErrAccountNotListed):
@@ -175,6 +183,10 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error())
 		return true, true
+	case errors.Is(err, podperson.ErrManagedPodAdopted):
+		writeError(w, http.StatusForbidden, "MANAGED_POD_ADOPTED", podperson.ErrManagedPodAdopted.Error())
+	case errors.Is(err, podperson.ErrManagedPodUnprotected):
+		writeError(w, http.StatusForbidden, "MANAGED_POD_UNPROTECTED", podperson.ErrManagedPodUnprotected.Error())
 	case errors.Is(err, podperson.ErrManagedPodUnverified):
 		writeError(w, http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error())
 	case errors.Is(err, podperson.ErrManagedPodProofRequired):
@@ -185,6 +197,10 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 		writeError(w, http.StatusForbidden, "POD_UNOWNED", err.Error())
 	case errors.Is(err, podperson.ErrPodGone):
 		writeError(w, http.StatusForbidden, "POD_GONE", err.Error())
+	case errors.Is(err, podperson.ErrLegacyOwnerLabelRetired):
+		writeError(w, http.StatusForbidden, "LEGACY_OWNER_LABEL_RETIRED", err.Error())
+	case errors.Is(err, podperson.ErrLegacyOwnerLabelAfterCutover):
+		writeError(w, http.StatusForbidden, "LEGACY_OWNER_LABEL_AFTER_CUTOVER", err.Error())
 	case errors.Is(err, podperson.ErrNotRostered), errors.Is(err, podperson.ErrNotBoundToPod):
 		writeError(w, http.StatusForbidden, "POD_IDENTITY_MISMATCH", err.Error())
 	default:

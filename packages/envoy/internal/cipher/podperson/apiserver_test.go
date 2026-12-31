@@ -323,7 +323,7 @@ func TestPersonOfPodForExchangeRefusesAProtectedPodWithoutARecipient(t *testing.
 		cutover *time.Time
 		want    error
 	}{
-		{"with the legacy label path retired", nil, podperson.ErrNotRostered},
+		{"with the legacy label path retired", nil, podperson.ErrLegacyOwnerLabelRetired},
 		{"inside the legacy owner-label window", &cutover, podperson.ErrManagedPodUnverified},
 	} {
 		for _, row := range []struct {

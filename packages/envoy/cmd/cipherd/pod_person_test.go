@@ -117,12 +117,12 @@ func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 		changed.action = "Warn"
 		b.state.Store(&changed)
 		if by, status, answer := b.managedLogin(b.oldToken); status != http.StatusForbidden ||
-			by.credentialID != "" || !strings.Contains(string(answer), "MANAGED_POD_UNVERIFIED") {
-			t.Fatalf("login against the Warn binding returned %d; want MANAGED_POD_UNVERIFIED", status)
+			by.credentialID != "" || !strings.Contains(string(answer), "MANAGED_POD_UNPROTECTED") {
+			t.Fatalf("login against the Warn binding returned %d %s; want MANAGED_POD_UNPROTECTED", status, answer)
 		}
 		if _, status, answer := b.enrolUsing(held, b.oldToken, changed.podUID); status != http.StatusForbidden ||
-			!strings.Contains(string(answer), "MANAGED_POD_UNVERIFIED") {
-			t.Fatalf("held launcher credential against the Warn binding returned %d; want MANAGED_POD_UNVERIFIED", status)
+			!strings.Contains(string(answer), "MANAGED_POD_UNPROTECTED") {
+			t.Fatalf("held launcher credential against the Warn binding returned %d %s; want MANAGED_POD_UNPROTECTED", status, answer)
 		}
 	})
 	issuer := oidctest.New(t)

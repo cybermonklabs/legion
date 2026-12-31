@@ -802,6 +802,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusServiceUnavailable, codeRosterUnavailable, unread.Error() + "; try again"
 	case errors.Is(err, podperson.ErrRosterUnavailable):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
+	case errors.Is(err, podperson.ErrManagedPodAdopted):
+		return http.StatusForbidden, "MANAGED_POD_ADOPTED", podperson.ErrManagedPodAdopted.Error()
+	case errors.Is(err, podperson.ErrManagedPodUnprotected):
+		return http.StatusForbidden, "MANAGED_POD_UNPROTECTED", podperson.ErrManagedPodUnprotected.Error()
 	case errors.Is(err, podperson.ErrManagedPodUnverified):
 		return http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error()
 	case errors.Is(err, podperson.ErrManagedPodProofRequired):

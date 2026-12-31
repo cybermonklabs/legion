@@ -48,7 +48,16 @@ var (
 	ErrRosterUnavailable  = errors.New("the roster group of the pod's namespace has no fresh read")
 	ErrClusterUnavailable = errors.New("the person pods' cluster could not be asked")
 	ErrPodNotFound        = errors.New("no such pod")
+	// ErrLegacyOwnerLabelRetired means the worker's legacy owner-label window is closed, so no
+	// Pod of its namespaces acts for the person its owner label names.
+	ErrLegacyOwnerLabelRetired = fmt.Errorf("%w: %s", ErrNotRostered, legacyOwnerLabelRetired)
+	// ErrLegacyOwnerLabelAfterCutover means an unmarked Pod of a managed namespace was created at
+	// or after the configured owner-label cutover, so its owner label proves no owner.
+	ErrLegacyOwnerLabelAfterCutover = fmt.Errorf("%w: the Pod must predate the configured owner-label cutover", ErrNotRostered)
 )
+
+// legacyOwnerLabelRetired is notRostered's reason for a worker whose legacy window is closed.
+const legacyOwnerLabelRetired = "legacy Pod owner labels are retired on this worker"
 
 type Review struct {
 	Authenticated                      bool
@@ -148,7 +157,7 @@ func (p *Persons) notRostered(issuer, subject string, managed bool) string {
 	case p == nil || len(p.Rosters) == 0:
 		return RosterSetting + " names no namespace, so no pod acts for a person"
 	case !managed && p.LegacyOwnerLabelRetired(issuer, subject):
-		return "legacy Pod owner labels are retired on this worker"
+		return legacyOwnerLabelRetired
 	case !managed && p.Named[subject] != "":
 		return p.Named[subject]
 	case issuer == "" || (managed && !worker) || (!managed && issuer != p.Issuer):
@@ -190,6 +199,8 @@ func (p *Persons) SnapshotForRecipient(issuer, subject, person string, managed b
 
 func (s RosterSnapshot) Err() error {
 	switch {
+	case s.notRostered == legacyOwnerLabelRetired:
+		return fmt.Errorf("%w: %s", ErrLegacyOwnerLabelRetired, s.subject)
 	case s.notRostered != "":
 		return fmt.Errorf("%w: %s: %s", ErrNotRostered, s.subject, s.notRostered)
 	case !s.Fresh:
@@ -248,7 +259,9 @@ func (p *Persons) LegacyPodForEnrollment(ctx context.Context, token string, pod 
 }
 
 func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment, born *time.Time) (string, error) {
-	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
+	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason == legacyOwnerLabelRetired {
+		return "", fmt.Errorf("%w: %s", ErrLegacyOwnerLabelRetired, pod.Subject)
+	} else if reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
 	if pod.PodUID == "" {
@@ -270,7 +283,7 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 		created, parseErr := time.Parse(time.RFC3339Nano, held.CreationTimestamp)
 		cutover, _, _ := p.LegacyOwnerLabelWindow(pod.Issuer, pod.Subject)
 		if parseErr != nil || created.IsZero() || !created.Before(cutover) {
-			return "", fmt.Errorf("%w: the Pod must predate the configured owner-label cutover", ErrNotRostered)
+			return "", ErrLegacyOwnerLabelAfterCutover
 		}
 		if held.Deleting {
 			return "", ErrPodGone

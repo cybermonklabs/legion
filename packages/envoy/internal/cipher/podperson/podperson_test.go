@@ -224,24 +224,34 @@ func TestLegacyPodAdmissionRefusesDeletingOriginalPod(t *testing.T) {
 		})
 	}
 	for _, row := range []struct {
-		name       string
-		deleting   bool
-		wantPerson string
-		wantErr    error
+		name        string
+		deleting    bool
+		created, at time.Time
+		wantPerson  string
+		wantErr     error
 	}{
 		{name: "live original", wantPerson: "ada@example.com"},
 		{name: "deleting original", deleting: true, wantErr: podperson.ErrPodGone},
+		{name: "created at the cutover", created: cutover, wantErr: podperson.ErrLegacyOwnerLabelAfterCutover},
+		{name: "read after the window closed", at: cutover.Add(8 * 24 * time.Hour), wantErr: podperson.ErrLegacyOwnerLabelRetired},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			born, at := created, now
+			if !row.created.IsZero() {
+				born = row.created
+			}
+			if !row.at.IsZero() {
+				at = row.at
+			}
 			metadata := map[string]any{
 				"name":              adaPodName,
 				"namespace":         "engineering",
 				"uid":               adaPodUID,
 				"labels":            map[string]string{podperson.OwnerLabel: "ada"},
-				"creationTimestamp": created.Format(time.RFC3339),
+				"creationTimestamp": born.Format(time.RFC3339),
 			}
 			if row.deleting {
-				metadata["deletionTimestamp"] = now.Format(time.RFC3339)
+				metadata["deletionTimestamp"] = at.Format(time.RFC3339)
 			}
 			worker := apiServer(t, func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
@@ -271,15 +281,18 @@ func TestLegacyPodAdmissionRefusesDeletingOriginalPod(t *testing.T) {
 				}
 			})
 			p := newRig().persons
-			p.Now = func() time.Time { return now }
+			p.Now = func() time.Time { return at }
 			p.Workers = map[string]podperson.ManagedWorker{cluster: {Worker: worker, Settings: settings}}
 			snapshot := p.Snapshot(cluster, session, "ada@example.com")
-			person, _, born, err := p.LegacyPodForEnrollment(t.Context(), adaToken, adaPod(), snapshot)
+			person, _, gotBorn, err := p.LegacyPodForEnrollment(t.Context(), adaToken, adaPod(), snapshot)
 			if person != row.wantPerson || !errors.Is(err, row.wantErr) {
 				t.Fatalf("LegacyPodForEnrollment = %q, %v; want %q, %v", person, err, row.wantPerson, row.wantErr)
 			}
-			if row.wantErr == nil && !born.Equal(created) {
-				t.Errorf("LegacyPodForEnrollment creation time = %v; want %v", born, created)
+			if row.wantErr != nil && !errors.Is(err, podperson.ErrNotRostered) && !errors.Is(err, podperson.ErrPodGone) {
+				t.Errorf("LegacyPodForEnrollment = %v; a legacy refusal must stay ErrNotRostered", err)
+			}
+			if row.wantErr == nil && !gotBorn.Equal(born) {
+				t.Errorf("LegacyPodForEnrollment creation time = %v; want %v", gotBorn, born)
 			}
 		})
 	}
