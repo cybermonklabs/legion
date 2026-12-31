@@ -51,6 +51,7 @@ class RequiredFixture(unittest.TestCase):
         self.write('bazel', r'''#!/bin/sh
 set -eu
 if [ "$1" = --client_debug ]; then
+    if [ -n "${BAZEL_RC_PROBE_LOG:-}" ]; then printf '%s\n' "$@" > "$BAZEL_RC_PROBE_LOG"; fi
     fixture=$(git rev-parse --git-common-dir)
     config=ci
     for argument; do
@@ -451,6 +452,9 @@ class RequiredTest(RequiredFixture):
         rows = 'source file //pkg:BUILD.bazel\nsh_test rule //pkg:a_test\n'
         workspace = self.comparison(rows)
         url, token = 'https://token.invalid', 'token'
+        probe = self.root / 'rc-probe'
+        comparison_probe = workspace / probe.name
+        self.env['BAZEL_RC_PROBE_LOG'] = probe.name
         for tested, plan, oidc_url, oidc_token, startup in (
                 ('true', 'true', url, token, ['--host_jvm_args=-Xmx8g']),
                 ('true', 'false', url, token, ['--host_jvm_args=-Xmx8g']),
@@ -462,6 +466,21 @@ class RequiredTest(RequiredFixture):
                 self.select(head, rows)
                 self.assertEqual(startup + ['query'], (self.root / 'query').read_text().splitlines()[:len(startup) + 1])
                 self.assertEqual('query', (workspace / 'query').read_text().splitlines()[0])
+                for entry in ('larger', 'run-under'):
+                    with self.subTest(entry=entry):
+                        probe.unlink(missing_ok=True)
+                        if entry == 'larger':
+                            comparison_probe.unlink(missing_ok=True)
+                            self.select(head, rows, mode=('larger',))
+                            self.assertNotIn('--host_jvm_args=-Xmx8g', comparison_probe.read_text().splitlines())
+                        else:
+                            result = subprocess.run(
+                                [sys.executable, '-I', workspace / '.github/scripts/ci-selection-inputs.py', entry, head],
+                                env=self.env, cwd=self.root, capture_output=True, text=True,
+                            )
+                            self.assertEqual((0, ''), (result.returncode, result.stdout), result.stderr)
+                        startup_args = [arg for arg in probe.read_text().splitlines() if arg.startswith('--host_jvm_args=')]
+                        self.assertEqual(startup, startup_args)
 
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'

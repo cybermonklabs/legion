@@ -228,7 +228,10 @@ def configuration_checkout(commit, scratch):
     current = Path(os.fsdecode(git('rev-parse', '--show-toplevel').removesuffix(b'\n'))).resolve()
     head_bazel = os.environ.get('BAZEL') or 'bazel'
     if git('rev-parse', 'HEAD').decode().strip() == commit:
-        yield current, head_bazel, []
+        # Match Build and test's heap so the configuration probe can reuse its Bazel server.
+        signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+            os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+        yield current, head_bazel, ['--host_jvm_args=-Xmx8g'] if signs_in else []
         return
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') or head_bazel
     if workspace := os.environ.get('GITHUB_WORKSPACE'):
