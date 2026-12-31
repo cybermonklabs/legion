@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -97,23 +98,6 @@ func (s *server) readReferences(
 			s.WriteHandlerError(w, r, err)
 			return core.GraphReferencesRead{}, false
 		}
-		if node.Pin != nil && node.Pin.State == "removed" {
-			if core.ViewerHidesRows(r.Context()) {
-				projectStatusReference(&node, core.ProjectSeen(r.Context()))
-			}
-			trees := texttrees.Wanted(r)
-			prefixes, err := s.ReadGraphPrefixes(r.Context(), node, trees)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
-			}
-			footnotes := s.ReadGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
-			reader := s.ReadDisplayTrees(r.Context(), trees)
-			answer := core.GraphReferencesRead{Node: core.GraphNodeRead{GraphNode: node}, Edges: []core.GraphEdgeRead{}, UnknownKinds: unknownKinds}
-			answer.Node.Shape(reader, footnotes, prefixes)
-			reader.Resolve()
-			return answer, true
-		}
 	} else {
 		var found bool
 		if query.Direction == "out" && ref.Kind == "artifact" {
@@ -148,7 +132,8 @@ func (s *server) readReferences(
 			}
 		}
 	}
-	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
+	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
+	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
 		safe, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 		if err != nil {
@@ -158,34 +143,39 @@ func (s *server) readReferences(
 		query.Through = &safe
 	}
 	trees := texttrees.Wanted(r)
-	edges := []refs.Edge{}
-	var listed graphEdgeList
+	listed := graphEdgeList{edges: []refs.Edge{}}
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
-		if err != nil {
+		if listed, err = s.inReferencesListRead(r.Context(), who, query, trees); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return core.GraphReferencesRead{}, false
 		}
-		listed, edges = read, read.edges
 	}
-	if core.ViewerHidesRows(r.Context()) {
-		projectStatusReference(&node, core.ProjectSeen(r.Context()))
-	}
-	prefixes, err := s.ReadGraphPrefixes(r.Context(), node, trees)
+	read, edges, err := s.shapeGraphReads(r.Context(), node, listed, listed.edges, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return core.GraphReferencesRead{}, false
 	}
-	footnotes := s.ReadGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	answer := core.GraphReferencesRead{
-		Node:         core.GraphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(listed, trees)),
-		UnknownKinds: unknownKinds,
+	return core.GraphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, true
+}
+
+func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (core.GraphNodeRead, []core.GraphEdgeRead, error) {
+	if core.ViewerHidesRows(ctx) {
+		projectStatusReference(&node, core.ProjectSeen(ctx))
 	}
-	answer.Node.Shape(reader, footnotes, prefixes)
+	prefixes, err := s.ReadGraphPrefixes(ctx, node, trees)
+	if err != nil {
+		return core.GraphNodeRead{}, nil, err
+	}
+	footnotes, err := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
+	if err != nil {
+		return core.GraphNodeRead{}, nil, err
+	}
+	reader := s.ReadDisplayTrees(ctx, trees)
+	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
+	read := core.GraphNodeRead{GraphNode: node}
+	read.Shape(reader, footnotes, prefixes)
 	reader.Resolve()
-	return answer, true
+	return read, edges, nil
 }
 
 func isGeneratedStatusReference(node *model.GraphNode) bool {
@@ -234,8 +224,6 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	return ref, true
 }
 
-const sourceQuestionsCacheControl = "private, max-age=60"
-
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +262,6 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		if notModified {
 			w.Header().Set("ETag", matchedETag)
 			if kind != "artifact" {
-				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 				w.Header().Add("Vary", sourceQuestionsVary)
 			}
 			w.WriteHeader(http.StatusNotModified)
@@ -285,13 +272,12 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if tagState != nil && aad != nil {
+	if tagState != nil && aad != nil && bytes.Equal(aad, s.questionMapAAD(trees, kind, canonicalID, who)) {
 		if etag, sealErr := s.QuestionMapSeal.Seal(aad, *tagState); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}
 	}
 	if kind != "artifact" {
-		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -604,35 +590,30 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
-		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
-				return err
-			}
+		if err = list.readExcerpts(ctx, tx, who, query); err != nil || !trees {
+			return err
 		}
-		if trees {
-			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
-		}
+		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		return err
 	})
 	return list, err
 }
 
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
-	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
-	if err != nil {
-		return err
-	}
-	for index := range edges {
-		edge := &edges[index]
-		if edge.Kind != "mentions" || edge.Node.Kind != "artifact" {
-			continue
-		}
-		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
-		}
+type oneTripTx struct {
+	pgx.Tx
+	pool *store.Pool
+}
+
+func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)
+}
+
+func (list *graphEdgeList) readExcerpts(ctx context.Context, tx pgx.Tx, who model.Actor, query refs.Query) error {
+	if query.Direction == "in" {
+		return refs.SetDocumentMentionExcerpts(ctx, tx, who, query, list.edges)
 	}
 	return nil
 }

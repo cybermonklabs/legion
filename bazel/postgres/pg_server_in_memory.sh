@@ -4,6 +4,11 @@ set -euo pipefail
 : "${PORT:?pg_server_in_memory.sh: PORT names no port (the itest_service passes the one svcinit assigned)}"
 : "${PG_SHM:?pg_server_in_memory.sh: PG_SHM names no memory filesystem}"
 : "${PG_SHM_MIB:?pg_server_in_memory.sh: PG_SHM_MIB names no memory for a server to reserve, in MiB}"
+knob=shm_mib
+if [[ ${TEST_SIZE:-} == medium && -n ${PG_SHM_MEDIUM_MIB:-} ]]; then
+  PG_SHM_MIB=$PG_SHM_MEDIUM_MIB
+  knob=medium_shm_mib
+fi
 : "${TEST_TMPDIR:?pg_server_in_memory.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
 launcher="${RUNFILES_DIR:-${TEST_SRCDIR:?}}/${PG_SERVER:?}"
 shm=$PG_SHM
@@ -12,7 +17,11 @@ memory=
 reason=
 server=
 
-free_mib() { echo $(($(stat -f -c '%a * %S' -- "$shm") / 1048576)); }
+free_mib() {
+  local available
+  available=$(stat -f -c '%a * %S' -- "$shm") || return
+  echo "$((available / 1048576))"
+}
 
 take_memory() {
   local entry gate lock running=() written left unwritten=0 before free
@@ -34,14 +43,22 @@ take_memory() {
     exec {lock}<&-
   done
   # The smaller of two readings: servers write and delete files while their directories are read.
-  before=$(free_mib)
+  if ! before=$(free_mib); then
+    reason="cannot read free space in $shm (stat failed)"
+    exec {gate}<&-
+    return
+  fi
   for entry in "${running[@]}"; do
     written=$(du -sm -- "$entry" 2>/dev/null | cut -f 1) || true
     entry=${entry##*/}
     left=$((10#${entry%%.*} - written))
     unwritten=$((unwritten + (left > 0 ? left : 0)))
   done
-  free=$(free_mib)
+  if ! free=$(free_mib); then
+    reason="cannot read free space in $shm (stat failed)"
+    exec {gate}<&-
+    return
+  fi
   free=$((free < before ? free : before))
   if ((unwritten + PG_SHM_MIB > free)); then
     reason="$shm has $free MiB free, its servers may still write $unwritten MiB of what they reserved, and this one needs $PG_SHM_MIB MiB"
@@ -64,8 +81,10 @@ say() {
   printf 'PostgreSQL: %s\n' "$1" | tee -a -- ${outputs:+"$outputs/postgres-$PORT.log"} >&2
 }
 
-if [[ ${TEST_SIZE:-} != small ]]; then
-  reason="TEST_SIZE is '${TEST_SIZE:-}', not small"
+if [[ ${TEST_SIZE:-} == medium && $knob != medium_shm_mib ]]; then
+  reason="TEST_SIZE is 'medium', and the server names no medium_shm_mib (bazel/postgres/defs.bzl)"
+elif [[ ${TEST_SIZE:-} != small && ${TEST_SIZE:-} != medium ]]; then
+  reason="TEST_SIZE is '${TEST_SIZE:-}', not small or medium"
 elif [[ $(stat -f -c %T -- "$TEST_TMPDIR") == tmpfs ]]; then
   reason="it is in memory already"
 else
@@ -113,7 +132,7 @@ done
   while sleep 1 2>/dev/null >&2 && kill -0 "$server" 2>/dev/null; do
     used=$(du -sm -- "$memory" 2>/dev/null | cut -f 1) || true
     if ((used > 2 * PG_SHM_MIB)); then
-      say "stopped: its files take $used MiB of $shm, over twice the $PG_SHM_MIB MiB that it reserved (shm_mib in bazel/postgres/defs.bzl)"
+      say "stopped: its files take $used MiB of $shm, over twice the $PG_SHM_MIB MiB that it reserved ($knob in bazel/postgres/defs.bzl)"
       kill -KILL "$server"
     fi
   done

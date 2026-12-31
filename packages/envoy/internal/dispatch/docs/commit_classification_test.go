@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -20,6 +22,7 @@ import (
 	ygws "github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -800,26 +803,6 @@ func sendRaw(t *testing.T, peer *docstest.Peer, update []byte) {
 	if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
 		t.Fatalf("send the browser's update: %v", err)
 	}
-}
-
-func elementOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, int, error) {
-	var found *crdt.YXmlElement
-	at := -1
-	fragment.EachChild(func(index int, child crdt.XMLNode) bool {
-		element, ok := child.(*crdt.YXmlElement)
-		if !ok {
-			return true
-		}
-		if value, _ := element.GetAttributeValue(pmdoc.BlockIDAttr); value == id {
-			found, at = element, index
-			return false
-		}
-		return true
-	})
-	if found == nil {
-		return nil, -1, fmt.Errorf("the document holds no top-level block %q", id)
-	}
-	return found, at, nil
 }
 
 func textOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlText, error) {
@@ -1733,7 +1716,7 @@ func liveCommitRows() []liveCommitRow {
 			from, _ := room.marks(t)
 			closer := model.Actor{Kind: "user", ID: "carol"}
 			region := blockAskOn(t, room.service, room.artifactID, "region")
-			writeIssueAskStates(t, room.service, []model.Ask{withdrawnAsk(region, closer)}, closer, false)
+			writeIssueAskStates(t, room.service, []asks.Ask{withdrawnAsk(region, closer)}, closer, false)
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				for index, entry := range room.stream.entries[from:] {

@@ -199,6 +199,7 @@ under **Closed**.
 
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
+A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
 
 ### Suggestions
 
@@ -222,7 +223,11 @@ answer, resolve, decline, close or reopen is that version's whole change, the ve
 the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
 of an open ask holds no `state`.
 
-A person's **Rewrite** of an ask block ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite)) is a new version of the document.
+[Rewrite](/legion/dispatch/inbox-and-asks/#rewrite) saves changes to an ask block in the document.
+If the block already matches the rewrite, Dispatch saves the pending edits it used.
+When the document settles, Dispatch adds a numbered version only if the content differs from the last version.
+If Dispatch cannot save a pending edit for the initial rewrite, the card shows **Rewrite failed**.
+If a later automatic refinement fails, the first rewrite stays in place.
 
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
@@ -366,8 +371,9 @@ to open it for search alone.
 ![The search palette with actions for the current page above search results](/legion/media/dispatch/palette.png)
 
 Search covers issue titles, the latest text of every document, comments, asks and their answers,
-and messages. A query needs at least two characters and can be up to 1,000. You can use quotes for
-a phrase, `OR` between words, and `-` before a word to leave it out: `"merge queue" -draft`.
+messages, and the text files uploaded to an issue or a project, by the first 1 MiB of their latest
+version. A query needs at least two characters and can be up to 1,000. You can use quotes for a
+phrase, `OR` between words, and `-` before a word to leave it out: `"merge queue" -draft`.
 
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes

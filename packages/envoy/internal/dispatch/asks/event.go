@@ -95,12 +95,13 @@ func (e *Event) appendNamingOpening(b *store.WriteBatch, broker *events.Broker, 
 	return nil
 }
 
-func (u *Unsent) handOut(ask Ask, eventType string, who model.Actor, payload any, event Event) *Event {
+func handOut[T any](u *Unsent, ask Ask, kind model.EventPayload[T], who model.Actor, payload T, event Event) *Event {
 	event.askID = ask.ID
-	event.Event = model.Event{IssueKey: ask.IssueKey, Type: eventType, Actor: who, Payload: payload}
+	owner := model.Event{IssueKey: ask.IssueKey}
 	if ask.IssueKey == nil {
-		event.Event.ArtifactID = ask.ArtifactID
+		owner.ArtifactID = ask.ArtifactID
 	}
+	event.Event = kind.New(owner, who, payload)
 	u.events = append(u.events, &event)
 	return &event
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t *testing.T) {
@@ -110,7 +111,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 				oldRows != 1 || finalizedRows != 1 {
 				t.Fatalf("normal intake left %d old open and %d renamed finalized rows: %v", oldRows, finalizedRows, err)
 			}
-			var finalization delivery.PullRequestFinalizedEventPayload
+			var finalization model.PullRequestFinalizedEventPayload
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select payload from events where issue_key = $1 and type = $2
 				and payload->>'repository' = $3 and payload->>'state' = 'merged'`,
 				rig.Issue, delivery.FinalizedEventType, apitest.InclusionRepo).Scan(&finalization); err != nil ||

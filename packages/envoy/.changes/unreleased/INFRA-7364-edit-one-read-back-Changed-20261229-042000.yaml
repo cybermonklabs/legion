@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An agent's edit that adds a table row or blocks, or that replaces a paragraph by blocks, holds its issue's lock for less time.
+  To compare the document with its stored text, the server now parses the same text once, where it parsed it two to four times.
+  An edit that names its blocks with their tokens runs its operations once, and not twice.
+  What an edit stores and what it refuses stay the same.
+time: 2026-12-29T04:20:00Z
+custom:
+  Issue: INFRA-7364

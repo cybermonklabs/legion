@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -91,7 +92,7 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 		delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 		state := store.ReadSQLState(err)
 		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
-			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost",
+			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope for reconcile",
 				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
 			return deliverGiveUp
 		}
@@ -217,11 +218,7 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 }
 
 func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
-	wait := 2 * r.tickInterval()
-	for i := int64(1); i < attempts && wait < maxOwedBackoff; i++ {
-		wait *= 2
-	}
-	return min(wait, maxOwedBackoff)
+	return retry.Backoff{Base: min(2*r.tickInterval(), maxOwedBackoff), Cap: maxOwedBackoff}.Ceiling(int(attempts))
 }
 
 func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, raw []byte, timeline bool) error {

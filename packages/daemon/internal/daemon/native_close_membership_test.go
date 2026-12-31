@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,7 +111,8 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 			if tc.unlabeled {
 				labels = []string{}
 			}
-			var freshHistoryReads atomic.Int32
+			// The cursors of the history a never-admitted root's todo reads, which holds no stop.
+			var freshReads []string
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 				w.Header().Set("Content-Type", "application/json")
 				if cutoverSnapshot(req, key) {
@@ -127,27 +127,19 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 					return true
 				}
 				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" && after != "" {
-					cursor, err := strconv.ParseInt(after, 10, 64)
+					if tc.fresh {
+						freshReads = append(freshReads, after)
+						return serveQuietHistory(w, req, key, history[len(history)-1].Seq)
+					}
+					revision, err := strconv.ParseInt(after, 10, 64)
 					if err != nil {
 						t.Errorf("invalid event page cursor %q: %v", after, err)
 						w.WriteHeader(http.StatusBadRequest)
 						return true
 					}
-					if tc.fresh {
-						read := freshHistoryReads.Add(1)
-						want := root.LastDispatchSeq
-						if read == 2 {
-							want = revision - 1
-						}
-						if read > 2 || cursor != want {
-							t.Errorf("fresh queued todo made an unexpected history request %d at cursor %d", read, cursor)
-							w.WriteHeader(http.StatusBadRequest)
-							return true
-						}
-					}
 					page := make([]json.RawMessage, 0, len(history))
 					for _, event := range history {
-						if event.Seq > cursor {
+						if event.Seq > revision {
 							page = append(page, event.raw())
 						}
 					}
@@ -178,8 +170,10 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if tc.fresh && freshHistoryReads.Load() != 2 {
-				t.Errorf("fresh queued todo made %d history requests, want the two reads around the reload revision", freshHistoryReads.Load())
+			// The issue worker reads what it has not applied for a stop it missed, before and at the
+			// snapshot's revision, and nothing to recover an admission the root never had.
+			if tc.fresh && !slices.Equal(freshReads, []string{"14", "16"}) {
+				t.Errorf("the fresh queued todo read the history after %q, want only the missed-stop reads after 14 and 16", freshReads)
 			}
 			local := r.recorded(key)
 			if tc.ordinaryEdit != "" {

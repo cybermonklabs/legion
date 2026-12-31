@@ -39,6 +39,10 @@ func (r listedProofRig) starts() int {
 	return n
 }
 
+func listedProofComment(seq int64) json.RawMessage {
+	return issueEvent(writeChild, seq, "message.created", listedProofPerson, map[string]any{"body": "a note"})
+}
+
 type listedProofGate struct {
 	dispatch.Client
 	event   int64
@@ -236,9 +240,9 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 			log := []json.RawMessage{
 				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
-				issueEvent(writeChild, 4, "message.created", listedProofPerson, map[string]any{"body": "before the move"}),
+				listedProofComment(4),
 				listedProofMove(5, listedProofPerson, "todo", false),
-				issueEvent(writeChild, 6, "message.created", listedProofPerson, map[string]any{"body": "after the move"}),
+				listedProofComment(6),
 				listedProofMove(7, listedProofPerson, "todo", false, "title"),
 			}
 			log[tc.notice-3] = listedProofNotice(tc.notice, 9)
@@ -247,7 +251,6 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				roots = append(roots, liveProofRoot())
 			}
 			r := newListedProofRig(t, log, child, roots...)
-			r.serveNumberedHistory()
 			if tc.failRead {
 				requireNoticeRetriedByEvent(t, r, child, tc.retry)
 				return

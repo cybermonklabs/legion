@@ -37,11 +37,7 @@ type tracedStatement struct {
 func (c *claimsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var callers []string
-	if claimsRelation.MatchString(data.SQL) {
-		callers = claimsCallers()
-	}
-	c.record(conn, data.SQL, data.Args, conn.PgConn().TxStatus() == 'I', callers)
+	c.record(conn, data.SQL, data.Args, conn.PgConn().TxStatus() == 'I', claimsCallers())
 	return ctx
 }
 
@@ -50,12 +46,8 @@ func (*claimsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndD
 func (c *claimsTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	idle := conn.PgConn().TxStatus() == 'I'
+	idle, callers := conn.PgConn().TxStatus() == 'I', claimsCallers()
 	for i, query := range data.Batch.QueuedQueries {
-		var callers []string
-		if claimsRelation.MatchString(query.SQL) {
-			callers = claimsCallers()
-		}
 		c.record(conn, query.SQL, query.Arguments, idle && i == 0, callers)
 	}
 	return ctx
@@ -193,15 +185,15 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 })
 
 var claimsPlumbingFrames = []string{
-	"/daemon.(*claimsTrace).TraceQueryStart",
+	"/daemon.(*claimsTrace).TraceQueryStart", "/daemon.(*claimsTrace).TraceBatchStart",
 	"/store.(*Pool).Query", "/store.(*Pool).QueryRow", "/store.(*Pool).Exec",
 	"/pg.(*Pool).QueryText", "/pg.(*Pool).QueryRowText", "/pg.(*Pool).ExecText",
-	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec",
+	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec", "/pg.(*storeTx).SendBatch",
 	"/pg.(*MigrationTx).Exec", "/pg.(*MigrationTx).Query", "/pg.(*MigrationTx).QueryRow",
 	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
 	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",
-	"/record.holderClaims", "/record.queryIssues",
+	"/record.holderClaims", "/record.queryIssues", "/record.taskActs",
 	"/store.(*PodRecords).listenerClaim",
 	"/store.claimInRelease",
 }

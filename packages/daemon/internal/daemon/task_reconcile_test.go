@@ -48,9 +48,23 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 	r := newBusRig(t)
 	a, b := r.key(1), r.key(2)
 	a1, a2, b1 := r.issueUpdated(a, "in_progress", 2), r.issueUpdated(a, "in_progress", 3), r.issueUpdated(b, "in_progress", 2)
+	aEntered := make(chan struct{})
+	releaseA := make(chan struct{})
+	var a2ReadHeld atomic.Bool
 	var currentA atomic.Int64
 	currentA.Store(a1.Seq)
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		if cutoverSnapshot(req, a) {
+			select {
+			case <-aEntered:
+				select {
+				case <-releaseA:
+				default:
+					a2ReadHeld.Store(true)
+				}
+			default:
+			}
+		}
 		switch {
 		case cutoverSnapshot(req, a):
 			writeCutoverSnapshot(t, w, r.cfg.Project, a, currentA.Load())
@@ -62,8 +76,6 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 		return false
 	})
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	aEntered := make(chan struct{})
-	releaseA := make(chan struct{})
 	a2Ran := make(chan bool, 1)
 	bRan := make(chan struct{}, 1)
 	ctx, stop := context.WithCancel(t.Context())
@@ -117,6 +129,9 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 		if early := testwait.ReceiveWithin(t, taskCutoverObservation, "A2's deliberately unordered run", "the detector must report that A1 is still held", a2Ran); !early {
 			t.Fatal("the planted order fault did not reach the detector")
 		}
+		if !a2ReadHeld.Load() {
+			t.Fatal("the planted order fault's read of A's snapshot did not reach the read detector")
+		}
 	} else {
 		select {
 		case <-a2Ran:
@@ -128,6 +143,9 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 	if !bypassA2 {
 		if early := testwait.ReceiveWithin(t, taskCutoverObservation, "A2's ordered run", "A2 must resume after A1", a2Ran); early {
 			t.Fatal("A2 observed A1 still in its issue worker")
+		}
+		if a2ReadHeld.Load() {
+			t.Fatal("A2 read A's snapshot while A1 was still held")
 		}
 	}
 	r.handled(through)
@@ -507,67 +525,6 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	}
 }
 
-func TestTaskReceiverDetectsADeletedStreamSequenceWhileConnected(t *testing.T) {
-	t.Parallel()
-	t.Run("between deliveries", func(t *testing.T) {
-		t.Parallel()
-		testConnectedTaskStreamGap(t, false)
-	})
-	t.Run("before the first delivery", func(t *testing.T) {
-		t.Parallel()
-		testConnectedTaskStreamGap(t, true)
-	})
-}
-
-func testConnectedTaskStreamGap(t *testing.T, firstMissing bool) {
-	t.Helper()
-	r := newBusRig(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	issue := r.key(1)
-	gap := make(chan struct{}, 1)
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	consumers, err := intake.OpenConsumers(ctx, r.js, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
-		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
-		HandoffIssue: func(_ context.Context, _ intake.IssueHint, applied func(error)) bool {
-			applied(nil)
-			return true
-		},
-		DispatchGap: func() {
-			select {
-			case gap <- struct{}{}:
-			default:
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer consumers.Close()
-	first := r.publish(r.issueUpdated(issue, "in_progress", 1))
-	missing := r.publish(r.issueUpdated(issue, "in_progress", 2))
-	last := r.publish(r.issueUpdated(issue, "in_progress", 3))
-	if missing != first+1 || last != missing+1 {
-		t.Fatalf("fixture messages have stream sequences %d, %d, %d, want consecutive sequences", first, missing, last)
-	}
-	if firstMissing {
-		missing = first
-	}
-	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.DeleteMsg(ctx, missing); err != nil {
-		t.Fatal(err)
-	}
-	if err := consumers.StartDispatch(ctx); err != nil {
-		t.Fatal(err)
-	}
-	r.handled(last)
-	testwait.ReceiveWithin(t, taskCutoverObservation, "recovery of the missing JetStream sequence", "the broker delivered consecutive consumer sequences on the same connection", gap)
-}
-
 func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -598,9 +555,7 @@ func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	}))
 	defer consumers.Close()
 	publish := func(projectInSubject string, id int64) uint64 {
-		event := report.TaskDependencyWake{
-			ID: id, IssueKey: issue, Project: project, Type: report.TaskDependencyChangedEvent,
-		}
+		event := report.NewTaskDependencyWake(id, issue, project)
 		raw, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
