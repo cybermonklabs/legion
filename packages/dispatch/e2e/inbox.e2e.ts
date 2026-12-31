@@ -23,7 +23,7 @@ import {
   replyToCommentDelivery,
   snoozeAsk,
 } from "./api";
-import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
+import { askBack, openCardRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -115,44 +115,53 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     const blockingAccent = await askCard(page, blocking.id);
     await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
     await expect(blockingAccent).not.toContainText("BLOCKING");
+    await expectHeadUrgency(blockingAccent, "blocking", "Blocking");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
     await expect(highAccent).not.toContainText("HIGH");
+    await expectHeadUrgency(highAccent, "high", "High");
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
-    await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
-    await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
+    await expectHeadUrgency(mediumAccent, "med", "Medium");
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     const blockingCard = await askCard(page, blocking.id);
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
-    await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
-    await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
-    const handles = page
-      .getByRole("dialog")
-      .filter({ has: page.getByRole("button", { name: "Copy session ID e2e-session" }) });
-    const copyButtons = handles.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(3);
+    await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(0);
+    await blockingCard.locator("[data-ask-card-head] [data-ask-more]").click();
+    const handles = blockingCard.locator("[data-ask-more-menu]");
+    const copyButtons = handles.getByRole("menuitem", { name: /^Copy / });
+    await expect(copyButtons).toHaveCount(4);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
     ).toEqual([
+      `Copy reference ${reference}`,
       "Copy session ID e2e-session",
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
-    await handles.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await handles.getByRole("menuitem", { name: "Copy session ID e2e-session" }).click();
     await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
-    await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
-    await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("menuitem", { name: "Copy session title e2e-session-title" }).click();
+    await handles.getByRole("menuitem", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("menuitem", { name: `Copy reference ${reference}` }).click();
     await page.keyboard.press("Escape");
-    await expect(handles).toHaveCount(0);
-    await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
+    await expect(handles).toBeHidden();
+    await expect(copyButtons).toHaveCount(0);
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
   } finally {
     await alice.close();
   }
 });
+
+async function expectHeadUrgency(card: Locator, urgency: string, word: string): Promise<void> {
+  const mark = card.locator("[data-ask-card-head] [data-ask-head-urgency]");
+  await expect(mark).toHaveAttribute("data-ask-urgency", urgency);
+  await expect(mark).toHaveText(word);
+  await expect(mark).toHaveAccessibleName(`Urgency: ${word}`);
+  await expect(card.getByText(word, { exact: true })).toHaveCount(1);
+}
 
 test("an ask thread shows its newest two replies, expands the earlier ones, and puts a fresh reply last", async ({
   browser,
@@ -207,7 +216,8 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
     await askBack(card, "Fresh reply");
-    await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
+    await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply", "Fresh reply"]);
+    await expect(showMore).toHaveAttribute("aria-expanded", "false");
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
     await testInfo.attach(`ask thread after (${testInfo.project.name})`, {
@@ -1629,11 +1639,16 @@ for (const refusal of [
         const retry = controls.getByRole("button", { name: "Retry" });
         await expect(retry, leg.name).toBeVisible();
         await expect(retry, leg.name).toBeInViewport();
+        await expect(controls.getByRole("alert"), leg.name).toBeInViewport({ ratio: 1 });
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
           leg.name
         ).toBeLessThanOrEqual(viewport);
-        const key = await controls.locator("[data-inbox-owner]").first().boundingBox();
+        const key = await controls
+          .locator("[data-ask-card-head] [data-issue-unit]")
+          .or(readingView(page).locator("[data-inbox-reading-title] a"))
+          .first()
+          .boundingBox();
         const alert = await controls.getByRole("alert").boundingBox();
         expect(key, leg.name).not.toBeNull();
         expect(alert, leg.name).not.toBeNull();
@@ -1676,15 +1691,30 @@ test("an ask card's time stays with its author, never opening a line of its own 
     await page.goto("/");
     const card = await askCard(page, ask.id);
     await expect(card).toBeVisible();
-    const middle = async (locator: Locator) => {
-      const box = await locator.boundingBox();
-      return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-    };
-    const chip = card.getByRole("button", { name: /Reviewing PR #1489/ });
+    const words = (locator: Locator) =>
+      locator.evaluate((element) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const lines: DOMRect[] = [];
+        for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          lines.push(...range.getClientRects());
+        }
+        const top = Math.min(...lines.map((line) => line.top));
+        const bottom = Math.max(...lines.map((line) => line.bottom));
+        return { drawn: lines.length, middle: (top + bottom) / 2 };
+      });
+    const chip = card.getByRole("link", { name: /Reviewing PR #1489/ });
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
-    expect(await middle(time)).toBe(await middle(chip));
+    const [timeWords, authorWords] = [await words(time), await words(chip)];
+    expect(timeWords.drawn, "the time's words are drawn").toBeGreaterThan(0);
+    expect(authorWords.drawn, "the author's words are drawn").toBeGreaterThan(0);
+    expect(
+      Math.abs(timeWords.middle - authorWords.middle),
+      "the middle of the time's words stands within 1 px of the middle of the author's words"
+    ).toBeLessThanOrEqual(1);
   } finally {
     await alice.close();
   }
@@ -1724,16 +1754,17 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
-    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-    await more.click();
+    const more = controls.locator("[data-ask-card-head] [data-ask-more]");
     await expect(more).toHaveAttribute("aria-expanded", "false");
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches");
-    const asker = card.locator('[data-control="panel-trigger"]');
-    await expect(asker).toHaveAttribute("aria-expanded", "true");
-    await page.keyboard.press("Escape");
-    await expect(recipients).toHaveCount(0);
+    const reaches = recipients.locator("[data-ask-reaches]");
+    await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    await expect(recipients.getByRole("listitem").first()).toBeVisible();
+    await reaches.click();
+    await expect(reaches).toHaveAttribute("aria-expanded", "false");
+    await expect(recipients.getByRole("listitem")).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();

@@ -21,7 +21,7 @@ import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
-import { ROUTE_LOADERS } from "../route-table";
+import { ROUTE_LOADERS } from "../route-loaders";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";

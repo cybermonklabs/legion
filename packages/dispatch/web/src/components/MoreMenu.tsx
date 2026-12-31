@@ -1,5 +1,5 @@
 import { Icon, ToolbarGlyph } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { roveFocus } from "../features/shell/roving";
 import { surfaceMutedHoverBg } from "../theme/classes";
@@ -21,7 +21,7 @@ const ITEM_APPEARANCE: PanelTriggerAppearance = { className: ITEM, kind: "class"
 
 const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
 
-function walk(event: KeyboardEvent<HTMLElement>): void {
+export function walkMenuItems(event: KeyboardEvent<HTMLElement>): void {
   const { currentTarget: menu, key, target } = event;
   if (key !== "ArrowDown" && key !== "ArrowUp") return;
   if (!(target instanceof HTMLElement) || !menu.contains(target)) return;
@@ -105,6 +105,11 @@ export interface MoreMenuProps {
 
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const displayOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (display === undefined && displayOpen.current) setOpen(false);
+    displayOpen.current = display?.open === true;
+  });
   return (
     <PanelTrigger
       align="right"
@@ -116,7 +121,13 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
       size={size}
     >
       {(close) => (
-        <div aria-label="More" className="flex w-full flex-col" onKeyDown={walk} role="menu">
+        // biome-ignore lint/plugin/native-control: main's More menu markup; this change only renames its key handler to the shared walkMenuItems
+        <div
+          aria-label="More"
+          className="flex w-full flex-col"
+          onKeyDown={walkMenuItems}
+          role="menu"
+        >
           {display === undefined ? null : (
             <DisplayMenu {...display} appearance={ITEM_APPEARANCE} role="menuitem" size={size} />
           )}

@@ -226,15 +226,14 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/reference-reads":                     shotReferenceReads(c),
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
-		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
-		"/api/v1/settings/delivery":                   "/api/v1/settings/delivery",
-		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 		"/api/v2/me":                                  "/api/v2/me",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",
+		"/api/v2/projects":                            "/api/v2/projects?include=default_assignee&limit=200&offset=0",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
+		"/api/v2/settings/delivery":                   "/api/v2/settings/delivery",
 	}
 }
 

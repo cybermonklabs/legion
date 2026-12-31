@@ -974,12 +974,10 @@ walk_reaching() {
     "/api/v2/asks/$ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
   route "POST /api/v2/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
-  for version in v1 v2; do
-    route "POST /api/$version/definitions of its words" person POST "/api/$version/definitions" \
-      "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
-    route "POST /api/$version/definitions of its block ask" person POST "/api/$version/definitions" \
-      "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
-  done
+  route "POST /api/v2/definitions of its words" person POST "/api/v2/definitions" \
+    "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
+  route "POST /api/v2/definitions of its block ask" person POST "/api/v2/definitions" \
+    "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
   route "GET /api/v1/me/documents/{id}/read" person GET "/api/v1/me/documents/$id/read"
   route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
   route "GET /api/v2/me/marks/document/{id}" person GET "/api/v2/me/marks/document/$id"
