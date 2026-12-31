@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math"
 	"net/http"
@@ -39,11 +38,8 @@ func fixtureText(t *testing.T, name string) []string {
 func capturedFixture(t *testing.T, name, writtenBy string) []accessLine {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Skipf("testdata/accesslog/%s is not committed yet: %s. This row runs once the file is committed.", name, writtenBy)
-	}
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read testdata/accesslog/%s, which %s: %v", name, writtenBy, err)
 	}
 	return judgedLines(t, string(b))
 }
