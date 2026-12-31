@@ -886,11 +886,11 @@ func validate(l Layout) error {
 	return nil
 }
 
-// TopologyInputs are the declaration's inputs from the readers that provisioning makes
-// (topology.FixedReaders) and topology's context-source rows, for the edge machines edgeMachines
-// (topologyInputs): the one converter of those rows, which infra/core's Render takes.
+// TopologyInputs are the declaration's inputs from fan-out's readers (topology.FanoutReaders) and
+// topology's context-source rows, for the edge machines edgeMachines (topologyInputs): the one
+// converter of those rows, which infra/core's Render takes.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return topologyInputs(topology.FixedReaders(), topology.ContextSourceCrossing(), edgeMachines)
+	return topologyInputs(topology.FanoutReaders(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
 func topologyInputs(readers []topology.FixedReader, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
@@ -913,9 +913,6 @@ func topologyInputs(readers []topology.FixedReader, rows topology.ContextSourceR
 		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
 	}
 	for _, r := range readers {
-		if !topology.FanoutReads(r) {
-			continue
-		}
 		reader := Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable}
 		if err := checkReader(reader); err != nil {
 			return Inputs{}, err

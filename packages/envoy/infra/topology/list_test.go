@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,8 +57,11 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		}
 	}
 	var made, consumers []string
-	for _, reader := range topology.FixedReaders() {
-		made = append(made, reader.Stream+"."+reader.Consumer.Config.Durable)
+	for _, line := range madeLines() {
+		if consumer, ok := strings.CutPrefix(line, "made consumer "); ok {
+			durable, stream, _ := strings.Cut(consumer, " on stream ")
+			made = append(made, stream+"."+durable)
+		}
 	}
 	for _, store := range listed.Stores {
 		for _, consumer := range store.Consumers {

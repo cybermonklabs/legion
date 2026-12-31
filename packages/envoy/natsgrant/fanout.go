@@ -1,8 +1,6 @@
 package natsgrant
 
 import (
-	"slices"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -37,7 +35,7 @@ func Fanout() Permissions {
 		kvStream + bus.PrivateProjectsBucket, kvStream + topology.SessionRecordsBucket, kvStream + native.PresenceBucket} {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
 	}
-	for _, reader := range fanoutReaders() {
+	for _, reader := range topology.FanoutReaders() {
 		consumer := reader.Stream + "." + reader.Consumer.Config.Durable
 		publish = append(publish, jsAPI+"CONSUMER.RESET."+consumer, jsAPI+"CONSUMER.MSG.NEXT."+consumer)
 	}
@@ -48,8 +46,4 @@ func Fanout() Permissions {
 // FanoutAnswer is the grant of fan-out's answering login. It reaches no store.
 func FanoutAnswer() Permissions {
 	return built(Permissions{Publish: []string{FanoutDispatchAnswers + ".>"}, Subscribe: []string{FanoutAsk}})
-}
-
-func fanoutReaders() []topology.FixedReader {
-	return slices.DeleteFunc(topology.FixedReaders(), func(reader topology.FixedReader) bool { return !topology.FanoutReads(reader) })
 }
