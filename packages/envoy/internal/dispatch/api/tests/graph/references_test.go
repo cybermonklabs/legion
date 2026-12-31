@@ -1094,7 +1094,8 @@ func TestReferenceNodeAnswersTheNodeOfTheNodeOnlyRead(t *testing.T) {
 		if response := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Counted: true}); response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body)
 		}
-		return slices.ContainsFunc(counter.Take(), func(statement string) bool { return strings.Contains(statement, refs.EdgesTag) })
+		alone, batched := counter.TakeBatched()
+		return slices.ContainsFunc(slices.Concat(alone, batched), func(statement string) bool { return strings.Contains(statement, refs.EdgesTag) })
 	}
 	query := url.Values{"to": {at}}.Encode()
 	if !edgesRead("/api/v2/references?" + query) {
