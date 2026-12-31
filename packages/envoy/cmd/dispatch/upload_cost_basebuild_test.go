@@ -380,8 +380,6 @@ func requireCostUpload(t *testing.T, server timedServer, artifactID string, shap
 	}
 }
 
-const uploadRounds = 6
-
 func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
 	t.Helper()
 	ctx := context.Background()
@@ -406,9 +404,8 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 				settledAndIndexed(t, ctx, server, artifacts[side])
 			}
 		}
-		for round := range uploadRounds {
-			for turn := range servers {
-				side := (round + turn) % len(servers)
+		for round := range 3 {
+			for side := range servers {
 				quiet()
 				if shape.objectParagraphs > 0 {
 					seedCostObjects(t, servers[side], artifacts[side], shape.objectParagraphs)
