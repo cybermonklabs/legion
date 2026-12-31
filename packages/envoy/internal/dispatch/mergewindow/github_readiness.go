@@ -27,7 +27,44 @@ type GitHubReadiness struct {
 	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
 	MergeCommit         string                 `json:"merge_commit,omitempty"`
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
+	LastConflict        *GitHubLastConflict    `json:"last_conflict,omitempty"`
 	ReadAt              time.Time              `json:"read_at"`
+}
+
+// GitHubLastConflict is the last conflict result GitHub gave at a head and target branch, with the
+// test merge it was given for and that merge's checks. A read keeps it beside an UNKNOWN Conflict.
+type GitHubLastConflict struct {
+	Conflict    string                 `json:"conflict"`
+	MergeCommit string                 `json:"merge_commit,omitempty"`
+	MergeChecks *GitHubReadinessChecks `json:"merge_checks"`
+}
+
+// KeepLastConflict gives o, whose own Conflict is UNKNOWN, the last conflict result of held, an
+// earlier observation of the same pull request, where held was read at the same head and target
+// branch. An observation with a conflict result of its own keeps none.
+func (o *GitHubReadiness) KeepLastConflict(held *GitHubReadiness) {
+	if o.Conflict != "UNKNOWN" || held == nil || held.Head != o.Head || held.BaseRef != o.BaseRef {
+		return
+	}
+	switch held.Conflict {
+	case MergeableYes, MergeableConflicting:
+		o.LastConflict = &GitHubLastConflict{Conflict: held.Conflict, MergeCommit: held.MergeCommit, MergeChecks: held.MergeChecks}
+	default:
+		o.LastConflict = held.LastConflict
+	}
+}
+
+// OnLastConflict is o judged on its last conflict result while GitHub computes a new one, and o
+// itself where it has a result of its own or kept none. It is never the stored observation, so
+// SameGitHubEvidence tells the two apart.
+func (o *GitHubReadiness) OnLastConflict() *GitHubReadiness {
+	if o == nil || o.LastConflict == nil {
+		return o
+	}
+	last := *o
+	last.Conflict, last.MergeCommit, last.MergeChecks = o.LastConflict.Conflict, o.LastConflict.MergeCommit, o.LastConflict.MergeChecks
+	last.MergeabilityPending, last.LastConflict = false, nil
+	return &last
 }
 
 func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {

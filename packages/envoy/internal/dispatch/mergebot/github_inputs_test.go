@@ -285,6 +285,35 @@ func TestLandingWaitsOnAReadFromBeforeAPushToTheDefaultBranch(t *testing.T) {
 	}
 }
 
+// A window evaluation older than the verdict can also count a member's last conflict result while
+// GitHub computes the next one. The stored observation says UNKNOWN, so the landing waits.
+func TestLandingWaitsForAConflictResultGitHubHasNotComputed(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 1)
+	judged := r.readiness.Snapshot.PullRequests[0].GitHubReadiness
+	unknown := *judged
+	unknown.Conflict, unknown.MergeabilityPending, unknown.MergeCommit, unknown.MergeChecks = "UNKNOWN", true, "", nil
+	unknown.KeepLastConflict(judged)
+	if !mergewindow.SameGitHubEvidence(unknown.OnLastConflict(), judged) {
+		t.Fatalf("setup: the evaluation does not judge the last result: %+v", unknown.OnLastConflict())
+	}
+	hook := &observationHook{landingStore: r.b.Stagings.(landingStore), at: 1, hook: func() {
+		if tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
+			where repo=$1 and number=1`, stagingRepo, unknown); err != nil || tag.RowsAffected() != 1 {
+			t.Errorf("store #1's UNKNOWN: %d rows, %v", tag.RowsAffected(), err)
+		}
+	}}
+	r.b.Stagings = hook
+	r.step(t)
+	if hook.reads == 0 || len(g.posts()) != 0 || len(g.merges()) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("a landing used a conflict result GitHub dropped, or gave up on it: reads=%d calls=%v failure=%q",
+			hook.reads, g.calls, landingFailure(t, r))
+	}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("control: GitHub's answer did not let the landing go: merges=%v calls=%v", got, g.calls)
+	}
+}
+
 func TestLandingKeepsTheTestedStagingWhenTheNextMemberHasNoObservation(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
 	staged := r.first(t)

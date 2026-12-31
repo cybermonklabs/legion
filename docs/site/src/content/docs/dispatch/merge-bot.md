@@ -326,9 +326,10 @@ In event serving the results routes, `?at=` included, read the same record as th
 The bot rejects a head GitHub reports as conflicting. `UNKNOWN`, null, or a
 missing conflict result does not admit a head. The observation must name the
 current head and the target branch. To choose a group, the last observation
-before a push to the default branch counts until a newer one replaces it. To
-land a member, and for a stacked layer, the observation must also name the
-target branch's current commit.
+before a push to the default branch counts until a newer one replaces it, and
+while GitHub answers `UNKNOWN`, its last conflict result at the same head and
+target branch counts. To land a member, and for a stacked layer, the
+observation must also name the target branch's current commit.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair

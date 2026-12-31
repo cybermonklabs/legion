@@ -17,9 +17,9 @@ import (
 const (
 	// MergeableUnknown is no answer that counts for this head and base: GitHub answered UNKNOWN or
 	// held no answer while it computes the merge, its last CONFLICTING or MERGEABLE answer was
-	// given at another head or base and does not count (PullRequest.ReadinessBeforePush), or no
-	// read has answered yet. It is the zero value, so a pull request whose answer was not read is
-	// neither mergeable nor conflicting.
+	// given at another head or base and does not count (PullRequest.ReadinessBeforePush,
+	// GitHubReadiness.OnLastConflict), or no read has answered yet. It is the zero value, so a pull
+	// request whose answer was not read is neither mergeable nor conflicting.
 	MergeableUnknown = ""
 	// MergeableYes is GitHub's MERGEABLE at this head and base: its merge adds no conflict.
 	MergeableYes = "MERGEABLE"

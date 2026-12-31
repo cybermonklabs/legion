@@ -232,7 +232,8 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 // GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
 // no conflict result, which the readiness repair reads again with no event to come: Retries counts
 // such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
-// again (windowReadinessRetry, windowConflictRetry).
+// again (windowReadinessRetry, windowConflictRetry). Pending is whether those reads lacked the
+// conflict result alone: the two kinds of wait share no count.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -242,6 +243,7 @@ type windowReadinessFence struct {
 	Retry      bool                           `json:"retry,omitempty"`
 	Retries    int                            `json:"retries,omitempty"`
 	RetryAt    time.Time                      `json:"retry_at,omitzero"`
+	Pending    bool                           `json:"pending,omitempty"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
@@ -594,12 +596,13 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		case "push":
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
+				dropReadinessConflict(h.o)
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
+				dropReadinessConflict(h.o)
+				h.o.Review, h.o.HeadChecks = "", nil
 				h.o.NonCandidate = false
 			}
 		}
@@ -615,6 +618,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
 	return err
+}
+
+func dropReadinessConflict(o *mergewindow.GitHubReadiness) {
+	held := *o
+	o.Conflict, o.MergeabilityPending, o.MergeChecks = "UNKNOWN", false, nil
+	o.KeepLastConflict(&held)
 }
 
 func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string, cost *windowPassCost) (map[int]windowReadinessReviewFences, error) {

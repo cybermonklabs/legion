@@ -137,13 +137,21 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	candidates := make([]int, 0, windowReadinessCheckBatch)
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
+	var failed []error
 	readBatch := func(numbers []int, expected map[int]windowReadinessCensusHead) error {
 		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
 		maps.Copy(uncovered, missing)
 		_, wakeErr := r.pool.Exec(ctx, `select pg_notify($3, $1) where exists (select from pull_request_window_facts
 			where repo = $1 and number = any($2::int[]) and github_readiness_fence->>'retry' = 'true')`,
 			repo.full, numbers, MergeWindowRefreshChannel)
-		return errors.Join(err, wakeErr)
+		err = errors.Join(err, wakeErr)
+		if readinessReadsEnd(ctx, err) {
+			return errors.Join(append(failed, err)...)
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("read the readiness of %v: %w", numbers, err))
+		}
+		return nil
 	}
 	census, err := r.readReadinessCensus(ctx, scope, cost, windowReadinessSubjectSelection, func(pulls []windowGitHubPull, started time.Time) error {
 		observations := make([]windowReadinessSubject, 0, len(pulls))
@@ -216,6 +224,9 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				return err
 			}
 		}
+	}
+	if len(failed) != 0 {
+		return errors.Join(append(failed, readinessCoverageError(uncovered))...)
 	}
 	if err := readinessCoverageError(uncovered); err != nil {
 		_, stampErr := r.pool.Exec(ctx, `
@@ -396,6 +407,11 @@ func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 type windowReadinessSubject struct {
 	pull    windowGitHubPull
 	started time.Time
+}
+
+func readinessReadsEnd(ctx context.Context, err error) bool {
+	_, limited := githubapp.AsRateLimit(err)
+	return limited || err != nil && ctx.Err() != nil
 }
 
 func readinessCoverageError(uncovered map[int]error) error {
@@ -699,6 +715,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
 	owed := invalidated != nil || settled != nil
 	pending := covered && o != nil && o.MergeabilityPending && !o.NonCandidate
+	if o != nil {
+		o.KeepLastConflict(held)
+	}
 	if o != nil && (!covered && owed || pending) && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
@@ -706,10 +725,11 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		wait := windowReadinessRetry
 		if pending {
 			wait = windowConflictRetry
-			if held == nil || held.Base != o.Base || !held.MergeabilityPending {
-				fence.Retries = 0
-			}
 		}
+		if fence.Pending != pending || pending && (held == nil || held.Base != o.Base) {
+			fence.Retries = 0
+		}
+		fence.Pending = pending
 		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		if fence.Retry {
 			fence.Retries++

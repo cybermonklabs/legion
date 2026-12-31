@@ -165,11 +165,9 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
-				if errors.Is(err, errReadinessIncomplete) {
-					more = more || due[start].landing
-					continue
+				if readinessReadsEnd(ctx, err) {
+					break
 				}
-				break
 			}
 			more = more || due[start].landing
 		}

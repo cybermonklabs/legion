@@ -43,9 +43,18 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 }
 
 // The last conflict result before a push to the default branch chooses the group at the new base,
-// until a newer read replaces it.
+// until a newer one replaces it: with no read since the push, and with one that got UNKNOWN.
 func TestMergeBotChoosesAGroupOnTheLastReadBeforeAPushToTheBase(t *testing.T) {
 	t.Parallel()
+	for name, unknown := range map[string]bool{"no read since the push": false, "UNKNOWN since the push": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testMergeBotChoosesAGroupOnTheLastRead(t, unknown)
+		})
+	}
+}
+
+func testMergeBotChoosesAGroupOnTheLastRead(t *testing.T, unknown bool) {
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.h.Pass()
 	w.bot.Step(t.Context())
@@ -62,7 +71,12 @@ func TestMergeBotChoosesAGroupOnTheLastReadBeforeAPushToTheBase(t *testing.T) {
 	nextBase := w.h.Commit(base, "main adds a file", map[string]string{"main.txt": "main\n"})
 	w.h.PushMain(base, nextBase)
 	w.h.Reconcile()
-	w.h.Exec(`update pull_request_window_facts set github_readiness=$2 where repo=$1 and number=1`, mergewindowtest.Repo, old)
+	stored := old
+	if unknown {
+		stored.Base, stored.Conflict, stored.MergeabilityPending, stored.MergeCommit, stored.MergeChecks = nextBase, "UNKNOWN", true, "", nil
+		stored.KeepLastConflict(&old)
+	}
+	w.h.Exec(`update pull_request_window_facts set github_readiness=$2 where repo=$1 and number=1`, mergewindowtest.Repo, stored)
 	w.h.Exec(`update pull_request_window_facts set cross_repository=false, updated_at=clock_timestamp()
 		where repo=$1 and number=1`, mergewindowtest.Repo)
 	w.h.Pass()
