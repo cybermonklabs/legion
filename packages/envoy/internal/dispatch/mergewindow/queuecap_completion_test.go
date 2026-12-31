@@ -294,6 +294,43 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 	}
 }
 
+// A draft whose state at its head is unread may be ready, and a ready pull request takes a place
+// under the queue cap, so the replay counts such a draft among the pull requests that may fill the
+// cap's places. The input is trial 18743 of the stacks-and-holders draw: #21, ready, and #22, a
+// draft above it whose state is unread, are a stack on main; #11's state is unread; #12 is a
+// draft whose state is unread; and #1, which a request for changes keeps from ready, conflicts
+// with #21. With three places, where #11 and #22 both read ready, #11 and the stack take every
+// place first, and #1 waits for the cap, so #1 is Not judged on both facts. Control: with five
+// places, a place stays for #1 in every outcome, and #1 is Free. Without the fix the replay counts
+// no draft among the places and tries neither fact, so #1 is Free with three places too.
+func TestTheQueueCapCountsADraftWhoseStateIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		limit int
+		want  mergewindow.VerdictKind
+	}{
+		{"three places", 3, mergewindow.NotJudged},
+		{"control: five places", 5, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := capSample{stack: []capReadiness{capChangesRequested}, other: []capReadiness{capStateUnread, capDraftStateUnread},
+				stackRank: []int{14}, rank: []int{45, 8}, lower: capReady, upper: capDraftStateUnread, lowerRank: 58, upperRank: 36,
+				limit: row.limit, edges: conflictEdges("h1", "h21")}
+			_, v := verdictOf(t, capEvaluate(c.snapshot(), c.edges, make(mergewindow.Answers)).Heads, 1)
+			if v.Kind != row.want {
+				t.Fatalf("#1 = kind %d on %q; want kind %d", v.Kind, v.Unread, row.want)
+			}
+			for _, fact := range []string{"the state of #11 at h11", "the state of #22 at h22"} {
+				if row.want == mergewindow.NotJudged && !slices.Contains(v.Unread, fact) {
+					t.Fatalf("#1 is Not judged on %q; want %s among them", v.Unread, fact)
+				}
+			}
+		})
+	}
+}
+
 func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapshot, []mergewindow.Snapshot) {
 	owners := capOwnersUnread.apply
 	low := r.IntN(2) == 0
