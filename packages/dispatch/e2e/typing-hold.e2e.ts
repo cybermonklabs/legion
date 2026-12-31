@@ -56,7 +56,7 @@ import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxList, inboxPane, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
-import { asSession, replyRowId } from "./inbox-threads";
+import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
@@ -864,11 +864,26 @@ test("an answer typed on and sent after somebody else answered the question of t
   }
 });
 
-// SLOW(>=2s): the Inbox is seeded, and a question's document is opened twice in one column.
+const AGENTS_DECISION =
+  ':::ask{#checks urgency="med" multiple="false" state="open"}\nWhich check runs first?\n\n- Docs\n- Tests\n:::\n';
+
+// SLOW(>=2s): an agent asks in a document, and its question is opened twice in one column.
 test("in one column the keys act after the person's own Back from the answer box, and not after somebody else's answer led the page back", async ({
   browser,
 }) => {
-  const { decisionAskId, decisionIssueKey } = await seedInbox();
+  await createProject({ key: "CORE", name: "Core" });
+  const { key, primary_artifact_id } = await createIssue({
+    project: "CORE",
+    spec: SPEC,
+    title: TITLE,
+  });
+  await editArtifact(
+    primary_artifact_id,
+    { ops: [{ after: "end", markdown: AGENTS_DECISION, op: "insert" }] },
+    asSession()
+  );
+  const { id } = await indexedBlockAsk(key, "checks");
+  await seedCommentThread(key, "Is the canary ready?", "The canary is ready.");
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -878,7 +893,7 @@ test("in one column the keys act after the person's own Back from the answer box
     const box = inboxPane(page).locator("[data-held-foot] [data-ask-answer]");
     const create = page.getByRole("dialog", { name: "Create issue" });
     const openTheBox = async () => {
-      await selectRow(page, decisionAskId);
+      await selectRow(page, id);
       await expect(inboxPane(page).locator("[data-document-drawn]")).toHaveCount(1);
       await box.click();
       await expect(box).toBeFocused();
@@ -893,15 +908,10 @@ test("in one column the keys act after the person's own Back from the answer box
     await expect(create).toHaveCount(0);
 
     await openTheBox();
-    const asked = (await getAsk(decisionAskId)).ask.options;
-    await answerAsk(
-      decisionAskId,
-      { expected_edited_at: null, selected: [asked?.[0]?.label ?? ""] },
-      { login: "bob" }
-    );
+    await answerAsk(id, { expected_edited_at: null, selected: ["Docs"] }, { login: "bob" });
     await expect(readingView(page)).toHaveCount(0);
     await expect(inboxList(page)).toBeVisible();
-    await changesNothing(page, decisionIssueKey, async () => {
+    await changesNothing(page, key, async () => {
       await page.keyboard.press("j");
       await page.keyboard.press("c");
     });
