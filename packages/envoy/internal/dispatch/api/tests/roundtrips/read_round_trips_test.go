@@ -308,7 +308,13 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 
 func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadStage) {
 	switch {
-	case strings.HasPrefix(r.pattern, "/api/v2/"):
+	case r.pattern == apitest.V2CommentRoute && r.query == "include=blocks":
+		stages = slices.Concat([]apitest.ReadStage{{apitest.ClockRead}}, apitest.SightGateStages)
+		for _, stage := range commentGuardStages {
+			stages = append(stages, apitest.ReadStage{apitest.BeginRead}, stage, apitest.ReadStage{apitest.RollbackRead})
+		}
+		return http.StatusBadRequest, "AS_OF_NOT_SERVED", stages
+	case strings.HasPrefix(r.pattern, "/api/v2/") && r.pattern != apitest.V2CommentRoute:
 		return http.StatusBadRequest, "QUERY_KEY_UNKNOWN", nil
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
