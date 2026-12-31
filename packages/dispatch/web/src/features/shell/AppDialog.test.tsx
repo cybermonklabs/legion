@@ -386,6 +386,11 @@ for (const [which, before] of DIALOGS) {
     }
     expect(document.body).toHaveFocus();
     expect(dialogOpen()).toBe(false);
+    expect(document.querySelector("[data-anchored-panel]"), "UNKNOWN: no popup").not.toBeNull();
+    expect(
+      document.querySelector("[data-anchored-panel]:not([data-closed])"),
+      "the hidden dialog still reads as an open panel"
+    ).toBeNull();
     await user.keyboard("{Escape}");
     const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
     await user.click(elsewhere);
@@ -478,8 +483,6 @@ for (const [which, before] of DIALOGS) {
     expect(screen.queryByRole("button", { name: "Rename once" })).toBeNull();
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus());
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("dialog", { name: "Other" })).toContainElement(
-      document.activeElement as HTMLElement
-    );
+    expect(screen.getByRole("button", { name: "Other action" })).toHaveFocus();
   });
 }

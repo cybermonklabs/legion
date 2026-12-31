@@ -1,4 +1,4 @@
-import { type ComponentPropsWithRef, cloneElement, type ReactElement, useCallback } from "react";
+import { type ComponentPropsWithRef, cloneElement, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -33,15 +33,7 @@ export function EarlyDialogPopup({
   width,
   ...props
 }: EarlyDialogPopupProps) {
-  const modalElement = useModalElement(!hidden, holdPageModal);
-  const popupRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      modalElement(node);
-      if (typeof ref === "function") return ref(node);
-      if (ref != null) ref.current = node;
-    },
-    [modalElement, ref]
-  );
+  const popupRef = useModalElement(!hidden, ref, holdPageModal);
   return createPortal(
     <>
       <div
@@ -55,6 +47,7 @@ export function EarlyDialogPopup({
       {cloneElement(render, {
         ...props,
         ...PANEL_MARKER,
+        ...(hidden ? { "data-closed": "" } : {}),
         "aria-modal": true,
         children: (
           <ModalPortal.Provider value={{ container: undefined }}>{children}</ModalPortal.Provider>

@@ -62,8 +62,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 
-- A dialog whose content is loaded with its page: `features/shell/AppDialog.tsx`.
-  The package's frame for it comes in `panel-parts`, the script that every page asks for right after its first draw.
+- The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
+  The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
   A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
   `components/EarlyList.tsx` does the same for a list.
 

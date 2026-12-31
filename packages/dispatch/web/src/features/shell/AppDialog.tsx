@@ -1,18 +1,14 @@
 import { EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui";
-import {
-  type ComponentPropsWithoutRef,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useState,
-} from "react";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
 
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { usePackageDialog } from "./useDialog";
 
 export interface AppDialogProps
-  extends Omit<ComponentPropsWithoutRef<"div">, "aria-label" | "hidden">,
-    Pick<EarlyDialogPopupProps, "backdrop" | "placement" | "render" | "width"> {
+  extends Pick<
+    EarlyDialogPopupProps,
+    "backdrop" | "children" | "className" | "placement" | "render" | "width"
+  > {
   readonly initialFocusRef?: RefObject<HTMLElement | null>;
   readonly label: string;
   readonly onClose: () => void;

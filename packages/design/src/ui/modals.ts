@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { type Ref, type RefCallback, useCallback, useLayoutEffect, useState } from "react";
 import { focused, NOTICE_CLASS, openPanels, PANEL, POPUP_IN_MODAL } from "./layers";
 
 const ABOVE_MODAL = `[class~="${NOTICE_CLASS}"],${POPUP_IN_MODAL}`;
@@ -153,9 +153,17 @@ export function holdModal(modal: HTMLElement): () => void {
 
 export function useModalElement(
   open: boolean,
+  ref: Ref<HTMLDivElement> | undefined,
   hold: (modal: HTMLElement) => () => void = holdModal
-): (node: HTMLElement | null) => void {
+): RefCallback<HTMLDivElement> {
   const [modal, setModal] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => (open && modal !== null ? hold(modal) : undefined), [hold, modal, open]);
-  return setModal;
+  return useCallback(
+    (node) => {
+      setModal(node);
+      if (typeof ref === "function") return ref(node);
+      if (ref != null) ref.current = node;
+    },
+    [ref]
+  );
 }
