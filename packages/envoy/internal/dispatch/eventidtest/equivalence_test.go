@@ -37,10 +37,10 @@ func TestSQLWalkMatchesFullDecode(t *testing.T) {
 		checkWalks(t, catalogueWalkInputs(t, fixtures), kinds, operands)
 	})
 	t.Run("dynamic PL/pgSQL", func(t *testing.T) {
-		checkFixedWalks(t, dynamicPLpgSQLWalkInputs, kinds, operands)
+		checkFixedWalks(t, dynamicPLpgSQLWalkInputs, dynamicPLpgSQLInventory, kinds, operands)
 	})
 	t.Run("SQL text in function calls", func(t *testing.T) {
-		checkFixedWalks(t, functionTextWalkInputs, kinds, operands)
+		checkFixedWalks(t, functionTextWalkInputs, functionTextInventory, kinds, operands)
 	})
 	t.Run("operand queries", func(t *testing.T) {
 		inputs := canonicalOperandFixtures(t, projection)
@@ -227,35 +227,12 @@ func checkWalks(t *testing.T, inputs []walkInput, kinds []string, operands map[s
 	accepted := 0
 	seenKinds := map[string]int{}
 	for _, input := range inputs {
-		raw, err := parseSQLJSON(input.sql)
-		parse := func(string) (string, error) { return raw, err }
-		want := observeWalk(t, referenceWalk, input, nil, parse)
+		want, seen := compareWalk(t, &parses, input, kinds, operands)
 		if want.err == "" {
 			accepted++
 		}
-		if operands != nil {
-			for event := range want.dynamic {
-				if event.reason == "execute" && event.execute && event.tree != "" {
-					collectOperandQueries(t, input.name, json.RawMessage(event.tree), operands)
-				}
-			}
-		}
-		wanted := map[sqlVisit]int{}
-		for _, statement := range want.all {
-			for _, node := range statement {
-				if slices.Contains(kinds, node.kind) {
-					wanted[node]++
-					seenKinds[node.kind]++
-				}
-			}
-		}
-		all := observeWalk(t, parses.walkSQL, input, nil, parse)
-		if diff := cmp.Or(eventDifference(all, want), visitDifference(all.all, want.all)); diff != "" {
-			t.Fatalf("%s: the walk of every node and the full decode differ: %s", input.name, diff)
-		}
-		named := observeWalk(t, parses.walkSQL, input, kinds, parse)
-		if diff := cmp.Or(eventDifference(named, want), namedDifference(named.named, wanted)); diff != "" {
-			t.Fatalf("%s: the walk of named nodes and the full decode differ: %s", input.name, diff)
+		for kind, count := range seen {
+			seenKinds[kind] += count
 		}
 	}
 	if len(inputs) == 0 || accepted == 0 {
@@ -265,21 +242,178 @@ func checkWalks(t *testing.T, inputs []walkInput, kinds []string, operands map[s
 	return seenKinds
 }
 
-func checkFixedWalks(t *testing.T, inputs []fixedWalkInput, kinds []string, operands map[string]string) {
+func compareWalk(t *testing.T, parses *ParseCache, input walkInput, kinds []string, operands map[string]string) (visitTrace, map[string]int) {
 	t.Helper()
-	for _, input := range inputs {
-		if seen := checkWalks(t, []walkInput{input.walkInput}, kinds, operands); !maps.Equal(seen, input.writes) {
-			t.Errorf("%s: the full decode read the writes %v, want %v", input.name, seen, input.writes)
-		}
-		trace := observeWalk(t, referenceWalk, input.walkInput, nil, parseSQLJSON)
-		reasons := map[string]int{}
-		for event, count := range trace.dynamic {
-			reasons[event.reason] += count
-		}
-		if trace.err != "" || !maps.Equal(reasons, input.reasons) {
-			t.Errorf("%s: the full decode reported the dynamic SQL %v and the error %q, want the dynamic SQL %v and no error", input.name, reasons, trace.err, input.reasons)
+	raw, err := parseSQLJSON(input.sql)
+	parse := func(string) (string, error) { return raw, err }
+	want := observeWalk(t, referenceWalk, input, nil, parse)
+	if operands != nil {
+		for event := range want.dynamic {
+			if event.reason == "execute" && event.execute && event.tree != "" {
+				collectOperandQueries(t, input.name, json.RawMessage(event.tree), operands)
+			}
 		}
 	}
+	wanted := map[sqlVisit]int{}
+	seen := map[string]int{}
+	for _, statement := range want.all {
+		for _, node := range statement {
+			if slices.Contains(kinds, node.kind) {
+				wanted[node]++
+				seen[node.kind]++
+			}
+		}
+	}
+	all := observeWalk(t, parses.walkSQL, input, nil, parse)
+	if diff := cmp.Or(eventDifference(all, want), visitDifference(all.all, want.all)); diff != "" {
+		t.Fatalf("%s: the walk of every node and the full decode differ: %s", input.name, diff)
+	}
+	named := observeWalk(t, parses.walkSQL, input, kinds, parse)
+	if diff := cmp.Or(eventDifference(named, want), namedDifference(named.named, wanted)); diff != "" {
+		t.Fatalf("%s: the walk of named nodes and the full decode differ: %s", input.name, diff)
+	}
+	return want, seen
+}
+
+var dynamicPLpgSQLStatements = map[string]bool{
+	"PLpgSQL_stmt_dynexecute": true, "PLpgSQL_stmt_dynfors": true, "PLpgSQL_stmt_forc": true,
+	"PLpgSQL_stmt_open": true, "PLpgSQL_stmt_return_query": true,
+}
+
+func checkFixedWalks(t *testing.T, inputs []fixedWalkInput, inventory fixedWalkInventory, kinds []string, operands map[string]string) {
+	t.Helper()
+	var parses ParseCache
+	total := fixedWalkInventory{writes: map[string]int{}, reasons: map[string]int{}, functions: map[string]int{}, statements: map[string]int{}}
+	for _, input := range inputs {
+		want, seen := compareWalk(t, &parses, input.walkInput, kinds, operands)
+		reasons := map[string]int{}
+		for event, count := range want.dynamic {
+			reasons[event.reason] += count
+		}
+		statements := plpgsqlStatementKinds(t, input.walkInput)
+		if want.err != "" {
+			t.Errorf("%s: the full decode returned the error %q", input.name, want.err)
+		}
+		if !maps.Equal(seen, input.writes) {
+			t.Errorf("%s: the full decode read the writes %v, want %v", input.name, seen, input.writes)
+		}
+		if !maps.Equal(reasons, input.reasons) {
+			t.Errorf("%s: the full decode reported the dynamic SQL %v, want %v", input.name, reasons, input.reasons)
+		}
+		if input.statement != "" && statements[input.statement] != 1 {
+			t.Errorf("%s: the PL/pgSQL tree holds the statements %v, want one %s", input.name, statements, input.statement)
+		}
+		for kind, count := range seen {
+			total.writes[kind] += count
+		}
+		for reason, count := range reasons {
+			total.reasons[reason] += count
+		}
+		for name, count := range calledFunctions(t, input.name, want) {
+			total.functions[name] += count
+		}
+		for kind, count := range statements {
+			if dynamicPLpgSQLStatements[kind] {
+				total.statements[kind] += count
+			}
+		}
+	}
+	for _, check := range []struct {
+		name      string
+		got, want map[string]int
+	}{
+		{"writes", total.writes, inventory.writes},
+		{"dynamic SQL", total.reasons, inventory.reasons},
+		{"function calls", total.functions, inventory.functions},
+		{"PL/pgSQL statements that run SQL", total.statements, inventory.statements},
+	} {
+		if !maps.Equal(check.got, check.want) {
+			t.Errorf("the %d fixed inputs hold the %s %v, want %v", len(inputs), check.name, check.got, check.want)
+		}
+	}
+}
+
+func calledFunctions(t *testing.T, name string, trace visitTrace) map[string]int {
+	t.Helper()
+	calls := map[string]int{}
+	for _, statement := range trace.all {
+		for _, node := range statement {
+			if node.kind != "FuncCall" {
+				continue
+			}
+			var call struct {
+				Funcname []struct {
+					String struct {
+						Sval string `json:"sval"`
+					} `json:"String"`
+				} `json:"funcname"`
+			}
+			if err := json.Unmarshal([]byte(node.body), &call); err != nil || len(call.Funcname) == 0 {
+				t.Fatalf("%s: read the function call %s: %v", name, node.body, err)
+			}
+			calls[strings.ToLower(call.Funcname[len(call.Funcname)-1].String.Sval)]++
+		}
+	}
+	return calls
+}
+
+func plpgsqlStatementKinds(t *testing.T, input walkInput) map[string]int {
+	t.Helper()
+	tree, err := parseSQLJSON(input.sql)
+	if err != nil {
+		t.Fatalf("%s: parse: %v", input.name, err)
+	}
+	nodes, err := fullDecodeNodes(json.RawMessage(tree))
+	if err != nil {
+		t.Fatalf("%s: decode: %v", input.name, err)
+	}
+	var sources []string
+	for _, node := range nodes {
+		switch node.kind {
+		case "CreateFunctionStmt":
+			if !slices.Contains(sources, input.sql) {
+				sources = append(sources, input.sql)
+			}
+		case "DoStmt":
+			var block struct {
+				Args []struct {
+					DefElem struct {
+						Defname string `json:"defname"`
+						Arg     struct {
+							String struct {
+								Sval string `json:"sval"`
+							} `json:"String"`
+						} `json:"arg"`
+					} `json:"DefElem"`
+				} `json:"args"`
+			}
+			if err := json.Unmarshal(node.body, &block); err != nil {
+				t.Fatalf("%s: read the DO block: %v", input.name, err)
+			}
+			for _, arg := range block.Args {
+				if arg.DefElem.Defname == "as" {
+					sources = append(sources, "create function plpgsql_statement_kinds() returns void language plpgsql as $kinds$"+arg.DefElem.Arg.String.Sval+"$kinds$")
+				}
+			}
+		}
+	}
+	statements := map[string]int{}
+	for _, source := range sources {
+		routine, err := parsePLpgSQLJSON(source)
+		if err != nil {
+			t.Fatalf("%s: parse the PL/pgSQL routine: %v", input.name, err)
+		}
+		routineNodes, err := fullDecodeNodes(json.RawMessage(routine))
+		if err != nil {
+			t.Fatalf("%s: decode the PL/pgSQL routine: %v", input.name, err)
+		}
+		for _, routineNode := range routineNodes {
+			if strings.HasPrefix(routineNode.kind, "PLpgSQL_stmt_") {
+				statements[routineNode.kind]++
+			}
+		}
+	}
+	return statements
 }
 
 func eventDifference(got, want visitTrace) string {

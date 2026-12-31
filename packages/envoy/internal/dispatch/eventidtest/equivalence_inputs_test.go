@@ -26,7 +26,12 @@ type walkInput struct {
 
 type fixedWalkInput struct {
 	walkInput
+	statement       string
 	writes, reasons map[string]int
+}
+
+type fixedWalkInventory struct {
+	writes, reasons, functions, statements map[string]int
 }
 
 var dynamicPLpgSQLWalkInputs = []fixedWalkInput{
@@ -36,17 +41,17 @@ declare
 begin
   for r in execute 'delete from comments returning id' loop
   end loop;
-end $$`}, map[string]int{"DeleteStmt": 1}, nil},
+end $$`}, "PLpgSQL_stmt_dynfors", map[string]int{"DeleteStmt": 1}, nil},
 	{walkInput{"an open for execute", `do $$
 declare
   c refcursor;
 begin
   open c for execute 'update comments set body = body returning id';
-end $$`}, map[string]int{"UpdateStmt": 1}, nil},
+end $$`}, "PLpgSQL_stmt_open", map[string]int{"UpdateStmt": 1}, nil},
 	{walkInput{"a return query execute", `create function returned_comments() returns setof bigint language plpgsql as $$
 begin
   return query execute 'insert into comments default values returning id';
-end $$`}, map[string]int{"InsertStmt": 1}, nil},
+end $$`}, "PLpgSQL_stmt_return_query", map[string]int{"InsertStmt": 1}, nil},
 	{walkInput{"a cursor for loop", `do $$
 declare
   c cursor for select id from comments;
@@ -54,34 +59,55 @@ begin
   for r in c loop
     delete from comments where id = r.id;
   end loop;
-end $$`}, map[string]int{"DeleteStmt": 1}, nil},
+end $$`}, "PLpgSQL_stmt_forc", map[string]int{"DeleteStmt": 1}, nil},
+}
+
+var dynamicPLpgSQLInventory = fixedWalkInventory{
+	writes: map[string]int{"DeleteStmt": 2, "InsertStmt": 1, "UpdateStmt": 1},
+	statements: map[string]int{
+		"PLpgSQL_stmt_dynfors": 1, "PLpgSQL_stmt_open": 1, "PLpgSQL_stmt_return_query": 1, "PLpgSQL_stmt_forc": 1,
+	},
 }
 
 var functionTextWalkInputs = []fixedWalkInput{
 	{walkInput{"ts_stat of a constant query",
 		`select word from ts_stat('with gone as (delete from comments returning body) select to_tsvector(body) from gone')`},
-		map[string]int{"DeleteStmt": 1}, nil},
+		"", map[string]int{"DeleteStmt": 1}, nil},
 	{walkInput{"ts_stat of a built query", `select word from ts_stat(format('select %s', 'body'))`},
-		nil, map[string]int{"ts_stat": 1}},
+		"", nil, map[string]int{"ts_stat": 1}},
 	{walkInput{"ts_stat of text that is no query", `select word from ts_stat('not a query')`},
-		nil, map[string]int{"unreadable ts_stat": 1}},
+		"", nil, map[string]int{"unreadable ts_stat": 1}},
 	{walkInput{"ts_stat with no argument", `select ts_stat()`},
-		nil, map[string]int{"ts_stat": 1}},
+		"", nil, map[string]int{"ts_stat": 1}},
 	{walkInput{"ts_rewrite of a constant query",
 		`select ts_rewrite('a'::tsquery, 'with changed as (update comments set body = body returning body) select to_tsquery(body), ''b''::tsquery from changed')`},
-		map[string]int{"UpdateStmt": 1}, nil},
+		"", map[string]int{"UpdateStmt": 1}, nil},
 	{walkInput{"ts_rewrite of a built query", `select ts_rewrite('a'::tsquery, command) from pending_commands`},
-		nil, map[string]int{"ts_rewrite": 1}},
+		"", nil, map[string]int{"ts_rewrite": 1}},
 	{walkInput{"ts_rewrite of three tsqueries", `select ts_rewrite('a'::tsquery, 'a'::tsquery, 'b'::tsquery)`},
-		nil, nil},
+		"", nil, nil},
 	{walkInput{"functions that run remote or XML query text",
 		`select dblink('a', 'b'), public.dblink_exec('a', 'b'), dblink_open('c', 'select 1'), dblink_send_query('a', 'b'),
   query_to_xml('select 1', true, true, ''), query_to_xmlschema('select 1', true, true, ''),
   query_to_xml_and_xmlschema('select 1', true, true, '')`},
-		nil, map[string]int{
+		"", nil, map[string]int{
 			"dblink": 1, "dblink_exec": 1, "dblink_open": 1, "dblink_send_query": 1,
 			"query_to_xml": 1, "query_to_xmlschema": 1, "query_to_xml_and_xmlschema": 1,
 		}},
+}
+
+var functionTextInventory = fixedWalkInventory{
+	writes: map[string]int{"DeleteStmt": 1, "UpdateStmt": 1},
+	reasons: map[string]int{
+		"ts_stat": 2, "unreadable ts_stat": 1, "ts_rewrite": 1,
+		"dblink": 1, "dblink_exec": 1, "dblink_open": 1, "dblink_send_query": 1,
+		"query_to_xml": 1, "query_to_xmlschema": 1, "query_to_xml_and_xmlschema": 1,
+	},
+	functions: map[string]int{
+		"ts_stat": 4, "ts_rewrite": 3, "format": 1, "to_tsvector": 1, "to_tsquery": 1,
+		"dblink": 1, "dblink_exec": 1, "dblink_open": 1, "dblink_send_query": 1,
+		"query_to_xml": 1, "query_to_xmlschema": 1, "query_to_xml_and_xmlschema": 1,
+	},
 }
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
