@@ -4,6 +4,7 @@ body: |-
   of its new name. A session that takes its name while the broker refuses its enrollment for good
   keeps the enrollment that its new key holds, and the helper goes on under the new name. A
   session that takes its name after such a refusal now enrolls under the new name too. Before,
-  the session lost that enrollment, or stayed refused, and stopped enrolling. A session that ends
-  while its enroll call runs no longer enrolls again after it has ended.
+  the session lost that enrollment, or stayed refused, and stopped enrolling. The helper also
+  starts no new enroll pass for a session that has ended, and an enroll attempt that finds an
+  enrollment the session must revoke first goes back to revoke it.
 time: 2026-12-30T22:05:22Z

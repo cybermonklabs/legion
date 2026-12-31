@@ -200,6 +200,15 @@ func (s *Session) setEnrolledAt(id string, generation uint64) bool {
 	return true
 }
 
+func (s *Session) retired() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Session) settleConfirm(id string, generation uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

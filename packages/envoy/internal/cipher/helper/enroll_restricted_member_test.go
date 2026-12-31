@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -190,8 +191,10 @@ func TestASessionNamedAfterTheBrokerRefusedItsOldIdentityEnrollsUnderItsNewName(
 	if !got.Named {
 		t.Fatalf("ClaimName of the refused session: %+v; want it named", got)
 	}
-	if st := sess.snapshot(); st.State == "refused" {
-		t.Fatalf("the session named after the broker refused its old identity reads %+v; want it enrolling under its new name, not refused", st)
+	select {
+	case <-sess.refusedCh():
+		t.Fatalf("the session named after the broker refused its old identity still holds a closed refused channel (it reads %+v); want a new one, as the refusal answered its old identity", sess.snapshot())
+	default:
 	}
 	testwait.Until(t, "the session named after its refusal to confirm the enrollment its new key holds", func() (string, bool) {
 		st := sess.snapshot()
@@ -203,8 +206,8 @@ func TestASessionNamedAfterTheBrokerRefusedItsOldIdentityEnrollsUnderItsNewName(
 }
 
 // A session named while its enroll call runs (Session.rename), and retired (Registry.Retire)
-// before the broker answers, makes no other enroll call: an enrollment that call got would be on
-// no record the helper keeps, as the record the session was parked under is already written.
+// before the broker answers, makes no other enroll call: the session is gone, so no enrollment is
+// for it.
 func TestASessionRetiredWhileItsEnrollCallRunsAsksNoMore(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -244,6 +247,56 @@ func TestASessionRetiredWhileItsEnrollCallRunsAsksNoMore(t *testing.T) {
 	f.mu.Unlock()
 	if n != 1 {
 		t.Fatalf("the broker received %d enroll calls; want only the one made before the session was named and retired", n)
+	}
+}
+
+// An enrollment that must be revoked before the session enrolls (takeLapsed, blocking), which
+// lands while an enroll call runs, as one Registry.ClaimName installs just after the rename it
+// makes, is revoked before the next enroll call: that call would hit the live enrollment again.
+func TestABlockerThatLandsWhileAnEnrollCallRunsIsRevokedBeforeTheNextCall(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	seedEnrollment(f, "enr-blocking", "tp-blocking", SessionRuntimeID(testSessionID))
+	gate, release := testGate(t)
+	f.enrollGate = gate
+	srv := refusingServer(t, f)
+	sess, err := newSession(os.Getpid(), 1, SessionRuntimeID(testSessionID), testSessionID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Registry.Add(sess)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go srv.enrollLoop(ctx, sess)
+	waitFor(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.enrollArrivals >= 1
+	})
+	takeLapsed(sess, []string{"enr-blocking"}, true)
+	release()
+	waitFor(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.conflicts >= 1
+	})
+	sess.wakeEnroll()
+
+	conflicts := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.conflicts
+	}
+	testwait.Until(t, "the session to enroll, or an enroll call to hit the live blocker again", func() (string, bool) {
+		st := sess.snapshot()
+		return fmt.Sprintf("the session reads %+v after %d conflicts", st, conflicts()), st.State == "enrolled" || conflicts() >= 2
+	})
+	if n := conflicts(); n != 1 {
+		t.Fatalf("the enroll calls hit the live blocker %d times; want only the call made before it landed, the loop revoking it before the next", n)
+	}
+	if _, deletes, _ := f.snapshot(); !slices.Contains(deletes, "enr-blocking") {
+		t.Fatalf("the blocker was never revoked (revokes %v)", deletes)
 	}
 }
 

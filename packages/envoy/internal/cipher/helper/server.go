@@ -1013,10 +1013,8 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 				continue
 			}
 		}
-		select {
-		case <-sess.stop:
+		if sess.retired() {
 			return
-		default:
 		}
 		pass := sess.identity()
 		if pass.EnrollmentID != "" && !pass.Confirmed {
@@ -1085,7 +1083,7 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			s.Log.Warn("enroll failed; retrying", "runtime_id", sess.RuntimeID(), "error", err, "in", delay)
 		}, func() error {
 			cur := sess.identity()
-			if cur.Generation != pass.Generation {
+			if cur.Generation != pass.Generation || cur.LapsedID != "" {
 				renamed = true
 				return errRenamed
 			}
