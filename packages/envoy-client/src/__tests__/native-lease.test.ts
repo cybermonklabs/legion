@@ -674,6 +674,9 @@ describe("new rights while a call has no answer", () => {
       rights.lease = rightsChanged(rights.lease, rights.now);
       rights.since();
       expect(rights.silent().run().since()).toEqual([...calls]);
+      expect(rights.told).toEqual(seen === undefined ? [] : ["held"]);
+      rights.now += 5_000;
+      expect(rights.run().since()).toEqual(seen === undefined ? ["read"] : []);
       expect(rights.told.at(-1)).toBe(end.at(-1));
     });
   }
@@ -702,6 +705,9 @@ describe("new rights while a call has no answer", () => {
     const desk = new Desk().silent("claim");
     desk.lease = take(desk.lease, desk.now, undefined);
     expect(changed(desk.run().someone("s2"))).toEqual(["read", "claim hard", "read"]);
+    expect(desk.told).toEqual([]);
+    desk.now += 5_000;
+    expect(desk.run().since()).toEqual(["read"]);
     expect(desk.told).toEqual(["lost s2"]);
   });
 

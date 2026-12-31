@@ -522,6 +522,26 @@ describe("claims", () => {
     ]);
   });
 
+  for (const [what, isTold] of [
+    ["none of its repeats is answered", false],
+    ["its repeat is told to wait an hour", true],
+  ] as const) {
+    test(`rule 15: a claim has won and its answer is lost, ${what}, no look is answered for half an hour, and the host hears held and no lost once one names this session`, async () => {
+      const bench = newBench();
+      const raw = '{"protocol":1,"result":"unavailable","retry_after_ms":3600000}';
+      bench.service.plan("claim", { answer: "lost" }, ...(isTold ? [{ answer: { raw } }] : []));
+      const isRepeat = () => !isTold && bench.asked("claim").length > 1;
+      bench.service.isSilentTo = (text) =>
+        text.startsWith("read") || (text.startsWith("claim") && isRepeat());
+      bench.start();
+      await bench.run(30 * MINUTE);
+      expect(isKept(bench)).toBe(true);
+      bench.service.isSilentTo = (text) => text.startsWith("claim");
+      await bench.run(2 * MINUTE);
+      expect(bench.hears()).toEqual(["reviewer silent", "reviewer held"]);
+    });
+  }
+
   test("K9: a claim that arrives in an outage which outlasts the 12 minutes", async () => {
     for (const isUnavailable of [false, true]) {
       const bench = newBench();
@@ -535,9 +555,11 @@ describe("claims", () => {
       expect(isFree(bench)).toBe(false);
       if (isUnavailable) bench.service.plan("read", { answer: { raw: UNAVAILABLE } });
       bench.forgetAsked().program.comeBack();
-      await bench.run(HOUR);
+      await bench.run(5 * MINUTE);
       expect(isFree(bench)).toBe(true);
       expect(bench.asked("read").length).toBeLessThan(isUnavailable ? 4 : 3);
+      await bench.forgetAsked().run(HOUR);
+      expect(Math.min(...waits(bench.askedAt("read")))).toBeGreaterThanOrEqual(5 * MINUTE);
     }
   });
 

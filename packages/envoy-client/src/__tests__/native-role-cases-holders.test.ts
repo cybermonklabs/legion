@@ -171,6 +171,44 @@ describe("a claim that the service has told to wait half an hour", () => {
     expect(bench.hears()).toEqual([]);
   });
 
+  for (const takes of [7, 8])
+    test(`rule 15: a look is answered after ${takes} seconds and names the session before, and the host has the role that a later claim has won`, async () => {
+      const bench = newBench();
+      bench.service.give("reviewer", OTHER_SESSION);
+      bench.service.plan("claim", ...Array<ReturnType<typeof told>>(9).fill(told(1)));
+      bench.service.plan("read", { request: "lost" }, { answer: { lateBy: takes * 1_000 } });
+      bench.start();
+      await bench.run(1);
+      void bench.program.mail.holder(REVIEWER);
+      while (bench.asked("read").length < 2) await bench.run(0.05);
+      free(bench);
+      const before = bench.asked("claim").length;
+      while (bench.asked("claim").length === before) await bench.run(0.05);
+      bench.service.give("reviewer", SESSION, "process-1");
+      await bench.run(2 * MINUTE);
+      expect(bench.hears()).toEqual([HELD]);
+      expect(bench.asked("release")).toEqual([]);
+      expect(holdOf(bench)?.session).toBe(SESSION);
+    });
+
+  for (const [what, arrivesAfter, asksAt] of [
+    ["after the claim was told to wait", 0, 1],
+    ["five seconds after a claim that has no answer yet", 5_500, 5.2],
+  ] as const)
+    test(`rule 15: a look goes out ${what}, names a live session, and the host hears of it at once`, async () => {
+      const bench = newBench();
+      bench.service.give("reviewer", OTHER_SESSION);
+      bench.random = 0.999;
+      bench.service.plan("claim", { request: { lateBy: arrivesAfter }, ...told(HALF_AN_HOUR) });
+      bench.service.plan("read", { answer: { lateBy: 700 } });
+      bench.start();
+      await runTo(bench, asksAt);
+      void bench.program.mail.holder(REVIEWER);
+      await bench.run(2);
+      expect(bench.hears()).toEqual([LOST_TO_B]);
+      expect(bench.asked("claim", "read")).toEqual([SOFT, "read reviewer"]);
+    });
+
   test("rule 15: a slow look that went out just after a claim names the session before, and the host has the role that this claim wins", async () => {
     const bench = await held();
     const epoch = epochOf(bench);
@@ -321,6 +359,174 @@ describe("a claim that the service has told to wait half an hour", () => {
     await bench.run(30 * MINUTE);
     expect(bench.asked("claim")).toEqual([SOFT, SOFT]);
     expect(bench.hears()).toContain(HELD);
+  });
+});
+
+describe("a claim of this process that is younger than 5 seconds and has no answer", () => {
+  const LATE = { request: { lateBy: 3_000 } };
+  const FORCED = "claim reviewer hard";
+  const LOOK = "read reviewer";
+  const want = ({ program }: Bench) => program.mail.want(REVIEWER);
+
+  async function comesBack(bench: Bench): Promise<void> {
+    bench.program.break();
+    await bench.run(0.1);
+    bench.program.comeBack();
+    await bench.run(0.2);
+  }
+
+  async function wantedOverABreak(next: ReturnType<typeof told> | object, words = 1) {
+    const bench = await idle();
+    bench.service.give("reviewer", OTHER_SESSION);
+    bench.service.plan("claim", LATE, next);
+    for (let word = 0; word < words; word += 1) {
+      want(bench);
+      await bench.run(0.4);
+    }
+    await comesBack(bench);
+    return bench;
+  }
+
+  async function takenOverABreak() {
+    const bench = await idle();
+    bench.service.plan("claim", LATE);
+    bench.program.mail.take(REVIEWER);
+    await bench.run(0.4);
+    expect(bench.asked("claim", "read")).toEqual([LOOK, FORCED]);
+    bench.service.give("reviewer", OTHER_SESSION);
+    await comesBack(bench);
+    return bench;
+  }
+
+  async function forcedOverABreak() {
+    const bench = await idle();
+    const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+    bench.service.plan("claim", LATE, told(120));
+    bench.program.mail.take(REVIEWER, epoch);
+    await bench.run(0.4);
+    bench.service.give("reviewer", OTHER_SESSION);
+    await comesBack(bench);
+    expect(new Set(bench.asked("claim"))).toEqual(new Set([forced(epoch)]));
+    return lookedAt(bench);
+  }
+
+  async function lookedAt(bench: Bench): Promise<Bench> {
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(0.1);
+    return bench;
+  }
+
+  const courses = [
+    [
+      "from the connection before, and a look names B",
+      async () => lookedAt(await wantedOverABreak(told(120))),
+      [SOFT, SOFT, LOOK],
+    ],
+    [
+      "from the host's word before, and a look names B",
+      async () => lookedAt(await wantedOverABreak(told(120), 2)),
+      [SOFT, SOFT, LOOK],
+    ],
+    [
+      "from the connection before, and the next claim is refused in B's name",
+      () => wantedOverABreak({}),
+      [SOFT, SOFT],
+    ],
+    [
+      "from the connection before, and the next claim is refused without a name",
+      () => wantedOverABreak({ answer: { raw: NAMELESS } }),
+      [SOFT, SOFT],
+    ],
+    ["by force without an epoch, and a look names B", takenOverABreak, [LOOK, FORCED, LOOK]],
+    ["by force with an epoch, and a look names B with a higher one", forcedOverABreak, undefined],
+  ] as const;
+
+  for (const [what, course, asked] of courses) {
+    test(`rule 2: it is ${what}, B lets go, and the host has the role that this claim wins`, async () => {
+      const bench = await course();
+      const before = bench.asked("claim", "read");
+      if (asked !== undefined) expect(before).toEqual([...asked]);
+      free(bench);
+      await bench.run(6);
+      expect(bench.hears()).toEqual([HELD]);
+      expect(bench.asked("claim", "read")[before.length]).toBe(LOOK);
+      expect(bench.asked("release")).toEqual([]);
+      expect(holdOf(bench)?.session).toBe(SESSION);
+    });
+  }
+
+  for (const [what, course, asked] of courses.filter(([, , asked]) => asked?.[0] === SOFT)) {
+    test(`rule 2: it is ${what}, B keeps the role, and one look after the 5 seconds tells the host`, async () => {
+      const bench = await course();
+      await bench.run(3.8);
+      expect(bench.hears()).toEqual([]);
+      await bench.run(1.5);
+      expect(bench.hears()).toEqual([LOST_TO_B]);
+      await bench.run(MINUTE);
+      expect(bench.asked("claim", "read")).toEqual([...(asked ?? []), LOOK]);
+      expect(bench.hears()).toEqual([]);
+    });
+  }
+
+  async function lostToBAndWanted(first: object, next: object) {
+    const bench = await held();
+    const before = holdOf(bench);
+    takeOver(bench);
+    await bench.run(1);
+    expect(bench.hears()).toEqual([LOST_TO_B]);
+    bench.service.give("reviewer", THIRD_SESSION);
+    bench.forgetAsked().service.plan("claim", first, next);
+    want(bench);
+    await bench.run(0.4);
+    await comesBack(bench);
+    expect(bench.asked("claim", "read")).toEqual([SOFT, SOFT]);
+    return { bench, before };
+  }
+
+  for (const isFreed of [true, false]) {
+    test(`rule 2: the host knows the role as lost to B, the next claim is refused in C's name, and ${isFreed ? "the host has the role that this claim wins" : "one look after the 5 seconds tells the host"}`, async () => {
+      const { bench } = await lostToBAndWanted(LATE, {});
+      if (isFreed) free(bench);
+      await bench.run(3.8);
+      expect(bench.hears()).toEqual([]);
+      await bench.run(1.5);
+      expect(bench.hears()).toEqual([isFreed ? HELD : `${LOST}${THIRD_SESSION}`]);
+      expect(bench.asked("claim", "read").slice(0, 3)).toEqual([SOFT, SOFT, LOOK]);
+    });
+  }
+
+  for (const isNamed of [true, false]) {
+    test(`rule 2: the next claim is refused ${isNamed ? "in C's name" : "without a name"}, the look after the 5 seconds names an epoch of this process that is over, and the host has the role in the end`, async () => {
+      const { bench, before } = await lostToBAndWanted(
+        { request: "lost" },
+        isNamed ? {} : { answer: { raw: NAMELESS } }
+      );
+      if (before === undefined) throw new Error("the first claim won no hold");
+      bench.service.role("reviewer").restore(before);
+      await bench.run(MINUTE);
+      expect(bench.asked("release")).toEqual([`release reviewer release ${before.epoch}`]);
+      expect(bench.asked("claim", "read")).toEqual([SOFT, SOFT, LOOK, SOFT]);
+      expect(bench.hears()).toEqual([HELD]);
+      expect(holdOf(bench)?.session).toBe(SESSION);
+    });
+  }
+
+  test("rule 2: its repeat 5 seconds later is refused in B's name, and the host hears it at once", async () => {
+    const bench = await idle();
+    bench.service.give("reviewer", OTHER_SESSION);
+    bench.service.plan("claim", { request: "lost" });
+    want(bench);
+    while (bench.asked("claim").length < 2) await bench.run(0.05);
+    await bench.run(0.05);
+    expect(bench.hears()).toEqual([LOST_TO_B]);
+    expect(bench.asked("claim", "read")).toEqual([SOFT, SOFT]);
+  });
+
+  test("rule 2: it is from the connection before, the next claim is not allowed, and the host hears it at once", async () => {
+    const bench = await wantedOverABreak({
+      answer: { raw: '{"protocol":1,"result":"refused","reason":"not_allowed"}' },
+    });
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
   });
 });
 
@@ -615,6 +821,50 @@ describe("answers that cross", () => {
     expect(bench.asked("claim")).toHaveLength(3);
     expect(holdOf(bench)?.session).toBe(SESSION);
   });
+
+  for (const [by, older] of [
+    ["a live session that has handed the role back", "that session"],
+    ["a live session that has handed the role back", "another session"],
+    ["another process of this session", "another session"],
+  ] as const) {
+    for (const isAskedAgain of [false, true]) {
+      test(`section 2: a refusal in the name of ${by} keeps the wish open, and an older look at ${older} ends it no more${isAskedAgain ? ", also with a second claim before its answer" : ""}`, async () => {
+        const isHandedBack = by !== "another process of this session";
+        const isSame = older === "that session";
+        const bench = await idle();
+        bench.random = 0.99;
+        bench.service.plan("claim", { request: "lost" });
+        bench.program.mail.want(REVIEWER);
+        await bench.run(0.2);
+        bench.service.give("reviewer", isSame ? THIRD_SESSION : OTHER_SESSION);
+        bench.service.plan("read", { answer: { lateBy: 5_050 } });
+        void bench.program.mail.holder(REVIEWER);
+        await bench.run(5);
+        expect(bench.asked("read")).toHaveLength(1);
+        if (!isSame) free(bench);
+        if (isHandedBack) {
+          if (!isSame) bench.service.give("reviewer", THIRD_SESSION);
+          bench.service.handBack("reviewer");
+          expect(bench.service.isLive(THIRD_SESSION, "other")).toBe(true);
+        } else bench.service.give("reviewer", SESSION, "process-0");
+        await bench.run(4.85);
+        const pending = isHandedBack ? `${PENDING} with ${THIRD_SESSION}` : PENDING;
+        expect(bench.hears()).toEqual([pending]);
+        if (isAskedAgain) {
+          bench.service.plan("claim", told(1));
+          bench.program.mail.want(REVIEWER);
+        }
+        const isAnswered = bench.asked("read").length;
+        await bench.run(0.1);
+        expect([isAnswered, bench.asked("read").length]).toEqual([1, 1]);
+        expect(losses(bench.hears())).toEqual([]);
+        free(bench);
+        await bench.run(6 * MINUTE);
+        expect(bench.hears().at(-1)).toBe(HELD);
+        expect(holdOf(bench)).toMatchObject({ session: SESSION, process: "process-1" });
+      });
+    }
+  }
 
   test("K13, 24: the hold ends with claim_again, the first try is refused without a name, the second wins, and the host hears nothing", async () => {
     const bench = await heldWithOpen("m1");
