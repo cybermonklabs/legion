@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -480,7 +481,7 @@ func TestOrdinaryGradeRetireInstall(t *testing.T) {
 }
 
 // A roster's GitHub reads end at its time budget: two thirds of the time to the request's
-// deadline, here 1 of 1.5 seconds, and at most 30 seconds. A row whose read the budget cut or
+// deadline, here 1 of 1.5 seconds, and at most 15 seconds. A row whose read the budget cut or
 // never started is unreached: it has no row and sets pending_evidence_unavailable, the oldest
 // unreached row with a pending grade is oldest_deferred, and the answer is still 200. The next
 // roster reads first the rows the last one did not reach, oldest pending grade first, and then the
@@ -578,6 +579,46 @@ func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(
 	}
 }
 
+// The writer reads the roster with a 25-second timeout, and the broker writes the answer only
+// once the roster is done. Under the broker's 45-second request deadline, with tip reads that take
+// 1 second each and more rows than the reads can reach, the roster answers 200 within 20 seconds
+// and reports the rows it did not reach: no row, pending_evidence_unavailable, and the oldest of
+// them as oldest_deferred. The reads still use their time: at least 40 of the 150 rows are listed.
+func TestOrdinaryGradeRosterAnswersWellInsideTheWritersTimeout(t *testing.T) {
+	const admissions = 150
+	f := newRosterFixture(t, nil)
+	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
+	f.seedBudget(t, 6000)
+	f.latency = time.Second
+	started := time.Now()
+	roster, out := f.rosterWithin(t, 45*time.Second)
+	took := time.Since(started)
+	if out.Code != http.StatusOK || took > 20*time.Second {
+		t.Fatalf("roster under a 45-second request deadline answered %d after %v (%d rows); want 200 within 20 seconds, well inside the writer's 25-second timeout",
+			out.Code, took, len(roster.Rows))
+	}
+	listed := make(map[string]bool, len(roster.Rows))
+	for _, row := range roster.Rows {
+		if row.ReadID == "" {
+			t.Fatalf("listed run %s has no ticket", row.Install.RunUUID)
+		}
+		listed[row.Install.RunUUID] = true
+	}
+	if len(roster.Rows) < 40 || len(roster.Rows) >= admissions || !roster.PendingEvidenceUnavailable {
+		t.Fatalf("roster after %v: %d of %d rows, pending_evidence_unavailable %t; want at least 40 rows, some unreached, and the flag set",
+			took, len(roster.Rows), admissions, roster.PendingEvidenceUnavailable)
+	}
+	oldest := 0
+	for run := 1; run <= admissions && oldest == 0; run++ {
+		if !listed[fmt.Sprintf("%032x", run)] {
+			oldest = run
+		}
+	}
+	if d := roster.OldestDeferred; d == nil || d.RunUUID != fmt.Sprintf("%032x", oldest) || d.PendingGrade.JobID != int64(2000+oldest) {
+		t.Fatalf("oldest_deferred = %+v; want the oldest unreached run %032x and its pending grade, job %d", d, oldest, 2000+oldest)
+	}
+}
+
 // Without writer forwards in flight, a roster reads up to four tips at a time, the durable
 // budget's in-flight limit, and never more. One installation token per repository serves every row,
 // and the rows stay in pending grade order.
@@ -608,6 +649,54 @@ func TestOrdinaryGradeRosterReadsUpToFourTipsAtOnce(t *testing.T) {
 	for i, row := range roster.Rows {
 		if row.Install.RunUUID != fmt.Sprintf("%032x", i+1) || row.ReadID == "" {
 			t.Fatalf("row %d = run %s, ticket %q; want run %d with a ticket", i, row.Install.RunUUID, row.ReadID, i+1)
+		}
+	}
+}
+
+// A roster asks for one installation token for each repository, and that repository's rows share
+// the answer, a failure included. When the token request for one repository fails, the roster
+// still answers 200: that repository's rows are absent and set pending_evidence_unavailable, the
+// other repository's rows are listed with tickets, the failed token is asked for once, and no
+// GitHub read is made for the repository without a token.
+func TestOrdinaryGradeRosterTokenFailureDropsThatRepository(t *testing.T) {
+	const admissions = 6
+	var mu sync.Mutex
+	asked := map[int64]int{}
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+		sources.InstallationToken = func(_ context.Context, _, repositoryID int64) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked[repositoryID]++
+			if repositoryID == 42 {
+				return "", errors.New("installation token request failed")
+			}
+			return transportToken, nil
+		}
+	})
+	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
+	f.seedBudget(t, 6000)
+	roster, _ := f.roster(t)
+	if !roster.PendingEvidenceUnavailable {
+		t.Errorf("roster with a failed token for repository 42: pending_evidence_unavailable false; want true")
+	}
+	if len(roster.Rows) != admissions/2 {
+		t.Errorf("roster with a failed token for repository 42 lists %d rows; want the %d rows of repository 43", len(roster.Rows), admissions/2)
+	}
+	for _, row := range roster.Rows {
+		if row.Install.RepositoryID != 43 || row.ReadID == "" {
+			t.Errorf("row of run %s in repository %d, ticket %q; want only repository 43's rows, each with a ticket",
+				row.Install.RunUUID, row.Install.RepositoryID, row.ReadID)
+		}
+	}
+	mu.Lock()
+	first, second := asked[42], asked[43]
+	mu.Unlock()
+	if first != 1 || second != 1 {
+		t.Errorf("installation token requests: %d for repository 42 and %d for repository 43; want one each, the failure shared by its rows", first, second)
+	}
+	for _, call := range f.callsSince(0) {
+		if strings.HasPrefix(call, "/repos/example/grades/") {
+			t.Errorf("GitHub read %s for repository 42, whose token request failed", call)
 		}
 	}
 }

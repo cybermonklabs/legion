@@ -24,10 +24,13 @@ const (
 	ordinaryGradeRosterLimit    = 1000
 	ordinaryGradeTicketLifetime = 15 * time.Minute
 	// ordinaryGradeRosterBudget bounds a roster's GitHub reads, counted from the roster's start.
-	// It is two thirds of the broker's 45-second request deadline: the rest is for the tickets of
-	// the rows read in time and for the answer. A request with a nearer deadline gives its roster
-	// two thirds of the time it has left.
-	ordinaryGradeRosterBudget = 30 * time.Second
+	// Contract: the writer, the roster's one caller, reads the roster with a 25-second timeout (its
+	// roster call sets timeout=25), and the broker writes the answer only once the roster is done,
+	// so the whole answer must arrive well inside 25 seconds. The reads stop at 15 seconds; the
+	// rest is for the tickets of the rows read by then and for the answer.
+	// A request whose deadline is nearer than 22.5 seconds gives its roster two thirds of the time
+	// it has left; under the broker's 45-second request deadline the budget is 15 seconds.
+	ordinaryGradeRosterBudget = 15 * time.Second
 	// ordinaryGradeRosterReaders is how many tip reads a roster runs at once: the durable budget's
 	// in-flight limit, which the writer's forwards share.
 	ordinaryGradeRosterReaders = 4

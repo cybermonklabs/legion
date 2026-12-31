@@ -2534,7 +2534,7 @@ It asks for one installation token per repository for the whole roster, and read
 Each read takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
 When the in-flight limit refuses that lease, the read waits for a free slot.
 When the budget refuses it for another reason, such as the reserve floor, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
-The roster's GitHub reads stop 30 seconds after the roster starts, two thirds of the broker's 45-second request deadline (two thirds of the time to a nearer deadline), and each row read by then still gets its ticket.
+The roster's GitHub reads stop 15 seconds after the roster starts (or after two thirds of the time left, when the request's deadline is nearer than 22.5 seconds), and each row read by then still gets its ticket, so the answer arrives well inside the writer's 25-second timeout ([Request bounds](#request-bounds)).
 A row whose read was cut or never started is unreached: it has no row, it sets `pending_evidence_unavailable`, and the roster still answers `200`.
 The rows are read in turn: first each admission with no observation ticket, then the others by their newest ticket, oldest first, so the next roster reads first the rows that the last one did not reach.
 `remaining` and `writer_remaining` are read after the tip reads whenever the roster selected an admission, also when none got a row, and are `0` when it selected none.
@@ -4153,7 +4153,8 @@ broker's own failure while its caller still waits: the route writes its
 `broker: <operation> failed` line ([Health and logs](#health-and-logs)) and its answer is counted
 `failed` ([Metrics](#metrics)). A caller that gives up first ends the request as its leaving,
 which writes no line and is counted `cancelled`, so without these bounds a store that stalled on
-every request would leave no line at all.
+every request would leave no line at all. The roster of ordinary grades bounds its GitHub reads
+below its caller's timeout too (the last row).
 
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
@@ -4161,12 +4162,17 @@ every request would leave no line at all.
 | `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and those of each watch read of a grant that carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
+| `GET /v1/linux/ordinary/installs` with no query, the roster of [ordinary Linux grades](#ordinary-linux-grades): its GitHub reads | 15 seconds after the roster starts; the tickets of the rows read by then and the answer follow | 25 seconds: the ordinary grade writer, its one caller |
 
 A route's bound covers its authentication, its hold check and its handler, on the edge as on the
 API port. The reread a call with no proof is answered `202` for runs after that answer, under its
 own 45 seconds. A caller whose own timeout is shorter than its route's bound still gives up
 first: its request ends as its leaving, writes no line and is counted `cancelled`, as every
 request whose caller went away is.
+
+The roster's bound is on its GitHub reads, not on the whole request: a roster whose reads run out
+of time stops reading and answers `200`, and each admission it did not reach has no row and sets
+`pending_evidence_unavailable`. Its store reads and tickets still end at the request's 45 seconds.
 
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
