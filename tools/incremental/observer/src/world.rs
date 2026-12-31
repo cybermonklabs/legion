@@ -559,6 +559,10 @@ impl State {
         there
     }
 
+    fn note_own(&mut self, target: usize, to: &Arc<Place>, kind: u8) {
+        self.spans.note_own(target, to.clone(), kind, self.owned.is_away(&to.name));
+    }
+
     /// Takes a look at a mark ([`Spans::look`]). For a unit that ends with it, the directories in which it was at places of its
     /// own are looked at once more.
     fn mark(&mut self, tid: i32, path: &[u8]) -> Option<crate::span::Look> {
@@ -740,7 +744,7 @@ impl World {
             }
             Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {
                 state.use_own(path, &to, who);
-                state.spans.note_own(target, to.clone(), kind);
+                state.note_own(target, &to, kind);
                 if kind == NAMES {
                     state.owned.lists(&to.name);
                     state.spans.targets[target].own_listed.insert(path.to_vec());
@@ -751,7 +755,7 @@ impl World {
             }
             // A dead end of the span's own making, or of nobody's: what is on the way says which.
             Owner::Via if to.name == path => {
-                state.spans.note_own(target, to.clone(), kind);
+                state.note_own(target, &to, kind);
                 drop(state);
                 self.by_way_of(tid, &to);
                 return false;
@@ -2218,7 +2222,8 @@ impl World {
             }
         }
         let state = &mut *self.state();
-        let looked = state.spans.looks_of(target).flat_map(|one| one.own_places.keys()).map(|(place, _)| &place.name);
+        // Not all its own places: what belongs to no unit has as many as the whole run, and this comes at the end of each unit.
+        let looked = state.spans.looks_of(target).flat_map(|one| &one.away);
         let back: BTreeSet<Vec<u8>> = looked.filter(|name| state.owned.is_back(name)).cloned().collect();
         back.into_iter().for_each(|name| state.spans.gap(target, "moved", &name, BACK.to_owned()));
     }
@@ -4066,6 +4071,32 @@ mod tests {
         println!("a name came behind the listing and left the stamp as it was {missed} times of 40");
         assert!(missed > 0, "not checked: no new name left the stamp as it was");
         assert_eq!(wrong, 0, "of {missed}: the stamp stands for a listing without that name");
+    }
+
+    /// At the end of each unit the recorder asks again for all of these, also for those that belong to no unit.
+    #[test]
+    fn only_what_the_work_took_away_is_asked_for_again_at_the_end_of_a_unit() {
+        let world = World::new(Settings::default(), &[], String::new());
+        let dir = std::env::temp_dir().join(format!("observer-away-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let me = std::process::id().cast_signed();
+        let path = |name: &str| dir.join(name).into_os_string().into_encoded_bytes();
+        let by = world.state().doer(me).unwrap();
+        world.state().owned.make(dir.as_os_str().as_encoded_bytes(), by, true, false);
+        for name in ["one", "two", "three"] {
+            std::fs::write(dir.join(name), "").unwrap();
+            world.state().owned.make(&path(name), by, true, false);
+            world.look(me, &path(name));
+        }
+        let away = |world: &World| world.state().spans.targets[by.span].away.clone();
+        assert_eq!(world.state().spans.targets[by.span].own_places.len(), 3);
+        assert_eq!(away(&world), BTreeSet::new());
+        let was = answer::stamp(&answer::stat(&path("two"), false).unwrap());
+        world.state().owned.takes(&path("two"), by, was);
+        std::fs::remove_file(dir.join("two")).unwrap();
+        world.look(me, &path("two"));
+        assert_eq!(away(&world), BTreeSet::from([path("two")]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The recorder looks while the call of the work waits, and the work reads the file once it goes on. Where the clock of the

@@ -301,6 +301,10 @@ fn is_in_call(call: &Call) -> Option<bool> {
 
 /// How long a thread has had a processor until now.
 fn has_run(tid: i32) -> Option<Duration> {
+    #[cfg(test)]
+    if !tests::is_counted(tid) {
+        return None;
+    }
     let text = text_of(format!("/proc/{tid}/schedstat")).ok()?;
     text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos)
 }
@@ -1285,8 +1289,9 @@ pub fn outlast(t: (i64, i64)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
 
     /// The fine clock says nothing of that: the one of the files was up to 20 ms behind it on a busy machine, with ticks of 1 ms.
     #[test]
@@ -1352,28 +1357,77 @@ mod tests {
         }
     }
 
-    /// Somebody can ask of a call long before the recorder lets it go on. Its thread was in the call until then.
+    /// The thread of which the kernel says here not how long it had a processor.
+    static NOT_COUNTED: AtomicI32 = AtomicI32::new(0);
+
+    pub fn is_counted(tid: i32) -> bool {
+        NOT_COUNTED.load(SeqCst) != tid
+    }
+
+    /// Somebody can ask of a call long before it goes on. Then its thread gets no processor for a while, since another one has it. Who takes
+    /// the call for made looks at what was there before it.
     #[test]
-    fn a_thread_that_was_just_seen_in_a_call_can_still_make_it() {
-        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
-        let mut byte = 0u8;
-        let args = [theirs.as_raw_fd() as u64, &raw mut byte as u64, 1, 0, 0, 0];
+    fn a_call_that_goes_on_late_is_not_through_before_its_thread_had_a_processor() {
+        let pipe = std::env::temp_dir().join(format!("observer-late-{}", std::process::id()));
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut one: cpu_set_t = unsafe { std::mem::zeroed() };
+        assert!(unsafe { sched_getaffinity(0, size_of_val(&one), &raw mut one) } == 0);
+        let last = (0..CPU_SETSIZE as usize).rfind(|at| unsafe { CPU_ISSET(*at, &one) }).unwrap();
+        let pin = || unsafe {
+            let mut one: cpu_set_t = std::mem::zeroed();
+            CPU_SET(last, &mut one);
+            assert_eq!(sched_setaffinity(0, size_of_val(&one), &raw const one), 0);
+        };
+        let args = [AT_FDCWD as u64, name.as_ptr() as u64, O_WRONLY as u64, 0, 0, 0];
+        let (is_over, is_made) = (AtomicBool::new(false), AtomicBool::new(false));
         let (say, said) = std::sync::mpsc::channel();
+        let mut met = 0;
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                say.send(unsafe { gettid() }).unwrap();
-                unsafe { syscall(SYS_read, args[0], args[1], args[2], args[3], args[4], args[5]) };
+                pin();
+                while !is_over.load(SeqCst) {
+                    std::hint::spin_loop();
+                }
             });
-            let call = Call { tid: said.recv().unwrap(), nr: SYS_read as i32, arch: 0, args };
-            while is_in_call(&call) != Some(true) {
-                std::thread::yield_now();
+            for _ in 0..200 {
+                is_made.store(false, SeqCst);
+                let late = threads.spawn(|| {
+                    pin();
+                    let last = sched_param { sched_priority: 0 };
+                    assert_eq!(unsafe { sched_setscheduler(0, SCHED_IDLE, &raw const last) }, 0);
+                    say.send(unsafe { gettid() }).unwrap();
+                    let file = unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
+                    is_made.store(true, SeqCst);
+                    unsafe { close(file as i32) };
+                });
+                let call = Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: 0, args };
+                NOT_COUNTED.store(call.tid, SeqCst);
+                while is_in_call(&call) != Some(true) {
+                    std::thread::yield_now();
+                }
+                let way = Way::of(&call);
+                std::thread::sleep(Duration::from_millis(5));
+                let seen = Instant::now();
+                assert!(!way.is_over(), "it waits in the call");
+                let other = File::options().read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
+                let is_over = way.is_over();
+                // Only a thread that waits for the processor all the while says something, and only right after the call was seen.
+                let waits = is_in_call(&call).is_none() && !is_made.load(SeqCst);
+                if waits && seen.elapsed() < Duration::from_millis(2) {
+                    met += 1;
+                    assert!(!is_over, "the call is not made yet");
+                }
+                late.join().unwrap();
+                drop(other);
+                if met == 5 {
+                    break;
+                }
             }
-            let asked = Instant::now().checked_sub(Duration::from_secs(9)).unwrap();
-            let way = Way { call, had: Mutex::new((asked, None)) };
-            assert!(!way.is_over());
-            assert!(way.had.lock().unwrap().0 > asked, "the while begins anew");
-            ours.write_all(b"1").unwrap();
+            is_over.store(true, SeqCst);
         });
+        std::fs::remove_file(pipe).unwrap();
+        assert!(met > 0, "UNKNOWN: no thread was seen while it waited for the processor");
     }
 
     #[test]

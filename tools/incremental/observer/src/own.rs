@@ -462,11 +462,16 @@ impl Owned {
 
     /// Whether something is where the work took away what was there, at this place or above it, though nobody of the work made it.
     pub fn is_back(&self, name: &[u8]) -> bool {
-        let is_taken = |at: &&[u8]| self.taken.contains_key(*at);
-        !self.taken.is_empty()
-            && ups(name)
-                .find(is_taken)
-                .is_some_and(|at| answer::stat(at, false).is_ok_and(|there| self.is_another(at, &there)))
+        self.away(name).is_some_and(|at| answer::stat(at, false).is_ok_and(|there| self.is_another(at, &there)))
+    }
+
+    /// Whether the work took away what was at this place or above it, and nobody of it made something there since.
+    pub fn is_away(&self, name: &[u8]) -> bool {
+        self.away(name).is_some()
+    }
+
+    fn away<'a>(&self, name: &'a [u8]) -> Option<&'a [u8]> {
+        if self.taken.is_empty() { None } else { ups(name).find(|at| self.taken.contains_key(*at)) }
     }
 
     /// Whether what is at a place from which the work took something away is not that very thing.

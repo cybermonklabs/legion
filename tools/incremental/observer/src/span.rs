@@ -287,6 +287,8 @@ pub struct Target {
     pub own_listed: BTreeSet<Vec<u8>>,
     /// Each look at a place of its own doing, with when it looked there first.
     pub own_places: HashMap<(Arc<Place>, u8), usize>,
+    /// Those of them that the work had taken away by then, or that were below such a place.
+    pub away: BTreeSet<Vec<u8>>,
     /// Which unit it is, and from when to when it ran, by the count of the begins and ends of units.
     name: String,
     began: usize,
@@ -326,6 +328,7 @@ impl Default for Target {
             own_looks: HashSet::new(),
             own_listed: BTreeSet::new(),
             own_places: HashMap::new(),
+            away: BTreeSet::new(),
             name: String::new(),
             began: 0,
             ended: None,
@@ -540,9 +543,12 @@ impl Spans {
         self.note_at(target, item, by, self.now.load(Relaxed));
     }
 
-    /// Notes a look at a place of the span's own doing.
-    pub fn note_own(&mut self, target: usize, place: Arc<Place>, kind: u8) {
+    /// Notes a look at a place of the span's own doing, and whether the work had taken it away.
+    pub fn note_own(&mut self, target: usize, place: Arc<Place>, kind: u8, is_away: bool) {
         let now = self.now.load(Relaxed);
+        if is_away {
+            self.targets[target].away.insert(place.name.clone());
+        }
         self.targets[target].own_places.entry((place, kind)).or_insert(now);
     }
 
@@ -1372,7 +1378,7 @@ mod tests {
         let place = Arc::new(Place { name: b"/at".to_vec(), by: Vec::new() });
         for now in [3, 7] {
             spans.now.store(now, Relaxed);
-            spans.note_own(SHARED, place.clone(), FILE);
+            spans.note_own(SHARED, place.clone(), FILE, false);
         }
         assert_eq!(spans.targets[SHARED].own_places.values().collect::<Vec<_>>(), [&3]);
     }
