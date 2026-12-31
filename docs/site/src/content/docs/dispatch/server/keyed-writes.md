@@ -25,7 +25,9 @@ Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first ans
 Dispatch knows the first sender by its session or by its personal token.
 The repeat of a stopped command run reads the run anew.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
-It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
+The kept refusal of a result, or of its dry run, can name the issue's parent, so it isn't given back then either.
+Both answer `ANSWER_NOT_KEPT`, and the request can be sent again under a new key.
+A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.

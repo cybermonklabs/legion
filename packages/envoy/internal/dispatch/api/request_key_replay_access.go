@@ -94,6 +94,10 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 			}
 			end := int(decoder.InputOffset())
 			start := end - len(member)
+			whole := keptSpan{before, end}
+			if first {
+				whole.end = afterComma(stored, end)
+			}
 			switch name {
 			case "outcome":
 				result = len(member) > 0 && member[0] == '"'
@@ -108,7 +112,7 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 				}
 			case "design_gates":
 				if names := keptNameList(member, start, nearCopyReader); len(names) > 0 {
-					*places = append(*places, keptPlace{names: names, member: keptSpan{before, end}})
+					*places = append(*places, keptPlace{names: names, member: whole})
 				}
 			case "title_matches":
 				if names := keptNameList(member, start, nearCopyReader); len(names) > 0 {
@@ -120,10 +124,7 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 				}
 			case "likely_duplicate":
 				if named, ok := keptNameOf(member, nearCopyReader); ok {
-					named.start, named.end = before, end
-					if first {
-						named.end = afterComma(stored, end)
-					}
+					named.start, named.end = whole.start, whole.end
 					nearCopies = append(nearCopies, keptPlace{names: []keptName{named}})
 				}
 			case "near_copy_check":
@@ -293,6 +294,9 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 	var places []keptPlace
 	if held.Kept {
 		places = keptPlacesOf(held.Response)
+	}
+	if viewer, read := core.ViewerFrom(ctx); read && access.SeesEveryRow(viewer) {
+		places = slices.DeleteFunc(places, func(place keptPlace) bool { return place.member != (keptSpan{}) })
 	}
 	if len(places) == 0 {
 		ended, err = answerEndedByDelete(ctx, s.Deps.Store.Pool, held)

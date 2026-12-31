@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -72,4 +74,47 @@ func TestASupersededApprovalNamesNoGateOfAHiddenIssue(t *testing.T) {
 		t.Fatalf("the repeat by another agent of the member answers %d %s, want the kept answer", repeated.Code, repeated.Body.String())
 	}
 	require("the repeat by another agent of the member", repeated.Body.String(), false)
+}
+
+func TestARepeatReadsNoDesignGateWhileNoProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.ListReadStatements{}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: trace})
+	spec := "# Design\n\nThe design, as approved.\n"
+	apitest.CreateAdviceProject(t, rig.Handler, "OPEN")
+	apitest.PublishGatedSteps(t, rig.Handler, "OPEN", []string{model.GatedStepSpec})
+	issue := testserver.CreateAdviceIssue(t, rig.Handler, "OPEN", "Open design", &spec)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rig.Handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apitest.CountedRead{}, true)))
+	})
+	repeat := func(line string, gate bool) int {
+		t.Helper()
+		apitest.ApproveAdviceDocument(t, rig.Handler, issue.PrimaryArtifactID)
+		target, key := "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", uuid.NewString()
+		edit := map[string]any{"ops": []map[string]any{{"op": "insert", "markdown": line, "after": "end"}}}
+		first := apitest.KeyedRequest(t, counted, http.MethodPost, target, edit, apitest.BrokerTestPerson, key)
+		apitest.RequireTaken(t, line, first, http.StatusOK)
+		if body := first.Body.String(); !strings.Contains(body, `"superseded_approval"`) || strings.Contains(body, `"step":"`+model.GatedStepSpec+`"`) != gate {
+			t.Fatalf("%s: %s\nwant the superseded approval, with a design gate: %t", line, body, gate)
+		}
+		if err := api.ServerDepsForTest(rig.Served).Docs.Quiesce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		testserver.AwaitBackgroundWrites(t, rig.Served)
+		trace.Take()
+		again := apitest.KeyedRequest(t, counted, http.MethodPost, target, edit, apitest.BrokerTestPerson, key)
+		if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+			t.Fatalf("the repeat answers %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
+		}
+		return len(trace.Take())
+	}
+	without := repeat("A line before the gate.", false)
+	recorded := apitest.PublishDesignGatesResponse(t, rig.Handler, issue.Key, map[string]any{
+		"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": issue.PrimaryArtifactID}}, "actor": apitest.SessionActor(),
+	})
+	apitest.RequireTaken(t, "record the design gate", recorded, http.StatusOK)
+	if with := repeat("A line behind the gate.", true); without == 0 || with != without {
+		t.Errorf("the repeat sends %d statements for an answer with a design gate, want the %d of one without", with, without)
+	}
 }

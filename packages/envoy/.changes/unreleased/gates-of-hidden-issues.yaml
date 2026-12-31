@@ -3,5 +3,7 @@ body: >-
   The advice of a document write names, in `superseded_approval.design_gates`, only issues that the caller sees. A
   private project's issue can record a public document as its design gate, and whoever wrote that document's next
   version read the issue's key. The kept answer of a repeated write leaves such a gate out too, and is not
-  given back for a result whose check stands on an issue that the caller does not see.
+  given back for a result whose check stands on an issue that the caller does not see. While a project is private, a
+  kept refusal of a result, or of a broadcast that reaches nobody, goes back to nobody and answers `ANSWER_NOT_KEPT`,
+  since it can name the parent issue, or sessions by their titles.
 time: 2026-12-31T04:40:00Z

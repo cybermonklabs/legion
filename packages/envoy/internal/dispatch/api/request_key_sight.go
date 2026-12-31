@@ -1,8 +1,6 @@
 package api
 
 import (
-	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,16 +24,25 @@ const (
 	keptQuestion
 	keptNoProject
 	keptBroadcast
+	keptCheck
+	keptDryRun
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles.
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
+// the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue, and
+// keptDryRun names it in its refusal only.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
 	"POST /going-requests": keptQuestion,
+
+	"POST /issues/{key}/results":                keptCheck,
+	"POST /issues/{key}/results/dry-run":        keptDryRun,
+	"POST /issues/{key}/result-carries":         keptCheck,
+	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 
 	"POST /agents/{session_id}/interrupts":     keptNoProject,
 	"POST /agents/{session_id}/messages":       keptNoProject,
@@ -88,11 +95,11 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 func recoveredNamingWrites(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if !core.KeyedMethod(route) || sightReadsPathRow(route.Sight) {
+		if !core.KeyedMethod(route) {
 			continue
 		}
 		switch keptAnswerOf(route) {
-		case keptIssue, keptProject, keptQuestion:
+		case keptIssue, keptProject, keptQuestion, keptCheck, keptDryRun:
 			if route.Replay != nil || route.Resumes || route.KeyedFor != nil {
 				refused = append(refused, route.Method+" "+route.Pattern)
 			}
@@ -114,15 +121,11 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(w, r)
 		return false
 	}
-	if route.JudgesStoredSuccess(held) {
+	names := keptAnswerOf(mounted)
+	if sightReadsPathRow(mounted.Sight) && names == keptUnstated || route.JudgesStoredSuccess(held) {
 		return true
 	}
-	var err error
-	if sightReadsPathRow(mounted.Sight) {
-		err = s.refuseHiddenCheck(r.Context(), held)
-	} else {
-		err = s.refuseKept(r, keptAnswerOf(mounted), held)
-	}
+	err := s.refuseKept(r, names, held)
 	switch {
 	case err == nil:
 		return true
@@ -146,36 +149,15 @@ func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer m
 	return viewer, err == nil && !access.SeesEveryRow(viewer), err
 }
 
-// A result of an issue can be of a check of its parent, which stands in another project. The gate reads the path's issue
-// alone.
-func (s *server) refuseHiddenCheck(ctx context.Context, held core.HeldRequestKey) error {
-	var recorded struct {
-		CheckIssue string `json:"check_issue_key"`
-		Result     struct {
-			CheckIssue string `json:"check_issue_key"`
-		} `json:"result"`
-	}
-	stored := held.StoredSuccess()
-	if stored == nil || !core.ViewerHidesRows(ctx) || json.Unmarshal(stored, &recorded) != nil {
-		return nil
-	}
-	checked := cmp.Or(recorded.Result.CheckIssue, recorded.CheckIssue)
-	if checked == "" {
-		return nil
-	}
-	seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{checked})
-	if err == nil && len(seen) == 0 {
-		err = errKeptUnjudged
-	}
-	return err
-}
-
 // A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
 // A lost answer has no words to hold back (recoveredNamingWrites).
 func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
 	refused := held.Status != nil && !held.Succeeded()
-	if refused && names == keptBroadcast {
-		return s.refuseTitles(r)
+	if refused && (names == keptBroadcast || names == keptCheck || names == keptDryRun) {
+		return s.refuseNamingRefusal(r)
+	}
+	if names == keptDryRun {
+		return nil
 	}
 	if names == keptNoProject || names == keptBroadcast || refused {
 		return s.refuseOtherWriter(r, held)
@@ -190,6 +172,17 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	stored := held.StoredSuccess()
 	if stored == nil {
 		return nil
+	}
+	if names == keptCheck {
+		var recorded checkResultRecorded
+		if json.Unmarshal(stored, &recorded) != nil || recorded.Result.CheckIssueKey == "" {
+			return errKeptUnjudged
+		}
+		seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{recorded.Result.CheckIssueKey})
+		if err == nil && len(seen) == 0 {
+			err = errKeptUnjudged
+		}
+		return err
 	}
 	var named struct {
 		Key     string `json:"key"`
@@ -224,9 +217,9 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	return nil
 }
 
-// Nobody can tell from a kept refusal which of the sessions that it names by title its caller still sees. A refusal wrote
-// nothing, so its caller can send the request again under a new key.
-func (s *server) refuseTitles(r *http.Request) error {
+// Nobody can tell from a kept refusal whether its caller still sees the sessions or the issues that its words name. A
+// refusal wrote nothing, so its caller can send the request again under a new key.
+func (s *server) refuseNamingRefusal(r *http.Request) error {
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if !admitted {
 		return core.ErrNoAdmittedCaller

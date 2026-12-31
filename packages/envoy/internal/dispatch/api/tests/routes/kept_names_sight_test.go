@@ -9,34 +9,83 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
+func openChildOfAHiddenParent(t *testing.T) (rig *testserver.BrokerTokenRig, parent, child string) {
+	t.Helper()
+	rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	parent = testserver.SeedProject(t, rig, repeatsHidden, "Hidden").Issue
+	testserver.SeedProject(t, rig, repeatsOpen, "Open")
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
+	child = apitest.CreatedIssue(t, "a child of the hidden issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": repeatsOpen, "title": "An open child", "parent": parent, "force": true}, apitest.BrokerTestPerson)).Key
+	return rig, parent, child
+}
+
+func requireWithheld(t *testing.T, sender repeatSender, path string, body map[string]any, key string) {
+	t.Helper()
+	if again := sender.send(t, path, body, key); !strings.Contains(again.Body.String(), contracts.IdempotencyAnswerNotKept) || strings.Contains(again.Body.String(), repeatsHidden) {
+		t.Errorf("%s: %s repeats: %d %s, want %s without the parent", path, sender.name, again.Code, again.Body.String(), contracts.IdempotencyAnswerNotKept)
+	}
+}
+
 func TestAKeptResultOfAHiddenCheckIsNotRepeated(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
-	hidden := testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
-	testserver.SeedProject(t, rig, repeatsOpen, "Open")
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+hidden.Issue, "verification.md", apitest.TwoChecks)
-	child := apitest.CreatedIssue(t, "a child of the hidden issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": repeatsOpen, "title": "An open child", "parent": hidden.Issue, "force": true}, apitest.BrokerTestPerson)).Key
+	rig, parent, child := openChildOfAHiddenParent(t)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	member := agentOfThePerson(t, rig, "an agent whose token lists both projects", repeatsHidden, repeatsOpen)
 	other := agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
-	path, key := "/api/v1/issues/"+child+"/results", uuid.NewString()
 	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
-	first := member.send(t, path, result, key)
-	requireWritten(t, "a result of the parent's check", first, http.StatusCreated)
-	if !strings.Contains(first.Body.String(), hidden.Issue) {
-		t.Fatalf("the result names no check of the parent: %s", first.Body.String())
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		path, key := version+"/issues/"+child+"/results", uuid.NewString()
+		first := member.send(t, path, result, key)
+		requireWritten(t, "a result of the parent's check", first, http.StatusCreated)
+		if !strings.Contains(first.Body.String(), parent) {
+			t.Fatalf("the result names no check of the parent: %s", first.Body.String())
+		}
+		if again := member.send(t, path, result, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
+			t.Errorf("%s repeats: %d %s, want the first answer %s", member.name, again.Code, again.Body.String(), first.Body.String())
+		}
+		requireWithheld(t, other, path, result, key)
 	}
-	if again := member.send(t, path, result, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
-		t.Errorf("%s repeats: %d %s, want the first answer %s", member.name, again.Code, again.Body.String(), first.Body.String())
+}
+
+func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
+	t.Parallel()
+	rig, parent, child := openChildOfAHiddenParent(t)
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+child, "verification.md", apitest.TwoChecks)
+	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
+	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
+	carry := map[string]any{"check": "k1", "commit": apitest.HeadCommit, "carried_from": strings.Repeat("2", 40), "reason": "Nothing that the check reads changed."}
+	writes := []struct {
+		path string
+		body map[string]any
+		key  string
+	}{
+		{"/api/v1/issues/" + child + "/results", result, uuid.NewString()},
+		{"/api/v2/issues/" + child + "/results", result, uuid.NewString()},
+		{"/api/v2/issues/" + child + "/results/dry-run", result, uuid.NewString()},
+		{"/api/v2/issues/" + child + "/result-carries", carry, uuid.NewString()},
+		{"/api/v2/issues/" + child + "/result-carries/dry-run", carry, uuid.NewString()},
 	}
-	if again := other.send(t, path, result, key); !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), repeatsHidden) {
-		t.Errorf("%s repeats: %d %s, want ANSWER_NOT_KEPT without the parent", other.name, again.Code, again.Body.String())
+	for _, write := range writes {
+		refused := person.send(t, write.path, write.body, write.key)
+		requireWritten(t, "a result of a check that both issues have", refused, http.StatusConflict)
+		if body := refused.Body.String(); !strings.Contains(body, "CHECK_AMBIGUOUS") || !strings.Contains(body, parent) {
+			t.Fatalf("%s: %s, want CHECK_AMBIGUOUS with the parent", write.path, body)
+		}
+		if again := other.send(t, write.path, write.body, write.key); !isKeptAnswer(again, http.StatusConflict) || again.Body.String() != refused.Body.String() {
+			t.Errorf("%s: while every project is public, the repeat answers %d %s, want the kept refusal %s", write.path, again.Code, again.Body.String(), refused.Body.String())
+		}
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	for _, write := range writes {
+		requireWithheld(t, other, write.path, write.body, write.key)
+		requireWithheld(t, person, write.path, write.body, write.key)
 	}
 }
