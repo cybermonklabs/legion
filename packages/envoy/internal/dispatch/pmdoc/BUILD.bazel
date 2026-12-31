@@ -382,6 +382,7 @@ go_test(
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
+        "typed_upload_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
         "update_runs_test.go",

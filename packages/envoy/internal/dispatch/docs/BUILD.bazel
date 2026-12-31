@@ -833,6 +833,7 @@ go_test(
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
+        "upload_typed_text_test.go",
         "uploaded_document_version_test.go",
         "version_index_bench_test.go",
         "version_line_feeds_test.go",
