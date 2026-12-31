@@ -1,12 +1,40 @@
 import { SESSION } from "./context";
+import { holding } from "./dropped";
 import { elsewhereUntil, LONGEST_PART, noListUntil } from "./elsewhere";
 import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
 import { gapName, type Host } from "./host";
 import { mayWait } from "./overtaken";
+import { readingOf } from "./reading";
 import { duePlace, pauseOf } from "./receipts";
 import { startOwed } from "./restoration";
 import { callKey } from "./types";
 import { longestUntil, surelyWaits, waitsFor, waitUntil } from "./waits";
+
+/** @internal What is left so late goes out at once, and the end with it. */
+export const LAST_CALLS_MS = 2_000;
+const LAST_ANSWER_MS = 1_000;
+const LEAST_PAUSE_MS = 250;
+
+/** @internal The end waits for the receipts and refusals within its bound. Where the pause after an answer without use would leave none
+ * whose answer can still come, one more try may go before that pause is over, and no further one. */
+function lastTryAt({ ending, sent }: Facts, key: string): number | undefined {
+  if (ending === undefined || ending.isOut) return undefined;
+  const at = ending.until - LAST_CALLS_MS - LAST_ANSWER_MS;
+  return (sent.get(key)?.at ?? 0) < at ? at : undefined;
+}
+
+/** @internal The answers without use to the calls with this key. */
+const unreadAt = ({ open }: Facts, key: string): readonly number[] =>
+  [...open.values()]
+    .filter(({ id, request }) => id === UNREAD && callKey(request) === key)
+    .map(({ at }) => at);
+
+/** @internal */
+export function isLastTry(facts: Facts, key: string, now: number): boolean {
+  const at = lastTryAt(facts, key);
+  const last = Math.max(-Infinity, ...unreadAt(facts, key));
+  return at !== undefined && now >= Math.max(at, last + LEAST_PAUSE_MS);
+}
 
 /** @internal The receipts and refusals that are out. The places in the answer to a newer receipt settle the older ones, and any answer that
  * a message is refused settles each refusal of it. */
@@ -29,12 +57,15 @@ export const isAskedAgain = ({ answeredCalls, open }: Facts): boolean =>
   );
 
 /** @internal The pause after an answer without use. It grows with the tries, and the judge does not count them. */
-function unreadUntil({ open }: Facts, key: string) {
-  const at = [...open.values()]
-    .filter(({ id, request }) => id === UNREAD && callKey(request) === key)
-    .map((one) => one.at);
+function unreadUntil(facts: Facts, key: string) {
+  const at = unreadAt(facts, key);
+  const least = Math.max(0, ...at.map((one) => one + UNANSWERED_MS));
+  const last = Math.max(
+    lastTryAt(facts, key) ?? Infinity,
+    ...at.map((one) => one + LEAST_PAUSE_MS)
+  );
   return {
-    least: Math.max(0, ...at.map((one) => one + UNANSWERED_MS)),
+    least: Math.min(least, last),
     most: Math.max(0, ...at.map((one) => one + pauseOf({ tries: Infinity }) * LONGEST_PART)),
   };
 }
@@ -52,8 +83,21 @@ export function heldUntil(facts: Facts, kind: "receipt" | "refuse", key: string)
 }
 
 /** @internal Whether a refusal of the present mailbox that has gone out once, and that no answer has settled, can go in time. */
-const refusalsLeft = (facts: Facts, isInTime: (key: string) => boolean): boolean =>
-  [...facts.refusing].some(([key, { store }]) => store === facts.store && isInTime(key));
+const refusalsLeft = (facts: Facts, isInTime: (key: string, seq: bigint) => boolean): boolean =>
+  [...facts.refusing].some(([key, { seq, store }]) => store === facts.store && isInTime(key, seq));
+
+/** @internal A refusal goes once the present reading has shown its message. Where the page says `more`, the next one can show it, and
+ * is asked for once nothing of this one waits for the host. */
+function isNextPageFree({ completed, page, settled }: Facts, host: Host): boolean {
+  const isWaiting = page?.page.copies.some(
+    ({ message_id: id }) =>
+      !completed.has(id) &&
+      !settled.has(id) &&
+      !host.refused.has(id) &&
+      !host.open.some(({ name }) => name === id)
+  );
+  return page?.page.more === true && isWaiting === false;
+}
 
 /** @internal Whether the answer to this receipt can still confirm something that the host has handled or saved. A page from the start
  * that has shown a lower place since takes the rest away. */
@@ -81,7 +125,7 @@ function confirms(facts: Facts, { request, shown }: Asked): boolean {
  * connection can still take: for the place once its first page has come, and before that for any message that no answered place
  * has passed. What a pause can hold beyond the bound may be left, also the list and the page that another connection needs first, and what went out before the
  * mailbox was the present one again. */
-export function hasReceiptLeft(facts: Facts, until: number): boolean {
+export function hasReceiptLeft(facts: Facts, host: Host, until: number): boolean {
   const { completed, confirmedPlace, pageThrough, store, taken } = facts;
   const { low, lower, lowerAt, sent } = facts.receipts;
   const isHeld = (key: "list" | "mail") =>
@@ -89,6 +133,9 @@ export function hasReceiptLeft(facts: Facts, until: number): boolean {
   const isListHeld = startOwed(facts) && (isHeld("list") || mayWait(facts, until));
   const isAnew = facts.isCut || facts.storedList?.rights !== facts.rights;
   if (isAnew && (isListHeld || isHeld("mail"))) return false;
+  const isReadHeld =
+    isHeld("mail") || unreadUntil(facts, "mail").most >= until || noListUntil(facts) >= until;
+  const canGoOn = !isReadHeld && !startOwed(facts) && isNextPageFree(facts, host);
   const isOut = unsettled(facts).some(([call, asked]) => {
     const { request } = asked.request;
     const isOwn = "mailbox_id" in request && request.mailbox_id === store;
@@ -99,17 +146,16 @@ export function hasReceiptLeft(facts: Facts, until: number): boolean {
     pageThrough !== undefined &&
     refusalsLeft(
       facts,
-      (key) => !facts.bad.has(key) && heldUntil(facts, "refuse", key).most < until
+      (key, seq) =>
+        !facts.bad.has(key) &&
+        (canGoOn || seq <= (readingOf(facts)?.seq ?? 0n)) &&
+        heldUntil(facts, "refuse", key).most < until
     )
   )
     return true;
   if (facts.bad.has("receipt") || heldUntil(facts, "receipt", "receipt").most >= until)
     return false;
-  if (
-    pageThrough === undefined &&
-    (isHeld("mail") || unreadUntil(facts, "mail").most >= until || noListUntil(facts) >= until)
-  )
-    return false;
+  if (pageThrough === undefined && isReadHeld) return false;
   const pause = { at: low?.at ?? lowerAt, tries: Math.max(low?.most ?? 0, lower) };
   const isTooLate = pause.at + pauseOf(pause) * LONGEST_PART >= until;
   if (pageThrough !== undefined)
@@ -129,6 +175,22 @@ function isNamed({ completed, namedDone, taken }: Facts): boolean {
   return [...last.values()].every(([id]) => namedDone.has(id));
 }
 
+/** @internal Whether the first page of the connection can bring the place of a handled message under a number that no answered place
+ * has passed, and that only a live copy has shown. */
+const isNumberAway = ({ completed, confirmedPlace, shownAway, store: present }: Facts): boolean =>
+  [...shownAway].some(
+    ([id, { seq, store }]) => store === present && seq > confirmedPlace && completed.has(id)
+  );
+
+/** @internal Whether no receipt has named the place yet. It is the end of the page where nothing unfinished stands before that. */
+function isPlaceUnsaid(facts: Facts): boolean {
+  const { confirmedPlace, pageThrough, putOff, receipts } = facts;
+  if (pageThrough === undefined) return false;
+  const isWhole = putOff.size === 0 && holding(facts).length === 0;
+  const place = isWhole ? pageThrough.seq : duePlace(facts);
+  return place > confirmedPlace && place > receipts.sent;
+}
+
 /** @internal Whether a receipt or a refusal is owed that can go: only the first page of the connection holds them, and while a
  * sign-in is owed none comes, unless the program only stops: then its lists still go. One that waits can go only if its pause ends
  * within the bound. What a receipt said that has heard of another mailbox, or had an answer of no use, is still to be said. */
@@ -143,6 +205,7 @@ export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
   if (pageThrough === undefined && isHeld) return false;
   if (pageThrough === undefined && facts.putOff.size === 0 && facts.reached > confirmedPlace)
     return true;
+  if (isPlaceUnsaid(facts) || (pageThrough === undefined && isNumberAway(facts))) return true;
   const isUnheard = [...facts.open.values()].some(
     ({ id, request }) =>
       id === UNREAD && request.verb === "receipt" && request.request.mailbox_id === store

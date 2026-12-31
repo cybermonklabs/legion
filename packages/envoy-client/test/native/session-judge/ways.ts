@@ -12,7 +12,7 @@ export interface Outcome {
 /** @internal Where the rules leave the library two ways, both go on side by side, and the first is the plain one. */
 export type Ways = readonly [Facts, ...Facts[]];
 
-const MOST_WAYS = 8;
+const MOST_WAYS = 16;
 
 /** @internal The library has gone on to a mailbox since this call went out. What was sent before that may count as not sent, so the
  * answer to such a refusal, and `no_list` to such a read, can be like a lost one. */
