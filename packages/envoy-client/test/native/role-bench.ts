@@ -1,5 +1,5 @@
 import type { CanonicalScope } from "@legion/contracts/envoy-native";
-import type { HostWord, RoleHost, RoleName } from "../../src/native/host";
+import type { HostWord, RoleGiven, RoleHost, RoleName } from "../../src/native/host";
 import { RoleMail } from "../../src/native/role-mail";
 import { Timeline } from "./role-mail-runs/timeline";
 import { CaseService, type Verb } from "./role-service";
@@ -39,10 +39,12 @@ export class Bench {
   readonly service = new CaseService(this.clock);
   readonly said: string[] = [];
   readonly logged: string[] = [];
+  readonly given: RoleGiven[] = [];
   readonly notices: { readonly role: RoleName; readonly notice: unknown }[] = [];
   readonly record = new Map<string, HostWord>();
   readonly open = new Map<string, (word: HostWord) => void>();
-  host: (what: string) => HostWord | "open" | "throws" = () => "handled";
+  host: (what: string) => HostWord | "open" | "throws" | Promise<never> = () => "handled";
+  whenTold: (word: string) => void = () => {};
   capabilities: readonly string[] = [];
   random = 0;
   program!: Program;
@@ -171,10 +173,11 @@ export class Bench {
   #host(): RoleHost {
     return {
       give: (given) => {
-        const isGap = given.kind === "gap";
-        const what = isGap ? `gap ${given.at}` : given.envelope.payload_summary;
+        this.given.push(given);
+        const what = nameOf(given);
         const answer = given.answer as (word: HostWord) => void;
-        this.said.push(!isGap && given.mail.repeat ? `${what}, maybe again` : what);
+        const isRepeat = given.kind === "copy" && given.mail.repeat;
+        this.said.push(isRepeat ? `${what}, maybe again` : what);
         const known = this.record.get(what);
         const word =
           known === undefined ? this.host(what) : known === "handled" ? "handled-before" : known;
@@ -183,6 +186,7 @@ export class Bench {
           this.open.set(what, answer);
           return;
         }
+        if (word instanceof Promise) return word;
         if (word !== "not-now" && known === undefined) this.record.set(what, word);
         answer(word);
       },
@@ -190,11 +194,25 @@ export class Bench {
         this.notices.push({ role, notice });
         let of = "";
         if (notice.kind === "lost") of = ` to ${notice.holder ?? "nobody known"}`;
+        if (notice.kind === "pending" && notice.holder !== undefined) of = ` with ${notice.holder}`;
         if (notice.kind === "newer") of = ` ${notice.format}`;
-        this.said.push(`${role.role} ${notice.kind}${of}`);
+        const word = `${role.role} ${notice.kind}${of}`;
+        this.said.push(word);
+        this.whenTold(word);
       },
       tellSession: (notice) => this.said.push(notice.kind),
     };
+  }
+}
+
+function nameOf(given: RoleGiven): string {
+  switch (given.kind) {
+    case "gap":
+      return `gap ${given.at}`;
+    case "unreadable":
+      return `unreadable ${Number.parseInt(given.copy, 16)}`;
+    case "copy":
+      return given.envelope.payload_summary;
   }
 }
 

@@ -226,6 +226,11 @@ func SeesEveryRow(viewer model.Viewer) bool {
 	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
+// EveryRowSeen is SeesEveryRow of the viewer that viewerParam binds.
+func EveryRowSeen(viewerParam string) string {
+	return `(` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "open") + ` and not ` + ViewerFlag(viewerParam, "private") + `)`
+}
+
 // ProjectClause passes a row of the project projectExpr names when the viewer sees that project.
 func ProjectClause(projectExpr, viewerParam string) string {
 	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
@@ -239,13 +244,11 @@ func EveryProjectClause(viewerParam string) string {
 }
 
 // HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is
-// private and the viewer does not see it: the projects whose ownership of a repository is to hide it
-// from the viewer, in a read a later slice adds. It probes the projects primary key once per row: its
-// `exists` ends in `offset 0`, without which Postgres hashes every private project once per
-// statement in its place.
+// private and the viewer does not see it. It names public.projects, so a statement bound at a cut
+// judges the row by the projects of the present.
 func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 	return clause("HiddenPrivateProjectClause", `(not `+ProjectClause(keyExpr, viewerParam)+` and exists (
-		select from projects hiding where hiding.key = (`+keyExpr+`) and hiding.visibility = 'private'
+		select from public.projects hiding where hiding.key = (`+keyExpr+`) and hiding.visibility = 'private'
 		offset 0))`)
 }
 

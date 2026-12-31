@@ -1,6 +1,11 @@
 package access
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
@@ -15,6 +20,13 @@ func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 		then not `+IssueProjectClause(keyExpr, viewerParam)+`
 		else exists (select 1 from projects named
 			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+}
+
+// ProjectKeyHiddenClause is true of a key that names a project which the viewer may not read. A key that no project
+// holds, or null, hides nothing.
+func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
+	return clause("ProjectKeyHiddenClause", `exists (select 1 from projects named
+		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
@@ -141,3 +153,10 @@ func issueProjectSQL(keyExpr string) string {
 // issue's, such as a comment's issue_key: it answers the prefix of any other text as a project,
 // whether or not an issue holds that key.
 func KeyProjectSQL(keyExpr string) string { return `split_part(` + keyExpr + `, '-', 1)` }
+
+// ShowsIssueKey reports whether a read for viewer names the issue that holds key. As KeyProjectSQL,
+// it takes the project from the key, so key is one that an issue holds.
+func ShowsIssueKey(viewer model.Viewer, key string) bool {
+	project, _, _ := strings.Cut(key, "-")
+	return SeesEveryRow(viewer) || viewer.Reads(project)
+}

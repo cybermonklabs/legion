@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -1430,16 +1431,29 @@ for (const [pageProcess, assetProcess] of [
   }
 }
 
+function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
+  if (path === "/api/v1/dashboard/builds") return { live, serving };
+  return {
+    items: live.map((entry) => ({ entry, serving: entry === serving })),
+    limit: 50,
+    offset: 0,
+    total: live.length,
+  } satisfies PageOfDashboardBuildV2;
+}
+
 async function focusedTab(
   browser: Browser,
-  process: DispatchProcess
-): Promise<{ readonly page: Page; readonly builds: unknown }> {
+  process: DispatchProcess,
+  live: readonly string[]
+): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, "alice");
   const page = await context.newPage();
-  const answered = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
+  const answered = page.waitForResponse((response) =>
+    ["/api/v1/dashboard/builds", "/api/v2/dashboard-builds"].includes(
+      new URL(response.url()).pathname
+    )
   );
   await measuredLoad(page, given.dists[process], process, process, "focused tab", () =>
     page.goto("/")
@@ -1448,7 +1462,9 @@ async function focusedTab(
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
   expect(response.status()).toBe(200);
-  const builds: unknown = await response.json();
+  expect(await response.json(), "the builds that the page itself was told of").toEqual(
+    buildsAnswer(new URL(response.url()).pathname, given.dists[process].entry, live)
+  );
   await response.finished();
   await page.evaluate(async () => {
     for (let frame = 0; frame < 3; frame++) {
@@ -1457,18 +1473,15 @@ async function focusedTab(
       await promise;
     }
   });
-  return { builds, page };
+  return page;
 }
 
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
-  const { builds: answer, page } = await focusedTab(browser, "a");
+  const { a, b } = given.dists;
+  const page = await focusedTab(browser, "a", [...new Set([a.entry, b.entry])].sort());
   try {
-    expect(answer).toEqual({
-      live: [...new Set([given.dists.a.entry, given.dists.b.entry])].sort(),
-      serving: given.dists.a.entry,
-    });
     await expect(heading(page, "Inbox")).toBeVisible();
     expect(await page.getByRole("status", { name: "A new version is available" }).count()).toBe(0);
   } finally {
@@ -1496,9 +1509,7 @@ test("a tab of build B focused once only build A is live shows the new-version n
   let page: Page | undefined;
   try {
     expect(moved, "B's registry row").not.toEqual([]);
-    const tab = await focusedTab(browser, "b");
-    page = tab.page;
-    expect(tab.builds).toEqual({ live: [a.entry], serving: b.entry });
+    page = await focusedTab(browser, "b", [a.entry]);
     const notice = page.getByRole("status", { name: "A new version is available" });
     if (given.verdict.verdict === "one build") {
       await expect(heading(page, "Inbox")).toBeVisible();
