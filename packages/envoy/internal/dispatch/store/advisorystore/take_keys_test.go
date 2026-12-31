@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -80,23 +82,25 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 					t.Errorf("key text %q names no row", keys[0].Text)
 				}
 				statements := map[string]KeyStatement{}
-				switch statement.Mode {
-				case Tried:
+				switch {
+				case statement.Mode == Tried:
 					statements["an exclusive try"] = TryKeys(Exclusive, keys...)
-				case Exclusive:
+				case row.takesKeysByText:
+				case statement.Mode == Exclusive:
 					statements["an exclusive wait"] = WaitKeys(keys, []Mode{Exclusive})
-				case Shared:
+				case statement.Mode == Shared:
 					statements["a shared wait"] = WaitKeys(keys, []Mode{Shared})
-					if row.triesShared {
-						statements["a shared try"] = TryKeys(Shared, keys...)
-					}
+				}
+				if statement.Mode == Shared && row.triesShared {
+					statements["a shared try"] = TryKeys(Shared, keys...)
 				}
 				for name, s := range statements {
 					var answer *KeyAnswer
 					got := locked(func(tx pgx.Tx) {
+						var locks Batch
 						batch := &pgx.Batch{}
-						answer = QueueKeys(batch, s)
-						must(t, tx.SendBatch(ctx, batch).Close())
+						answer = locks.QueueKeys(batch, s)
+						must(t, locks.Send(ctx, tx, batch).Close())
 					})
 					if !slices.Equal(got, []lockSnapshot{want.lock}) {
 						t.Errorf("%s of its key locks %+v, want %+v", name, got, want.lock)
@@ -168,11 +172,9 @@ func (r timerTest) records(dir string) []recordLine {
 	return recordLines(records)
 }
 
-// storePool is a pool on testPool's database behind the tracer store's pools install: the
-// registry's tracer inside a multitracer, as store's open wraps it.
 func storePool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	config := testPool(t, false).Config()
+	config := testPool(t, true).Config()
 	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer)
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	must(t, err)
@@ -182,14 +184,13 @@ func storePool(t *testing.T) *pgxpool.Pool {
 
 func (r timerTest) keys(q BatchSender, s KeyStatement) *KeyAnswer {
 	r.t.Helper()
+	var locks Batch
 	batch := &pgx.Batch{}
-	answer := QueueKeys(batch, s)
-	must(r.t, q.SendBatch(r.ctx, batch).Close())
+	answer := locks.QueueKeys(batch, s)
+	must(r.t, locks.Send(r.ctx, q, batch).Close())
 	return answer
 }
 
-// keysByNumber returns keys in the order of the numbers Postgres computes for them, both numbers of
-// a two-number key, and those numbers.
 func keysByNumber(t *testing.T, q RowQuerier, keys []TakeKey) ([]TakeKey, [][]int64) {
 	t.Helper()
 	type numbered struct {
@@ -237,14 +238,15 @@ func TestAKeyTryGoesOnPastABusyKey(t *testing.T) {
 	keys := OwnerLocks(Exclusive, []string{"issue:TRY-1", "issue:TRY-2", "issue:TRY-3"}).Keys()
 	holder, tx := r.tx(), r.tx()
 	r.holdLock(holder, OwnerWrite("issue:TRY-2"))
+	var locks Batch
 	batch := &pgx.Batch{}
-	answer := QueueKeys(batch, TryKeys(Exclusive, keys...))
+	answer := locks.QueueKeys(batch, TryKeys(Exclusive, keys...))
 	var seen []int
 	batch.Queue(`select 1`).Exec(func(pgconn.CommandTag) error {
 		seen = slices.Clone(answer.Granted())
 		return nil
 	})
-	must(t, tx.SendBatch(r.ctx, batch).Close())
+	must(t, locks.Send(r.ctx, tx, batch).Close())
 	want := []int{0, 2}
 	if !slices.Equal(seen, want) {
 		t.Errorf("the read behind the try saw the grants %v, want %v", seen, want)
@@ -277,12 +279,13 @@ func TestAKeyWaitCutByItsBoundAnswersWhatItTookBefore(t *testing.T) {
 	holder, tx := r.tx(), r.tx()
 	keys, _ := keysByNumber(t, tx, OwnerLocks(Exclusive, []string{"issue:CUT-1", "issue:CUT-2", "issue:CUT-3"}).Keys())
 	r.holdLock(holder, OwnerWrite(keys[1].member))
+	var locks Batch
 	batch := &pgx.Batch{}
 	batch.Queue(SaveStatementTimeout)
 	batch.Queue(`select pg_catalog.set_config('statement_timeout', '300', true)`)
-	answer := QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive, Exclusive, Exclusive}))
+	answer := locks.QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive, Exclusive, Exclusive}))
 	batch.Queue(RestoreStatementTimeout)
-	err := tx.SendBatch(r.ctx, batch).Close()
+	err := locks.Send(r.ctx, tx, batch).Close()
 	if !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the batch answered %v, want SQLSTATE %s at the wait's bound of 300 ms", err, pgerrcode.QueryCanceled)
 	}
@@ -328,9 +331,10 @@ func TestTwoKeysThatShareANumberAreBothAnswered(t *testing.T) {
 			tx, err := pool.Begin(ctx)
 			must(t, err)
 			defer func() { _ = tx.Rollback(context.Background()) }()
+			var locks Batch
 			batch := &pgx.Batch{}
-			answer := QueueKeys(batch, c.s)
-			must(t, tx.SendBatch(ctx, batch).Close())
+			answer := locks.QueueKeys(batch, c.s)
+			must(t, locks.Send(ctx, tx, batch).Close())
 			if got := answer.Listed(); !slices.Equal(got, c.listed) {
 				t.Errorf("%s listed %v, want %v", c.name, got, c.listed)
 			}
@@ -382,9 +386,10 @@ func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 			keys, modes, waiting := c.keys(r, holder)
 			answer := make(chan *KeyAnswer, 1)
 			answered, _ := r.aside(func(ctx context.Context) error {
+				var locks Batch
 				batch := &pgx.Batch{}
-				answer <- QueueKeys(batch, WaitKeys(keys, modes))
-				return waiter.SendBatch(ctx, batch).Close()
+				answer <- locks.QueueKeys(batch, WaitKeys(keys, modes))
+				return locks.Send(ctx, waiter, batch).Close()
 			})
 			awaitQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), answered)
 			if got := advisoryLocksOf(t, holder, waiter.Conn().PgConn().PID()); !slices.Equal(got, waiting) {
@@ -432,10 +437,10 @@ func TestARollbackToASavepointEndsTheHoldOfTheKeysTakenAfterIt(t *testing.T) {
 
 // The keys of a statement over keys are timed and recorded as the registry's own take of them is,
 // on a pool with the registry's tracer alone and on one whose tracer is wrapped as store's are: a
-// shared wait for two keys of one row observes one wait, shares one hold to the transaction's end,
-// and adds one take to one recorded line; a try records a tried line; and a rollback to a
-// savepoint begun before a take ends its hold, which was open until then. The control takes the
-// same locks through the registry.
+// shared wait for two owner keys observes one wait, shares one hold to the transaction's end, and
+// adds one take to one recorded line, as the registry's shared owner take does; a try records a
+// tried line; and a rollback to a savepoint begun before a take ends its hold, which was open until
+// then. The control takes the same locks through the registry.
 //
 //nolint:paralleltest // it turns on the process's lock-order recorder and installs the process-wide timers.
 func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
@@ -443,12 +448,12 @@ func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		r := instrumented(t, pool)
 		dir := recordInto(t)
 		tx := r.tx()
-		r.take(tx, LockSpecTerms("ACME-1"))
-		heads := LockRepositoryHeadWrites([]string{"acme/web", "acme/api"})
+		r.take(tx, LockProjectArtifacts("ACME"))
+		owners := OwnerLocks(Shared, []string{"issue:ACME-1", "issue:ACME-2"})
 		if keyed {
-			r.keys(tx, WaitKeys(heads.Keys(), []Mode{Shared, Shared}))
+			r.keys(tx, WaitKeys(owners.Keys(), []Mode{Shared, Shared}))
 		} else {
-			r.take(tx, heads)
+			r.take(tx, owners)
 		}
 		r.sql(tx, "savepoint sp_1")
 		copies := TryProjectCopies("ACME")
@@ -468,7 +473,7 @@ func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 	pools := []struct {
 		name string
 		pool *pgxpool.Pool
-	}{{"the registry's tracer", testPool(t, false)}, {"store's wrapped tracer", storePool(t)}}
+	}{{"the registry's tracer", testPool(t, true)}, {"store's wrapped tracer", storePool(t)}}
 	for _, pool := range pools {
 		for _, keyed := range []bool{false, true} {
 			name := pool.name + "/the registry's take"
@@ -477,12 +482,12 @@ func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				records, r := run(t, pool.pool, keyed)
-				r.counts(&RepositoryDefaultBranch, 1, 1)
-				r.counts(&SpecTerms, 1, 1)
+				r.counts(&OwnerIssue, 1, 1)
+				r.counts(&ProjectArtifacts, 1, 1)
 				want := []recordLine{
-					{SpecTerms.Name, "", false},
-					{RepositoryDefaultBranch.Name, SpecTerms.Name, false},
-					{ProjectCopies.Name, RepositoryDefaultBranch.Name + "," + SpecTerms.Name, true},
+					{ProjectArtifacts.Name, "", false},
+					{OwnerIssue.Name, ProjectArtifacts.Name, false},
+					{ProjectCopies.Name, OwnerIssue.Name + "," + ProjectArtifacts.Name, true},
 				}
 				if !slices.Equal(records, want) {
 					t.Errorf("records %+v, want %+v", records, want)
@@ -562,12 +567,13 @@ func TestACancelledKeyStatementIsCountedNotTimed(t *testing.T) {
 			}
 			r.sql(holder, c.hold, args...)
 			answered, cancel := r.aside(func(ctx context.Context) error {
+				var locks Batch
 				batch := &pgx.Batch{}
 				if c.before {
 					batch.Queue(c.hold)
 				}
-				QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive}))
-				return waiter.SendBatch(ctx, batch).Close()
+				locks.QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive}))
+				return locks.Send(ctx, waiter, batch).Close()
 			})
 			awaitQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), answered)
 			cancel()
@@ -610,8 +616,9 @@ func TestAKeyStatementOnAConnectionWithoutTheTracerTimesItsWaitAlone(t *testing.
 }
 
 // Each statement over keys panics where its keys or modes have no statement: no keys, keys of two
-// rows, a wait for keys in another number of modes, a try in a mode the row does not try in, and
-// a wait in a mode the row does not wait in.
+// rows, a wait for keys in another number of modes, a try in a mode the row does not try in, a wait
+// in a mode the row does not wait in, and a wait over the keys of a row whose own statement takes
+// several keys in the order of their text.
 func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 	t.Parallel()
 	issue := OwnerLocks(Exclusive, []string{"issue:ACME-1"}).Keys()
@@ -630,6 +637,12 @@ func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 		{"a shared try of a row that tries only exclusive", func() { TryKeys(Shared, TryProjectCopies("ACME").Keys()...) }},
 		{"a try in no lock mode", func() { TryKeys(Tried, issue...) }},
 		{"a shared wait of a row taken only exclusive", func() { WaitKeys(terms, []Mode{Shared}) }},
+		{"a wait of session-owner, taken in the order of its logins", func() {
+			WaitKeys(LockSessionOwners([]string{"alice"}).Keys(), []Mode{Exclusive})
+		}},
+		{"a wait of repository-default-branch, taken in the order of its repositories", func() {
+			WaitKeys(LockRepositoryHeadWrites([]string{"acme/web"}).Keys(), []Mode{Shared})
+		}},
 	} {
 		panicked := func() (panicked bool) {
 			defer func() { panicked = recover() != nil }()
@@ -640,4 +653,193 @@ func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 			t.Errorf("%s did not panic", c.name)
 		}
 	}
+}
+
+// A statement over keys queued behind a callback that fails is still read: pgx runs no callback
+// after one that answers an error, so Send wraps the callbacks queued before the statement, which
+// Postgres ran, and the registry answers, times, holds and records it. Behind a read whose callback
+// answers pgx.ErrNoRows after reading its empty result, a wait and a try each answer their key
+// granted and no error, their row observes one wait and, at the rollback, one hold, the recorder
+// writes the row, the batch answers the callback's error, and the callback queued after the
+// statement does not run.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestAStatementOverKeysBehindAFailedCallbackIsReadAndTimed(t *testing.T) {
+	pool := testPool(t, false)
+	for _, c := range []struct {
+		name  string
+		s     func() KeyStatement
+		row   *Row
+		tried bool
+	}{
+		{"a wait", func() KeyStatement { return WaitKeys(LockSpecTerms("BEHIND").Keys(), []Mode{Exclusive}) }, &SpecTerms, false},
+		{"a try", func() KeyStatement { return TryKeys(Exclusive, TryProjectCopies("BEHIND").Keys()...) }, &ProjectCopies, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := instrumented(t, pool)
+			dir := recordInto(t)
+			tx := r.tx()
+			var locks Batch
+			batch := &pgx.Batch{}
+			batch.Queue(`select 1 where false`).QueryRow(func(row pgx.Row) error {
+				var one int
+				return row.Scan(&one)
+			})
+			answer := locks.QueueKeys(batch, c.s())
+			ran := false
+			batch.Queue(`select 1`).Exec(func(pgconn.CommandTag) error {
+				ran = true
+				return nil
+			})
+			if err := locks.Send(r.ctx, tx, batch).Close(); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("the batch answered %v, want its failed callback's %v", err, pgx.ErrNoRows)
+			}
+			if ran {
+				t.Error("the callback queued after the statement over keys ran")
+			}
+			if got, err := answer.Granted(), answer.Err(); !slices.Equal(got, []int{0}) || err != nil {
+				t.Errorf("%s was granted %v and answered %v, want [0] and no error", c.name, got, err)
+			}
+			r.counts(c.row, 1, 0)
+			must(t, tx.Rollback(r.ctx))
+			r.counts(c.row, 1, 1)
+			if got, want := r.records(dir), []recordLine{{c.row.Name, "", c.tried}}; !slices.Equal(got, want) {
+				t.Errorf("records %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A statement over keys in a later part of a batch counts as cancelled where the context of an
+// earlier part ends. A batch sent in two parts through one Batch, as store's SendBatch sends one,
+// whose first part waits behind another transaction's lock until its context ends, never sends its
+// second part, which holds the statement: the statement observes no wait, starts no hold, adds no
+// take to the recorder, and counts one cancellation.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestAStatementOverKeysInALaterPartCountsAsCancelled(t *testing.T) {
+	r := instrumented(t, testPool(t, false))
+	dir := recordInto(t)
+	holder, waiter := r.tx(), r.tx()
+	const hold = "select pg_advisory_xact_lock(7303)"
+	r.sql(holder, hold)
+	answered, cancel := r.aside(func(ctx context.Context) error {
+		var locks Batch
+		batch := &pgx.Batch{}
+		batch.Queue(hold)
+		locks.QueueKeys(batch, WaitKeys(LockSpecTerms("LATER").Keys(), []Mode{Exclusive}))
+		for _, part := range [][]*pgx.QueuedQuery{batch.QueuedQueries[:1], batch.QueuedQueries[1:]} {
+			if err := locks.Send(ctx, waiter, &pgx.Batch{QueuedQueries: part}).Close(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	awaitQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), answered)
+	cancel()
+	if err := testwait.Receive(t, "the cancelled batch to answer", answered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled batch answered %v, want its context's cancellation", err)
+	}
+	must(t, holder.Commit(r.ctx))
+	r.counts(&SpecTerms, 0, 0)
+	r.cancelledOnce(&SpecTerms)
+	if got := r.records(dir); len(got) != 0 {
+		t.Errorf("records %+v, want none", got)
+	}
+}
+
+// Two statements over keys in one pgx batch are both timed: the second shares the write clock that
+// the first armed for the batch. A wait of spec-terms and a wait of person-marks, sent in one batch,
+// each observe one wait and, at the commit, one hold.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes.
+func TestTwoStatementsOverKeysInOneBatchAreBothTimed(t *testing.T) {
+	r := instrumented(t, testPool(t, false))
+	tx := r.tx()
+	var locks Batch
+	batch := &pgx.Batch{}
+	locks.QueueKeys(batch, WaitKeys(LockSpecTerms("BOTH").Keys(), []Mode{Exclusive}))
+	locks.QueueKeys(batch, WaitKeys(LockPersonMarks("alice", Exclusive).Keys(), []Mode{Exclusive}))
+	must(t, locks.Send(r.ctx, tx, batch).Close())
+	must(t, tx.Commit(r.ctx))
+	r.counts(&SpecTerms, 1, 1)
+	r.counts(&PersonMarks, 1, 1)
+}
+
+// A wait for keys is timed to its last grant, and the hold of its keys starts there. In one batch,
+// opened by a text begin, a wait for two spec-terms keys, the second in the order of their numbers
+// held by another session that lets it go 2 s after the wait queued behind it, then two seconds of
+// pg_sleep, then the commit: the wait is at least 2 s and under 3 s, and the hold, to the commit,
+// at least 2 s and under 3 s. Timed to its first grant, the wait would be about 0 and the hold
+// about 4 s.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its wait and its hold under 3 s of real time.
+func TestAKeyWaitIsTimedToItsLastGrant(t *testing.T) {
+	r := instrumented(t, testPool(t, false))
+	holder, waiter := r.tx(), r.conn()
+	keys, _ := keysByNumber(t, holder, append(LockSpecTerms("FIRST").Keys(), LockSpecTerms("LAST").Keys()...))
+	r.sql(holder, "select pg_advisory_xact_lock("+keys[1].SQL+")", keys[1].Args...)
+	pid := waiter.Conn().PgConn().PID()
+	answered, _ := r.aside(func(ctx context.Context) error {
+		var locks Batch
+		batch := &pgx.Batch{}
+		batch.Queue(`begin`)
+		locks.QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive, Exclusive}))
+		batch.Queue(`select pg_sleep(2)`)
+		batch.Queue(`commit`)
+		return locks.Send(ctx, waiter, batch).Close()
+	})
+	awaitQueuedBehind(t, holder, pid, answered)
+	r.pause(2 * time.Second)
+	must(t, holder.Commit(r.ctx))
+	must(t, testwait.Receive(t, "the batch to answer once its last key was let go", answered))
+	r.counts(&SpecTerms, 1, 1)
+	r.observed(&SpecTerms, waitMetric, 2*time.Second, 3*time.Second)
+	r.observed(&SpecTerms, holdMetric, 2*time.Second, 3*time.Second)
+}
+
+// A try of one key waits from its statement's start to its grant, as the registry's batched try
+// waits from the clock read just before it, and not from its first grant: its wait is more than 0.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes.
+func TestAOneKeyTryWaitsFromItsStatementsStart(t *testing.T) {
+	r := instrumented(t, testPool(t, false))
+	tx := r.tx()
+	if got := r.keys(tx, TryKeys(Exclusive, TryProjectCopies("START").Keys()...)).Granted(); !slices.Equal(got, []int{0}) {
+		t.Fatalf("an uncontended try was granted %v, want [0]", got)
+	}
+	r.counts(&ProjectCopies, 1, 0)
+	if _, seconds := r.samples(&ProjectCopies, waitMetric); seconds <= 0 {
+		t.Errorf("the try's wait is %g s, want more than 0, from its statement's start to its grant", seconds)
+	}
+}
+
+// A wait for keys that its bound cuts before its first row observes its wait, from the start of the
+// write that carries it to its failure's arrival, as a take of the registry's that fails does: a
+// wait for 100 000 keys, which Postgres sorts before it answers its first row, under a bound of
+// 1 ms, fails with SQLSTATE 57014 having answered no row, and its row observes one wait and no
+// hold.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes.
+func TestAKeyWaitCutBeforeItsFirstRowObservesItsWait(t *testing.T) {
+	r := instrumented(t, testPool(t, false))
+	tx := r.tx()
+	keys := make([]TakeKey, 0, 100000)
+	for i := range 100000 {
+		keys = append(keys, LockSpecTerms(strconv.Itoa(i)).Keys()...)
+	}
+	var locks Batch
+	batch := &pgx.Batch{}
+	batch.Queue(SaveStatementTimeout)
+	batch.Queue(`select pg_catalog.set_config('statement_timeout', '1', true)`)
+	answer := locks.QueueKeys(batch, WaitKeys(keys, slices.Repeat([]Mode{Exclusive}, len(keys))))
+	batch.Queue(RestoreStatementTimeout)
+	if err := locks.Send(r.ctx, tx, batch).Close(); !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the batch answered %v, want SQLSTATE %s at the wait's bound of 1 ms", err, pgerrcode.QueryCanceled)
+	}
+	if listed := answer.Listed(); len(listed) != 0 {
+		t.Fatalf("the wait listed %d keys before its bound cut it, want none", len(listed))
+	}
+	must(t, tx.Rollback(r.ctx))
+	r.counts(&SpecTerms, 1, 0)
 }

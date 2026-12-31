@@ -296,7 +296,6 @@ type connection struct {
 	querySQL   string
 	batch      *pgx.Batch
 	batchIndex int
-	keys       []*KeyAnswer
 }
 
 func (s *connection) holdsTransaction(id lockID) bool {
@@ -571,7 +570,8 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 
 // TraceBatchStart starts the connection's count of the batch's traced answers (TraceBatchQuery),
 // whose next statement RefreshLiftedPrepares takes for the one a 0A000 answers while no query is
-// open on the connection, and marks the takes of a part that Batch.Send sent as traced. It sets no
+// open on the connection, and marks the takes of a part that Batch.Send sent as traced, and each
+// statement over keys of the part's batch, those of its later parts included. It sets no
 // S: pgx calls it before deallocation and preparation. The opening T0 query's rewriter later arms
 // this part's write capture; the part reads S from that capture at its first answer
 // (sentPart.readS).
@@ -581,6 +581,9 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
 		for _, a := range p.attempts {
 			a.traced = true
+		}
+		for _, k := range p.keys {
+			k.attempt.traced = true
 		}
 	}
 	return ctx
@@ -607,15 +610,14 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 // a take whose statement has not run stays open on the connection, for a later pgx batch of the
 // same transaction that runs it to time and record it, as a sender that sends the part as several
 // pgx batches does. The end of the transaction or of the connection abandons each take still open
-// (connection.endTx), and so does the close of the part's results. A key statement of the batch
-// (QueueKeys) that has not answered is cancelled where the batch's context ended it, and abandoned
-// otherwise: its statement runs in no later batch.
+// (connection.endTx), and so does the close of the part's results. Where the part's context ended
+// the batch, each statement over keys of the part's batch (QueueKeys) that has not answered is
+// cancelled too, in this part or a later one.
 func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {
 		p.end(s, data.Err)
 	}
-	s.endKeys(data.Err)
 	s.batch = nil
 	s.reconcile(conn)
 }

@@ -163,6 +163,7 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 // and its SQL is not known to be relation-free. pgx prepares a part before running any of it.
 type LockBatch struct {
 	batch pgx.Batch
+	locks advisorystore.Batch
 }
 
 // Queue queues sql with args on b, as pgx.Batch.Queue does.
@@ -178,11 +179,14 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // QueueKeys queues on b the lock registry's statement s over keys of takes of one row
 // (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it takes, which its callback
 // fills as SendBatch reads it, before the callback of the statement b queues after it: a read
-// that the keys guard reads the answer in its own callback. A wait runs under the
-// statement_timeout in force, which the caller sets around it (QueueStatementTimeout, or a lift
-// and its restore); s's failure is SendBatch's, and the answer's Err.
+// that the keys guard reads the answer in its own callback. A callback queued before s that fails
+// does not keep s from being read, as it does not keep the registry's own takes
+// (advisorystore.Batch.Send), and SendBatch answers the first failure, s's own where s failed
+// first; the answer's Err is s's own. A wait runs under the statement_timeout in force, which the
+// caller sets around it (QueueStatementTimeout, or a lift and its restore). Where SendBatch's
+// context ends before s answers, in s's part or an earlier one, the registry counts s as cancelled.
 func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {
-	return advisorystore.QueueKeys(&b.batch, s)
+	return b.locks.QueueKeys(&b.batch, s)
 }
 
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
@@ -224,7 +228,7 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	lifted := false
 	for start := 0; start < len(queued); {
 		end, nextLifted, _ := partEnd(queued, start, sendBound, size, lifted)
-		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
+		if err := b.locks.Send(ctx, tx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
 			return err
 		}
 		start, lifted = end, nextLifted
