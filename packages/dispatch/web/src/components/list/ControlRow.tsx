@@ -229,14 +229,6 @@ function focusLeaves(noted: Element | undefined, event: FocusEvent): boolean {
   return event.relatedTarget !== null || document.activeElement !== event.target;
 }
 
-function inMoreMenu(row: HTMLElement, focused: Element): boolean {
-  const more = controlIn(row, CONTROL.moreMenu);
-  if (more === null) return false;
-  return (
-    more === focused || (more.getAttribute("aria-expanded") === "true" && !row.contains(focused))
-  );
-}
-
 const NO_ACTIONS: readonly BarActionProps[] = [];
 
 export interface PhoneRowOptions {
@@ -480,9 +472,7 @@ export function ControlRow<TData = unknown>({
     if (boxRef.current?.contains(element) === true) focused.current = { element, from: "chips" };
     else if (element.closest("[data-bar-actions]") !== null) {
       focused.current = { element, from: "action" };
-    } else if (inMoreMenu(event.currentTarget, element)) {
-      focused.current = { element, from: "more" };
-    } else focused.current = null;
+    } else if (focused.current?.element !== element) focused.current = null;
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (focusLeaves(focused.current?.element, event)) focused.current = null;
@@ -676,12 +666,16 @@ export function ControlRow<TData = unknown>({
   }
   if (moreActions.length > 0 || displayInMore) {
     end.push(
-      <MoreMenu
-        actions={moreActions}
-        display={displayInMore ? display : undefined}
+      // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of **More** took the focus, for the hand-off to the bar as it gets wider, so the box needs no role of its own.
+      <span
+        className="contents"
         key="more"
-        size={size}
-      />
+        onFocus={(event) => {
+          focused.current = { element: event.target, from: "more" };
+        }}
+      >
+        <MoreMenu actions={moreActions} display={displayInMore ? display : undefined} size={size} />
+      </span>
     );
   }
   const mainAction =

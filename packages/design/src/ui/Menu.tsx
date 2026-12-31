@@ -22,12 +22,12 @@ import { CHECK_PATH, LIST_MARK, LIST_ROW, MENU_POPUP, MENU_ROW } from "./list-ro
 import { usePaletteMark } from "./PaletteScope";
 import { useAnchorWatch } from "./popup-rules";
 
-const NO_MENU = { close: () => {}, held: false, open: false };
+const NO_MENU = { close: () => {}, held: false };
 const MenuContext = createContext<{
   close: () => void;
   held: boolean;
   finalFocus?: BaseMenu.Popup.Props["finalFocus"];
-  open: boolean;
+  open?: boolean;
 }>(NO_MENU);
 
 export type MenuProps<Payload = unknown> = BaseMenu.Root.Props<Payload> & {
@@ -162,10 +162,10 @@ export function MenuPopup({
   const placement = usePopupLayer(container);
   const { close, finalFocus, open } = useContext(MenuContext);
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
-  const button = useAnchorWatch(positioner, open && staysInWindow, anchor, close);
+  const button = useAnchorWatch(positioner, open === true && staysInWindow, anchor, close);
   useHighlightAtFocus(positioner);
   const palette = usePaletteMark();
-  if (staysInWindow && button.waits) return null;
+  if (staysInWindow && open !== undefined && button.waits) return null;
   return (
     <BaseMenu.Portal container={placement.container}>
       <BaseMenu.Positioner

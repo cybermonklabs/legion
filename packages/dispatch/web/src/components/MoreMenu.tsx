@@ -33,21 +33,25 @@ export interface MoreMenuProps {
 
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
   const [entry, setEntry] = useState<MenuEntry | null>(null);
-  const setOpen = (open: boolean) => setEntry(open ? { row: 0 } : null);
+  const shut = () => {
+    setEntry(null);
+    if (display?.open === true) display.onOpenChange(false);
+  };
   const trigger = useRef<HTMLButtonElement>(null);
   const parts = usePanelParts();
   const close = () => {
-    setOpen(false);
+    shut();
     trigger.current?.focus();
   };
-  const place = { anchorRef: trigger, label: LABEL, onOpenChange: setOpen };
+  const place = { anchorRef: trigger, label: LABEL };
   let menu: ReactNode = null;
-  if (entry !== null && parts === undefined) menu = <WaitingPanel {...place} align="right" />;
+  if (entry !== null && parts === undefined)
+    menu = <WaitingPanel {...place} align="right" onOpenChange={shut} />;
   if (entry !== null && parts !== undefined) {
     const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
     const appearance = { Item: MorePanelItem, kind: "item" } as const;
     menu = (
-      <MoreMenuBody {...place} entry={entry}>
+      <MoreMenuBody {...place} entry={entry} onClose={shut}>
         {display === undefined ? null : (
           <DisplayMenu {...display} appearance={appearance} size={size} />
         )}
@@ -93,7 +97,7 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
         glyph="dots"
         glyphOnly
         label={LABEL}
-        onClick={entry === null ? heldPress(false, () => setOpen(true)).onClick : close}
+        onClick={entry === null ? heldPress(false, () => setEntry({ row: 0 })).onClick : close}
         onKeyDown={openOnArrow}
         ref={trigger}
         size={size}

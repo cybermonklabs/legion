@@ -6,6 +6,7 @@ import {
   MenuPopup,
   type MenuPopupProps,
   type MenuProps,
+  useFocusShown,
 } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -86,7 +87,7 @@ export interface MoreMenuBodyProps {
   readonly children: ReactNode;
   readonly entry: MenuEntry;
   readonly label: string;
-  readonly onOpenChange: (open: boolean) => void;
+  readonly onClose: () => void;
 }
 
 export function MoreMenuBody({
@@ -94,11 +95,12 @@ export function MoreMenuBody({
   children,
   entry,
   label,
-  onOpenChange,
+  onClose,
 }: MoreMenuBodyProps): ReactNode {
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
-  const { hold } = usePanelNesting(popup, anchorRef, () => onOpenChange(false));
+  const { hold, inner } = usePanelNesting(popup, anchorRef, onClose);
   useRoomToOpen(popup, anchorRef);
+  useFocusShown(popup);
   const focusedAt = useRef(0);
   const noteFocus = useFocusPlace(
     () => popup,
@@ -110,16 +112,40 @@ export function MoreMenuBody({
   useLayoutEffect(() => {
     itemsIn(popup).at(entry.row)?.focus({ preventScroll: true });
   }, [entry, popup]);
-  const shut = () => {
-    if (popup?.contains(document.activeElement)) anchorRef.current?.focus();
-    onOpenChange(false);
+  const holds = (target: EventTarget | null) =>
+    target instanceof Node && [popup, ...inner].some((panel) => panel?.contains(target));
+  const onAnchor = (target: EventTarget | null) =>
+    target instanceof Node && anchorRef.current?.contains(target) === true;
+  const shut = (options?: FocusOptions) => {
+    if (holds(document.activeElement)) anchorRef.current?.focus(options);
+    onClose();
   };
   const change: MenuProps["onOpenChange"] = (_open, details) => {
     const { event, reason } = details;
-    const onAnchor = event.target instanceof Node && anchorRef.current?.contains(event.target);
-    if (reason === "focus-out" || (reason === "outside-press" && onAnchor)) details.cancel();
-    else shut();
+    const press = reason === "outside-press";
+    const swiped = event.type.startsWith("touch") && !onAnchor(event.target);
+    if (reason === "focus-out" || (press && !swiped)) details.cancel();
+    else shut({ preventScroll: press });
   };
+  const pressedOutside = useRef(false);
+  const hear = useRef((_event: MouseEvent) => {});
+  hear.current = ({ detail, target, type }) => {
+    const outside = !holds(target);
+    if (type === "pointerdown") pressedOutside.current = outside;
+    else if (!outside) pressedOutside.current = false;
+    else if (type === "click" && (detail === 0 || pressedOutside.current)) {
+      pressedOutside.current = false;
+      if (!onAnchor(target)) shut({ preventScroll: true });
+    }
+  };
+  useLayoutEffect(() => {
+    const listen = (event: MouseEvent) => hear.current(event);
+    const heard = ["pointerdown", "pointerup", "click"] as const;
+    for (const type of heard) document.addEventListener(type, listen, true);
+    return () => {
+      for (const type of heard) document.removeEventListener(type, listen, true);
+    };
+  }, []);
   const onKeyDown: MenuPopupProps["onKeyDown"] = (event) => {
     const { currentTarget: menu, key, shiftKey, target } = event;
     if (!(target instanceof HTMLElement && menu.contains(target))) {
@@ -129,7 +155,7 @@ export function MoreMenuBody({
     if (key !== "Tab") return;
     event.preventBaseUIHandler();
     if (shiftKey) event.preventDefault();
-    flushSync(shut);
+    flushSync(() => shut());
   };
   return (
     <Menu highlightItemOnHover={false} onOpenChange={change} open restoreFocusTo={() => false}>

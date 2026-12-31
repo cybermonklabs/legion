@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, type Mock, mock, spyOn, test } from "bun:test";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -117,6 +117,68 @@ test("More says that it opens a menu, and the menu stands in no dialog", async (
   }
 });
 
+function MoreOnAPage(): ReactNode {
+  return (
+    <>
+      <MoreWithView actions={[action("Mark all read")]} />
+      <button type="button">Elsewhere</button>
+    </>
+  );
+}
+
+test("a press outside More takes effect at its click, not when it begins", async () => {
+  const user = userEvent.setup();
+  render(<MoreOnAPage />);
+  const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+  await user.click(screen.getByRole("button", { name: "More" }));
+  await user.pointer({ keys: "[MouseLeft>]", target: elsewhere });
+  expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+  await user.pointer({ keys: "[/MouseLeft]", target: elsewhere });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(elsewhere).toHaveFocus();
+});
+
+test("a click with no pointer, as a screen reader sends it, shuts More too", async () => {
+  const user = userEvent.setup();
+  render(<MoreOnAPage />);
+  const more = screen.getByRole("button", { name: "More" });
+  await user.click(more);
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).click());
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(more).toHaveFocus();
+});
+
+for (const [from, to] of [
+  ["Mark all read", "Elsewhere"],
+  ["Elsewhere", "Mark all read"],
+] as const) {
+  test(`a press that begins on ${from} and ends on ${to} leaves More open`, async () => {
+    const user = userEvent.setup();
+    render(<MoreOnAPage />);
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.pointer([
+      { keys: "[MouseLeft>]", target: screen.getByText(from) },
+      { target: screen.getByText(to) },
+      { keys: "[/MouseLeft]" },
+    ]);
+    expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+  });
+}
+
+test("a press outside shuts View with the More that holds it, so More opens again without View", async () => {
+  const user = userEvent.setup();
+  render(<MoreOnAPage />);
+  const more = screen.getByRole("button", { name: "More" });
+  await user.click(more);
+  await user.click(screen.getByRole("menuitem", { name: "View" }));
+  expect(screen.getByRole("dialog", { name: "View" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+  expect(screen.queryByRole("menu")).toBeNull();
+  await user.click(more);
+  expect(screen.getByRole("menuitem", { name: "View" })).toHaveFocus();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test("the arrow keys go round from the last item to the first and back", async () => {
   const user = userEvent.setup();
   const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
@@ -125,9 +187,9 @@ test("the arrow keys go round from the last item to the first and back", async (
     const first = screen.getByRole("menuitem", { name: "Mark all read" });
     const last = screen.getByRole("menuitem", { name: "Upload" });
     await user.keyboard("{ArrowUp}");
-    expect(last).toHaveFocus();
+    await waitFor(() => expect(last).toHaveFocus());
     await user.keyboard("{ArrowDown}");
-    expect(first).toHaveFocus();
+    await waitFor(() => expect(first).toHaveFocus());
   } finally {
     view.unmount();
   }

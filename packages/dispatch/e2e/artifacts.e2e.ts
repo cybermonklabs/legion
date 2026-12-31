@@ -1010,6 +1010,19 @@ test("More opens on its last item with ArrowUp, Tab leaves it for the control af
   }).toPass();
   await expect(menu).toBeInViewport({ ratio: 1 });
   await expect(items.first()).toBeFocused();
+
+  const inView = page.getByRole("link", { name: /notes-\d+\.md/ }).and(page.locator(":visible"));
+  const at = await inView.evaluateAll((links) => {
+    const boxes = links.map((link) => link.getBoundingClientRect());
+    return boxes.findIndex(({ bottom, top }) => top > 100 && bottom < window.innerHeight - 100);
+  });
+  const note = inView.nth(at);
+  const name = await note.innerText();
+  await note.click();
+  await expect(menu).toHaveCount(0);
+  await expect(page, `the press on ${name} opens it, with More scrolled away`).not.toHaveURL(
+    /\/artifacts$/
+  );
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
