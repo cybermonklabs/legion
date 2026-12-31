@@ -1614,11 +1614,32 @@ func (r *outbox) recoverKeyedWrite(ctx context.Context, row record.OutboxRow, as
 	case dispatch.Kept(err) || verdict == dispatch.Refused:
 		return 0, nil
 	case verdict == dispatch.Committed:
-		r.log.Warn("outbox status write's key is committed with no answer; the issue's events settle its record",
-			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "error", storetext.FarSideError(err.Error()))
-		return 0, nil
+		return r.committedWriteSeq(ctx, row, asker)
 	}
 	return 0, fmt.Errorf("read again the keyed status write of %s at sequence %d: %v", asker.Issue, asker.ReadingSeq, err)
+}
+
+func (r *outbox) committedWriteSeq(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker) (int64, error) {
+	raw, err := r.dispatch.EventsAfter(ctx, asker.Issue, asker.ReadingSeq)
+	if err != nil {
+		return 0, fmt.Errorf("read the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
+	}
+	entries, err := decodeEventLog(r.dispatchProject, asker.Issue, raw)
+	if err != nil {
+		return 0, fmt.Errorf("decode the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
+	}
+	for _, entry := range entries {
+		if entry.issue == nil || entry.seq <= asker.ReadingSeq {
+			continue
+		}
+		if intake.OwnStatusEvent(*entry.issue, asker.Status) {
+			return entry.seq, nil
+		}
+		r.log.Warn("outbox status write's key is committed with no answer, and the first issue event past its reading is not the daemon's write of its status; it lands nothing",
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", entry.seq)
+		return 0, nil
+	}
+	return 0, fmt.Errorf("Dispatch committed the keyed status write of %s at sequence %d with no answer, and holds no issue event past that reading yet", asker.Issue, asker.ReadingSeq)
 }
 
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
