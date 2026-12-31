@@ -897,7 +897,7 @@ type IssueReadParts struct {
 
 	Progress bool `json:"-" dispatch:"private"`
 
-	Blocks, openAsks, Children, CommentCount, conversationNodes, DesignGates, ReferencedByCount, pullRequest, approvalGate bool `json:"-" dispatch:"private"`
+	Blocks, openAsks, Children, CommentCount, ConversationNodes, DesignGates, ReferencedByCount, PullRequest, ApprovalGate bool `json:"-" dispatch:"private"`
 
 	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
 	PlanNeeds bool `json:"-" dispatch:"private"`
@@ -914,7 +914,7 @@ const (
 
 var everyIssueReadPart = IssueReadParts{
 	Artifacts: issueArtifactsWithVersions, Progress: true, Blocks: true, PlanNeeds: true, openAsks: true, Children: true,
-	CommentCount: true, conversationNodes: true, DesignGates: true, ReferencedByCount: true, pullRequest: true, approvalGate: true,
+	CommentCount: true, ConversationNodes: true, DesignGates: true, ReferencedByCount: true, PullRequest: true, ApprovalGate: true,
 }
 
 type IssueRead struct {
@@ -928,13 +928,13 @@ type IssueRead struct {
 	artifactCount     int
 	versionCounts     map[string]int
 	asks              *asks.Answer
-	Children          []model.IssueChild `json:"-" dispatch:"private"`
-	CommentCount      int                `json:"-" dispatch:"private"`
-	conversationNodes *bool
+	Children          []model.IssueChild     `json:"-" dispatch:"private"`
+	CommentCount      int                    `json:"-" dispatch:"private"`
+	ConversationNodes *bool                  `json:"-" dispatch:"private"`
 	DesignGates       []core.IssueDesignGate `json:"-" dispatch:"private"`
 	gatedSteps        []string
-	ReferencedByCount int `json:"-" dispatch:"private"`
-	pullRequest       *core.IssuePullRequest
+	ReferencedByCount int                    `json:"-" dispatch:"private"`
+	PullRequest       *core.IssuePullRequest `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, trees bool, requested IssueReadParts) (core.IssueDetail, error) {
@@ -944,9 +944,9 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	read := core.IssueDetail{
 		Issue: parts.Issue, Blocks: parts.Blocks, PlanNeeds: parts.PlanNeeds, PlanNeededBy: parts.PlanNeededBy,
-		Progress: parts.Progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.CommentCount, ConversationNodes: parts.conversationNodes, Children: parts.Children, DesignGates: parts.DesignGates,
-		ApprovalGate: issueApprovalGate(parts.Issue, parts.gatedSteps, parts.Artifacts),
+		Progress: parts.Progress, PullRequest: parts.PullRequest,
+		CommentCount: parts.CommentCount, ConversationNodes: parts.ConversationNodes, Children: parts.Children, DesignGates: parts.DesignGates,
+		ApprovalGate: parts.ApprovalGate(),
 	}
 	if requested.ReferencedByCount {
 		read.ReferencedByCount = &parts.ReferencedByCount
@@ -966,6 +966,9 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 }
 
 func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string, parts IssueReadParts) (IssueRead, error) {
+	if parts.ApprovalGate && parts.Artifacts == IssueArtifactsUnread {
+		parts.Artifacts = IssueArtifactsWithHeads
+	}
 	read := IssueRead{asks: &asks.Answer{}}
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
@@ -1043,13 +1046,13 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	if parts.pullRequest && !atCut {
+	if parts.PullRequest && !atCut {
 		first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
 			pullRequest, err := scanIssuePullRequest(row)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
-			read.pullRequest = pullRequest
+			read.PullRequest = pullRequest
 			return err
 		})
 	}
@@ -1060,7 +1063,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	if parts.approvalGate {
+	if parts.ApprovalGate {
 		first.Queue(issueGatedStepsStatement, key).Query(func(rows pgx.Rows) error {
 			steps, err := scanIssueGatedSteps(rows)
 			read.gatedSteps = steps
@@ -1068,7 +1071,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	switch {
-	case parts.conversationNodes && !atCut:
+	case parts.ConversationNodes && !atCut:
 		viewer, held := core.ViewerFrom(ctx)
 		if !held {
 			viewer = *model.ServerViewer
@@ -1078,7 +1081,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			if err := row.Scan(&read.CommentCount, &held); err != nil {
 				return err
 			}
-			read.conversationNodes = &held
+			read.ConversationNodes = &held
 			return nil
 		})
 	case parts.CommentCount:
