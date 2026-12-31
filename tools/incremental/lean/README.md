@@ -186,6 +186,13 @@ A file or directory that a compile makes for itself under a random name is no in
   Against builds from nothing in each place it says what each program compiled again in the second place and which outputs hold the first place there; a planted keep must be found wrong, and an output of the plug-in may not be.
 - `test/putback.py` changes a file that a step reads while the build runs, and puts it back with the same bytes before the step ends, with its old time of change or without it: the source of a module, before its `lean` reads it and after, the C code of a module, and a header that its C compile includes.
   The next run has to leave what a build from nothing leaves, and the one after it keeps all; `lake build` is shown beside it, and a change that stays is the control.
+- `test/links.py` puts a person's symbolic links below `.lake` and in the store, and checks that no file of the person's changes.
+  A link to a directory (`.lake/build`, a directory of `lib/lean`, `.lake/build/leanplug` on the same file system and on another one, `cache` in the store) has to stay and lead on: the outputs go where it leads, a build from nothing leaves the same, the next run keeps all, and the outputs of a module that leaves the project go there too.
+  Where `.lake/build` becomes a link after a build, each native step runs once more, as what its record asked on the way to its files has another answer now.
+  A module that still imports a module that left the project, or looks for it from compile-time code, has to end as in a build from nothing, with a link to the directory of that module's files and without one, and may not be kept.
+  A link at the path of one file (an output, the setup file, `runtime.stamps`) leads to a file that no result had: an output takes the place of the link, and where nothing takes its place, as with the setup file of a module whose outputs are put back, the link stays and one line names it and where it leads.
+  With the faults `copies` and `through` (`LINKS_CONTROL`), the cases of a link at one file fail.
+  A case that the engine does not meet yet is marked open (`OPEN`): it says so in one line, and fails once it behaves in any other way.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
 - `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.

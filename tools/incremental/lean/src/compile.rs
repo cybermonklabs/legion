@@ -19,7 +19,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Write as _};
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -199,7 +199,9 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
 /// the putting back that left its outputs here, so neither is asked for.
 ///
 /// A file that holds this text already is left alone, so that nothing is written where nothing changed. It says why
-/// there is none where the module's setup can not be told, and writes nothing then.
+/// there is none where the module's setup can not be told, and writes nothing then. A symbolic link at the path is no
+/// result's, since none has one there: the file where it leads is somebody's, so nothing is written through it, and it says
+/// where the link leads.
 pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result::Result<(), String> {
     let me = graph.nodes.get(node).ok_or_else(|| format!("there is no module {node}"))?;
     let at = me.module.ok_or_else(|| format!("{} is a module of the toolchain", me.name))?;
@@ -212,10 +214,21 @@ pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result
     if std::fs::read_to_string(&file).is_ok_and(|then| then == text) {
         return Ok(());
     }
+    if let Ok(to) = std::fs::read_link(&file) {
+        return Err(format!(
+            "{} is a symbolic link to {}, and nothing is written through it",
+            file.display(),
+            to.display()
+        ));
+    }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
-    std::fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
+    // Nor through one that comes meanwhile.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).custom_flags(libc::O_NOFOLLOW);
+    let written = options.open(&file).and_then(|mut opened| opened.write_all(text.as_bytes()));
+    written.map_err(|error| format!("{}: {error}", file.display()))
 }
 
 fn on(path: &Path, error: impl std::fmt::Display) -> Error {
