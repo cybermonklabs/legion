@@ -4,11 +4,12 @@
 //! its place and by who made it, and at the end of a unit each of its looks is held against those of the units that ran beside
 //! it. No order counts, and nobody asks whether a call was still on its way.
 
+use crate::fast::{Map, Set};
 use crate::name::Place;
 use crate::own::{split, ups};
 use crate::span::{FILE, NAMES, right};
 use std::cell::LazyCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -80,13 +81,13 @@ pub struct Look<'a> {
 #[derive(Default)]
 pub struct Races {
     pub now: Arc<AtomicUsize>,
-    changes: HashMap<Vec<u8>, Changes>,
+    changes: Map<Vec<u8>, Changes>,
     /// The names that came or went, by their directory.
-    inside: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
+    inside: Map<Vec<u8>, Set<Vec<u8>>>,
     /// A name for each file that is here by its number.
-    numbers: HashMap<Vec<u8>, Vec<u8>>,
+    numbers: Map<Vec<u8>, Vec<u8>>,
     /// The names of which all below is another thing too. Few names are here, and each look has all above it held against them.
-    below: HashSet<Vec<u8>>,
+    below: Set<Vec<u8>>,
     /// The numbers with changes of more than one span. Two units can have written only to such a file.
     shared: BTreeSet<Vec<u8>>,
 }

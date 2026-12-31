@@ -16,6 +16,7 @@ use crate::accept;
 use crate::answer::{self, Directory, Stamp};
 use crate::cache::Cache;
 use crate::doings::{Doing, Doings};
+use crate::fast::{Map, Set};
 use crate::filter::ARCH_X86_64;
 use crate::guard::Guard;
 use crate::looks::{self, Listens};
@@ -176,17 +177,17 @@ struct State {
     spans: Spans,
     answers: Vec<Answers>,
     /// The open version of each path, and of each right that was asked for there ([`key`]).
-    places: HashMap<Vec<u8>, usize>,
+    places: Map<Vec<u8>, usize>,
     /// The same versions by the one name of the place that the path leads to, and by each on which it depends that it leads
     /// there ([`Place`]). Whoever changes a place finds them here, whatever path they were asked by.
-    at: HashMap<Vec<u8>, Vec<usize>>,
+    at: Map<Vec<u8>, Vec<usize>>,
     /// The places of each file and link that somebody asked for, by its device and its inode.
-    by_file: HashMap<(u64, u64), Vec<usize>>,
+    by_file: Map<(u64, u64), Vec<usize>>,
     /// The versions of the rights at a file, by its device and inode, since it has the same under each of its names.
-    by_right: HashMap<(u64, u64), Vec<usize>>,
+    by_right: Map<(u64, u64), Vec<usize>>,
     owned: Owned,
     /// The directories that got another name, by that: which span moved it, and how many versions of answers there were then.
-    moved: HashMap<Vec<u8>, (usize, usize)>,
+    moved: Map<Vec<u8>, (usize, usize)>,
     /// The work's own addresses, ports and sockets, each with the span that made it.
     bound: BTreeMap<Peer, usize>,
     own_ports: HashMap<(i32, u16), Vec<OwnPort>>,
@@ -321,12 +322,12 @@ impl World {
         let mut state = State {
             spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
-            places: HashMap::new(),
-            at: HashMap::new(),
-            by_file: HashMap::new(),
-            by_right: HashMap::new(),
+            places: Map::default(),
+            at: Map::default(),
+            by_file: Map::default(),
+            by_right: Map::default(),
             owned: Owned::default(),
-            moved: HashMap::new(),
+            moved: Map::default(),
             bound: BTreeMap::new(),
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
@@ -692,7 +693,7 @@ impl State {
     }
 
     /// The names in these directories that this span itself made or took away, before the listing or after it.
-    fn own_names(&self, dirs: &HashSet<&[u8]>, target: usize) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
+    fn own_names(&self, dirs: &Set<&[u8]>, target: usize) -> Map<Vec<u8>, Vec<Vec<u8>>> {
         self.owned.names(dirs, &|by| self.spans.is_own(by, target))
     }
 
