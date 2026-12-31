@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -32,6 +33,30 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 	}
 
 	recordScratchProtectedMerges(t, r.board.database, scratchProtectedMerge{issue: r.issue, taskKey: slot.Key})
+	merge := fmt.Sprintf("%040x", 1000)
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]string{
+		"name": "verification.md", "content": ":::check{#d1 when=\"default_branch\"}\nThe trunk carries the document.\n:::\n",
+	}, &uploaded, asSession)
+	if status, answer := dispatchAnswerWith(t, r.board.base, http.MethodPost, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/reviews",
+		map[string]any{"state": "approved"}, signedInAsThePerson); status != http.StatusCreated {
+		t.Fatalf("premise: the person's approval of the verification of %s: HTTP %d %s", r.issue, status, answer)
+	}
+	result := func(verdict, observed string) {
+		t.Helper()
+		status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.issue+"/results", map[string]any{
+			"check": "d1", "verdict": verdict, "commit": merge, "observed": observed,
+			"negative_control": "A trunk without the document fails the check.",
+		}, asPerson)
+		if status != http.StatusCreated {
+			t.Fatalf("premise: record the %s of d1 on %s: HTTP %d %s", verdict, r.issue, status, answer)
+		}
+	}
+	result("pass", "The trunk carries the document.")
 	row, err := r.client.IssueRow(r.ctx, r.issue)
 	if err != nil {
 		t.Fatal(err)
@@ -43,24 +68,7 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 	if state, err := r.client.ReadCloseState(r.ctx, r.issue); err != nil || state.Disposition != "verified" {
 		t.Fatalf("premise: the close of %s must be verified: %+v, %v", r.issue, state, err)
 	}
-	var uploaded struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]string{
-		"name": "verification.md", "content": ":::check{#d1 when=\"default_branch\"}\nThe trunk carries the document.\n:::\n",
-	}, &uploaded, asPerson)
-	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/reviews",
-		map[string]string{"state": "approved"}, asPerson)
-	t.Logf("the approval of the verification %s of the closed child: HTTP %d %s", uploaded.Artifact.ID, status, answer)
-	status, answer = dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.issue+"/results", map[string]any{
-		"check": "d1", "verdict": "fail", "commit": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea",
-		"observed": "The trunk does not carry the document.", "negative_control": "A trunk without the document fails the check.",
-	}, asPerson)
-	if status != http.StatusCreated {
-		t.Fatalf("premise: record the failed check on the closed child: HTTP %d %s", status, answer)
-	}
+	result("fail", "The trunk does not carry the document.")
 	r.move("todo")
 	if reopened, held := r.read(); !reopened.Open || reopened.Status != "todo" || held.ClosedAt != nil || held.Attempt != original {
 		t.Fatalf("premise: the person's todo must reopen the child with the old grant still open: open %t, status %s, slot %+v",
