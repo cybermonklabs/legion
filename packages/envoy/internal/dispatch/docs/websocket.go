@@ -693,10 +693,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		s.listRepair(instance, seq, repair.slot)
 		return false, false, false
 	}
-	attributed := s.observeAskBlocksForUpdate(room, asks, logged.Origin)
+	edited := s.observeAskBlocksForUpdate(room, asks, logged.Origin)
 	class.durable = true
 	if contentChanged {
-		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, attributed)
+		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, edited)
 	} else {
 		class.roomCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
 	}
@@ -728,14 +728,18 @@ func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
 	return sole, ambiguous
 }
 
-func (s *Service) observeAskBlocksForUpdate(room string, asks readAsks, origin any) map[string]model.Actor {
-	if asks.ids == nil {
-		return nil
-	}
+func (s *Service) observeAskBlocksForUpdate(room string, asks readAsks, origin any) askEdits {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
+	_, remote := origin.(*remoteUpdateOrigin)
+	if remote {
+		state.forgetStoredAskAuthors()
+	}
+	if asks.ids == nil {
+		return askEdits{}
+	}
 	var author *model.Actor
-	if _, remote := origin.(*remoteUpdateOrigin); remote {
+	if remote {
 		author = nil
 	} else if sole, ambiguous := soleWriter(state); ambiguous {
 		author = new(SettlementActor)
@@ -743,7 +747,7 @@ func (s *Service) observeAskBlocksForUpdate(room string, asks readAsks, origin a
 		author = sole
 	}
 	if asks.partial {
-		return state.observeMoreAskBlocks(asks.ids, author)
+		return askEdits{authors: state.observeMoreAskBlocks(asks.ids, author)}
 	}
 	return state.observeAskBlocks(asks.ids, author)
 }
@@ -760,16 +764,16 @@ func (s *Service) originCreditsNoOne(origin any) bool {
 	return service
 }
 
-func (s *Service) creditContentChange(room string, origin any, hold *roomHold, askAuthors map[string]model.Actor) *UpdateCredit {
+func (s *Service) creditContentChange(room string, origin any, hold *roomHold, asks askEdits) *UpdateCredit {
 	if s.originCreditsNoOne(origin) {
 		return nil
 	}
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	record := connectedCreditLocked(state)
-	record.seq = state.creditSeq.Add(1)
+	record.seq, record.asks = state.creditSeq.Add(1), asks
 	state.inflight[record.seq] = record
-	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
+	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold}
 }
 
 func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *UpdateCredit {

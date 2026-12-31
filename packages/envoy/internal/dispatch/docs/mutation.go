@@ -119,7 +119,7 @@ func (op *liveOperation) abandon() {
 		return
 	}
 	op.write.releaseFork()
-	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.addedAskBlockIDs, op.write.goneAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil, nil
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
@@ -243,6 +243,10 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			_, excluded := op.write.renamedAskBlockIDs[id]
 			return excluded
 		})
+		for id := range made.gone {
+			delete(op.write.addedAskBlockIDs, id)
+		}
+		mergeInto(&op.write.goneAskBlockIDs, made.gone)
 		mergeInto(&op.write.addedAskBlockIDs, added)
 	}
 	return nil
@@ -346,9 +350,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		contentChanged, weighedFrom = !unchanged, start.before.Node()
 	}
-	var added map[string]struct{}
+	var added, gone map[string]struct{}
 	if contentChanged {
-		added = addedAskBlockIDs(start.before.Node(), tree.Node())
+		added, gone = changedAskBlockIDs(start.before.Node(), tree.Node())
 	}
 	if was := anchoredMarkSplits(start.before.Node()); len(was) > 0 {
 		removed, err := recordRemovedMarkBlocks(nil, start.before.Node(), was, anchoredMarkSplits(tree.Node()))
@@ -392,7 +396,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written.tree)
 	}
-	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
+	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, gone: gone, excused: excused, readTree: readTree}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
@@ -404,6 +408,7 @@ type writtenOperation struct {
 	contentChanged bool
 	unchanged      bool
 	added          map[string]struct{}
+	gone           map[string]struct{}
 	excused        []pmdoc.StoredMisread
 	rendering      publishedRendering
 	readTree       *pmdoc.Node

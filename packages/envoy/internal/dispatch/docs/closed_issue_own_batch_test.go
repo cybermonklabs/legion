@@ -36,7 +36,7 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 			seq:            seq,
 			contentChanged: true,
 			durable:        true,
-			credit:         service.creditContentChange(artifactID, browser, &instance.hold, nil),
+			credit:         service.creditContentChange(artifactID, browser, &instance.hold, askEdits{}),
 			cursor:         &instance.cursor,
 			observed:       observed,
 			instance:       instance,

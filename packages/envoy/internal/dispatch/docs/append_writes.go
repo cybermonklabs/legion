@@ -171,7 +171,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	classes := make([]bool, len(updates))
 	var owed owedUpdates
 	var authors []pendingAuthor
-	var askAuthors map[string]model.Actor
+	var asks askEdits
 	for index, appended := range updates {
 		version := head + int64(index) + 1
 		versions[index], contents[index], classes[index] = version, appended.Update, appended.ContentChanged
@@ -180,12 +180,17 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 			owed.fold(updateActor, updateAuthors)
 			authors = append(authors, pendingAuthorsAt(updateAuthors, persistence.Version(version))...)
 		}
-		for block, actor := range appended.Credit.takeAskAuthors() {
-			if askAuthors == nil {
-				askAuthors = make(map[string]model.Actor)
+		edited := appended.Credit.askEdits()
+		for _, block := range edited.gone {
+			delete(asks.authors, block)
+			asks.gone = append(asks.gone, block)
+		}
+		for block, actor := range edited.authors {
+			if asks.authors == nil {
+				asks.authors = make(map[string]model.Actor)
 			}
-			if _, named := askAuthors[block]; !named {
-				askAuthors[block] = actor
+			if _, named := asks.authors[block]; !named {
+				asks.authors[block] = actor
 			}
 		}
 	}
@@ -227,7 +232,8 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 			return appendPlan{}, err
 		}
-		if err := queueAskAuthors(ctx, tx, &plan, askAuthorsStatement, room, askAuthors); err != nil {
+		queueGoneAskAuthors(ctx, tx, &plan, room, asks.gone)
+		if err := queueAskAuthors(ctx, tx, &plan, askAuthorsStatement, room, asks.authors); err != nil {
 			return appendPlan{}, err
 		}
 	}

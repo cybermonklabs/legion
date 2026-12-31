@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -134,7 +135,18 @@ func (state *roomState) registerCarriedAskAuthors(authors map[string]model.Actor
 	}
 }
 
-func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.Actor) map[string]model.Actor {
+type askEdits struct {
+	authors map[string]model.Actor
+	gone    []string
+}
+
+func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.Actor) askEdits {
+	var edits askEdits
+	for id := range state.askBlocks {
+		if _, held := ids[id]; !held {
+			edits.gone = append(edits.gone, id)
+		}
+	}
 	for id := range state.askAuthors {
 		if _, held := ids[id]; !held {
 			delete(state.askAuthors, id)
@@ -151,7 +163,6 @@ func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.
 		}
 		state.askAuthors[id] = registered
 	}
-	var attributed map[string]model.Actor
 	if state.askBlocks != nil && author != nil {
 		for id := range ids {
 			if _, seen := state.askBlocks[id]; seen {
@@ -164,14 +175,14 @@ func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.
 				state.askAuthors = make(map[string]model.Actor)
 			}
 			state.askAuthors[id] = *author
-			if attributed == nil {
-				attributed = make(map[string]model.Actor)
+			if edits.authors == nil {
+				edits.authors = make(map[string]model.Actor)
 			}
-			attributed[id] = *author
+			edits.authors[id] = *author
 		}
 	}
 	state.askBlocks = ids
-	return attributed
+	return edits
 }
 
 func (state *roomState) observeMoreAskBlocks(ids map[string]struct{}, author *model.Actor) map[string]model.Actor {
@@ -180,7 +191,20 @@ func (state *roomState) observeMoreAskBlocks(ids map[string]struct{}, author *mo
 	}
 	known := maps.Clone(state.askBlocks)
 	maps.Copy(known, ids)
-	return state.observeAskBlocks(known, author)
+	return state.observeAskBlocks(known, author).authors
+}
+
+func (state *roomState) forgetStoredAskAuthors() {
+	unstored := map[string]struct{}{}
+	for _, record := range state.inflight {
+		for id := range record.asks.authors {
+			unstored[id] = struct{}{}
+		}
+	}
+	maps.DeleteFunc(state.askAuthors, func(id string, _ model.Actor) bool {
+		_, held := unstored[id]
+		return !held && storableID(id)
+	})
 }
 
 type askBlockSources struct {
@@ -222,6 +246,10 @@ const chosenAskAuthorsStatement = `
 	select $1::uuid, block, actor from unnest($2::text[], $3::jsonb[]) as author(block, actor)
 	on conflict (artifact_id, block_id_key(block_id)) do update set actor = excluded.actor`
 
+const deleteGoneAskAuthorsStatement = `
+	delete from doc_ask_block_authors
+	where artifact_id = $1::uuid and block_id_key(block_id) = any(array(select block_id_key(id) from unnest($2::text[]) id))`
+
 func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []string, error) {
 	blocks := make([]string, 0, len(authors))
 	encoded := make([]string, 0, len(authors))
@@ -258,6 +286,17 @@ func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, statement
 	}
 	ledger.queuedAskAuthors(room, queued)
 	return nil
+}
+
+func queueGoneAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, gone []string) {
+	gone = slices.DeleteFunc(gone, func(id string) bool { return !storableID(id) })
+	if len(gone) == 0 {
+		return
+	}
+	plan.queue("delete the authors of the document's removed ask blocks", deleteGoneAskAuthorsStatement, room, gone)
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		ledger.queuedGoneAskAuthors(room, gone)
+	}
 }
 
 func recordAskAuthors(ctx context.Context, tx pgx.Tx, room string, authors map[string]model.Actor) error {
@@ -310,6 +349,9 @@ func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) 
 		return nil, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
+		for block := range ledger.goneAskAuthors[room] {
+			delete(recorded, block)
+		}
 		for block, actor := range ledger.askAuthors[room] {
 			if _, held := recorded[block]; !held {
 				recorded[block] = actor

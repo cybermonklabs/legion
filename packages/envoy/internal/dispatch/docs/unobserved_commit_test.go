@@ -167,7 +167,7 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 		t.Fatal("the unobserved commit did not fail the room, so no eviction hands its record over")
 	}
 	testwait.Receive(t, "the failed room's eviction to start", evicting)
-	credit := service.creditContentChange(artifactID, browser, &instance.hold, nil)
+	credit := service.creditContentChange(artifactID, browser, &instance.hold, askEdits{})
 	queued := service.queueUpdateClass(artifactID, later,
 		documentUpdateClass{seq: 2, contentChanged: true, durable: true, credit: credit, cursor: &instance.cursor, instance: instance}, false)
 	instance.listUnstored(queued)
