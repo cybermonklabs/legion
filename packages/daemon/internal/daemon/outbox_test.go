@@ -450,22 +450,26 @@ func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing
 // key: the answer Dispatch stored for the key lands the record at the write's own sequence, so the
 // approval gate queues no second handover before the event applies. A write that never reached
 // Dispatch is refused as changed and lands nothing, and a key whose first request Dispatch has not
-// settled keeps the row until Dispatch answers.
+// settled keeps the row until Dispatch answers. When a person moved the root back to backlog after
+// the write whose reply was lost, the retry finds the todo in Dispatch's events, writes nothing, and
+// lands the record from the key's stored answer.
 func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
 	lost := errors.New("the reply to the status write was lost")
 	for _, tc := range []struct {
-		name       string
-		took       bool
-		unsettled  bool
-		personTodo bool
-		statuses   []string
-		landed     int64
+		name          string
+		took          bool
+		unsettled     bool
+		personTodo    bool
+		personBacklog bool
+		statuses      []string
+		landed        int64
 	}{
 		{name: "Dispatch took the write", took: true, statuses: []string{"todo"}, landed: 4},
 		{name: "Dispatch has not settled the key", took: true, unsettled: true, statuses: []string{"todo"}, landed: 4},
 		{name: "the write never reached Dispatch and a person moved the root to todo", personTodo: true},
+		{name: "Dispatch took the write and a person moved the root back to backlog", took: true, personBacklog: true, statuses: []string{"todo"}, landed: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -496,6 +500,12 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 			}
 			if tc.personTodo {
 				client.issue.Status, client.issue.LastSeq = "todo", 4
+			}
+			if tc.personBacklog {
+				client.issue.Status, client.issue.LastSeq = "backlog", 5
+				client.events = append(client.events,
+					issueEvent(key, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, map[string]any{"key": key, "status": "todo", "changed": []string{"status"}}),
+					issueEvent(key, 5, "issue.updated", dispatch.Actor{Kind: "user", ID: person}, map[string]any{"key": key, "status": "backlog", "changed": []string{"status"}}))
 			}
 			if tc.unsettled {
 				client.unsettled = true
