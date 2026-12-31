@@ -1,10 +1,10 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -70,26 +71,140 @@ func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload re
 }
 
 func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) error {
-	message, err := r.startMessage(row.Issue, payload, task, words)
-	if err != nil {
-		return fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
+	says := func(words startNews) (record.OutboxRow, error) {
+		message, err := r.startMessage(row.Issue, payload, task, words)
+		if err != nil {
+			return record.OutboxRow{}, fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
+		}
+		message.CreatedAt = row.CreatedAt
+		return message, nil
 	}
-	message.CreatedAt = row.CreatedAt
-	return &finishedWith{successor: message}
-}
-
-func (r *outbox) newsLooksAgain(tree string) error {
+	message, err := says(words)
+	if err != nil {
+		return err
+	}
+	if len(words.news) == 0 {
+		return &finishedWith{successor: message}
+	}
 	return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-		return record.QueueDesignNews(ctx, r.records, tx, tree, r.now().UTC())
+		token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
+		if err != nil {
+			return err
+		}
+		waits, err := r.newsWaits(ctx, tx, row.Issue, token)
+		if err != nil {
+			return err
+		}
+		next := message
+		if waits {
+			if words.own == "" || payload.News {
+				return nil
+			}
+			if next, err = says(startNews{task: words.own, roundNamed: payload.RoundNamed}); err != nil {
+				return err
+			}
+		}
+		_, err = r.records.EnqueueUnder(ctx, tx, row.ID, next)
+		return err
 	}}
 }
 
+func (r *outbox) newsLooksAgain(tree string) error {
+	return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error { return r.queueNewsLook(ctx, tx, tree) }}
+}
+
+func (r *outbox) queueNewsLook(ctx context.Context, tx pgx.Tx, tree string) error {
+	look, err := record.NewOutboxRow(tree, record.DesignNewsReconcile{}, r.now().UTC())
+	if err != nil {
+		return err
+	}
+	return r.records.Enqueue(ctx, tx, look)
+}
+
+func (r *outbox) lookAfterNews(ctx context.Context, tx pgx.Tx, row record.OutboxRow, alsoOfNewsAlone bool) error {
+	if row.Kind != record.OutboxKindAgentMessage {
+		return nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	message, ok := payload.(record.AgentMessage)
+	if !ok || message.Holds == nil || len(message.Holds.News) == 0 || message.Holds.NewsOnly && !alsoOfNewsAlone {
+		return nil
+	}
+	issue, err := r.records.Issue(ctx, tx, row.Issue)
+	if err != nil || issue == nil {
+		return err
+	}
+	return r.queueNewsLook(ctx, tx, issue.Tree)
+}
+
 func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) (record.OutboxRow, error) {
+	news, err := words.storedNews()
+	if err != nil {
+		return record.OutboxRow{}, err
+	}
 	return record.NewOutboxRow(issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task,
 		Holds: &record.StartHolds{WaitID: payload.WaitID, Phase: payload.Phase, Generation: task.Generation, Entry: task.Entry,
 			PlanTask: payload.PlanTask, OwnerStep: payload.OwnerStep, CheckLook: payload.CheckLook, CheckOpenedAt: payload.CheckOpenedAt,
-			LookID: payload.LookID, RetroRun: payload.RetroRun, RetroWake: payload.RetroWake, News: words.news, NewsOnly: payload.News,
+			LookID: payload.LookID, RetroRun: payload.RetroRun, RetroWake: payload.RetroWake, News: news, NewsOnly: payload.News,
 			RoundNamed: words.roundNamed, PhaseAssignment: task.PhaseAssignment}}, r.now().UTC())
+}
+
+func (n startNews) storedNews() ([]byte, error) {
+	return withTree(n.news, &record.DeliveryTree{})
+}
+
+func withTree(news []byte, tree *record.DeliveryTree) ([]byte, error) {
+	if len(news) == 0 {
+		return nil, nil
+	}
+	var carried record.DeliveryNews
+	if err := json.Unmarshal(news, &carried); err != nil {
+		return nil, fmt.Errorf("read the news that a start's words carry: %w", err)
+	}
+	carried.Tree = tree
+	return json.Marshal(carried)
+}
+
+func newsAsLastSent(news []byte, last *record.FirstPublish) ([]byte, error) {
+	if last == nil || len(news) == 0 {
+		return news, nil
+	}
+	var sent record.DeliveryNews
+	if err := json.Unmarshal([]byte(last.Payload), &sent); err != nil {
+		return nil, fmt.Errorf("read the news of the last send of a start's words: %w", err)
+	}
+	if sent.Tree == nil {
+		return news, nil
+	}
+	return withTree(news, sent.Tree)
+}
+
+func (r *outbox) wordsToSend(ctx context.Context, row record.OutboxRow, text string, news []byte) (record.FirstPublish, error) {
+	last := row.FirstPublish
+	if last != nil && last.Message == text {
+		return *last, nil
+	}
+	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
+	said := text
+	if last != nil {
+		said = last.DedupeKey + "\n" + text
+	}
+	sum := sha256.Sum256([]byte(said))
+	words := record.FirstPublish{Message: text, Payload: "null", DedupeKey: key + ":" + hex.EncodeToString(sum[:8])}
+	if len(news) > 0 {
+		words.Payload = string(news)
+	}
+	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+	defer cancel()
+	if err := store.Transact(keeping, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.KeepLastPublish(ctx, tx, row, words)
+	}); err != nil {
+		return record.FirstPublish{}, fmt.Errorf("keep the words of outbox row %d before they are sent: %w", row.ID, err)
+	}
+	return words, nil
 }
 
 func (r *outbox) stoppedByCommand(start record.OwedHolder) bool {
@@ -108,6 +223,13 @@ func (r *outbox) queueNewsMessage(ctx context.Context, tx pgx.Tx, facts record.N
 		return fmt.Errorf("queue the news of the design for %s, which a person or the controller stopped: %w", start.Token, err)
 	}
 	return r.records.Enqueue(ctx, tx, message)
+}
+
+func saysOf(d supervise.Delivery) string {
+	if d.RetroRun > 0 || d.Phase == phase.Retro {
+		return d.Task + d.StepGuidance()
+	}
+	return d.Task
 }
 
 func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
@@ -131,32 +253,37 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	}
 	defer release()
 	held, sent := machine.Claim(), false
-	stored := startDelivery(row.ID, message)
+	stored, last := startDelivery(row.ID, message), row.FirstPublish
+	news := stored.News
+	if stored.News, err = newsAsLastSent(news, last); err != nil {
+		return err
+	}
 	d, why, err := machine.DeliveryHolds(ctx, stored)
-	if err == nil && why == "" && stored.NewsOnly {
-		why, err = r.newerNews(ctx, row, message)
+	if err == nil && why == "" && last != nil && saysOf(d) != last.Message {
+		stored.News = news
+		d, why, err = machine.DeliveryHolds(ctx, stored)
+	}
+	if err == nil && why == "" && stored.NewsOnly && len(stored.News) > 0 {
+		why, err = r.newsReplaced(ctx, held.Tree, row.Issue, message, token)
 	}
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
 		return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
 	case err != nil:
 		return err
-	case why != "":
+	case why != "" && (len(stored.News) == 0 || !record.ClaimEnded(held.State)):
 		r.log.Info("the words of a start end unsent, because they no longer hold", "row", row.ID, "claim", token, "why", why)
-		if len(stored.News) == 0 {
-			return nil
-		}
-		return r.newsLooksAgain(held.Tree)
+		return nil
 	}
 	if supervise.SaidReady(held.State) {
-		text := d.Task
-		if d.RetroRun > 0 || d.Phase == phase.Retro {
-			text += d.StepGuidance()
+		words, err := r.wordsToSend(ctx, row, saysOf(d), d.News)
+		if err != nil {
+			return err
 		}
-		err := machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
+		err = machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
 			sent = true
 			return r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-				Text: text, IdempotencyKey: wordsKey(row, stored, d), LiveOnly: true})
+				Text: words.Message, IdempotencyKey: words.DedupeKey, LiveOnly: true})
 		})
 		switch {
 		case errors.Is(err, supervise.ErrMachineBusy):
@@ -165,7 +292,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 			return err
 		case sent && len(d.News) > 0:
 			return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
+				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), []byte(words.Payload), r.now().UTC())
 			}}
 		case sent:
 			return nil
@@ -192,60 +319,67 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
 }
 
-func (r *outbox) newerNews(ctx context.Context, row record.OutboxRow, message record.AgentMessage) (why string, err error) {
-	var newer bool
-	if err := r.pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
-		and coalesce(payload->>'claim', '') = $4 and payload->'holds'->>'newsOnly' = 'true' and id > $5)`,
-		row.Issue, string(record.OutboxKindAgentMessage), string(message.Role), string(message.Claim), row.ID).Scan(&newer); err != nil {
-		return "", fmt.Errorf("read whether newer news waits for the %s of %s: %w", message.Role, row.Issue, err)
+func (r *outbox) newsReplaced(ctx context.Context, tree, issue string, message record.AgentMessage, token claim.Token) (why string, err error) {
+	var carried record.DeliveryNews
+	if err := json.Unmarshal(message.Holds.News, &carried); err != nil {
+		return "", fmt.Errorf("read the news that a message for %s carries: %w", token, err)
 	}
+	var items []record.DeliveryNewsItem
+	var openings []record.DeliveryOpening
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, tree)
+		if err != nil {
+			return err
+		}
+		member, err := r.records.Issue(ctx, tx, issue)
+		if err != nil || member == nil {
+			return err
+		}
+		items, openings, err = r.owedToClaim(ctx, tx, facts, *member, message.Role, token)
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("read the news that %s is owed: %w", token, err)
+	}
+	newer := slices.ContainsFunc(items, func(owed record.DeliveryNewsItem) bool {
+		return slices.ContainsFunc(carried.Items, func(item record.DeliveryNewsItem) bool {
+			return item.Issue == owed.Issue && item.Audience == owed.Audience && item.Agent == owed.Agent &&
+				item.Step == owed.Step && item.Artifact == owed.Artifact && item.To != owed.To
+		})
+	}) || slices.ContainsFunc(openings, func(owed record.DeliveryOpening) bool {
+		return slices.ContainsFunc(carried.Openings, func(opening record.DeliveryOpening) bool {
+			return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent && opening.Seq != owed.Seq
+		})
+	})
 	if newer {
-		return "a newer message carries the news", nil
+		return "newer news of the approved design took the place of what it carries", nil
 	}
 	return "", nil
 }
 
-func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, start record.OwedHolder, named claim.Token) (bool, error) {
-	rows, err := tx.Query(ctx, `select payload->'holds'->'news' from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
-		and coalesce(payload->>'claim', '') = $4 and payload->'holds' ? 'news'`,
-		start.Issue.Key, string(record.OutboxKindAgentMessage), string(start.Role), string(named))
+func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error) {
+	rows, err := tx.Query(ctx, `select distinct payload->>'role', coalesce(payload->>'claim', '') from outbox
+		where issue = $1 and kind = $2 and payload->'holds' ? 'news'`, issue, string(record.OutboxKindAgentMessage))
 	if err != nil {
-		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
+		return false, fmt.Errorf("read which messages with news wait for the agents of %s: %w", issue, err)
 	}
-	waiting, err := pgx.CollectRows(rows, pgx.RowTo[record.DeliveryNews])
+	type named struct {
+		Role  claim.Role
+		Claim claim.Token
+	}
+	agents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[named])
 	if err != nil {
-		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
+		return false, fmt.Errorf("read which messages with news wait for the agents of %s: %w", issue, err)
 	}
-	if len(waiting) == 0 {
-		return false, nil
+	for _, agent := range agents {
+		waiting, _, err := claim.ResolveSlot(r.project, issue, agent.Role, agent.Claim)
+		if err != nil {
+			return false, err
+		}
+		if waiting == token {
+			return true, nil
+		}
 	}
-	items, openings, err := r.owedToClaim(ctx, tx, facts, start.Issue, start.Role, start.Token)
-	if err != nil {
-		return false, err
-	}
-	for _, news := range waiting {
-		items = slices.DeleteFunc(items, func(owed record.DeliveryNewsItem) bool {
-			return slices.ContainsFunc(news.Items, func(item record.DeliveryNewsItem) bool {
-				return item.Issue == owed.Issue && item.Audience == owed.Audience && item.Agent == owed.Agent &&
-					item.Step == owed.Step && item.Artifact == owed.Artifact && item.To == owed.To
-			})
-		})
-		openings = slices.DeleteFunc(openings, func(owed record.DeliveryOpening) bool {
-			return slices.ContainsFunc(news.Openings, func(opening record.DeliveryOpening) bool {
-				return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent && opening.Seq == owed.Seq
-			})
-		})
-	}
-	return len(items) == 0 && len(openings) == 0, nil
-}
-
-func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {
-	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
-	if now.Task == stored.Task && bytes.Equal(now.News, stored.News) {
-		return key
-	}
-	sum := sha256.Sum256(slices.Concat([]byte(now.Task), []byte{0}, now.News))
-	return key + ":" + hex.EncodeToString(sum[:8])
+	return false, nil
 }
 
 func startDelivery(row int64, message record.AgentMessage) supervise.Delivery {

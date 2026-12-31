@@ -4,12 +4,34 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 type DeliveryNews struct {
 	Task     string             `json:"task"`
 	Items    []DeliveryNewsItem `json:"items,omitempty"`
 	Openings []DeliveryOpening  `json:"openings,omitempty"`
+	Tree     *DeliveryTree      `json:"tree,omitempty"`
+}
+
+type DeliveryTree struct {
+	Members []DeliveryTreeMember `json:"members,omitempty"`
+}
+
+type DeliveryTreeMember struct {
+	Issue     string               `json:"issue"`
+	Phase     phase.Phase          `json:"phase"`
+	Role      claim.Role           `json:"role,omitempty"`
+	State     string               `json:"state"`
+	Architect string               `json:"architect,omitempty"`
+	Back      []phase.Phase        `json:"back,omitempty"`
+	Items     []DeliveryTreeChange `json:"items,omitempty"`
+}
+
+type DeliveryTreeChange struct {
+	Step          DesignStep           `json:"step"`
+	Changes       DesignChanges        `json:"changes"`
+	HistoryUnread *DesignHistoryUnread `json:"history_unread,omitempty"`
 }
 
 func (n DeliveryNews) Empty() bool {

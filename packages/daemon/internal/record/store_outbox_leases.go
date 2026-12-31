@@ -169,6 +169,21 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	return first, nil
 }
 
+func KeepLastPublish(ctx context.Context, tx pgx.Tx, row OutboxRow, last FirstPublish) error {
+	encoded, err := json.Marshal(last)
+	if err != nil {
+		return fmt.Errorf("encode the last publish of outbox row %d: %w", row.ID, err)
+	}
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = $3::jsonb where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken, string(encoded))
+	if err != nil {
+		return fmt.Errorf("keep the last publish of outbox row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("keep the last publish of outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding Withholding) error {
 	told, err := s.Processed(ctx, tx, KeptToldSource, withholding.Key)
 	if err != nil || told {

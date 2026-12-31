@@ -142,6 +142,7 @@ type newsListened struct {
 	items    []int
 	opening  *record.DeliveryOpening
 	members  []memberDraft
+	asSent   []workflow.NewsMember
 }
 
 func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, reader claim.Token,
@@ -195,7 +196,9 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		}
 		heard.opening = heard.openingAtSend()
 		if listener.audience == record.AudienceArchitect && claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if heard.members, err = readTreeMembers(ctx, tx, records, steps, tree.claims); err != nil {
+			if carried.Tree != nil && len(carried.Tree.Members) > 0 {
+				heard.asSent = membersAsSent(*carried.Tree)
+			} else if heard.members, err = readTreeMembers(ctx, tx, records, steps, tree.claims); err != nil {
 				return newsAtSend{}, err
 			}
 			for _, member := range heard.members {
@@ -208,7 +211,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 	if err != nil {
 		return newsAtSend{}, err
 	}
-	sent := newsAtSend{kept: record.DeliveryNews{Task: carried.Task}}
+	sent := newsAtSend{kept: record.DeliveryNews{Task: carried.Task, Tree: carried.Tree}}
 	keep := map[int]bool{}
 	var texts []string
 	for _, heard := range listened {
@@ -232,8 +235,12 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			keep[i] = true
 			news.Items = append(news.Items, change)
 		}
+		news.Members = heard.asSent
 		for _, member := range heard.members {
 			news.Members = append(news.Members, member.told(recorded))
+		}
+		if len(heard.members) > 0 && carried.Tree != nil {
+			sent.kept.Tree, sent.rewritten = treeAsSent(news.Members), true
 		}
 		if heard.opening != nil {
 			sent.kept.Openings = append(sent.kept.Openings, *heard.opening)
@@ -369,12 +376,39 @@ type memberDraft struct {
 	back        []phase.Phase
 }
 
-func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
-	standing := m.issue.Phase
-	if m.phase != "" {
-		standing = m.phase
+func treeAsSent(members []workflow.NewsMember) *record.DeliveryTree {
+	kept := &record.DeliveryTree{}
+	for _, m := range members {
+		member := record.DeliveryTreeMember{Issue: m.Issue, Phase: m.Phase, Role: m.Role, State: string(m.State), Architect: m.Architect, Back: m.Back}
+		for _, item := range m.Items {
+			member.Items = append(member.Items, record.DeliveryTreeChange{Step: item.Step, Changes: item.Changes, HistoryUnread: item.HistoryUnread})
+		}
+		kept.Members = append(kept.Members, member)
 	}
-	member := workflow.NewsMember{Issue: m.issue.Key, Phase: standing, Role: m.role, State: m.state, Architect: m.architect, Back: m.back}
+	return kept
+}
+
+func membersAsSent(tree record.DeliveryTree) []workflow.NewsMember {
+	members := make([]workflow.NewsMember, 0, len(tree.Members))
+	for _, m := range tree.Members {
+		member := workflow.NewsMember{Issue: m.Issue, Phase: m.Phase, Role: m.Role, State: workflow.NewsState(m.State), Architect: m.Architect, Back: m.Back}
+		for _, item := range m.Items {
+			member.Items = append(member.Items, workflow.NewsChange{Step: item.Step, Changes: item.Changes, HistoryUnread: item.HistoryUnread})
+		}
+		members = append(members, member)
+	}
+	return members
+}
+
+func (m memberDraft) standing() phase.Phase {
+	if m.phase != "" {
+		return m.phase
+	}
+	return m.issue.Phase
+}
+
+func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
+	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.standing(), Role: m.role, State: m.state, Architect: m.architect, Back: m.back}
 	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.openingOwed) == settleRaise {
 		member.State = workflow.NewsWorkUnchanged
 		return member
