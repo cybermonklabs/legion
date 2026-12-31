@@ -193,12 +193,10 @@ func TestARefusalNamesTheIssueThatIsBusyAtTheEnd(t *testing.T) {
 	if !inOrder {
 		busy, freed = freed, busy
 	}
-	limits := refusingTurnLimits
-	limits.Wait = 2 * time.Second
-	process := newTurnProcess(t, database, "write-names", limits)
+	process := newTurnProcess(t, database, "write-names", defaultTurnLimits)
 	defer holdOutside(t, database, busy)()
 	releaseFreed := holdOutside(t, database, freed)
-	write := process.start(turnRequestContext(t), "a write", func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, freed, busy) })
+	write := process.start(WithTurnRequest(WithTurnWait(turnBackground(t), 2*time.Second)), "a write", func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, freed, busy) })
 	process.awaitCounts("the write in line", turnCounts{inLine: 1})
 	releaseFreed()
 	result := testwait.Receive(t, "the write to be refused", write)

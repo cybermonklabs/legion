@@ -462,7 +462,7 @@ func TestTheLocksOfOneListStandWhereTheFirstListOfTheirKindStood(t *testing.T) {
 	}
 	var statements []string
 	var before turnWant
-	for _, want := range queue.knownInOrder(write) {
+	for _, want := range queue.claimedInOrder(write) {
 		name := strings.TrimPrefix(want.lock.advisory.Key, "hashtext('")[:4] + " " + want.lock.advisory.Arg
 		if want.inOneCallWith(before) {
 			statements[len(statements)-1] += ", " + name

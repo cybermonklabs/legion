@@ -98,6 +98,9 @@ const stepWithoutNumber = math.MaxUint64
 // one TurnLimits.Round, and then the step keeps its place at all its locks, so that it gets its turn
 // while writes of each of them go on.
 //
+// A step under the context of a write that keeps its place between two tries (WithTurnCall) goes with
+// that place, and not behind it.
+//
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless its work lifted the limit
 // (LiftHold) or has begun to commit. A step that keeps them for longer than TurnLimits.Hold is
 // logged and counted, whatever its own Hold is.
@@ -233,12 +236,14 @@ func (w *turnWriter) giveWay(ctx context.Context) time.Duration {
 	return max(0, gives)
 }
 
-func (w *turnWriter) joinStep(ctx context.Context) *turn {
+func (w *turnWriter) joinStep(ctx context.Context, call *turnCall) *turn {
 	w.step.began, w.step.gives = time.Now(), w.giveWay(ctx)
 	w.step.tries = w.step.began
 	t := w.queue.join(nil, nil)
 	t.step, t.outside = true, w.step.step.OutsidePlaces
-	if w.step.gives > 0 || w.step.step.Admit != nil {
+	if call.keepsPlace() {
+		w.queue.joinCall(t, call)
+	} else if w.step.gives > 0 || w.step.step.Admit != nil {
 		w.queue.withoutNumber(t)
 	}
 	return t
@@ -302,8 +307,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
-		w.step.lined = time.Now()
+	if w.queue.mayStand(w.turn, elsewhere) {
 		return true, nil
 	}
 	return false, w.pauseStep(ctx, elsewhere, time.Hour)
@@ -340,7 +344,7 @@ func (w *turnWriter) nextRound(ctx context.Context) {
 		w.queue.noteLongWait(w.step.step, w.step.rounds, w.step.busy, time.Since(w.started))
 	}
 	w.queue.end(w.turn)
-	w.turn = w.joinStep(ctx)
+	w.turn = w.joinStep(ctx, w.turn.call)
 }
 
 func (w *turnWriter) partialLeft(locks int) (time.Duration, bool) {
