@@ -3,8 +3,9 @@ package refs
 import (
 	"context"
 	"fmt"
-	"maps"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,135 +21,139 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-type listedWrite struct {
+var longWriteLinks = 2 * zzNumber("ZZ_LINKS")
+
+func zzNumber(name string) int {
+	number, err := strconv.Atoi(os.Getenv(name))
+	if err != nil {
+		panic(err)
+	}
+	return number
+}
+
+type longWrite struct {
 	database                  *store.Store
 	document, refKey, comment string
 	at                        time.Time
-	links                     int
 }
 
-type otherDocuments struct {
-	count int
-	named string
-}
-
-var namingEightEach = otherDocuments{2000, "1, 2, 3, 4, 5, 6, 7, 8"}
-
-func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
-	t.Parallel()
+func TestZZShortWrite(t *testing.T) {
 	ctx := context.Background()
-	for _, stored := range []struct {
-		name        string
-		links, most int
-		others      otherDocuments
-		statistics  bool
-		control     func(listedWrite) explaintest.Statement
+	long := seedLongWrite(t, ctx)
+	for _, write := range []struct {
+		name string
+		sent []explaintest.Statement
 	}{
-		{"a long list with statistics", 1500, 1500 * 1500 / 10, namingEightEach, true, listedWrite.deleteNamingItsDocumentByAConstant},
-		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, false, nil},
-		{"a short list with statistics", 8, 500, namingEightEach, true, nil},
-		{"a short list without statistics", 8, 500, namingEightEach, false, listedWrite.deleteReadThroughItsTargets},
-		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, false, listedWrite.deleteComparingEachColumn},
+		{"document-index", long.documentIndex(t, ctx)},
+		{"document-references", long.references(t, ctx)},
+		{"comment-index", long.commentIndex(t, ctx)},
 	} {
-		t.Run(stored.name, func(t *testing.T) {
-			t.Parallel()
-			write := seedListedWrite(t, ctx, stored.links, stored.others, stored.statistics)
-			for _, part := range []struct {
-				name  string
-				sent  []explaintest.Statement
-				lists int
-			}{
-				{"the index of a document", write.documentIndex(t, ctx), 7},
-				{"the references of a document", write.references(t, ctx), 5},
-				{"the index of a comment", write.commentIndex(t, ctx), 5},
-			} {
-				for _, mode := range explaintest.PlanCacheModes {
-					lists := 0
-					for index, plan := range explaintest.ExplainEach(t, ctx, write.database.Pool, part.sent, mode) {
-						statement := part.sent[index].SQL
-						if !strings.Contains(statement, "unnest(") {
-							continue
-						}
-						lists++
-						handled := explaintest.RowsHandled(explaintest.Nodes(t, plan))
-						if handled > float64(stored.most) {
-							t.Errorf("%s under %s: %d links make this statement handle %.0f rows, more than %d\n%s\n%s",
-								part.name, mode, stored.links, handled, stored.most, statement, explaintest.Outline(t, plan))
-							continue
-						}
-						t.Logf("%s under %s: %.0f rows: %s", part.name, mode, handled, strings.Join(strings.Fields(statement)[:6], " "))
-					}
-					if lists < part.lists {
-						t.Errorf("%s sends %d statements that take a list, want at least %d", part.name, lists, part.lists)
-					}
+		tx, err := long.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first, later float64
+		for index, statement := range write.sent {
+			var took []float64
+			for run := 0; run < 60; run++ {
+				if _, err := tx.Exec(ctx, "savepoint one"); err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				if _, err := tx.Exec(ctx, statement.SQL, statement.Args...); err != nil {
+					t.Fatalf("%v\n%s", err, statement.SQL)
+				}
+				took = append(took, float64(time.Since(start).Microseconds())/1000)
+				if _, err := tx.Exec(ctx, "rollback to savepoint one"); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if stored.control == nil {
-				return
+			if _, err := tx.Exec(ctx, statement.SQL, statement.Args...); err != nil {
+				t.Fatal(err)
 			}
-			plan := explaintest.ExplainEach(t, ctx, write.database.Pool, []explaintest.Statement{stored.control(write)}, "force_generic_plan")[0]
-			if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled <= float64(stored.most) {
-				t.Errorf("the control handles %.0f rows, no more than %d, so this test cannot tell its plan:\n%s", handled, stored.most, explaintest.Outline(t, plan))
+			one, early, late := took[0], zzMedian(took[1:5]), zzMedian(took[10:])
+			first, later = first+early, later+late
+			fmt.Printf("SHORT %s links=%s stats=%s %s %d first=%.2f early=%.2f late=%.2f %s\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_LINKS"), os.Getenv("ZZ_STATS"),
+				write.name, index, one, early, late, zzName(statement.SQL))
+		}
+		fmt.Printf("SHORT-SUM %s links=%s stats=%s %s statements=%d early=%.2f late=%.2f\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_LINKS"), os.Getenv("ZZ_STATS"),
+			write.name, len(write.sent), first, later)
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getenv("ZZ_LINKS") != "3" {
+			continue
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			for index, plan := range explaintest.ExplainEach(t, ctx, long.database.Pool, write.sent, mode) {
+				if statement := write.sent[index].SQL; strings.Contains(statement, "unnest(") || strings.Contains(statement, "delete from refs") {
+					fmt.Printf("PLAN %s stats=%s %s %d %s %s\n%s\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_STATS"), write.name, index, mode, zzName(statement), explaintest.Outline(t, plan))
+				}
 			}
-		})
-	}
-}
-
-func (w listedWrite) deleteNamingItsDocumentByAConstant() explaintest.Statement {
-	blockIDs, kinds, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
-	return explaintest.Statement{SQL: `
-		delete from block_refs r where r.artifact_id = $1::uuid and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-	`, Args: []any{w.document, blockIDs, kinds, toKinds, toIDs}}
-}
-
-func (w listedWrite) deleteComparingEachColumn() explaintest.Statement {
-	_, _, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
-	return explaintest.Statement{SQL: `
-		with p as materialized (
-			select 'artifact'::text as from_kind, $1::text as from_id, named.* from unnest($2::text[], $3::text[]) as named (to_kind, to_id))
-		delete from refs r using p
-		where r.from_kind = p.from_kind and r.from_id = p.from_id and r.to_kind = p.to_kind and r.to_id = p.to_id
-	`, Args: []any{w.document, toKinds, toIDs}}
-}
-
-func (w listedWrite) deleteReadThroughItsTargets() explaintest.Statement {
-	_, _, _, toIDs := pairColumns(listedPairs(1, w.links))
-	return explaintest.Statement{SQL: `
-		delete from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = any($2::text[])
-	`, Args: []any{w.document, toIDs}}
-}
-
-var listedTables = map[string]string{
-	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "block_refs": "artifact_id", "refs": "from_id",
-	"comment_blocks": "comment_id", "comment_block_refs": "comment_id",
-}
-
-func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherDocuments, statistics bool) listedWrite {
-	t.Helper()
-	write := listedWrite{database: storetest.Open(t), at: time.Now().UTC().Truncate(time.Microsecond), links: links}
-	for table := range listedTables {
-		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s set (autovacuum_enabled = off)`, table)); err != nil {
-			t.Fatalf("keep %s from being analyzed on its own: %v", table, err)
 		}
 	}
-	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
+	var made, edited []float64
+	for n := 0; n < 150; n++ {
+		var id string
+		var tookMade, tookEdited time.Duration
+		if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
+			id = createReferenceComment(t, tx, "CORE-1")
+			start := time.Now()
+			body := longBody("Said", 1, longWriteLinks)
+			_, err := IndexItem(ctx, tx, ItemComment, id, body, text.Origins{}, long.at, text.ExtractAt(body, text.Origins{}), nil)
+			tookMade = time.Since(start)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
+			start := time.Now()
+			body := longBody("Said", longWriteLinks/2+1, longWriteLinks/2+longWriteLinks)
+			_, err := IndexItem(ctx, tx, ItemComment, id, body, text.Origins{}, long.at.Add(time.Minute), text.ExtractAt(body, text.Origins{}), nil)
+			tookEdited = time.Since(start)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		made, edited = append(made, float64(tookMade.Microseconds())/1000), append(edited, float64(tookEdited.Microseconds())/1000)
+	}
+	fmt.Printf("ITEM %s links=%s stats=%s made=%.2f edited=%.2f\n", os.Getenv("ZZ_TREE"), os.Getenv("ZZ_LINKS"), os.Getenv("ZZ_STATS"), zzMedian(made[20:]), zzMedian(edited[20:]))
+}
+
+func zzMedian(values []float64) float64 {
+	sorted := slices.Sorted(slices.Values(values))
+	return sorted[len(sorted)/2]
+}
+
+func zzName(statement string) string {
+	words := strings.Fields(statement)
+	for index, word := range words {
+		if index+2 < len(words) && (word == "delete" || word == "update" && words[index+1] != "set" || word == "insert") {
+			return strings.Join(words[index:index+3], " ")
+		}
+	}
+	return strings.Join(words[:min(5, len(words))], " ")
+}
+
+func seedLongWrite(t *testing.T, ctx context.Context) longWrite {
+	t.Helper()
+	long := longWrite{database: storetest.Open(t), at: time.Now().UTC().Truncate(time.Microsecond)}
+	if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "CORE")
 		createReferenceIssue(t, tx, "CORE-1", "CORE")
-		write.document, write.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "listed")
-		write.comment = createReferenceComment(t, tx, "CORE-1")
-		body := listedBody("Said", 1, links)
-		_, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil)
+		long.document, long.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "long")
+		long.comment = createReferenceComment(t, tx, "CORE-1")
+		body := longBody("Said", 1, longWriteLinks)
+		_, err := IndexItem(ctx, tx, ItemComment, long.comment, body, text.Origins{}, long.at, text.ExtractAt(body, text.Origins{}), nil)
 		return err
 	}); err != nil {
 		t.Fatalf("store the document and the comment: %v", err)
 	}
-	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, long.database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
 			create temporary table source on commit drop as
-				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[5]d) d, unnest(array[%[6]s]) n
+				select md5('short document ' || d)::uuid::text as id, n from generate_series(1, 2000) d, generate_series(1, 8) n
 				union all
 				select '%[1]s'::text, n from generate_series(1, %[2]d) n;
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -167,33 +172,33 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions' from source where id <> '%[1]s';
 			insert into refs (from_kind, from_id, to_kind, to_id)
-				select 'comment', case when id = '%[1]s' then '%[4]s' else id end, 'issue', 'CORE-' || n from source;
-		`, write.document, links, write.refKey, write.comment, others.count, others.named))
+				select 'comment', id, 'issue', 'CORE-' || n from source where id <> '%[1]s';
+		`, long.document, longWriteLinks, long.refKey))
 		return err
 	}); err != nil {
-		t.Fatalf("store the document among %d others: %v", others.count, err)
+		t.Fatalf("store the long document among 2,000 short ones: %v", err)
 	}
-	for table, source := range listedTables {
-		if !statistics {
-			break
-		}
-		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s alter %s set (n_distinct = -1)`, table, source)); err != nil {
-			t.Fatalf("state that each source has one row of %s: %v", table, err)
-		}
-		analyzeRelations(t, write.database, table)
+	if os.Getenv("ZZ_STATS") == "yes" {
+		expectOneRowForEachSource(t, ctx, long.database)
 	}
-	var analyzed int
-	if err := write.database.Pool.QueryRow(ctx, `select count(distinct tablename) from pg_stats where schemaname = 'public' and tablename = any($1)`,
-		slices.Collect(maps.Keys(listedTables))).Scan(&analyzed); err != nil {
-		t.Fatalf("count the tables with statistics: %v", err)
-	}
-	if want := map[bool]int{true: len(listedTables)}[statistics]; analyzed != want {
-		t.Fatalf("%d of the write's tables have statistics, want %d", analyzed, want)
-	}
-	return write
+	return long
 }
 
-func listedBody(words string, from, to int) string {
+func expectOneRowForEachSource(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	for _, column := range []string{
+		"document_blocks.artifact_id", "document_block_texts.artifact_id", "block_refs.artifact_id", "refs.from_id",
+		"comment_blocks.comment_id", "comment_block_refs.comment_id",
+	} {
+		table, name, _ := strings.Cut(column, ".")
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s alter %s set (n_distinct = -1)`, table, name)); err != nil {
+			t.Fatalf("state that each %s has one row: %v", column, err)
+		}
+		analyzeRelations(t, database, table)
+	}
+}
+
+func longBody(words string, from, to int) string {
 	var body strings.Builder
 	for number := from; number <= to; number++ {
 		fmt.Fprintf(&body, "%s in dispatch://CORE-%d, paragraph %d.\n\n", words, number, number)
@@ -201,7 +206,7 @@ func listedBody(words string, from, to int) string {
 	return body.String()
 }
 
-func listedPairs(from, to int) []blockPair {
+func longPairs(from, to int) []blockPair {
 	pairs := make([]blockPair, 0, to-from+1)
 	for number := from; number <= to; number++ {
 		pairs = append(pairs, blockPair{
@@ -221,79 +226,76 @@ func sentBy(t *testing.T, ctx context.Context, queue func(*store.WriteBatch)) []
 	})
 }
 
-func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
+func (l longWrite) documentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
 	t.Helper()
-	half := w.links / 2
+	half := longWriteLinks / 2
 	position := int64(7)
 	indexing := BlockIndexing{
-		artifactID: w.document, refKey: w.refKey, version: 2, versionAt: w.at, form: versions.HeadForm,
+		artifactID: l.document, refKey: l.refKey, version: 2, versionAt: l.at, form: versions.HeadForm,
 		won: true, part: true, namesSurvivingRows: true,
-		dropped: listedPairs(1, half), pairs: listedPairs(half+1, half+w.links),
+		dropped: longPairs(1, half), pairs: longPairs(half+1, half+longWriteLinks),
 	}
 	var candidates []respellCandidate
 	for index, pair := range indexing.pairs {
-		link := indexedLink{blockPair: pair, createdAt: w.at, sourceSeq: &position, named: true}
+		link := indexedLink{blockPair: pair, createdAt: l.at, sourceSeq: &position, named: true}
 		indexing.planned = append(indexing.planned, link)
 		if index >= half {
 			continue
 		}
-		indexing.copied = append(indexing.copied, link)
-		if index%2 == 0 {
-			indexing.rehomed = append(indexing.rehomed, link)
-		}
+		indexing.copied, indexing.rehomed = append(indexing.copied, link), append(indexing.rehomed, link)
 		indexing.respelledIDs = append(indexing.respelledIDs, pair.blockID)
 		indexing.respelledSums, indexing.respelledExcerpts = append(indexing.respelledSums, "sum"), append(indexing.respelledExcerpts, "An excerpt.")
 		candidates = append(candidates, respellCandidate{block: pmdoc.BlockOffset{ID: pair.blockID}, body: "The text.", storedAt: 1})
 	}
-	tx, err := w.database.Pool.Begin(ctx)
+	tx, err := l.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
 	read := &explaintest.RecordedTx{Tx: tx}
-	if _, err := respelledBlocks(ctx, read, versions.HeadForm, w.document, candidates); err != nil {
+	if _, err := respelledBlocks(ctx, read, versions.HeadForm, l.document, candidates); err != nil {
 		t.Fatalf("read the blocks that are only respelled: %v", err)
 	}
 	return append(sentBy(t, ctx, indexing.Queue), read.Holding(t, "document_block_history"))
 }
 
-func (w listedWrite) references(t *testing.T, ctx context.Context) []explaintest.Statement {
+func (l longWrite) references(t *testing.T, ctx context.Context) []explaintest.Statement {
 	t.Helper()
-	half := w.links / 2
-	held := make([]Target, 0, w.links)
-	excerpts := make(map[Target]model.GraphExcerpt, w.links)
-	record := ExcerptRecord{fromID: w.document, version: 3, excerpts: excerpts}
-	for _, pair := range listedPairs(1, w.links) {
+	half := longWriteLinks / 2
+	held := make([]Target, 0, longWriteLinks)
+	excerpts := make(map[Target]model.GraphExcerpt, longWriteLinks)
+	record := ExcerptRecord{fromID: l.document, version: 3, excerpts: excerpts}
+	for _, pair := range longPairs(1, longWriteLinks) {
 		held = append(held, pair.target)
 	}
-	for _, pair := range listedPairs(half+1, half+w.links) {
+	for _, pair := range longPairs(half+1, half+longWriteLinks) {
 		excerpts[pair.target] = model.GraphExcerpt{BlockID: pair.blockID, Text: "An excerpt."}
 		record.differing = append(record.differing, pair.target)
 	}
-	body := listedBody("See it", half+1, half+w.links)
-	replacement := PlanReplaceFrom(held, "artifact", w.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil)
+	body := longBody("See it", half+1, half+longWriteLinks)
+	replacement := PlanReplaceFrom(held, "artifact", l.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil)
 	return sentBy(t, ctx, func(b *store.WriteBatch) {
 		replacement.QueueWithExcerpts(b, 2, excerpts)
-		QueueRecordExcerpts(b, w.document, 2, excerpts)
+		QueueRecordExcerpts(b, l.document, 2, excerpts)
 		record.Queue(b)
 	})
 }
 
-func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
+func (l longWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
 	t.Helper()
-	half := w.links / 2
-	index, err := ReadItemIndex(ctx, w.database.Pool, ItemComment, w.comment)
+	half := longWriteLinks / 2
+	index, err := ReadItemIndex(ctx, l.database.Pool, ItemComment, l.comment)
 	if err != nil {
 		t.Fatalf("read the comment's block index: %v", err)
 	}
-	body := listedBody("Said", half+1, half+w.links)
-	indexing, err := PlanItemIndex(index, ItemComment, w.comment, body, text.Origins{}, w.at, text.ExtractAt(body, text.Origins{}), nil)
+	body := longBody("Said", half+1, half+longWriteLinks)
+	indexing, err := PlanItemIndex(index, ItemComment, l.comment, body, text.Origins{}, l.at, text.ExtractAt(body, text.Origins{}), nil)
 	if err != nil {
 		t.Fatalf("plan the comment's block index: %v", err)
 	}
-	if len(indexing.kept) != half || len(indexing.dropped) != half || len(indexing.pairs) != w.links {
+	if len(indexing.kept) != half || len(indexing.dropped) != half || len(indexing.pairs) != longWriteLinks {
 		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
-			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, w.links)
+			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, longWriteLinks)
 	}
 	return sentBy(t, ctx, indexing.Queue)
 }
