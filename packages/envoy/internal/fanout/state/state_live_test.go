@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -203,25 +204,35 @@ func TestAPlaceWithoutAReadableBeganStartsAtNumberZero(t *testing.T) {
 
 type lostAnswer struct {
 	jetstream.JetStream
-	lost bool
+	instead *jetstream.PubAck
+	lost    bool
 }
 
 func (j *lostAnswer) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	ack, err := j.JetStream.PublishMsg(ctx, msg, opts...)
 	if err == nil && !j.lost {
 		j.lost = true
+		if j.instead != nil {
+			return j.instead, nil
+		}
 		return nil, nats.ErrTimeout
 	}
 	return ack, err
 }
 
 func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
+	for name, instead := range map[string]*jetstream.PubAck{"no answer": nil, "the answer of a write to another stream": {Stream: "ENVOY_MAILBOXES", Sequence: 77}} {
+		t.Run(name, func(t *testing.T) { unknownWriteIsSettled(t, instead) })
+	}
+}
+
+func unknownWriteIsSettled(t *testing.T, instead *jetstream.PubAck) {
 	s, kv, _ := clusterState(t)
 	ctx := context.Background()
-	s.js = &lostAnswer{JetStream: s.js}
+	s.js = &lostAnswer{JetStream: s.js, instead: instead}
 	lost, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
-	if err == nil || lost.Outcome != Unknown {
-		t.Fatalf("lost answer was not unknown: %+v, %v", lost, err)
+	if !unanswered.Is(err) || lost.Outcome != Unknown {
+		t.Fatalf("a write that got %+v for its answer: %+v, %v; want an unknown one", instead, lost, err)
 	}
 	stored, err := kv.GetFromLeader(ctx, "newest.0.session")
 	if err != nil {

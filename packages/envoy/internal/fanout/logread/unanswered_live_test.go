@@ -78,7 +78,7 @@ func (rig *liveRig) crossFirst(t testing.TB, asked, other, body string) {
 	t.Helper()
 	var taken atomic.Bool
 	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
-		if target != asked || !taken.CompareAndSwap(false, true) {
+		if !strings.HasPrefix(target, asked) || !taken.CompareAndSwap(false, true) {
 			return false
 		}
 		reply, err := rig.conn.Request(other, []byte(body), goesOnWithin)

@@ -459,6 +459,7 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 		}
 		return string(answer)
 	}
+	other := InfoOf("OTHER", `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
 	for _, row := range []struct {
 		name       string
 		answers    []string
@@ -474,6 +475,8 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 			[]string{listed, noMessage, listed, message("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n")}, []string{info, get, info, get}, SubjectRead{Listed: true, Seq: 9, Marker: true}, false},
 		{"a subject still listed whose message is still not found is unreadable",
 			[]string{listed, noMessage, listed, noMessage}, []string{info, get, info, get}, SubjectRead{}, true},
+		{"a value behind the answer about another stream",
+			[]string{other, listed, message("")}, []string{info, info, get}, SubjectRead{Listed: true, Seq: 9}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
