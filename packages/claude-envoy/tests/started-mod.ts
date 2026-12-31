@@ -206,6 +206,16 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
 export const A_SECOND_MS = 1_000
 export const A_MINUTE_MS = 60_000
 
+export async function untilItComes(
+  passes: (ms: number) => void,
+  isThere: () => boolean,
+): Promise<void> {
+  await until("what the row waits for, while the mod's time passes", () => {
+    passes(A_SECOND_MS)
+    return isThere()
+  })
+}
+
 export async function comesWithinAMinute(
   passes: (ms: number) => void,
   isThere: () => boolean,
