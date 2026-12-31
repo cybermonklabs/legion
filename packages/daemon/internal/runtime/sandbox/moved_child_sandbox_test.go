@@ -40,6 +40,12 @@ func (g *rig) runsIn(issue, tree string) {
 	g.store.running[issue] = runningClaim{tree: tree, claim: string(childToken) + ":working"}
 }
 
+func (g *rig) stopsRunning(issue string) {
+	g.store.mu.Lock()
+	defer g.store.mu.Unlock()
+	delete(g.store.running, issue)
+}
+
 func (g *rig) launchMoved(tree string) error {
 	g.launcher(movedTester)
 	spec := testSpec(g.t, movedTester, claim.RoleTester, labelledChild)
@@ -165,6 +171,47 @@ func TestAWorkerStillInTheOldTreeHoldsTheMovedChildsSandbox(t *testing.T) {
 			g.requireTheChildsPod(s, p, testTree)
 		})
 	}
+}
+
+// A worker of the moved child that runs in the old tree when the child's launch reads the issue's home, and stops
+// right after that read, takes no pod with it: the launch waits with runtime.ErrPreviousTreeInUse and leaves the
+// child's Sandbox and pod as they are. The next launch, with nobody left in the old tree, relabels the Sandbox and
+// keeps the pod.
+func TestAWorkerThatStopsDuringTheMovedChildsLaunchTakesNoPodWithIt(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	s, p := g.movedChild()
+	g.runsIn(labelledChild, testTree)
+	g.store.afterHomeRead(func() {
+		g.store.afterHomeRead(func() { g.stopsRunning(labelledChild) })
+	})
+	if err := g.launchMoved(labelledChild); !errors.Is(err, runtime.ErrPreviousTreeInUse) {
+		t.Fatalf("the child's launch whose worker in the old tree stops after the launch read the home = %v, want %v", err, runtime.ErrPreviousTreeInUse)
+	}
+	g.requireTheChildsPod(s, p, testTree)
+	if err := g.launchMoved(labelledChild); err != nil {
+		t.Fatalf("the child's next launch, with nobody left in the old tree: %v", err)
+	}
+	g.requireTheChildsPod(s, p, labelledChild)
+}
+
+// A start that waits for its pod's round (a production check's) over the moved child's Sandbox, while a worker of
+// the child still runs in the old tree, waits as any launch does: runtime.ErrPreviousTreeInUse, which the task
+// start takes as an uncharged wait and tries again at the issue's next read. It ends no pod.
+func TestAPodRoundStartOverAMovedChildsSandboxThatAWorkerStillHoldsWaitsAndEndsNoPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	s, p := g.movedChild()
+	g.runsIn(labelledChild, testTree)
+	g.launcher(movedTester)
+	spec := testSpec(t, movedTester, claim.RoleTester, labelledChild)
+	spec.Tree = labelledChild
+	spec.ReviewHead = strings.Repeat("b", 40)
+	spec.WaitForPodRound = true
+	if _, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, runtime.ErrPreviousTreeInUse) {
+		t.Fatalf("a pod-round start over the moved child's Sandbox while its worker runs in the old tree = %v, want %v", err, runtime.ErrPreviousTreeInUse)
+	}
+	g.requireTheChildsPod(s, p, testTree)
 }
 
 func TestALaunchOfTheOldTreeDoesNotTakeTheMovedChildsSandboxBack(t *testing.T) {
