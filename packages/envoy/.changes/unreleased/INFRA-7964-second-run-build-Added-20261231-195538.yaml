@@ -1,9 +1,11 @@
 kind: Added
 body: |-
-  When a build-service group fails, the merge bot runs the failed targets once more at the same staging commit before it judges a cause, except a failure that the group's base already has.
-  The second run is a named-test run: its plan Job's journal intent holds the targets and the commit, and each Job tests only those targets.
-  A target that passes on the second run is flaky: the group goes on, and the target goes on the document of `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` with the second run, the staging commit, the first run's evidence and an owner.
+  When a build-service group fails, the merge bot runs the failed and blocked targets once more at the same staging commit before it judges a cause, except a failure that the group's base already has.
+  If a test outside those targets has missing output, the group runs again in full instead.
+  The second run is a named-test run: its plan Job's journal intent holds the targets and the commit, each Job tests only those targets, and the push takes a result only from that plan.
+  A test that fails on the first run and passes on the second run is flaky: the group goes on, and the test goes on the document of `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` with the second run, the staging commit, the link to the first run's evidence object and an owner. A blocked target and a target that is not a test are never flaky.
   The bot judges a target that fails again by the cause rules, and no target runs a third time.
+  The target reports of the whole commit leave out a second run's reports, which cover only its targets.
   `merge_bot_staging_pushes` gains `named` and `named_of`.
 time: 2026-12-31T19:55:38Z
 custom:

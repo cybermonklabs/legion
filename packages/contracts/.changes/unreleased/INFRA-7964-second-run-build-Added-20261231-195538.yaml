@@ -1,9 +1,10 @@
 kind: Added
 body: |-
   In the Dispatch version 2 merge-bot staging response, a push can have the reason
-  `second_run`: the build service's second run of a failed group's failed targets, at
-  the same staging commit. Such a push gives the targets in `named` and the push whose
-  run failed them in `named_of`.
+  `second_run`: the build service's second run of a failed group's failed and blocked
+  targets, at the same staging commit. Such a push gives the targets in `named` and the
+  push whose run failed them in `named_of`. `GET /api/v2/merge-bot/target-reports`
+  leaves out a second run's batch, which covers only its targets.
 time: 2026-12-31T19:55:38Z
 custom:
   Issue: INFRA-7964

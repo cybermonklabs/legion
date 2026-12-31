@@ -183,10 +183,12 @@ func TestBuildReplaysFailedTargetsFromAnOlderResult(t *testing.T) {
 	t.Parallel()
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, Targets: []FailedTarget{
 		{Label: "//a:a_test", Status: "FAILED"}, {Label: "//b:b_test", Status: "PASSED"}, {Label: "//c:c_test", Status: "FAILED_TO_BUILD"},
+		{Label: "//d:d_test", Status: "ABORTED"},
 	}}
 	read, ok := replayResult([]BuildEvent{{Kind: BuildResult, Result: "failed", Bound: true, FailedParts: []BuildFailedPart{{Job: "part-1", File: file}}}})
-	if !ok || len(read.Failures.Jobs) != 1 || !slices.Equal(read.Failures.Jobs[0].Failed, []string{"//a:a_test", "//c:c_test"}) {
-		t.Fatalf("replayed = %+v, %t; want the failed targets of the file", read, ok)
+	if !ok || len(read.Failures.Jobs) != 1 || !slices.Equal(read.Failures.Jobs[0].Failed, []string{"//a:a_test", "//c:c_test"}) ||
+		!slices.Equal(read.Failures.Jobs[0].Blocked, []string{"//d:d_test"}) || read.Failures.Jobs[0].Tests != nil {
+		t.Fatalf("replayed = %+v, %t; want the failed and blocked targets of the file, and no known tests", read, ok)
 	}
 }
 

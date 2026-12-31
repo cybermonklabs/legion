@@ -577,15 +577,22 @@ Use the UUID of a private project document or a document on an open issue.
 If the bot cannot attribute a failure to a package owner, it uses the project's default assignee for a project document, or the issue's holder or assignee for an issue document.
 The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.
 
-When a build-service run fails, the bot first runs the failed targets once more at the same staging commit, before it judges a cause.
+When a build-service run fails, the bot first runs the failed and blocked targets once more at the same staging commit, before it judges a cause.
 A failure that the base already has, where the bot leaves it out of the verdict as below, does not run again.
+Until the second run, the bot journals only the comparison with the base and reads no earlier unknown ends; it reads the members' changes only when a failed-target file marks an infrastructure failure, which can leave the run with no result.
+If a test outside those targets has missing output, the group runs again in full instead.
 The second run is the staging's next push, with the reason `second_run`, the targets in `named` and the first run's push in `named_of`.
 Its plan Job's journal intent holds the targets and the commit before the Job starts, and each Job of the run tests only those targets (`MB_TARGETS`).
 The plan must list exactly those targets.
-A target that passes on the second run is flaky: the record worker writes it on the same document, with the second run, the staging commit, the first run's evidence and the owner of its fix read at the staging's base, in stage, drain and land mode.
-The bot judges the second run's failures by the rules below, and no target runs a third time.
+A push takes a result only from a plan Job whose intent names the push's targets and, for a second run, the staging commit; otherwise the run has no result, and the same targets run again.
+A test that fails on the first run and passes on the second run is flaky: the record worker writes it on the same document, with the second run, the staging commit, the link to the first run's evidence object and the owner of its fix read at the staging's base, in stage, drain and land mode.
+A target that Bazel blocked on the first run, and a target that is not a test, run again but are never flaky.
+A second run with missing test output writes no flaky test.
+The bot judges the failures of the second run and of each later push by the rules below, and no target runs a third time.
 When the second run passes, the group merges; the landing proves each check from the second run where it ran that target, and from the first run otherwise.
+The second run's target reports cover only its targets, so the target reports of the whole commit leave them out.
 A failure of the build service itself in either run runs the same run again, as before.
+In a second run, a part that failed before any test attempt runs the second run again with the same targets, also when another part failed a test.
 
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
 The bot reads each failed-target file with each NUL as U+FFFD, as the build journal keeps it, so a group's failure compares equal to main's journaled failure with the same text.
