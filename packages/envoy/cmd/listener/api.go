@@ -3362,8 +3362,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return registrationContinuity(held, caller, keyThumbprint, presentedProof)
 		}
 		// Three registrations write before the admission, and none of them changes the recorded
-		// principal: the renewal through an outage (renewThroughOutage) judges no principal, and
-		// the other two are first judged as the admission would judge them (JudgeRegistration).
+		// principal. At an edge listener the renewal through an outage (renewThroughOutage) judges no
+		// principal; any other listener first checks from the session's known-session record whether
+		// the caller may register the session (registrationAuthorityInOutage). The other two are first
+		// judged as the admission would judge them (JudgeRegistration).
 		var held recordedAccess
 		superseded := false
 		judged := sync.OnceValue(func() error {

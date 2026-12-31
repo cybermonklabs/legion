@@ -56,6 +56,10 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
+Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
+A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
+A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
+
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.

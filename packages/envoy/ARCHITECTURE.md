@@ -1251,6 +1251,26 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
 
+- Every listener but an edge one and the one beside Dispatch holds requests to the private projects their broker token names on `/v1/roles/set`, `/v1/roles/set-if-holder`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/interests/unsubscribe`, `/v1/sessions`, `/v1/sessions/{session_id}`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included).
+  Wildcard interests stay accepted, one for the records of every project such as `notifications.dispatch.record.>` among them; an explicit private-project topic still requires that project.
+  The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
+  Whether a list, a send or a role check shows a session goes by the projects that session's token named, refused ones included, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
+  An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
+  Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
+  While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`; other registrations keep the store warning.
+  That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, two hours after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
+  A registration with a broker token that is refused for a topic is answered 403 there too, and changes nothing.
+  Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
+  A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.
+  An unavailable optional known-session bucket permits own-session claims, unsubscribe and deletion as registration does, with the existing warning and no handover.
+  A claim that would remove stored private scope, or whose scope loss cannot be judged, still answers 503, claims no role and keeps the stored projects; a late refusal retains the refresh's registration time and machine.
+  A present unreadable record answers 503 and a mismatched key or person answers 403.
+  A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
+  The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no list and relays no session.
+  Its start refuses broker authentication beside the setting, and its lists, role and session reads, claims, publishes and sends require Dispatch's verified identity.
+  An edge listener ends a socket when its next token check returns a different effective list.
+  During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
+
 - The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
 - An entry and a known-session record keep two facts of the access token apart: the projects it names, and those among them that Dispatch refused its person at the last check.
@@ -1268,6 +1288,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
   A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
   A stopped session whose last credential was no broker token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
+  An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
+  The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
 
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A copy stored for a successor or daemon can remove more of the existing stamp for that destination, and never restores details the original stamp did not have.

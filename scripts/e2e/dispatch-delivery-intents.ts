@@ -962,6 +962,10 @@ await runCase("message-direct", async () => {
 // already stands built and must not run. A message from before the restart gives the outbox work
 // at boot. Taking the publisher hold or sending before admission, or backing the send off when the
 // relay is not ready, all violate the startup order.
+// The log holds no `dispatch outbox: took the publisher hold` line before `dispatch: registered
+// this server process` (one queue writes both lines, in the order the server logged them), and
+// neither a `dispatch-outbox` row nor a copy of the pending message is there before the server's
+// own row stands in `server_processes`.
 await runCase("message-direct-during-registration", async () => {
   const pending = markerFor("message-before-registration");
   const marker = markerFor("message-direct-during-registration");

@@ -36,6 +36,12 @@ func holdingRegistry(held string, counts *heldCalls, work func(cievents.HeldMess
 	}))
 }
 
+// In its row "with in-progress acknowledgements", its claim is that the server delivers no copy of
+// a held message while the message's work acknowledges progress, so it asserts that the durable
+// counts no redelivery. The window is the consumer's acknowledgement wait, 3 s. The work
+// acknowledges progress once when it starts and then every 500 ms, for 5 s, so each report reaches
+// the server far inside the window. With 0, 16 and 64 busy loops beside it on 4 processors, no copy
+// came in 24 of 24 rows. With 80 busy loops, a copy came in 7 of 24.
 func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 	t.Parallel()
 	const ackWait, span, spans = 3 * time.Second, 500 * time.Millisecond, 10
