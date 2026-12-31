@@ -168,7 +168,19 @@ type SpecGitHub struct {
 	GithubWords    string
 }
 
+func NewSpecGitHub() *SpecGitHub {
+	return &SpecGitHub{
+		Files:     map[string]map[string]string{SpecResultsCommit: SpecResultsFiles},
+		Workflows: map[string]map[string]string{SpecResultsCommit: {SpecResultsWorkflowPath: SpecResultsWorkflow}},
+	}
+}
+
 func (g *SpecGitHub) Serve(t *testing.T) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: g.Handler(t).ServeHTTP})
+}
+
+func (g *SpecGitHub) Handler(t *testing.T) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
@@ -248,7 +260,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return mux
 }
 
 func SpecResultCheckRun(id int64, name, headSHA string) cieventstest.Run {

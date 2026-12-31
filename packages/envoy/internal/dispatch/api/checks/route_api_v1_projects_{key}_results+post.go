@@ -19,6 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	GoingExempt: "only a CI job's results token writes it, and the going loop acts as an agent session",
 
 	WriteClass:   core.ScopeProjectForAPI,
+	Successor:    core.SuccessorIs(http.MethodPost, "/projects/{key}/spec-check-results"),
 	ResultsScope: true,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: model.SpecCheckResult{}, Request: specCheckResultInput{},
