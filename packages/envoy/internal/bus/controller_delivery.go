@@ -232,7 +232,7 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 		c.log().Warn("controller delivery reservation awaits settlement", "permit", permit.ID, "error", err)
 	}
 	if result == DeliveryPermitCanceled && errors.Is(sendErr, ErrUnacknowledged) {
-		sendErr = fmt.Errorf("%w: canceled after %v", ErrDeliveryPermitLost, sendErr)
+		sendErr = canceledAfter(sendErr)
 	}
 	if result == DeliveryPermitCanceled && duplicate != "" {
 		previous, err := c.LastStoredMessage(record, duplicate)
@@ -258,6 +258,30 @@ func automaticDeliveryDuplicate(session string, effect nats.Msg) string {
 	}
 	key, _ := json.Marshal([]string{session, effect.Subject, effect.Header.Get(ControllerDeliveryEpochHeader), messageID})
 	return fmt.Sprintf("%s%x", ControllerDeliveryDuplicates, sha256.Sum256(key))
+}
+
+type permitCanceledError struct {
+	cause  error
+	denied error
+}
+
+func canceledAfter(sendErr error) error {
+	canceled := &permitCanceledError{cause: sendErr}
+	if denied := (*publishDenied)(nil); errors.As(sendErr, &denied) {
+		canceled.denied = denied
+	}
+	return canceled
+}
+
+func (e *permitCanceledError) Error() string {
+	return fmt.Sprintf("%v: canceled after %v", ErrDeliveryPermitLost, e.cause)
+}
+
+func (e *permitCanceledError) Unwrap() []error {
+	if e.denied == nil {
+		return []error{ErrDeliveryPermitLost}
+	}
+	return []error{ErrDeliveryPermitLost, e.denied}
 }
 
 func (c *Client) readCommittedDelivery(ctx context.Context, permit DeliveryPermit, effect nats.Msg, hasDuplicateMarker bool) (StoredAck, error) {
