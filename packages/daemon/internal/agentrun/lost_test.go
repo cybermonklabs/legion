@@ -131,11 +131,13 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		ends, again bool
+		works       bool
 		compacts    func(r *rig)
 		next        string
 	}{
 		"the stopped turn had ended":              {ends: true, next: "\nGo on."},
 		"the stopped turn was still open":         {next: "\nGo on."},
+		"the program had a turn of its own then":  {ends: true, works: true, next: "\nGo on."},
 		"a compaction came first":                 {ends: true, compacts: func(r *rig) { r.compact() }, next: "\nGo on."},
 		"two compactions came first":              {ends: true, compacts: func(r *rig) { r.compact(); pass(time.Hour); r.compact() }, next: "\nGo on."},
 		"a turn after the stop was still at work": {ends: true, again: true, next: "was interrupted"},
@@ -161,6 +163,10 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 					pass(time.Second)
 				}
 				r.agent.Play = nil
+				if test.works {
+					r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Another job ended.") })
+					pass(time.Minute)
+				}
 				before := len(r.prompts())
 				r.dies()
 				pass(time.Hour)

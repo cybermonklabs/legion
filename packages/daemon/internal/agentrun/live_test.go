@@ -144,6 +144,7 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 			"read its output, and answer with that output only.\" ")
 	})
 	t.Run("a stop before the first word takes the message that came into the turn", func(t *testing.T) { r.stopTakesWhatCameIn(t) })
+	t.Run("a stop reaches the message that began after the result of its turn", func(t *testing.T) { r.stopReachesALateMessage(t) })
 	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
 	t.Run("the launcher dies after a stop", func(t *testing.T) { r.diesAfterAStop(t, program, command) })
 }
@@ -194,6 +195,32 @@ func (r *liveRun) stopTakesWhatCameIn(t *testing.T) {
 	}
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the agent carried out the message that the stop took: %v", err)
+	}
+}
+
+// stopReachesALateMessage sends a message into the last answer of a turn. Claude Code begins it after the result of that
+// turn, and the adapter has not answered the turn yet when the stop comes.
+func (r *liveRun) stopReachesALateMessage(t *testing.T) {
+	eventually(t, 2*time.Minute, "the turn of the case before did not end", func() bool { return r.daemon.last().Turn == "" })
+	v, before, command := r.join(t), len(r.daemon.ends()), fmt.Sprintf("sleep 90.%d", time.Now().UnixNano())
+	turn := r.liveTurn(t, "Call no tool. Write all the numbers from 1 to 60, each spelled out in English words on a line of its own.")
+	eventually(t, time.Minute, "the model wrote nothing", func() bool { return v.saw("agent_message_chunk") > 0 })
+	var got legionacp.SteeringResult
+	if err := json.Unmarshal(v.asks(legionacp.MethodSteering, uuid.NewString(), []acp.ContentBlock{acp.TextBlock("Call your tool Bash, not in the background, with exactly the command `" + command + "`.")})(), &got); err != nil || got.Outcome != legionacp.OutcomeInjected {
+		t.Fatalf("the message did not go into the turn: %+v, %v", got, err)
+	}
+	eventually(t, time.Minute, "the agent did not begin the message", func() bool { return runs(command) })
+	answer := send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
+	wantStop(t, answer, launcherwire.StopOutcomeStopped)
+	eventually(t, 10*time.Second, "the command of the stopped message runs on", func() bool { return !runs(command) })
+	time.Sleep(20 * time.Second)
+	for _, end := range r.daemon.ends()[before:] {
+		if end.Reason != launcherwire.EndReasonStopped {
+			t.Errorf("after the stop a turn ended %+v, want each one stopped", end)
+		}
+	}
+	if last := r.daemon.last(); last.Turn != "" {
+		t.Errorf("after the stop a turn runs: %+v", last)
 	}
 }
 

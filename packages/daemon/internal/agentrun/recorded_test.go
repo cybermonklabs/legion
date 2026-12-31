@@ -78,10 +78,10 @@ func (r *rig) play(lines []recorded, cancel func(r *rig, turn string)) *viewer {
 		pass(time.Until(start.Add(time.Duration(line.At * float64(time.Millisecond)))))
 		switch {
 		case line.Launcher == "cancel":
-			before := r.agent.Cancels()
+			before := cancels(r)
 			cancel(r, r.running())
 			synctest.Wait()
-			if r.agent.Cancels() == before {
+			if cancels(r) == before {
 				t.Fatal("the stop did not reach the program")
 			}
 		case line.Launcher != "":
@@ -145,6 +145,16 @@ func (r *rig) worksOn() {
 	}
 }
 
+// running gives the background jobs that the last list in these lines names.
+func running(lines []recorded) (tasks []any) {
+	for _, line := range lines {
+		if listed, found := line.Claude["tasks"].([]any); found {
+			tasks = listed
+		}
+	}
+	return tasks
+}
+
 // What a stop ends stays ended, in each order that Claude Code was seen to say it in. In ends, each turn of the
 // recording stands with its end, in the order in which the daemon hears of them. After says of each message what a
 // client hears that sends it again: read, held until a turn ends well, or free to start a turn.
@@ -187,12 +197,18 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 		"a-job-ended-and-its-turn-begins-with-the-stop":              {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-subagent-ended-and-its-turn-begins-after-the-stop":        {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-command-and-a-subagent-that-ends-after-the-stop":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
+		"a-stop-in-a-compaction":                                     {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
 		"a-command-ends-in-a-compaction":                             {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read}},
+		"a-command-ends-while-claude-compacts":                       {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read, "p2": read}},
+		"a-subagent-ends-while-claude-compacts":                      {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read, "p2": read}},
+		"a-command-ends-while-claude-compacts-and-the-turn-goes-on":  {[]launcherwire.EndReason{completed, completed}, after{"p1": read, "p2": read}},
+		"a-subagent-ends-while-claude-compacts-and-the-turn-goes-on": {[]launcherwire.EndReason{completed, completed}, after{"p1": read, "p2": read}},
 		"a-subagent-ends-in-a-compaction":                            {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read}},
 
 		"not-seen/the-stopped-message-fails":                   {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read}},
 		"not-seen/begun-after-the-whole-turn-of-a-new-message": {[]launcherwire.EndReason{stopped, completed, stopped}, after{"p1": read, "p2": read}},
 		"not-seen/a-steered-message-fails-after-the-stop":      {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
+		"not-seen/a-late-steered-message-fails-after-the-stop": {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
 		"not-seen/a-job-failed-before-the-stop":                {[]launcherwire.EndReason{completed, stopped, stopped, stopped}, after{"p1": read, "p2": read}},
 	} {
 		for by, cancel := range map[string]func(*rig, string){"a person": byAPerson, "the controller": byTheController} {
@@ -209,6 +225,9 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 					wantReasons(t, r, append([]launcherwire.EndReason{completed}, want.ends...)...)
 					for message, state := range want.after {
 						v.steer(message, message, state)
+					}
+					if len(running(lines)) == 0 {
+						wantHeld(t, r)
 					}
 					r.worksOn()
 				})
