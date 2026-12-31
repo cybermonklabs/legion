@@ -436,13 +436,13 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, summaries)
 }
 
-func broadcastSummariesStatement(copies string) string {
+func broadcastSummariesStatement(copies, answered string) string {
 	return `
 		select b.id::text, b.author, b.body, b.delivery, b.created_at,
 		       count(distinct m.id),
 		       -- Recipients who answered, not answered attempts: one recipient that answered a
 		       -- retry as well as the original attempt is one answer, never two.
-		       count(distinct m.id) filter (where d.reply_id is not null)
+		       count(distinct m.id) filter (where ` + answered + `)
 		from broadcasts b
 		` + copies + `
 		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
@@ -453,9 +453,10 @@ func broadcastSummariesStatement(copies string) string {
 }
 
 var (
-	broadcastSummariesQuery     = broadcastSummariesStatement(`left join messages m on m.broadcast_id = b.id`)
-	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and ` + access.MessageClause("m", "$3"))
-	seenBroadcastCountQuery     = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and ` + access.MessageClause("m", "$1")
+	broadcastSummariesQuery     = broadcastSummariesStatement(`left join messages m on m.broadcast_id = b.id`, `d.reply_id is not null`)
+	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and `+access.MessageClause("m", "$3"),
+		`d.reply_id is not null and `+access.ConversationClause("m", "$3"))
+	seenBroadcastCountQuery = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and ` + access.MessageClause("m", "$1")
 )
 
 func (s *Server) countBroadcasts(ctx context.Context) (total int, err error) {
@@ -584,7 +585,7 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, scopes, err := s.LoadMessageReplyChains(ctx, s.Deps.Store.Pool, ids, scopeFor)
+	replies, scopes, err := s.LoadMessageReplyChains(ctx, s.Deps.Store.Pool, ids, who)
 	if err != nil {
 		return nil, err
 	}

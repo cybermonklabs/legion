@@ -1616,6 +1616,10 @@ func googleExchangeEnv(t *testing.T, databaseURL string, cluster, github, google
 
 func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account, audience string, verified any, cloudProject, instance string) string {
 	t.Helper()
+	return google.Mint(t, key, machineClaims(google, account, audience, verified, cloudProject, instance))
+}
+
+func machineClaims(google *oidctest.Issuer, account, audience string, verified any, cloudProject, instance string) map[string]any {
 	claims := google.Claims(account, audience)
 	claims["email"] = account
 	claims["email_verified"] = verified
@@ -1627,7 +1631,7 @@ func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, 
 			"instance_id":   "1234567890",
 		}}
 	}
-	return google.Mint(t, key, claims)
+	return claims
 }
 
 func machineForm(subjectToken, session string) url.Values {

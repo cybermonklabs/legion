@@ -10,3 +10,5 @@ import "net/http"
 type DocumentSocketForTest = DocumentSocket
 
 const PremortemConvertRouteForTest = http.MethodPost + " /api/v1/issues/{key}/artifacts/{slug}/premortem-convert"
+
+type ResidentRoomsForTest = residentRooms

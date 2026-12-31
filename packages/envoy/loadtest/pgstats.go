@@ -21,6 +21,11 @@ import (
 
 const pgStatementsExtension = "pg_stat_statements"
 
+const (
+	pgStatementsFileName = "pg-statements.json"
+	pgSizeFileName       = "pg-size.json"
+)
+
 const pgLockInterval = 2 * time.Second
 
 const pgTopStatements = 50
