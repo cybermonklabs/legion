@@ -250,7 +250,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 					r, _ := play(t, lines[:at+1], byAPerson)
 					sent := len(r.prompts())
 					r.dies()
-					pass(time.Hour)
+					pass(time.Minute) // A new try comes at once after a restart, and 5 seconds after an error.
 					if got := r.prompts()[sent:]; len(got) != 0 {
 						t.Fatalf("after its restart the launcher sent %q", got)
 					}
@@ -274,10 +274,10 @@ func TestACompactionAfterAStopStartsNothing(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r, _ := play(t, readRecorded(t, name), byAPerson)
-				pass(time.Hour)
+				pass(time.Minute)
 				before := len(r.prompts())
 				r.compact()
-				pass(time.Hour)
+				pass(time.Minute)
 				if got := r.prompts()[before:]; len(got) != 1 || !strings.HasPrefix(got[0], "/compact") {
 					t.Fatalf("with a compaction after the stop the launcher sent %q", got)
 				}
