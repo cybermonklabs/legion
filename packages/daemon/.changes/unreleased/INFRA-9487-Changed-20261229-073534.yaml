@@ -1,8 +1,8 @@
 kind: Changed
 body: |
   Remove the architect escalation and stopped stall-watch routes. Architects message the parent architect in Envoy when it owns the remedy and open a Dispatch ask when a person must decide or act.
-  A root architect's Bash call that stays open past its native timeout and grace period sends an alert to the configured operator route.
-  A check that fails after a verified root close leaves the issue closed and puts a repair question in the Inbox of the issue assignee or project default.
+  When a root architect's Bash call stays open past its native timeout and grace period and its recovery fails, the daemon logs the failure once. It sends no alert and wakes no session.
+  A check that fails after a verified root close leaves the issue closed and records an open defect on it. Legion wakes no role and writes no question or message to a person's Inbox.
   When a verified issue reopens with incomplete merge details, Legion keeps the new request and sends the saved evidence to the issue's architect. If the architect is absent, Legion opens one question for the issue assignee or project default.
   `legion project release` and its dry run read no sandbox and ask no role to confirm. The release waits for each pod's turns and background work until its bound, stops the pod's claims and deletes its Sandbox, and work that no role pushed goes with the pod's disk. Each Sandbox line reads `waiting`, `deleted` or `left`, and a stored `deleted_clean`, `deleted_unread`, `deleted_lost` or `deleted_read_refused` result reads as `deleted`.
 time: 2026-12-29T07:35:34Z
