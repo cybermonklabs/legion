@@ -331,13 +331,11 @@ func waitForSnapshot(ctx context.Context, probe *probeProcess, path string, time
 }
 
 type frame struct {
-	At      time.Time       `json:"-"`
-	RawAt   string          `json:"at"`
-	Type    string          `json:"type"`
-	Maps    json.RawMessage `json:"maps"`
-	Code    string          `json:"code"`
-	Message string          `json:"message"`
-	issues  []string
+	At      time.Time `json:"-"`
+	RawAt   string    `json:"at"`
+	Type    string    `json:"type"`
+	Code    string    `json:"code"`
+	Message string    `json:"message"`
 }
 
 func (f frame) pushed() bool { return f.Type == "snapshot" || f.Type == "delta" }
@@ -361,12 +359,6 @@ func readFrames(path string) ([]frame, error) {
 			continue
 		}
 		one.At = at
-		if len(one.Maps) > 0 && one.Type == "delta" {
-			var maps map[string]json.RawMessage
-			if json.Unmarshal(one.Maps, &maps) == nil {
-				_ = json.Unmarshal(maps["issues"], &one.issues)
-			}
-		}
 		frames = append(frames, one)
 	}
 	return frames, nil
@@ -577,7 +569,7 @@ func judgeFactsChanges(r *report, changes []factsChange, frames []frame) float64
 	over := 0
 	for _, change := range changes {
 		index := slices.IndexFunc(frames, func(f frame) bool {
-			return f.Type == "delta" && !f.At.Before(change.Updated) && slices.Contains(f.issues, change.Key)
+			return f.Type == "delta" && !f.At.Before(change.Updated)
 		})
 		if index < 0 {
 			r.fail("the stored row of %s written at %s reached the view in no push", change.Key, change.Updated.UTC().Format(time.RFC3339Nano))

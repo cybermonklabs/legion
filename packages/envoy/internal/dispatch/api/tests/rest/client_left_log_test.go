@@ -60,7 +60,6 @@ func TestALiveSocketWhoseClientLeavesDuringASubscriptionWritesNoErrorLine(t *tes
 	logged := apitest.CaptureDebugLog(t)
 	pings := clocktest.New(time.Now())
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketPingClock: pings}, nil)
-	apitest.SeedHubSettings(t, rig.Database)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	rig.Sockets(t, 1)
 	apitest.HoldLock(t, rig.Database, holdAccessRows)

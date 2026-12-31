@@ -54,8 +54,6 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWrit
 	return apiissues.ServerDeleteNewIssueSettingsFuncForTest(&apiissues.Server{Server: v.Server})
 }
 
-var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
-
 var ServerFinishIssueListingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 []displaymodel.IssueSummary, arg3 bool, arg4 *apiMoveCore.RouteRoster) bool {
 	return (&apiissues.Server{Server: apiMoveServer.Server}).FinishIssueListing(arg0, arg1, arg2, arg3, arg4)
 }

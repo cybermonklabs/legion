@@ -213,7 +213,12 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	seedIssues(t, ctx, database.Pool, "KEPT", []issueSeed{{key: "KEPT-1"}})
+	if _, err := database.Pool.Exec(ctx, `
+		with kept as (insert into projects (key, name, default_assignee) values ('KEPT', 'KEPT', 'alice') returning key)
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select 'KEPT-1', key, 1, 'KEPT-1', 'todo', '{"kind":"system","id":"delivery-test"}', 'U' from kept`); err != nil {
+		t.Fatalf("seed issue KEPT-1: %v", err)
+	}
 	seedProjectRepository(t, ctx, database.Pool, "KEPT", "Kept attribution", "example/kept")
 	seedProjectRepositoryID(t, ctx, database.Pool, "KEPT", "example/kept", 31)
 	if _, err := database.Pool.Exec(ctx, `

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -43,15 +42,15 @@ const (
 type wakesRig struct {
 	*dispatchPair
 	project, issue, document, marker string
-	legion                           legiontest.Fixture
+	legion                           []legiontest.Fixture
 }
 
-func newWakesRig(t *testing.T, trees int) *wakesRig {
+func newWakesRig(t *testing.T, boards int) *wakesRig {
 	t.Helper()
-	return newWakesRigOf(t, trees, "all", "all")
+	return newWakesRigOf(t, boards, "all", "all")
 }
 
-func newWakesRigOf(t *testing.T, trees int, rolesOfA, rolesOfB string) *wakesRig {
+func newWakesRigOf(t *testing.T, boards int, rolesOfA, rolesOfB string) *wakesRig {
 	t.Helper()
 	database := storetest.Open(t)
 	if file := os.Getenv(eventWakesSetupEnv); file != "" {
@@ -63,12 +62,13 @@ func newWakesRigOf(t *testing.T, trees int, rolesOfA, rolesOfB string) *wakesRig
 			t.Fatalf("run the setup step %s: %v", file, err)
 		}
 	}
-	putDeliverySettings(t, database)
 	server, url := testnats.LargeFileStoreLimit.StartOnMemoryFilesystem(t)
 	provisionNATS(t, url)
 	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
 	rig.binary = stampedDispatchFixture(t)
-	rig.legion = legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: trees})
+	for n := range boards {
+		rig.legion = append(rig.legion, legiontest.Seed(t, database.Pool, legiontest.Spec{Project: "BOARD" + strconv.Itoa(n), Trees: 1}))
+	}
 	dispatchSlots.reserve(t, 2)
 	rig.a = rig.startProcessSettling(t, map[string]string{"DISPATCH_ROLES": rolesOfA}, settleSoon)
 	rig.b = rig.startProcessSettling(t, map[string]string{"DISPATCH_ROLES": rolesOfB}, settleSoon)
@@ -84,6 +84,16 @@ func newWakesRigOf(t *testing.T, trees int, rolesOfA, rolesOfB string) *wakesRig
 func (r *wakesRig) mark(t *testing.T, body string) {
 	t.Helper()
 	r.a.call(t, http.MethodPost, "/api/v1/issues/"+r.marker+"/comments", fmt.Sprintf(`{"body":%q}`, body), http.StatusCreated)
+}
+
+func (r *wakesRig) openBoards(t *testing.T, live *liveFrames) {
+	t.Helper()
+	views := make([]map[string]any, len(r.legion))
+	for n, board := range r.legion {
+		r.a.call(t, http.MethodPut, "/api/v1/projects/"+board.Project+"/legion/daemon", `{"state_url":"http://daemon.example.test"}`, http.StatusOK)
+		views[n] = map[string]any{"kind": "legion", "project": board.Project}
+	}
+	subscribeViews(t, live, views)
 }
 
 func (r *wakesRig) count(t *testing.T, query string, args ...any) (n int64) {
@@ -347,7 +357,7 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 
 // TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
 // timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
-// moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
+// moves the live feed, the outbox, the board of its issue and the Legion facts within a second at the 99th
 // percentile. All four times start right before the write, so none is too short: the feed's and the
 // view's by this test's clock, and the other two, which the readers' own records give, by the
 // database's.
@@ -365,21 +375,14 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
 	const perView, spacing = 5, 105 * time.Millisecond
 	rig := newWakesRig(t, 20)
-	issues := rig.legion.Open
-	if len(issues) != 20 {
-		t.Fatalf("the seed holds %d open issues, want 20", len(issues))
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	views := make([]map[string]any, len(issues))
-	for n, issue := range issues {
-		day := now.Add(-time.Duration(n+2) * 24 * time.Hour)
-		rig.shipIn(t, n+1, day, issue)
-		views[n] = timelineOf(day, day.Add(4*time.Hour))
+	issues := make([]string, len(rig.legion))
+	for n, board := range rig.legion {
+		issues[n] = board.Open[0]
 	}
 	live := rig.b.openLiveFrames(t)
 	live.subscribe(t, "events", map[string]any{"kind": "events"})
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
-	subscribeViews(t, live, views)
+	rig.openBoards(t, live)
 	waitForEveryEventPublished(t, rig.database)
 	rig.factsSettled(t)
 
@@ -409,7 +412,7 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	took := map[string][]time.Duration{}
 	for _, write := range writes {
 		feed := live.await(t, fmt.Sprintf("event %d on the feed", write.id), func(frame liveFrame) bool { return frame.event.ID == write.id })
-		view := live.await(t, fmt.Sprintf("the title %q on a view", write.title), func(frame liveFrame) bool {
+		view := live.await(t, fmt.Sprintf("the title %q on a board", write.title), func(frame liveFrame) bool {
 			return frame.kind == "delta" && frame.titles[write.issue] == write.title
 		})
 		took["the live relay"] = append(took["the live relay"], feed.at.Sub(write.at))
@@ -432,14 +435,13 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 // comment on another issue. The other process's feed and views, the notification stream and the
 // Legion facts show nothing but that comment. The two processes run one build, as in production: a
 // process of another build would write each row of the Legion facts again. Each process also publishes
-// its GitHub rate report at every full minute, whatever is written, so the stream may show that too.
+// its GitHub rate report at every full minute, whatever is written, so the stream may show that too,
+// and a failed read of the board's daemon, which does not answer here, changes the board's header.
 func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1)
 	writes := rig.writes(t)
-	titled := rig.legion.Open[0]
-	day := time.Now().UTC().Truncate(time.Second).Add(-48 * time.Hour)
-	rig.shipIn(t, 1, day, titled)
+	titled := rig.legion[0].Open[0]
 	writes = append(writes, wakesWrite{name: "a Legion session's title change", try: func() error {
 		return rig.commit(t.Context(), func(tx pgx.Tx) error {
 			_, err := appendLegionTitle(t.Context(), tx, titled, "Never committed")
@@ -449,7 +451,7 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	live := rig.b.openLiveFrames(t)
 	live.subscribe(t, "events", map[string]any{"kind": "events"})
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
-	subscribeViews(t, live, []map[string]any{timelineOf(day, day.Add(4*time.Hour))})
+	rig.openBoards(t, live)
 	waitForEveryEventPublished(t, rig.database)
 	published, err := envoybustest.ConnectFixture(t, rig.nats).SubscribeSync("notifications.>")
 	if err != nil {
@@ -487,7 +489,7 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 		last := rig.count(t, `select max(id) from events where issue_key = $1`, rig.marker)
 		live.await(t, "the marker after "+write.name, func(frame liveFrame) bool { return frame.event.ID == last })
 		for _, frame := range live.from(seen) {
-			if frame.kind == "delta" || frame.event.ID != 0 && (frame.event.IssueKey != rig.marker || frame.event.ID <= before) {
+			if len(frame.titles) > 0 || frame.event.ID != 0 && (frame.event.IssueKey != rig.marker || frame.event.ID <= before) {
 				t.Errorf("%s was rolled back, and the other process sent %s %+v %v", write.name, frame.kind, frame.event, frame.titles)
 			}
 		}
@@ -612,7 +614,7 @@ func (r *wakesRig) factsSettled(t *testing.T) (moved int64) {
 	return testwait.Until(t, "the Legion facts worker to read every event and change and to log each row it moved", func() (int64, bool) {
 		var settled bool
 		if err := r.database.Pool.QueryRow(testwait.Context(t), `
-			select exists (select from issue_facts_computed where project_key = $1)
+			select (select count(distinct project_key) = $1 from issue_facts_computed)
 			       and not exists (select from delivery_changes_pending)
 			       and exists (select from issue_facts_cursor where name = 'events'
 			                   and position >= (select coalesce(max(id), 0) from events))
@@ -621,7 +623,7 @@ func (r *wakesRig) factsSettled(t *testing.T) (moved int64) {
 			       and exists (select from issue_facts_cursor where name = 'delivery_changes'
 			                   and position >= (select coalesce(max(seq), 0) from delivery_changes)),
 			       (select count(*) from delivery_changes where kind = 'issue_facts')
-		`, r.legion.Project).Scan(&settled, &moved); err != nil {
+		`, len(r.legion)).Scan(&settled, &moved); err != nil {
 			t.Fatalf("read how far the Legion facts worker has come: %v", err)
 		}
 		return moved, settled
@@ -641,26 +643,6 @@ func (r *wakesRig) factsMoved(t *testing.T, id int64, issue string) time.Time {
 		}
 		return at, err == nil
 	})
-}
-
-func (r *wakesRig) shipIn(t *testing.T, number int, day time.Time, issue string) {
-	t.Helper()
-	opened, merged := day.Add(-time.Hour), day.Add(time.Hour)
-	if err := delivery.UpsertPullRequest(t.Context(), r.database.Pool, delivery.DeliveryPullRequest{
-		Repo: "acme/widgets", Number: number, Title: "feat: change " + strconv.Itoa(number), Author: "octocat", IssueKey: &issue,
-		URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number), CreatedAt: &opened, MergedAt: &merged,
-	}); err != nil {
-		t.Fatalf("write the pull request of %s: %v", issue, err)
-	}
-	if _, err := r.database.Pool.Exec(t.Context(), `
-		with shipping as (
-			insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
-			values ('acme/widgets', 'delivery', $2, $3, 'route', '{"kind":"user","id":"alice"}') returning id
-		)
-		insert into pull_request_deploys (repo, number, merge_sha, deploy_id) select 'acme/widgets', $1, $2, id from shipping`,
-		number, fmt.Sprintf("%040x", number), day.Add(3*time.Hour)); err != nil {
-		t.Fatalf("ship the pull request of %s on its day: %v", issue, err)
-	}
 }
 
 func appendLegionTitle(ctx context.Context, tx pgx.Tx, issue, title string) (int64, error) {

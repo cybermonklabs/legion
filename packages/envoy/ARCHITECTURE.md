@@ -2620,27 +2620,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
-- A view of the deliveries (`timeline`, `measures`, `pipeline`) is shared by all people who see the same projects and have the same kind of access (`deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
-  While a project is private, each agent session has a view of its own, because its answer names its own session.
-  Before a body is read, and again before it is sent, the hub asks what a subscriber sees if the socket's access epoch closed since it last asked.
+- While no project is private, all readers with no limit of their own share one live view of a Legion board or issue (`legion`, `legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
+  While one is private, and always for a limited member or a credential for some projects, each person or credential has a view of its own, which all its pages share.
+  Before a body is read, and again before it is sent, the hub asks what each subscriber sees.
   After an access notice it asks for every open view at once.
-  The epoch closes with each change of access, when a session is tied to its person, when the notices connect again, and every five seconds while a project is private or a member is limited: the next question then costs one statement for each person or token that holds a view, also while nothing is private.
-  While a project is private, or for a limited member, a second statement asks whether the reader misses one.
-  A subscriber whose sight changed goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
+  A subscriber who no longer sees the project of the view gets the refusal of the matching route, and its subscription ends.
+  A subscriber whose sight changed otherwise goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
   Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
-  Whether a subscriber misses a project is asked with its sight and stays with the subscriber: a private project that it never saw marks no view.
-  A subscriber who misses one is answered only from rows that are read after it joined, so each such join costs a read, and it gets the view whole also when it resumes: a new link of a hidden issue, or a project that is private from its start, marks no view, so a kept body can still show a pull request that a read would leave out.
-  The pull requests that `PullRequestSights` hides go before anything is counted from them, so the lists, the facets and their counts agree.
-  The row that was read is judged too, because a pull request can move to a visible issue before `PullRequestSights` reads.
-  `unfetchable_count` counts the ones that the reader sees, in the body and in each `freshness` frame.
-  Two bare numbers still tell of them: `deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy that shipped a hidden one merged before the window.
-  The log of the deliveries has the changes of every project, so a reader who misses one is told `0` for its position and no time for its last change, in these views and in the two of Legion.
-  The check runs of `pipeline` go with their pull requests, because the view names their jobs and links them.
-  A run whose own branch names a hidden issue goes too, and so does a run of a pull request that is not stored and that no visible issue links.
-  A run without a pull request number goes unless a stored head has its commit or its branch, also where a visible issue links the pull request.
-  The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
-  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that holds none of these views read for them.
-  A subscriber whose sight is not known at the moment of a `freshness` frame is treated as such a reader, and gets the whole verdict with its next answer.
+  The log of the deliveries has the changes of every project, so a subscriber who misses one is told `0` for its position and no time for its last change.
+
+- The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
@@ -2656,7 +2645,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It closes on a refusal and on no answer, so it sends nothing more ten seconds after its reader lost the project, and a database that does not answer for three seconds closes documents that nobody lost; their pages connect again.
 
 - Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
-  A link to a comment, a review or the files of a pull request counts as a link to it, there as in the live views and the GitHub proxy.
+  A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.
   A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
   What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
   A departure keeps its words where they speak of the departed one alone: its own failure, its conflict, or the layer below it.

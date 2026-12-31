@@ -456,6 +456,9 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('HUB', 'Hub', 'alice')`); err != nil {
+		t.Fatalf("create the project whose board the page asks for: %v", err)
+	}
 	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -466,7 +469,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("open the live socket: %v (%v)", err, response)
 	}
 	defer conn.Close()
-	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "pipeline", "view": map[string]string{"kind": "pipeline"}}); err != nil {
+	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "board", "view": map[string]string{"kind": "legion", "project": "HUB"}}); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	deadline, _ := testwait.GiveUpAt(t)
@@ -479,8 +482,8 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			t.Fatalf("read the delivery hub's answer: %v", err)
 		}
 	}
-	if refusal.Sub != "pipeline" || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
-		t.Fatalf("delivery hub answer = %+v, want DELIVERY_NOT_CONFIGURED for pipeline", refusal)
+	if refusal.Sub != "board" || refusal.Code != "LEGION_NOT_CONFIGURED" {
+		t.Fatalf("delivery hub answer = %+v, want LEGION_NOT_CONFIGURED for board", refusal)
 	}
 
 	stop()

@@ -15,7 +15,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,7 +66,7 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	const queue = `[{"number":7,"head":"head-7","group":"group-7","position":1,"state":"AWAITING_CHECKS"},
 		{"number":8,"head":"head-8","position":2,"state":"QUEUED","against_held":true}]`
 	execSQL(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)`, storageCutoverRepo, queueRead, queue)
-	storageCutoverRequireTimeline(t, builds, previous, 9001, first.DeployedAt)
+	storageCutoverRequireTimeline(t, builds, 9001, first.DeployedAt)
 	storageCutoverRequireTailCommand(t, builds, builds.build.executable())
 
 	builds.migrateLane(t, builds.executable)
@@ -80,8 +79,7 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 		t.Fatal("current executable did not migrate the merged marker table")
 	}
 	storageCutoverRequireAttribution(t, builds, 9001, first.ID, fmt.Sprintf("%040x", 0x9001), at)
-	storageCutoverRequireTimeline(t, builds, current, 9001, first.DeployedAt)
-	storageCutoverRequireTimeline(t, builds, previous, 9001, first.DeployedAt)
+	storageCutoverRequireTimeline(t, builds, 9001, first.DeployedAt)
 
 	second := storageCutoverRecordDeploy(t, builds, previous, fmt.Sprintf("%040x", 0xd2), at.Add(time.Minute))
 	third := storageCutoverRecordDeploy(t, builds, current, fmt.Sprintf("%040x", 0xd3), at.Add(2*time.Minute))
@@ -99,11 +97,10 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	execSQL(`insert into pull_request_deploys(repo,number,merge_sha,deploy_id,attributed_at) values($1,9002,$2,$3,$4)`,
 		storageCutoverRepo, fmt.Sprintf("%040x", 0x9002), second.ID, at.Add(time.Minute))
 	storageCutoverRequireAttribution(t, builds, 9002, second.ID, fmt.Sprintf("%040x", 0x9002), at.Add(time.Minute))
-	storageCutoverRequireTimeline(t, builds, current, 9002, second.DeployedAt)
 	execSQL(`update delivery_pull_requests set deploy_id=$2,deploy_merge_sha=$3,deploy_attributed_at=$4 where repo=$1 and number=9002`,
 		storageCutoverRepo, first.ID, fmt.Sprintf("%040x", 0x9112), at.Add(2*time.Minute))
 	storageCutoverRequireAttribution(t, builds, 9002, first.ID, fmt.Sprintf("%040x", 0x9112), at.Add(2*time.Minute))
-	storageCutoverRequireTimeline(t, builds, previous, 9002, first.DeployedAt)
+	storageCutoverRequireTimeline(t, builds, 9002, first.DeployedAt)
 
 	for kind, table := range map[string]string{"outcome": "merge_bot_outcome_claims", "staging": "merge_bot_staging_claims"} {
 		check := func(want time.Time) {
@@ -166,8 +163,7 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 		storageCutoverRequireTailCommand(t, builds, builds.build.executable())
 		storageCutoverRequireTailCommand(t, builds, builds.executable)
 	}
-	storageCutoverRequireTimeline(t, builds, previous, 9002, first.DeployedAt)
-	storageCutoverRequireTimeline(t, builds, current, 9002, first.DeployedAt)
+	storageCutoverRequireTimeline(t, builds, 9002, first.DeployedAt)
 }
 
 func storageCutoverRecordDeploy(t *testing.T, builds *twoBuilds, p *dispatchProcess, commit string, at time.Time) storageCutoverDeploy {
@@ -202,25 +198,24 @@ func storageCutoverListDeploys(t *testing.T, builds *twoBuilds, p *dispatchProce
 	return listed.Deploys
 }
 
-func storageCutoverTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess) json.RawMessage {
+func storageCutoverTimeline(t *testing.T, builds *twoBuilds) json.RawMessage {
 	t.Helper()
-	if p == builds.previous() {
-		answer := p.send(t, http.MethodGet, "/api/v2/delivery/timeline", "", asUser(dispatchTestLogin))
-		switch {
-		case answer.status == http.StatusOK:
-			return answer.body
-		case answer.status == http.StatusNotFound && answer.code() == "NO_ROUTE":
-			t.Logf("%s serves no GET /api/v2/delivery/timeline (%s); requiring its /ws/live timeline content", builds.buildName(p), answer)
-		default:
-			t.Fatalf("%s delivery timeline: %s; want 200 or a retired route with a supported /ws/live timeline", builds.buildName(p), answer)
-		}
+	p := builds.previous()
+	answer := p.send(t, http.MethodGet, "/api/v2/delivery/timeline", "", asUser(dispatchTestLogin))
+	switch {
+	case answer.status == http.StatusOK:
+		return answer.body
+	case answer.status == http.StatusNotFound && answer.code() == "NO_ROUTE":
+		t.Logf("%s serves no GET /api/v2/delivery/timeline (%s); requiring its /ws/live timeline content", builds.previousName(), answer)
+	default:
+		t.Fatalf("%s delivery timeline: %s; want 200 or a retired route with a supported /ws/live timeline", builds.previousName(), answer)
 	}
 	return storageCutoverLiveTimeline(t, builds, p)
 }
 
-func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess, number int, deployedAt time.Time) {
+func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, number int, deployedAt time.Time) {
 	t.Helper()
-	body := storageCutoverTimeline(t, builds, p)
+	body := storageCutoverTimeline(t, builds)
 	var timeline struct {
 		PRs []struct {
 			Number     int        `json:"number"`
@@ -228,17 +223,17 @@ func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, p *dispatchP
 		} `json:"prs"`
 	}
 	if err := json.Unmarshal(body, &timeline); err != nil {
-		t.Fatalf("%s decode delivery timeline: %v: %s", builds.buildName(p), err, body)
+		t.Fatalf("%s decode delivery timeline: %v: %s", builds.previousName(), err, body)
 	}
 	for _, pr := range timeline.PRs {
 		if pr.Number == number {
 			if pr.DeployedAt == nil || !pr.DeployedAt.Equal(deployedAt) {
-				t.Fatalf("%s PR %d deployed at %v; want %v", builds.buildName(p), number, pr.DeployedAt, deployedAt)
+				t.Fatalf("%s PR %d deployed at %v; want %v", builds.previousName(), number, pr.DeployedAt, deployedAt)
 			}
 			return
 		}
 	}
-	t.Fatalf("%s timeline lacks PR %d: %s", builds.buildName(p), number, body)
+	t.Fatalf("%s timeline lacks PR %d: %s", builds.previousName(), number, body)
 }
 
 func storageCutoverLiveTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess) json.RawMessage {
@@ -262,11 +257,9 @@ func storageCutoverLiveTimeline(t *testing.T, builds *twoBuilds, p *dispatchProc
 	to := time.Now().UTC()
 	fromText, toText := to.Add(-7*24*time.Hour).Format(time.RFC3339Nano), to.Format(time.RFC3339Nano)
 	const sub = "storage-cutover-timeline"
-	if err := conn.WriteJSON(live.LiveSubscribe{
-		Type: "subscribe", Sub: sub,
-		View: live.LiveView{DeliveryLiveView: live.DeliveryLiveView{
-			Kind: "timeline", Window: &live.DeliveryLiveWindow{From: &fromText, To: &toText},
-		}},
+	if err := conn.WriteJSON(map[string]any{
+		"type": "subscribe", "sub": sub,
+		"view": map[string]any{"kind": "timeline", "window": map[string]string{"from": fromText, "to": toText}},
 	}); err != nil {
 		t.Fatalf("%s subscribe to the /ws/live timeline: %v", builds.buildName(p), err)
 	}
@@ -275,7 +268,11 @@ func storageCutoverLiveTimeline(t *testing.T, builds *twoBuilds, p *dispatchProc
 		if err != nil {
 			t.Fatalf("%s read the /ws/live timeline snapshot: %v\n%s", builds.buildName(p), err, p.Output.String())
 		}
-		var frame live.DeliveryLiveSnapshot
+		var frame struct {
+			Type string          `json:"type"`
+			Sub  string          `json:"sub"`
+			Body json.RawMessage `json:"body"`
+		}
 		if kind != gws.TextMessage || json.Unmarshal(data, &frame) != nil {
 			t.Fatalf("%s /ws/live timeline answered a frame other than JSON text: kind=%d data=%s", builds.buildName(p), kind, data)
 		}

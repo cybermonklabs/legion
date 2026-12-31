@@ -17,7 +17,6 @@ function frame(name: string): Record<string, unknown> {
 const openingFrames: Record<string, string> = {
   agent: "agent",
   events: "events_start",
-  timeline: "snapshot",
 };
 
 export interface LiveClientFrame {

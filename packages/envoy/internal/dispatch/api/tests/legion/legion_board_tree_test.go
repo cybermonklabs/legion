@@ -437,18 +437,17 @@ func TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork(t *testing.T) {
 	}
 }
 
-// TestAFailedLegionReadLeavesTheDeliveryFeedRunning: the board's reads, its phase-work read among
-// them (legionBoardPopulation.readPhaseWork), are the Legion view's own, and a read that fails is
-// that view's failure alone: the live hub retries the view (recompute), and the hub's own reading
-// of the event log, which every Delivery view hears (readEvents), never waits on a Legion read. Here
-// the phase-work read cannot succeed — the test's own database has its handoffs table renamed away —
-// while a Legion board and a timeline are open on one hub. The board's read fails, and the hub must
-// still hear every event the test writes.
+// TestAFailedBoardReadLeavesTheHubHearingEvents: the board's reads, its phase-work read among them
+// (legionBoardPopulation.readPhaseWork), are the board's own, and a read that fails is that view's
+// failure alone: the live hub retries the view (recompute), and the hub's own reading of the event
+// log, which every view hears (readEvents), never waits on it. Here the phase-work read cannot
+// succeed — the test's own database has its handoffs table renamed away — while a board is open. The
+// board's read fails, and the hub must still hear every event the test writes.
 //
-// So the hub makes no Legion read where it starts in the event log (seedEvents): it tries that start
-// again until it succeeds, and while a read made there failed no Delivery view of any deployment,
-// with a Legion setting or without one, would be read or hear an event.
-func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
+// So the hub makes no board's read where it starts in the event log (seedEvents): it tries that start
+// again until it succeeds, and while a read made there failed no view of any project would be read or
+// hear an event.
+func TestAFailedBoardReadLeavesTheHubHearingEvents(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewHubRig(t, nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
@@ -466,16 +465,12 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 
-	board, timeline := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
+	board := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(board, testserver.SubscribeFrame("board", testserver.LegionView("INFRA")))
-	rig.Hub.Subscribe(timeline, testserver.SubscribeFrame("timeline", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
-	testcleanup.Add(t, func() {
-		rig.Hub.Close(board)
-		rig.Hub.Close(timeline)
-	})
+	testcleanup.Add(t, func() { rig.Hub.Close(board) })
 
 	seedSessionEvent(t, rig.Database, bottom, "s-870", "A person's own session", now)
 	head := apitest.EventHead(t, rig.Database)
 	apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
-	rig.WaitForEventCursor(t, head, "an event written while every Legion read fails")
+	rig.WaitForEventCursor(t, head, "an event written while every read of the board fails")
 }

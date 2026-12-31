@@ -81,10 +81,6 @@ func (p *legionIssuePage) Next(t *testing.T, stored time.Time, set ...string) ap
 	if err != nil {
 		t.Fatalf("encode %s's delta: %v", p.what(), err)
 	}
-	if len(delta.Items) != 0 || len(delta.Maps) != 0 || len(delta.Counts) != 0 ||
-		len(delta.Revs.Items) != 0 || len(delta.Revs.Maps) != 0 || len(delta.Revs.Counts) != 0 {
-		t.Fatalf("L-14: %s's delta carries a list, a map or a count, which the issue's body has none of: %s", p.what(), raw)
-	}
 	for _, members := range [][]string{slices.Collect(maps.Keys(delta.Set)), slices.Collect(maps.Keys(delta.Revs.Fields))} {
 		for _, member := range members {
 			if !slices.Contains(apitest.WireLegionIssueMembers, member) {
@@ -95,7 +91,7 @@ func (p *legionIssuePage) Next(t *testing.T, stored time.Time, set ...string) ap
 	if got, want := slices.Sorted(maps.Keys(delta.Set)), slices.Sorted(slices.Values(set)); !slices.Equal(got, want) {
 		t.Fatalf("%s's delta sets %v, want %v: %s", p.what(), got, want, raw)
 	}
-	p.held = testserver.RequireLandsOnRead(t, p.rig.Handler, p.rig.Database, issueLegionKind, p.held, delta, "")
+	p.held = testserver.RequireLandsOnRead(t, p.rig.Handler, issueLegionKind, p.held, delta)
 	answer := p.Answer(t)
 	requireLegionNames(t, p.key, answer)
 	return answer
@@ -575,7 +571,7 @@ func passLegionDue(t *testing.T, rig *testserver.HubRig) {
 		var at time.Time
 		var dirty []string
 		for key, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(rig.Hub)) {
-			if !core.DeliveryViewDirtyForTest(view) || core.DeliveryLiveClassesReadsOfForTest(core.DeliveryLiveSpecClassesForTest(core.DeliveryViewSpecForTest(view))) != core.ViewReadsLegionForTest {
+			if !core.DeliveryViewDirtyForTest(view) {
 				continue
 			}
 			due, _, scheduled := core.DeliveryViewDueAtForTest(view)

@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -97,24 +96,6 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 		sights[number] = sight
 	}
 	return sights, nil
-}
-
-func issuesNamedBy(pr delivery.DeliveryPullRequest) []string {
-	keys := attributiontext.Keys(pr.Title)
-	if pr.IssueKey != nil {
-		keys = append(keys, *pr.IssueKey)
-	}
-	if pr.Attribution != nil {
-		keys = append(keys, pr.Attribution.BranchKeys...)
-	}
-	return keys
-}
-
-func issuesOfBranch(run delivery.DeliveryRun) []string {
-	if run.HeadBranch == nil {
-		return nil
-	}
-	return attributiontext.Keys(strings.ToUpper(*run.HeadBranch))
 }
 
 // NamesHiddenIssue reports whether title or branch, those of a pull request or an issue of GitHub's,

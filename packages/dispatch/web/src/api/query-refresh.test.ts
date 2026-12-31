@@ -343,15 +343,15 @@ test("a read nothing renders is only marked stale", async () => {
 
 test("a live-owned read is never touched, by a target or by the whole-cache refresh", async () => {
   const queryClient = newClient();
-  const live = servedQuery(queryClient, ["delivery", "timeline"], 50, undefined, { live: true });
+  const live = servedQuery(queryClient, ["legion-issue", "CORE-1"], 50, undefined, { live: true });
   try {
     await advance(2_000);
-    refreshQueries(queryClient, [{ queryKey: ["delivery"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["legion-issue"] }]);
     refreshQueries(queryClient);
     await advance(3_000);
 
     expect(live.starts).toEqual([0]);
-    expect(queryClient.getQueryState(["delivery", "timeline"])?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(["legion-issue", "CORE-1"])?.isInvalidated).toBe(false);
   } finally {
     live.stop();
   }

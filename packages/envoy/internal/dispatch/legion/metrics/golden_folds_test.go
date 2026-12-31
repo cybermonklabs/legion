@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -229,12 +228,12 @@ func goldenValue(value *float64) string {
 }
 
 type goldenParts struct {
-	workTime, phaseTime, rework, splitting []measures.DayPart
+	workTime, phaseTime, rework, splitting []dayPart
 }
 
 func goldenPartsOf(built window, from, to time.Time, removed *time.Time) goldenParts {
-	keep := func(parts []measures.DayPart) []measures.DayPart {
-		var kept []measures.DayPart
+	keep := func(parts []dayPart) []dayPart {
+		var kept []dayPart
 		for _, part := range parts {
 			if part.Day.Before(from) || !part.Day.Before(to) || removed != nil && part.Day.Equal(*removed) {
 				continue

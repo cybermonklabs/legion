@@ -130,8 +130,6 @@ type LiveStreamFrameForTest = LiveStreamFrame
 
 type LiveSubscriptionStreamForTest = LiveSubscriptionStream
 
-const MaxDeliveryWindowForTest = maxDeliveryWindow
-
 const MaxEventPageForTest = MaxEventPage
 
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {

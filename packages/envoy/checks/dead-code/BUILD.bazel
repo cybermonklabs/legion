@@ -39,7 +39,6 @@ _PENDING = [
     "internal/dispatch/subjectnames",
     # keep: delivery
     "internal/dispatch/delivery",
-    "internal/dispatch/delivery/measures",
     # keep: embedqueue
     "internal/dispatch/embedqueue",
     "internal/dispatch/textversions",

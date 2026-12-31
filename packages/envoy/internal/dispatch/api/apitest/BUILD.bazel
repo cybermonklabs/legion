@@ -185,7 +185,6 @@ go_library(
         "delivery_live_hub.go",
         "delivery_measures.go",
         "delivery_narrow.go",
-        "delivery_pipeline.go",
         "delivery_queued.go",
         "delivery_rank.go",
         "delivery_session_groups.go",

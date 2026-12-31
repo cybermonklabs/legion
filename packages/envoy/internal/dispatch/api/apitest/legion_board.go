@@ -169,3 +169,24 @@ func LegionStateOf(project, issues string) string {
 		"settings":{"dispatch_url":"http://dispatch.internal.example"},
 		"issues":{%s}}`, project, issues)
 }
+
+func SeedLegionBoards(t *testing.T, handler http.Handler, database *store.Store, now time.Time, projects ...string) {
+	t.Helper()
+	SeedLegionProjects(t, handler, projects...)
+	for _, project := range projects {
+		NameLegionDaemon(t, handler, project, "http://legion-hub.invalid:13370")
+		SeedLegionBoard(t, database, project, now)
+	}
+}
+
+const LogRetitleSQL = `
+	with retitled as (update issues set title = $1 where key = any($2) returning project_key, key)
+	select delivery_change_log('issue_facts', null, project_key, key, null, null) from retitled`
+
+func LogRetitle(t *testing.T, database *store.Store, title string, keys ...string) {
+	t.Helper()
+	logged, err := database.Pool.Exec(t.Context(), LogRetitleSQL, title, keys)
+	if err != nil || logged.RowsAffected() != int64(len(keys)) {
+		t.Fatalf("title %v %q with their changes logged %d of them: %v", keys, title, logged.RowsAffected(), err)
+	}
+}

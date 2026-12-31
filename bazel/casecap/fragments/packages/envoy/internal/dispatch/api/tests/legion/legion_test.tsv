@@ -2,7 +2,6 @@
 ["TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity"]	300
 ["TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds"]	300
 ["TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds"]	300
-["TestAFailedLegionReadLeavesTheDeliveryFeedRunning"]	300
 ["TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim"]	300
 ["TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays"]	300
 ["TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt"]	300
