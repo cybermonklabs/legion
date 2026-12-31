@@ -1,4 +1,6 @@
 -- replaces: 20261231044551_controller_feeds.up.sql sha256:e5635f8db0e4bb43a86aaa04560e2d7851116f84d2adfac007877db17f65f1aa
+-- A database that ran the first text has the same functions and triggers: only the wait for the
+-- lock differs.
 -- 20261231044551_controller_feeds.up.sql: the triggers that write a project controller's three
 -- automatic feeds: an issue of its project created, an issue of its project closed, and a priority
 -- change that touches its project.
