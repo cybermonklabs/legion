@@ -425,12 +425,15 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 			envoybustest.KeptCopyExpiry{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "2h0m0s"}, "2h0m0s", unconfirmed},
 	}
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-		for _, order := range []string{"the send reports first", "the repeat comes first"} {
+		for o, order := range []string{"the send reports first", "the repeat comes first"} {
 			for i, tc := range rows {
 				t.Run(kind+", "+order+", "+tc.name, func(t *testing.T) {
 					ctx := context.Background()
 					attempt := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+role)
-					envelope := fmt.Sprintf("kept-repeated-envelope-%s-%d-%d", kind, len(order), i)
+					// An envelope id is at most 32 bytes, as the id of every copy Dispatch answers for
+					// (keptEnvelopeIDMaxBytes in internal/dispatch/outbox), or the outbox passes the
+					// notice over.
+					envelope := fmt.Sprintf("kept-repeated-%s-%d-%d", kind, o, i)
 					reported := envelope
 					settle := func() string {
 						t.Helper()
