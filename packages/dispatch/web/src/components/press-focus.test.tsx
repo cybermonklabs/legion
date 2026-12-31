@@ -6,6 +6,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
+import { DraftOffer } from "../features/conversation/KeptDraftOffers";
 import { readsThePage } from "../features/shell/roving";
 import {
   ARM_ON_PRESS,
@@ -169,6 +170,36 @@ test("a click passes over the named control where the reader's next key would ac
   await settled();
   expect(button("Before")).toHaveFocus();
 });
+
+test.each(["Enter", "a click"])(
+  "%s on Discard my draft gives the focus to the column that the offer's part names, not to the link before it",
+  async (press) => {
+    function Offered(): ReactNode {
+      const [kept, setKept] = useState(true);
+      return kept ? (
+        <div {...focusGoesTo("#reading-column")}>
+          <DraftOffer
+            body="Call it umber."
+            drop={{ label: "Discard my draft", press: () => setKept(false) }}
+            lead="The comment is deleted."
+          />
+        </div>
+      ) : null;
+    }
+    shell(
+      <section aria-label="Reading column" id="reading-column" tabIndex={-1}>
+        <a href="#issue">CORE-1</a>
+        <Offered />
+      </section>
+    );
+    if (press === "Enter") {
+      button("Discard my draft").focus();
+      await userEvent.keyboard("{Enter}");
+    } else await userEvent.click(button("Discard my draft"));
+    await settled();
+    expect(screen.getByRole("region", { name: "Reading column" })).toHaveFocus();
+  }
+);
 
 function LeavingDialog(): ReactNode {
   const [open, setOpen] = useState(true);
