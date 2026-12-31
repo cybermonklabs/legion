@@ -80,7 +80,7 @@ func (p *projects) Named(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	listed := list.State.Subjects
-	if _, marked := listed[prefix+bus.PrivateProjectsSyncedKey]; !marked || uint64(len(listed)) < list.State.NumSubjects {
+	if _, marked := listed[prefix+bus.PrivateProjectsSyncedKey]; !marked {
 		return nil, errListNotWhole
 	}
 	named := make([]string, 0, len(listed))
