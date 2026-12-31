@@ -1,12 +1,13 @@
 kind: Changed
 body: |-
-  A claim no longer records the epoch of its tree. The upgrade drops `claims.tree_epoch` and adds
+  A claim's launch and retry no longer decide by the epoch of its tree. The upgrade adds
   `claims.operator_tree`, which records whether the claim joined its tree while the operator held
-  it. A launch check still refuses a claim whose tree was cleaned up and opened again under the
-  other authority, and a retry still keeps a moved issue's claim in a tree the operator holds. A
-  claim of an earlier lifetime of a tree opened again under the same authority is now refused by
-  the stop of its start and by Dispatch's confirmation of the attempt, not by an epoch. The
-  migration's header gives the way back.
+  it; a claim from before the upgrade is read as having joined under its tree's current authority. A
+  launch check still refuses a claim whose tree was cleaned up and opened again under the other
+  authority, and a retry still keeps a moved issue's claim in a tree the operator holds. A claim of
+  an earlier lifetime of a tree opened again under the same authority is now refused by the stop of
+  its start and by Dispatch's confirmation of the attempt, not by an epoch. `claims.tree_epoch` is
+  still written at admission, so a rollback to the release before keeps its launch checks.
 time: 2026-12-31T05:15:04Z
 custom:
   Issue: INFRA-3570

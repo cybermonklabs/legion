@@ -121,8 +121,14 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 				return err
 			}
 			c.OperatorTree = lifecycle.Authority == treelifecycle.AuthorityOperator
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
+			if c.Over, err = s.putClaim(ctx, tx, c); err != nil {
+				return err
+			}
+			// No decision of this release reads tree_epoch; a daemon of the release before reads it after a rollback.
+			if _, err := tx.Exec(ctx, `update claims set tree_epoch = $2 where token = $1`, string(c.Token), int64(lifecycle.Epoch)); err != nil {
+				return fmt.Errorf("record the epoch claim %s joined for the release before: %w", c.Token, err)
+			}
+			return nil
 		}
 		if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) && !checkMovedTree {
 			err = Transact(ctx, s.pool, bind)

@@ -185,7 +185,8 @@ func TestAClaimDoesNotLaunchInItsTreeOpenedAgainUnderTheOtherAuthority(t *testin
 		t.Fatalf("launch of the workflow's architect in the workflow's tree = %v, want none", err)
 	}
 	cleanUp("the workflow's tree")
-	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
+	reopened, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator)
+	if err != nil {
 		t.Fatalf("the operator opens the tree again: %v", err)
 	}
 	if err := store.CheckLaunch(ctx, workflow); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
@@ -195,6 +196,10 @@ func TestAClaimDoesNotLaunchInItsTreeOpenedAgainUnderTheOtherAuthority(t *testin
 		Tree: rootIssue, Issue: childIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
 	if err != nil || !operator.OperatorTree {
 		t.Fatalf("the operator's reviewer = %+v, err %v; want it in the operator's tree", operator, err)
+	}
+	var epoch uint64
+	if err := store.Pool().QueryRow(ctx, `select tree_epoch from claims where token = $1`, string(operator.Token)).Scan(&epoch); err != nil || epoch != reopened.Epoch {
+		t.Fatalf("the operator's reviewer holds epoch %d (%v), want %d, which a daemon of the release before checks after a rollback", epoch, err, reopened.Epoch)
 	}
 	if err := store.CheckLaunch(ctx, operator); err != nil {
 		t.Fatalf("launch of the operator's reviewer in the operator's tree = %v, want none", err)

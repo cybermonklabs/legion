@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 const operatorTreeVersion = 20261231045511
 
-const operatorTreeRelease = "the release that binds each claim to an epoch of its tree"
+const operatorTreeRelease = "the release that decides a claim's launch by the epoch of its tree"
 
 func TestTheOperatorTreeMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
@@ -22,9 +24,9 @@ func TestTheOperatorTreeMigrationAndItsWayBack(t *testing.T) {
 	}
 }
 
-// The migration keeps of each claim's epoch only whether it joined the operator's open lifetime of
-// its tree, and the way back gives each claim an epoch the release before decides the same way by.
-func TestTheOperatorTreeMigrationMarksTheClaimsOfTheOperatorsOpenLifetimeAndTheWayBackKeepsTheirEpochs(t *testing.T) {
+// The migration rewrites no claim and keeps each epoch, and a claim of the release before is read as
+// having joined under its tree's current authority.
+func TestTheOperatorTreeMigrationKeepsEachEpochAndReadsAClaimOfTheReleaseBeforeUnderItsTreesAuthority(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, operatorTreeVersion-1)
@@ -43,7 +45,6 @@ func TestTheOperatorTreeMigrationMarksTheClaimsOfTheOperatorsOpenLifetimeAndTheW
 		operator                 bool
 	}{
 		{"legion-legion-legion-300-architect", "LEGION-300", "LEGION-300", "architect", 2, true},
-		{"legion-legion-legion-301-reviewer", "LEGION-300", "LEGION-301", "reviewer", 1, false},
 		{"legion-legion-legion-209-implementer", "LEGION-208", "LEGION-209", "implementer", 1, false},
 		{"legion-legion-legion-400-architect", "LEGION-400", "LEGION-400", "architect", 0, false},
 		{"legion-legion-controller", "", "", "controller", 0, false},
@@ -55,29 +56,20 @@ func TestTheOperatorTreeMigrationMarksTheClaimsOfTheOperatorsOpenLifetimeAndTheW
 	}
 	migrateThrough(t, st, operatorTreeVersion)
 	for _, c := range claims {
-		var operator bool
-		if err := st.Pool().QueryRow(ctx, `select operator_tree from claims where token = $1`, c.token).Scan(&operator); err != nil {
+		var epoch int64
+		var recorded *bool
+		if err := st.Pool().QueryRow(ctx, `select tree_epoch, operator_tree from claims where token = $1`, c.token).Scan(&epoch, &recorded); err != nil {
 			t.Fatalf("read the claim %s after the migration: %v", c.token, err)
 		}
-		if operator != c.operator {
-			t.Errorf("the claim %s at epoch %d of %q joined the operator's tree %t after the migration, want %t", c.token, c.epoch, c.tree, operator, c.operator)
+		if epoch != c.epoch || recorded != nil {
+			t.Errorf("the claim %s after the migration holds epoch %d and operator tree %v, want epoch %d and no value", c.token, epoch, recorded, c.epoch)
 		}
-	}
-	var kept bool
-	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from pg_attribute
-		where attrelid = 'claims'::regclass and attname = 'tree_epoch' and not attisdropped)`).Scan(&kept); err != nil || kept {
-		t.Fatalf("claims keeps tree_epoch after the migration: %t, %v", kept, err)
-	}
-	if err := runWayBack(t, st, wayBackOf(t, operatorTreeVersion, operatorTreeRelease)); err != nil {
-		t.Fatalf("run the way back: %v", err)
-	}
-	for _, c := range claims {
-		var epoch int64
-		if err := st.Pool().QueryRow(ctx, `select tree_epoch from claims where token = $1`, c.token).Scan(&epoch); err != nil {
-			t.Fatalf("read the claim %s after the way back: %v", c.token, err)
+		read, found, err := st.ReadClaim(ctx, claim.Token(c.token))
+		if err != nil || !found {
+			t.Fatalf("read the claim %s through the store: found %t, %v", c.token, found, err)
 		}
-		if epoch != c.epoch {
-			t.Errorf("the claim %s holds epoch %d after the way back, want %d", c.token, epoch, c.epoch)
+		if read.OperatorTree != c.operator {
+			t.Errorf("the claim %s of %q is read as joined under the operator %t, want %t", c.token, c.tree, read.OperatorTree, c.operator)
 		}
 	}
 }

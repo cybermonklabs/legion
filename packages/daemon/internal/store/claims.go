@@ -30,7 +30,8 @@ import (
 
 var _ supervise.Store = (*Store)(nil)
 
-const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.operator_tree, c.session,
+const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.issue, c.role, c.generation,
+	coalesce(c.operator_tree, (select l.authority = 'operator' from tree_lifecycles l where l.project = c.project and l.tree = c.tree), false), c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
