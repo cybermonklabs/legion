@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -117,10 +118,46 @@ var stepsStillTaken = []string{
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
+	steps, walks := testserver.TourSteps(), make([]hiddenRepeats, 4)
+	t.Run("walks", func(t *testing.T) {
+		for at := range walks {
+			t.Run(strconv.Itoa(at), func(t *testing.T) {
+				t.Parallel()
+				var own []testserver.TourStep
+				for index := at; index < len(steps); index += len(walks) {
+					own = append(own, steps[index])
+				}
+				walks[at] = repeatHidden(t, own)
+			})
+		}
+	})
+	var sentByAToken, stillTaken, refused []string
+	for _, walk := range walks {
+		sentByAToken, stillTaken, refused = append(sentByAToken, walk.sentByAToken...), append(stillTaken, walk.stillTaken...), append(refused, walk.refused...)
+	}
+	slices.Sort(sentByAToken)
+	slices.Sort(stillTaken)
+	if !slices.Equal(sentByAToken, stepsSentByAToken) {
+		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, stepsSentByAToken)
+	}
+	if !slices.Equal(stillTaken, stepsStillTaken) {
+		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, stepsStillTaken)
+	}
+	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites"} {
+		if !slices.Contains(refused, pattern) {
+			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
+		}
+	}
+}
+
+type hiddenRepeats struct {
+	sentByAToken, stillTaken, refused []string
+}
+
+func repeatHidden(t *testing.T, steps []testserver.TourStep) (found hiddenRepeats) {
+	t.Helper()
 	tour := witnessedTour(t)
-	refused := map[string]int{}
-	var sentByAToken, stillTaken []string
-	for _, step := range testserver.TourSteps() {
+	for _, step := range steps {
 		route := tour.StepRoute(t, step)
 		if !core.KeyedMethodForTest(route) {
 			continue
@@ -128,7 +165,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if request.As.Login == "" {
-				sentByAToken = append(sentByAToken, step.NameMethod())
+				found.sentByAToken = append(found.sentByAToken, step.NameMethod())
 				return
 			}
 			key := uuid.NewString()
@@ -161,12 +198,12 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			fresh := again
 			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
 				if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
-					stillTaken = append(stillTaken, step.NameMethod())
+					found.stillTaken = append(found.stillTaken, step.NameMethod())
 					return
 				}
 			}
 			if fresh != again || takesAProject {
-				refused[route.Pattern]++
+				found.refused = append(found.refused, route.Pattern)
 				if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
 					t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
 						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
@@ -196,19 +233,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 		})
 	}
-	slices.Sort(sentByAToken)
-	slices.Sort(stillTaken)
-	if !slices.Equal(sentByAToken, stepsSentByAToken) {
-		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, stepsSentByAToken)
-	}
-	if !slices.Equal(stillTaken, stepsStillTaken) {
-		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, stepsStillTaken)
-	}
-	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites"} {
-		if refused[pattern] == 0 {
-			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
-		}
-	}
+	return found
 }
 
 type repeatedWrite struct {
