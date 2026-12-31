@@ -357,9 +357,9 @@ export const CheckResultEventPayloadSchema = /* @__PURE__ */ lazySchema(
         check_block_id: z.string(),
         check_version: z.number().int(),
         when: CheckWhenSchema,
-        verdict: z.enum(["pass", "fail"]),
-        role: z.string(),
-        commit_sha: z.string(),
+        verdict: z.enum(["pass", "fail"]).optional(),
+        role: z.string().optional(),
+        commit_sha: z.string().optional(),
       })
       .readonly()
 );
@@ -375,8 +375,8 @@ export const CheckResultRetractedEventPayloadSchema = /* @__PURE__ */ lazySchema
         issue: z.string().optional(),
         check_issue: z.string(),
         check_block_id: z.string(),
-        commit_sha: z.string(),
-        reason: z.string(),
+        commit_sha: z.string().optional(),
+        reason: z.string().optional(),
       })
       .readonly()
 );
