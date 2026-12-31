@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
@@ -30,7 +31,7 @@ const (
 )
 
 var proxyPullTitles = map[int]string{
-	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index",
+	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep",
 }
 
 func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
@@ -108,12 +109,13 @@ func (read proxyRead) String() string {
 }
 
 // TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing: VAULT is private and names one of
-// two full members. A pull request whose stored head names an issue of VAULT's is a 404 to the other
-// member, with no word of its title: as the store answers it or as GitHub does, by its number under
-// pulls or under issues, with the repository in capitals or the number behind a zero, and after the
-// listed member's read has left GitHub's answer in the proxy's cache. A pull request of HUB's, one of
-// no issue, one whose head is not stored and one that does not exist answer both members the bytes they
-// answered before VAULT turned private, and so does each of VAULT's to the listed member.
+// two full members. A pull request whose stored head or whose delivery names an issue of VAULT's is a
+// 404 to the other member, with no word of its title: as the store answers it or as GitHub does, by
+// its number under pulls or under issues, with the repository in capitals or the number behind a
+// zero, and after the listed member's read has left GitHub's answer in the proxy's cache. A pull
+// request of HUB's, one of no issue, one whose head is not stored and one that does not exist answer
+// both members the bytes they answered before VAULT turned private, and so does each of VAULT's to
+// the listed member.
 func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -149,6 +151,12 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	seedProxyHead(t, database, 802, "HUB-1", true)
 	seedProxyHead(t, database, 803, "VAULT-1", false)
 	seedProxyHead(t, database, 804, "", true)
+	seedProxyHead(t, database, 806, "", true)
+	merged, vaultIssue := time.Now().UTC(), "VAULT-1"
+	if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: 806, Title: proxyPullTitles[806],
+		URL: "https://github.com/acme/web/pull/806", Author: "octocat", CreatedAt: &merged, MergedAt: &merged, IssueKey: &vaultIssue}); err != nil {
+		t.Fatalf("store the delivery of acme/web#806: %v", err)
+	}
 
 	hidden := []proxyRead{
 		{"repos/acme/web/pulls/801", ""},
@@ -157,6 +165,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 		{"repos/acme/web/pulls/801", githubapi.SourceGitHub},
 		{"repos/acme/web/issues/801", ""},
 		{"repos/acme/web/pulls/803", ""},
+		{"repos/acme/web/pulls/806", ""},
 	}
 	open := []proxyRead{
 		{"repos/acme/web/pulls/802", ""},
@@ -201,7 +210,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	outside := answers(proxyOutside, hidden)
 	for _, read := range hidden {
 		answer := outside[read]
-		if !strings.HasPrefix(answer, "404 ") || strings.Contains(answer, "narwhal") || strings.Contains(answer, "wombat") || strings.Contains(answer, "VAULT") {
+		if !strings.HasPrefix(answer, "404 ") || slices.ContainsFunc([]string{"narwhal", "wombat", "ocelot", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
 			t.Errorf("the outsider's read of %s, a pull request of VAULT's, answers %q, want a 404 without its title", read, answer)
 		}
 	}

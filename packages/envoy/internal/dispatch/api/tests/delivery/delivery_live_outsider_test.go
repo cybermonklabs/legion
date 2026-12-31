@@ -82,6 +82,7 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 	world.merge(t, 9073, "feat: wombat import", "", world.vault, hubSession)
 	world.merge(t, 9074, "feat: tapir index", world.vault, "", hubSession)
 	world.merge(t, 9075, "feat: fig repair", fig, fig, hubSession)
+	world.merge(t, 9077, "chore: kiwi bump", "", "", hubSession)
 	now := world.hub.Clock.Now()
 	upsertDeploy(t, database, 500, now.Add(-time.Hour), now.Add(-50*time.Minute))
 	deliverytest.ShipAsALinearHistory(t, database.Pool)
@@ -153,21 +154,31 @@ func (world *outsiderViewWorld) openBoth(t *testing.T) (listed, outside *outside
 	return listed, world.open(t, outsideMember)
 }
 
-func (page *outsiderPage) take(t *testing.T, what string) []byte {
+// outsiderFrame is one frame as a page was sent it, and the view that the page holds after it.
+type outsiderFrame struct {
+	sent []byte
+	view string
+	body json.RawMessage
+}
+
+func (page *outsiderPage) take(t *testing.T, what string) outsiderFrame {
 	t.Helper()
-	data := page.client.Take(t, what)
-	switch frame := testserver.DecodeSocketFrame(t, data).(type) {
+	taken := outsiderFrame{sent: page.client.Take(t, what)}
+	switch frame := testserver.DecodeSocketFrame(t, taken.sent).(type) {
 	case core.DeliveryLiveSnapshot:
-		page.bodies[frame.Sub] = frame.Body
+		taken.view, taken.body = frame.Sub, frame.Body
 	case core.DeliveryLiveDelta:
-		page.bodies[frame.Sub] = testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame)
+		taken.view, taken.body = frame.Sub, testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame)
 	case dispatchwire.LiveError:
 		t.Fatalf("waiting for %s: the socket sent %+v", what, frame)
 	}
-	return data
+	if taken.view != "" {
+		page.bodies[taken.view] = taken.body
+	}
+	return taken
 }
 
-func (page *outsiderPage) takeUntilP0(t *testing.T, title string) (frames [][]byte) {
+func (page *outsiderPage) takeUntilP0(t *testing.T, title string) (frames []outsiderFrame) {
 	t.Helper()
 	for !strings.Contains(string(page.bodies["timeline"]), title) || !strings.Contains(string(page.bodies["measures"]), title) {
 		frames = append(frames, page.take(t, "the P0 "+title+" in the timeline and the measures"))
@@ -191,14 +202,15 @@ func requireAllOf(t *testing.T, what string, body []byte, words []string) {
 	}
 }
 
-// TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews: VAULT is private and names one of two
-// full members. Both hold the timeline, the measures and the pipeline over real sockets. The listed
-// member's timeline shows VAULT's issue, its unowned P0, its component, its session and its three pull
-// requests: one that the delivery and the head both give to VAULT, one that the head alone gives to it,
-// and one that the delivery alone does. The outsider's three views show none of that, nor the key of
-// the VAULT parent that HUB's Fig repair has its priority from, and keep what HUB holds. A P0 and a
-// merge of VAULT's then reach the listed member, and no frame that the outsider is sent up to HUB's next
-// P0 names them. The pipeline names no issue and no pull request to anybody.
+// TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews: VAULT is private and names one of
+// two full members. Both hold the timeline, the measures and the pipeline over real sockets. The
+// listed member's timeline shows VAULT's issue, its unowned P0, its component, its session and its
+// three pull requests: one that the delivery and the head both give to VAULT, one that the head alone
+// gives to it, and one that the delivery alone does. The outsider's three views show none of that,
+// nor the key of the VAULT parent that HUB's Fig repair has its priority from, and keep what HUB
+// holds and the pull request that names no issue. A P0 and a merge of VAULT's then reach the listed
+// member, and no frame that the outsider is sent up to HUB's next P0 names them. The pipeline names
+// no issue and no pull request to anybody.
 func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -211,7 +223,7 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 		requireNothingOfVault(t, "the outsider's "+view, body, world.vaultMarkers)
 	}
 	requireAllOf(t, "the outsider's timeline", outside.bodies["timeline"],
-		[]string{"Plum harvest", "plum jam", "Fig repair", "fig repair", "Cherry outage", "Orchard", "Plum notes", "#9072", "#9075"})
+		[]string{"Plum harvest", "plum jam", "Fig repair", "fig repair", "Cherry outage", "Orchard", "Plum notes", "kiwi bump", "#9072", "#9075", "#9077"})
 	requireAllOf(t, "the outsider's measures", outside.bodies["measures"], []string{"Cherry outage", "Fig repair"})
 
 	world.merge(t, 9076, "feat: ibex export", world.vault, world.vault, vaultSession)
@@ -221,15 +233,15 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	world.file(t, "HUB", "Quince outage", map[string]any{"priority": 0})
 	world.hub.PassQuiet(t)
 	for _, frame := range outside.takeUntilP0(t, "Quince outage") {
-		requireNothingOfVault(t, "a frame to the outsider after VAULT's P0 and merge", frame,
+		requireNothingOfVault(t, "a frame to the outsider after VAULT's P0 and merge", frame.sent,
 			append([]string{"Ibex", "ibex", "#9076", "pull/9076"}, world.vaultMarkers...))
 	}
 }
 
-// TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: both members hold the three views while
-// VAULT is public, and both see it. VAULT then turns private to the listed member. A P0 of VAULT's and
-// one of HUB's follow: no frame that the outsider is sent names VAULT's, and once HUB's is there, the
-// outsider's views hold nothing of VAULT any more.
+// TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: both members hold the three views
+// while VAULT is public, and both see it. VAULT then turns private to the listed member. A P0 of
+// VAULT's and one of HUB's follow, and the timeline and the measures bring the outsider HUB's: each
+// view holds nothing of VAULT from its first frame on, and no frame names VAULT's new P0.
 func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -244,10 +256,10 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	listed.takeUntilP0(t, "Quince outage")
 	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], append([]string{"Ibex outage"}, world.vaultMarkers...))
 	for _, frame := range outside.takeUntilP0(t, "Quince outage") {
-		requireNothingOfVault(t, "a frame to the outsider after VAULT turned private", frame, []string{"Ibex"})
-	}
-	for view, body := range outside.bodies {
-		requireNothingOfVault(t, "the outsider's open page: its "+view, body, world.vaultMarkers)
+		requireNothingOfVault(t, "a frame to the outsider after VAULT turned private", frame.sent, []string{"Ibex"})
+		if frame.view != "" {
+			requireNothingOfVault(t, "after a frame since VAULT turned private the outsider's "+frame.view, frame.body, world.vaultMarkers)
+		}
 	}
 }
 
@@ -258,9 +270,9 @@ func withoutClock(body json.RawMessage) string {
 }
 
 // TestTheDeliveryViewsAreTheSameBytesForEveryMemberWhileNothingIsPrivate: with VAULT public both
-// members are sent the same bytes in each of the three views, but for the window's ends and the time of
-// the read, which are the clock's. The listed member is sent them again while VAULT is private, and the
-// outsider once it is public again.
+// members are sent the same bytes in each of the three views, but for the window's ends and the time
+// of the read, which are the clock's. The listed member is sent them again while VAULT is private,
+// and the outsider once it is public again.
 func TestTheDeliveryViewsAreTheSameBytesForEveryMemberWhileNothingIsPrivate(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)

@@ -23,6 +23,9 @@ const (
 	vaultUnrankedPull = 907103
 	hubLeftPull       = 907104
 	vaultLeftPull     = 907105
+	noIssuePull       = 907106
+	deliveredPull     = 907107
+	rankAlonePull     = 907108
 )
 
 func outsiderPullHead(number int) string { return fmt.Sprintf("head-%d", number) }
@@ -61,6 +64,9 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 				{Number: vaultUnrankedPull, Head: outsiderPullHead(vaultUnrankedPull), Reason: mergebot.LeftOutCheckNotPassed, Check: "the wombat check of VAULT-1"},
 				{Number: hubLeftPull, Head: outsiderPullHead(hubLeftPull), Rank: underVault, Reason: mergebot.LeftOutCheckNotPassed, Check: "the plum check"},
 				{Number: vaultLeftPull, Head: outsiderPullHead(vaultLeftPull), Rank: outsiderRank("VAULT-3", "VAULT"), Reason: mergebot.LeftOutCheckNotPassed, Check: "the ocelot check"},
+				{Number: noIssuePull, Head: outsiderPullHead(noIssuePull), Reason: mergebot.LeftOutCheckNotPassed, Check: "the plum lint of no issue"},
+				{Number: deliveredPull, Head: outsiderPullHead(deliveredPull), Reason: mergebot.LeftOutCheckNotPassed, Check: "the civet check"},
+				{Number: rankAlonePull, Head: outsiderPullHead(rankAlonePull), Rank: outsiderRank("VAULT-1", "VAULT"), Reason: mergebot.LeftOutCheckNotPassed, Check: "the gharial check"},
 			},
 		}},
 		reads: []mergebot.QueueRead{
@@ -74,6 +80,9 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 			ended(vaultRankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(1, 30), 101, "//vault:narwhal_test"),
 			ended(vaultUnrankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(3, 30), 102, "//vault:wombat_test"),
 			ended(hubRankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(7, 30), 104, "//hub:plum_test"),
+			ended(noIssuePull, mergebot.OutcomeLeftOwnFailure, shadowAt(11, 30), 106, "//tools:plum_lint"),
+			ended(deliveredPull, mergebot.OutcomeLeftOwnFailure, shadowAt(11, 31), 107, "//vault:civet_test"),
+			ended(rankAlonePull, mergebot.OutcomeLeftOwnFailure, shadowAt(11, 32), 108, "//vault:gharial_test"),
 		},
 		causes: []mergebot.RunCause{
 			{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(1, 30), Verdict: "leaves", Named: []int{vaultRankedPull}, Tests: []string{"//vault:narwhal_test"}},
@@ -104,6 +113,12 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		apitest.WriteHeadOnBase(t, database, shadowRepo, pull.number, outsiderPullHead(pull.number), "open", issue, "main")
 		apitest.SeedExec(t, database, "the pull request's title", `update pull_request_heads set title = $1 where number = $2`, "feat: "+pull.title, pull.number)
 	}
+	for _, number := range []int{noIssuePull, deliveredPull, rankAlonePull} {
+		apitest.WriteHeadOnBase(t, database, shadowRepo, number, outsiderPullHead(number), "open", "", "main")
+	}
+	delivered, vaultIssue := apitest.HubPR(deliveredPull, shadowAt(12, 0)), "VAULT-1"
+	delivered.Repo, delivered.Title, delivered.IssueKey = shadowRepo, "feat: Quokka ledger", &vaultIssue
+	apitest.UpsertPR(t, database, delivered)
 
 	staging := stagingDayRow(t, database, shadowRepo, shadowAt(4, 0), members)
 	apitest.SeedExec(t, database, "the departures", `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test) values
@@ -131,20 +146,22 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 }
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages: a batch holds a pull request of
-// VAULT's and one of HUB's, and leaves out two more of VAULT's, one whose rank the pass had not read, and
-// one of HUB's that ranks by an issue of VAULT's; the staging, the journal, the tested trees and the
-// shadow report hold them too. Once VAULT is private, bob, whom its list does not name, finds on none of
-// the five pages VAULT's key, a title, or a test or check that one of its pull requests failed. A test
-// that a run lays to pull requests of both projects, or to none of its members, is one of VAULT's. HUB's
-// own tests and checks stay as often as before, and so do the numbers of VAULT's pull requests. Alice,
-// whom the list names, is answered the bytes of before, and so is bob while VAULT is public.
+// VAULT's and one of HUB's. It leaves out four more of VAULT's, which the head, the delivery, the
+// rank alone or the head and the rank give to VAULT, one of HUB's that ranks by an issue of VAULT's,
+// and one that names no issue; the staging, the journal, the tested trees and the shadow report hold
+// them too. Once VAULT is private, bob, whom its list does not name, finds on none of the five pages
+// VAULT's key, a title, or a test or check that one of its pull requests failed. A test that a run
+// lays to pull requests of both projects, or to none of its members, is one of VAULT's. The tests and
+// checks of HUB's pull request and of the one with no issue stay as often as before, and so do the
+// numbers of VAULT's pull requests. Alice, whom the list names, is answered the bytes of before, and
+// so is bob while VAULT is public.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T) {
 	t.Parallel()
 	handler, makeVault := mergeBotOutsiderHandler(t)
 	routes := []string{"groups", "staging", "journal", "tree-checks", "shadow"}
-	markers := []string{"VAULT", "vault", "Quokka", "Axolotl", "Kakapo", "narwhal", "wombat", "ocelot", "manatee", "dugong"}
+	markers := []string{"VAULT", "vault", "Quokka", "Axolotl", "Kakapo", "narwhal", "wombat", "ocelot", "manatee", "dugong", "civet", "gharial"}
 	kept := []string{"plum"}
-	for _, number := range []int{vaultRankedPull, vaultUnrankedPull, vaultLeftPull} {
+	for _, number := range []int{vaultRankedPull, vaultUnrankedPull, vaultLeftPull, deliveredPull, rankAlonePull} {
 		kept = append(kept, fmt.Sprintf(`"number":%d`, number))
 	}
 	read := func(login string) map[string]string {
@@ -170,10 +187,10 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 
 	before := read("alice")
 	for route, words := range map[string][]string{
-		"groups":  {"VAULT-1", "the wombat check", "the ocelot check", "the plum check"},
+		"groups":  {"VAULT-1", "the wombat check", "the ocelot check", "the civet check", "the gharial check", "the plum check", "the plum lint"},
 		"staging": {"dispatch://VAULT-1/comment/comment-one", "//vault:narwhal_test", "//vault:wombat_test", "//hub:plum_test"},
 		"shadow": {"VAULT-1", "the wombat check", "the ocelot check", "the plum check", "//vault:narwhal_test", "//vault:wombat_test",
-			"//shared:manatee_test", "//shared:dugong_test", "//hub:plum_test", "bot_ran_ci"},
+			"//vault:civet_test", "//vault:gharial_test", "//shared:manatee_test", "//shared:dugong_test", "//hub:plum_test", "//tools:plum_lint", "bot_ran_ci"},
 		"journal": {outsiderPullHead(vaultRankedPull)}, "tree-checks": {outsiderPullHead(vaultRankedPull)},
 	} {
 		for _, word := range words {
