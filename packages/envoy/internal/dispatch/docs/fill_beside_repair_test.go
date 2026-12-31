@@ -177,7 +177,7 @@ func openBeside(t *testing.T, documents, items, issues int) *besideRig {
 		select 'CORE-' || n, 'CORE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'W' || lpad(n::text, 6, '0') from generate_series(10, 9 + $1::int) n`, issues)
 	membershipExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select 'issue', i.key, i.title, md5(i.title), md5(i.title),
-			(select ('[' || string_agg((random() * length(i.key))::real::text, ',') || ']')::vector from generate_series(1, 1536)), $1, now()
+			(select ('[' || string_agg((random() + 0 * g + 0 * length(i.key))::real::text, ',') || ']')::vector from generate_series(1, 1536) g), $1, now()
 		from issues i where i.number >= 10 on conflict (kind, id) do update
 			set embedding = excluded.embedding, model = excluded.model, embedded_hash = embeddings.content_hash, embedded_at = now()`, embed.BedrockModel)
 	rig.queue = embedqueue.Deps{Store: rig.embeds, Embedder: new(newVectorEmbedder), Holder: uuid.New()}
