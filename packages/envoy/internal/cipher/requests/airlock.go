@@ -817,6 +817,11 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	}
 	enr.ID = conn.EnrollmentID
 	enr.roster = m.rosterRead(enr)
+	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
+	if err != nil {
+		return AirlockConnection{}, err
+	}
+	ctx = m.expectCredential(ctx, enr, slices.Collect(maps.Keys(held)), set)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -831,10 +836,6 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, personPodActsForNobody()
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
-	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
-	if err != nil {
-		return AirlockConnection{}, err
-	}
 	withheld, err := m.withheldOf(ctx, conn.EnrollmentID)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -1019,6 +1020,9 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		return nil, err
 	}
 	enr.roster = m.rosterRead(enr)
+	for _, g := range grants {
+		ctx = m.expectCredential(ctx, enr, slices.Collect(maps.Keys(g.held)), set)
+	}
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return nil, err
