@@ -1097,7 +1097,7 @@ describe("clearRefusal", () => {
       handle.actFor("ses_a");
       return handle.claimRole("alpha", { soft: true });
     });
-    expect(claimed).toEqual({ claimed: false });
+    expect(claimed).toEqual({ claimed: false, holder: "ses_newer" });
     expect(state.refusalFor("ses_a")).toBe("alpha");
     state.clearRefusal("ses_a");
     expect(state.refusalFor("ses_a")).toBeUndefined();
@@ -1648,12 +1648,26 @@ describe("claimRole", () => {
       handle.actFor("ses_a");
       return handle.claimRole("alpha", { soft: true });
     });
-    expect(claimed).toEqual({ claimed: false });
+    expect(claimed).toEqual({ claimed: false, holder: "ses_newer" });
     expect(state.heldRole()).toBeUndefined();
     expect(state.refusalFor("ses_a")).toBe("alpha");
     expect(warnings.at(-1)?.message).toBe(
       "envoy: role held by another live session; not reclaimed"
     );
+  });
+
+  test("a refused claim of a second role that keeps the held role leaves that role as it was", async () => {
+    const harness = createHarness();
+    const { state, control } = harness;
+    await harness.hold("alpha", "ses_a");
+    control.setRole = async () => ({ claimed: false, holder: "ses_newer" });
+    const claimed = await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.claimRole("beta", { soft: true, keepsHeldRole: true });
+    });
+    expect(claimed).toEqual({ claimed: false, holder: "ses_newer" });
+    expect(state.heldRole()).toBe("alpha");
+    expect(state.refusalFor("ses_a")).toBeUndefined();
   });
 
   test("a claim the listener refused after the task's deadline records nothing at all", async () => {
