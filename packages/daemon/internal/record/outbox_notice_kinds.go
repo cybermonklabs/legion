@@ -1,6 +1,7 @@
 package record
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -38,11 +39,7 @@ func (n ControllerNotice) validateObligation() error {
 }
 
 const (
-	TriageNotice              NoticeKind = "triage"
-	SlotFreeNotice            NoticeKind = "slot-free"
-	TodoNotice                NoticeKind = "todo"
 	TickNotice                NoticeKind = "tick"
-	ParkedDecisionNotice      NoticeKind = "parked-decision"
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"
@@ -50,9 +47,6 @@ const (
 	TreeStalledNotice         NoticeKind = "tree-stalled"
 	PodWaitHeldNotice         NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice     NoticeKind = "memory-guard-kill"
-	ProjectPausedNotice       NoticeKind = "project-paused"
-	ProjectResumedNotice      NoticeKind = "project-resumed"
-	IntakeGaveUpNotice        NoticeKind = "intake-gave-up"
 	ClosedCheckFailedNotice   NoticeKind = "closed-check-failed"
 	MergeUnreadNotice         NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice   NoticeKind = "claim-write-refused"
@@ -74,6 +68,8 @@ const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 
+const MessageRefusedNotice NoticeKind = "message-refused"
+
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
@@ -93,4 +89,26 @@ const (
 func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
 	class, classed := controllerNoticeClasses[kind]
 	return class, classed
+}
+
+// retiredControllerNoticeKinds are the controller notices an earlier release queued and this one
+// no longer sends.
+var retiredControllerNoticeKinds = []NoticeKind{
+	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
+}
+
+// RetiredControllerNotice names the kind of a queued controller notice that an earlier release
+// wrote and this one settles unsent.
+func RetiredControllerNotice(row OutboxRow) (NoticeKind, bool) {
+	if row.Kind != OutboxKindControllerNotice {
+		return "", false
+	}
+	var notice struct {
+		Kind NoticeKind `json:"kind"`
+	}
+	if err := json.Unmarshal(row.Payload, &notice); err != nil {
+		return "", false
+	}
+	return notice.Kind, slices.Contains(retiredControllerNoticeKinds, notice.Kind)
 }
