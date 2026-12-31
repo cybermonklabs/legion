@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Not parallel: SetTransport changes the process-wide HTTP transport.
+//nolint:paralleltest // SetTransport changes the process-wide HTTP transport.
 func TestSessionCredentialRenewsWithRotatedSignInClientSecret(t *testing.T) {
 	requireSessionCacheOS(t)
 	base := ownTransport(t)

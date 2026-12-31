@@ -128,6 +128,11 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	}
 	if c.client == nil || c.clientKey != key {
 		c.client, c.clientKey, c.held, c.refused = client, key, nil, ""
+	} else if person, ok := client.Client.subject.(*PersonIdentity); ok {
+		previous, _ := c.client.Client.subject.(*PersonIdentity)
+		if previous == nil || previous.Flow.ClientSecret != person.Flow.ClientSecret || previous.RefreshToken != person.RefreshToken {
+			c.client.Client.subject = person
+		}
 	}
 	now := c.client.Client.Now()
 	if c.held != nil && sessionTokenFresh(c.held.token, key.Scope, now) {
