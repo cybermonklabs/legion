@@ -176,7 +176,7 @@ func TestEachLogQueueNamesItselfInItsWarn(t *testing.T) {
 	t.Cleanup(func() { os.Stderr = saved })
 	os.Stderr = stderr
 
-	state := &startupState{met: metrics.New(), log: &switchedLines{direct: io.Discard}}
+	state := &startupState{met: metrics.New(), log: &switchedLines{direct: io.Discard}, signals: context.Background()}
 	closeLogLines, closeAccessLines := state.startLogLines(), state.startAccessLines()
 	tooLong := make([]byte, queuedByteCap+1)
 	for i, lines := range []*accesslog.Lines{state.diagnostics, state.stopReport, state.accessLines} {
