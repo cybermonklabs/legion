@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -102,8 +101,8 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		r.dropClosedChildNotice(row, "first destination is no longer an active workflow ancestor")
 		return nil
 	}
-	if err := r.keepClosedChildNotice(ctx, row, queued); err != nil {
-		return err
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, row.FirstPublish.DedupeKey); err != nil {
+		return fmt.Errorf("keep the key of the closed-child check notice of %s: %w", row.Issue, err)
 	}
 	taken, err := r.publishTo(ctx, row, topic, row.FirstPublish.Message, notice)
 	if outcome, over := unreadEnd(taken, err); over {
@@ -131,43 +130,14 @@ func (r *outbox) dropClosedChildNotice(row record.OutboxRow, reason string) {
 	r.log.Info("outbox closed-child notice finished without publishing", "row", row.ID, "issue", row.Issue, "reason", reason)
 }
 
-// publishedClosedChildNotice is what a closed-child check notice's published key keeps
-// (store.KeepPublishedNotice): its issue and its outbox payload as the composition offered it, proof
-// included and no copy counted.
-type publishedClosedChildNotice struct {
-	Issue  string          `json:"issue"`
-	Notice json.RawMessage `json:"notice"`
-}
-
-// keepClosedChildNotice keeps the key the notice goes out under, before each attempt, with the notice
-// as it was offered: the publish carries the plain notice alone and the row is gone once published,
-// so Envoy's stored notice of the publish is held to what the key keeps (closedChildException).
-// Each attempt keeps the same notice, so the key and its notice live 72 hours from the latest.
-func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) error {
-	offered, _ := queued.Notice.Published(row.ID)
-	offered.Resends = 0
-	encoded, err := record.NewOutboxRow(row.Issue, record.ClosedChildCheckNotice{Notice: offered, Proof: queued.Proof}, row.CreatedAt)
-	if err != nil {
-		return fmt.Errorf("encode the closed-child check notice of %s to keep with its key: %w", row.Issue, err)
-	}
-	kept, err := json.Marshal(publishedClosedChildNotice{Issue: row.Issue, Notice: encoded.Payload})
-	if err != nil {
-		return fmt.Errorf("encode the closed-child check notice of %s to keep with its key: %w", row.Issue, err)
-	}
-	if err := store.KeepPublishedNotice(ctx, r.pool, row.FirstPublish.DedupeKey, kept); err != nil {
-		return fmt.Errorf("keep the key of the closed-child check notice of %s: %w", row.Issue, err)
-	}
-	return nil
-}
-
 // closedChildCopyLapsed reports whether queued is a copy queued more than 72 hours ago
-// (store.PublishedControllerNoticeRetention, the time a published key is kept). This release queues no
-// copy of a closed-child check notice, so queued is a copy that an earlier release left in the outbox,
-// with its mark, reholdMark of the count it copies from, written in the transaction that queued it and
-// never deleted: a copy with no mark is lapsed too. Delivery drops a lapsed copy before any
-// read or route, so a copy that can never reach its architect (Dispatch never answers, no ancestor
-// architect runs, no holder answers) ends within its 72 hours and one retry's wait, at most 64 s
-// (fault.Backoff), and the way back of 20261228153522 waits out every copy on time alone.
+// (store.PublishedControllerNoticeRetention). This release queues no copy of a notice, so queued is a
+// copy that an earlier release left in the outbox, with its mark, reholdMark of the count it copies
+// from, written in the transaction that queued it and never deleted: a copy with no mark is lapsed too.
+// Delivery drops a lapsed copy before any read or route, so a copy that can never reach its architect
+// (Dispatch never answers, no ancestor architect runs, no holder answers) ends within its 72 hours and
+// one retry's wait, at most 64 s (fault.Backoff), and the way back of 20261228153522 waits out every
+// copy on time alone.
 func (r *outbox) closedChildCopyLapsed(ctx context.Context, queued record.ClosedChildCheckNotice) (bool, error) {
 	if queued.ResendOf == 0 {
 		return false, nil

@@ -2,7 +2,7 @@
 
 `count-filters.ts` drives `c-count-filters` against a real Dispatch over HTTP, without Playwright or a browser.
 It compares each count read with the actual web app rules over the same caller's `GET /api/v1/inbox` rows, for two people, P and Q.
-The count reads are `GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`, beside the unread count the Inbox number adds (`GET /api/v1/me/replies?kind=reply,agent&limit=1`, as `myRepliesCountQuery` reads it).
+The count reads are `GET /api/v2/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`, beside the unread count the Inbox number adds (`GET /api/v1/me/replies?kind=reply,agent&limit=1`, as `myRepliesCountQuery` reads it).
 The rules are imported from `packages/dispatch/web/src`: `waitingOnYou` (`features/inbox/BlockedOnYou.tsx`), `tallyBySession` (`features/agents/ask-tally.ts`) and `sessionIssueKeys` (`features/agents/agent-search.ts`).
 They run on each caller's actual HTTP rows, not copied rules or fixtures.
 

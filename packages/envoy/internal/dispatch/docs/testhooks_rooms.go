@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -537,4 +538,33 @@ func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point 
 	logTo(logger).Info("dispatch: test hook parked a live document write", "room", artifactID, "point", string(point))
 	pause.hold(context.Background())
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+}
+
+type resolutionWaits struct{ waiting atomic.Int64 }
+
+func (w *resolutionWaits) begin() { w.waiting.Add(1) }
+
+func (w *resolutionWaits) end() { w.waiting.Add(-1) }
+
+func (cursor *roomCursor) resolutionWaiters() int {
+	if cursor == nil {
+		return 0
+	}
+	return int(cursor.resolutionWaits.waiting.Load())
+}
+
+type frameCount struct {
+	frames          int
+	framesBeforeEnd int
+}
+
+func (c *frameCount) admit() { c.frames++ }
+
+func (c *frameCount) keepAtEnd() { c.framesBeforeEnd = c.frames }
+
+func (e *socketEnd) framesWrittenBeforeEnd() (int, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.noteEnd()
+	return e.framesBeforeEnd, e.ended
 }

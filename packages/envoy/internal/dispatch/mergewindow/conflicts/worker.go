@@ -204,6 +204,7 @@ type handler struct {
 	clock          deadlineClock
 	observePut     func(k int, kept bool)
 	stall          time.Duration
+	relay          string
 	pause          func(req Request)
 }
 

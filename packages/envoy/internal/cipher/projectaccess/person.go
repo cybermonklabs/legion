@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -22,19 +21,11 @@ func (c *Client) failureTTL() time.Duration {
 }
 
 type cachedPerson struct {
-	kind   string
-	held   *bool
-	asOf   time.Time
-	until  time.Time
-	at     time.Time
-	counts accesscount.Counts
-}
-
-// personUse is what one reader takes from a person's answer: how long an answer is young, and whether it
-// refuses the person what the reader asks for.
-type personUse struct {
-	keep    func(cachedPerson) time.Duration
-	refuses func(cachedPerson) bool
+	kind  string
+	held  *bool
+	asOf  time.Time
+	until time.Time
+	at    time.Time
 }
 
 type failedRead struct {
@@ -67,14 +58,11 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 	if person == "" {
 		return "", errors.New("projectaccess: a member kind is asked of a person, and none was named")
 	}
-	answer, err := c.personAnswer(ctx, person, personUse{
-		keep: func(cached cachedPerson) time.Duration {
-			if !knownKind(cached.kind) {
-				return c.failureTTL()
-			}
-			return CacheTTL
-		},
-		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
+	answer, err := c.personAnswer(ctx, person, func(cached cachedPerson) time.Duration {
+		if !knownKind(cached.kind) {
+			return c.failureTTL()
+		}
+		return CacheTTL
 	})
 	if err != nil {
 		if c.kept != nil && Unanswered(err) {
@@ -110,10 +98,7 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 	if person == "" {
 		return PersonAnswer{}, errors.New("projectaccess: a person's answer is asked of a person, and none was named")
 	}
-	answer, err := c.personAnswer(ctx, person, personUse{
-		keep:    func(cachedPerson) time.Duration { return CacheTTL },
-		refuses: func(answer cachedPerson) bool { return answer.held != nil && *answer.held },
-	})
+	answer, err := c.personAnswer(ctx, person, func(cachedPerson) time.Duration { return CacheTTL })
 	switch {
 	case err != nil:
 		return PersonAnswer{}, err
@@ -129,13 +114,12 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 	return read, nil
 }
 
-func (c *Client) personAnswer(ctx context.Context, person string, use personUse) (cachedPerson, error) {
-	basis := c.basisOf(ctx, accesscount.Person(person))
+func (c *Client) personAnswer(ctx context.Context, person string, keep func(cachedPerson) time.Duration) (cachedPerson, error) {
 	if isAskedNow(ctx) {
-		return c.personAnswerNow(ctx, person, use, basis)
+		return c.personAnswerNow(ctx, person, keep)
 	}
 	c.mu.Lock()
-	if cached, ok := c.people[person]; ok && c.now().Sub(cached.at) < use.keep(cached) && basis.takes(cached.counts, use.refuses(cached)) {
+	if cached, ok := c.people[person]; ok && c.now().Sub(cached.at) < keep(cached) {
 		c.mu.Unlock()
 		return cached, nil
 	}
@@ -165,23 +149,20 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse)
 	}
 	select {
 	case <-flight.done:
-		if flight.err == nil && !basis.takes(flight.answer.counts, use.refuses(flight.answer)) {
-			basis.decision.Move()
-		}
 		return flight.answer, flight.err
 	case <-ctx.Done():
 		return cachedPerson{}, fmt.Errorf("projectaccess: ask dispatch about %s: %w", person, ctx.Err())
 	}
 }
 
-func (c *Client) personAnswerNow(ctx context.Context, person string, use personUse, basis basis) (cachedPerson, error) {
+func (c *Client) personAnswerNow(ctx context.Context, person string, keep func(cachedPerson) time.Duration) (cachedPerson, error) {
 	c.mu.Lock()
-	if cached, ok := c.people[person]; ok && !fresh(ctx) && c.now().Sub(cached.at) < use.keep(cached) && basis.takes(cached.counts, use.refuses(cached)) {
+	if cached, ok := c.people[person]; ok && !fresh(ctx) && c.now().Sub(cached.at) < keep(cached) {
 		c.mu.Unlock()
 		return cached, nil
 	}
 	c.mu.Unlock()
-	answer, err := c.readPerson(ctx, person)
+	answer, err := c.readPerson(ctx, person, c.now())
 	if err != nil && ctx.Err() != nil {
 		return cachedPerson{}, err
 	}
@@ -195,7 +176,7 @@ func (c *Client) personAnswerNow(ctx context.Context, person string, use personU
 }
 
 func (c *Client) askPerson(ctx context.Context, person string, flight *personFlight) {
-	answer, err := c.readPerson(ctx, person)
+	answer, err := c.readPerson(ctx, person, c.now())
 	if err == nil {
 		c.keepPerson(ctx, person, answer)
 	}
@@ -223,9 +204,7 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 	}
 }
 
-func (c *Client) readPerson(ctx context.Context, person string) (cachedPerson, error) {
-	counts := c.counts(ctx, accesscount.Person(person))
-	asked := c.now()
+func (c *Client) readPerson(ctx context.Context, person string, asked time.Time) (cachedPerson, error) {
 	var answer struct {
 		MemberKind   string    `json:"member_kind"`
 		Held         *bool     `json:"held"`
@@ -239,5 +218,5 @@ func (c *Client) readPerson(ctx context.Context, person string) (cachedPerson, e
 	if status == http.StatusNotFound {
 		return cachedPerson{}, fmt.Errorf("projectaccess: dispatch answered %d with no answer for %s", status, person)
 	}
-	return cachedPerson{kind: answer.MemberKind, held: answer.Held, asOf: answer.AsOf, until: answer.NotHeldUntil, at: asked, counts: counts}, nil
+	return cachedPerson{kind: answer.MemberKind, held: answer.Held, asOf: answer.AsOf, until: answer.NotHeldUntil, at: asked}, nil
 }

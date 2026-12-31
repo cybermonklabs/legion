@@ -28,9 +28,8 @@ var openP0Descent = `with recursive ` + refs.IssueInheritingDescent("p0",
 	`
 
 var (
-	unownedP0Query             = openP0Descent + `select key, title from p0 where ` + unownedP0Rule + ` order by project_key, number`
-	projectUnownedP0Query      = openP0Descent + `select key, title from p0 where project_key = $1 and ` + unownedP0Rule + ` order by number`
-	projectUnownedP0CountQuery = openP0Descent + `select count(*) from p0 where project_key = $1 and ` + unownedP0Rule
+	unownedP0Query        = openP0Descent + `select key, title from p0 where ` + unownedP0Rule + ` order by project_key, number`
+	projectUnownedP0Query = openP0Descent + `select key, title from p0 where project_key = $1 and ` + unownedP0Rule + ` order by number`
 )
 
 func ListUnownedP0(ctx context.Context, q store.Queryer, project string) ([]UnownedIssue, error) {
@@ -52,10 +51,4 @@ func ListUnownedP0(ctx context.Context, q store.Queryer, project string) ([]Unow
 		issues = append(issues, issue)
 	}
 	return issues, rows.Err()
-}
-
-func CountUnownedP0(ctx context.Context, q store.Queryer, project string) (int, error) {
-	var count int
-	err := q.QueryRow(ctx, projectUnownedP0CountQuery, project).Scan(&count)
-	return count, err
 }

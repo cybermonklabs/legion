@@ -81,6 +81,13 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 		if measure.Quiet <= a.stalledTreeNotice || working[root.Key] || holds.allWait(members[root.Key], canMove) {
 			continue
 		}
+		stands, err := a.lockOrOwePass(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		if !stands {
+			continue
+		}
 		marked, err := markTreeStallNotice(ctx, tx, a.project, root.Key, measure.MovedAt)
 		if err != nil {
 			return err
@@ -128,7 +135,7 @@ func stalledTreeClaims(ctx context.Context, tx pgx.Tx, project string, keys []st
 		}
 		claims = append(claims, held)
 		switch state {
-		case supervise.StateQueued, supervise.StateIdle, supervise.StateFailed:
+		case supervise.StateQueued, supervise.StateIdle, supervise.StateFailed, supervise.StateExhausted:
 		case supervise.StateReady:
 			if _, open := supervise.OpenTurnOf(lastTurnStart.Time, lastTurnEnd.Time); open {
 				working[memberOf[held.Issue]] = true
