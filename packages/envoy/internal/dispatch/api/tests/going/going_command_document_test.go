@@ -50,6 +50,7 @@ func TestACommandBarSuggestionsUndoTakesOutItsSuggestionAlone(t *testing.T) {
 	apitest.RequireCommandStatus(t, "write a later version through the ordinary edit route", changed, http.StatusOK)
 	later := testserver.CommandDocumentState{Markdown: strings.Replace(testserver.CommandDocumentBefore, "Harbour access.", "Harbour access notice.", 1), Version: 2, VersionCount: 2}
 	f.RequireDocument(t, "after a later edit, before Undo", later)
+	f.RequireRunOffersUndo(t, apitest.CommandBarRuns+"/"+plan.Run)
 	res := apitest.ReverseCommand(f.Alice, apitest.CommandBarRuns+"/"+plan.Run)
 	apitest.RequireCommandStatus(t, "Undo the run with an open suggestion", res, http.StatusOK)
 	undo := apitest.DecodeBody[goingplan.Undo](t, res)
