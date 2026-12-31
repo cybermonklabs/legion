@@ -75,11 +75,13 @@ var issueKeyPathAnswers = map[string]struct {
 // intents; it compares dpop_proofs and session_owners by identity (jti and htu, session and login),
 // and a request may add only its own proof and its session's tie. A write that changes tables by
 // design names them, and leaves the key in no value there, but for the issue of the run context
-// that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
-// answered, and for the relay and the outbox; work they do not track is not judged. The path parts
-// cover the wildcards of the routes' paths, test hooks' included, and the body parts the fields of
-// their bodies, each part a fixed slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
-// checks that the parts together run each case once and every row of the census.
+// that POST /api/v2/going-runs records, and the issue of a declared check that POST
+// /api/v2/projects/{key}/test-reports stores as the report sent it and refuses in its receipt. The
+// window waits for the detached work of the servers that answered, and for the relay and the
+// outbox; work they do not track is not judged. The path parts cover the wildcards of the routes'
+// paths, test hooks' included, and the body parts the fields of their bodies, each part a fixed
+// slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow checks that the parts together run
+// each case once and every row of the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
 }
@@ -356,9 +358,10 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	what := row.Name() + " naming " + unborn
 	answer := apitest.AnsweredAtOnce(t, window.hold, handler, pid, sending, what)
 	var answered struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-		ID    string `json:"id"`
+		Code     string `json:"code"`
+		Error    string `json:"error"`
+		ID       string `json:"id"`
+		ReportID int64  `json:"report_id"`
 	}
 	_ = json.Unmarshal(answer.Body.Bytes(), &answered)
 	switch {
@@ -367,18 +370,21 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	case row.namesKey && !window.key.in(answered.Error):
 		t.Fatalf("%s answered %d %s, whose message does not name %s", what, answer.Code, answer.Body.String(), unborn)
 	}
-	keptRun := ""
+	var kept keptRecord
 	if slices.Contains(row.writes, "going_runs") {
-		keptRun = answered.ID
+		kept.run = answered.ID
 	}
-	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
+	if slices.Contains(row.writes, "test_reports") {
+		kept.report = answered.ReportID
+	}
+	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), kept)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
 	if len(row.writes) == 0 {
 		return
 	}
-	if later, _ := window.Since(after).Problems(t, nil, "", "", ""); len(later) > 0 {
+	if later, _ := window.Since(after).Problems(t, nil, "", "", keptRecord{}); len(later) > 0 {
 		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 	}
 }
@@ -834,6 +840,13 @@ func issueKeyBodyRows() []issueKeyRow {
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
+		writing(answered("POST /api/v2/projects/{key}/test-reports", "inventory.declarations[].checks[].issue", http.StatusCreated, "", fromStep("", pathProject),
+			func(body map[string]any, unborn string) {
+				report := apitest.TestReportBody(apitest.SpecResultsCommit, "main", "push", nil, apitest.TestReportDeclared{
+					TestID: "TestACheckOfAnIssueNotYetCreated", File: "census_test.go", Issue: unborn, Block: "b-k1", Revision: 1, Outcome: "pass",
+				})
+				body["inventory"], body["outcomes"] = report["inventory"], report["outcomes"]
+			}), "test_reports"),
 		refused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
 			only(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
@@ -1196,6 +1209,20 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			select $1, coalesce(max(seq), 0) + 1, 'plant', '{}', $2::jsonb, false from events where project_key = $1`, project, payload)
 	}
 	claim := `{"claim": "` + testserver.ClaimTokenOf(key, "implementer") + `"}`
+	reportOf := func(planted *int64, payload, receipt string) func(*testing.T) {
+		return func(t *testing.T) {
+			t.Helper()
+			if err := database.Pool.QueryRow(context.Background(), `insert into test_reports (project, repository, repository_id, repository_owner_id,
+				commit_sha, tested_sha, workflow, publisher, event, ref, check_run_id, run_id, run_attempt, run_kind, branch, payload_sha256, payload, receipt)
+				values ($1, 'plant/repository', 1, 1, 'plant', 'plant', 'plant', 'plant', 'push', 'refs/heads/main', 1, 1, 1, 'main', 'main',
+					gen_random_uuid()::text, $2::jsonb, $3::jsonb) returning id`, project, payload, receipt).Scan(planted); err != nil {
+				t.Fatalf("plant a test report: %v", err)
+			}
+		}
+	}
+	declared := `{"inventory": {"declarations": [{"test_id": "t", "checks": [{"issue": "` + key + `", "block": "b-k1", "revision": 1}]}]}}`
+	refused := `{"report_id": 0, "refused": [{"issue": "` + key + `", "block": "b-k1", "test_id": "t"}]}`
+	var keptReport, namingReport, unrefusedReport int64
 	const writer = "ses-of-the-request"
 	for _, window := range []struct {
 		name    string
@@ -1204,6 +1231,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 		before  func(*testing.T)
 		send    func(*testing.T)
 		want    []string
+		kept    *int64
 	}{
 		{name: "a window with no request", repeats: 3, send: func(*testing.T) {}},
 		{name: "a window with a GET", repeats: 3, send: func(t *testing.T) {
@@ -1231,6 +1259,14 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			(login, idempotency_key, request_digest, method, path, leased_at, status, response)
 			values ('alice', gen_random_uuid()::text, 'plant', 'POST', '/api/v2/plant', null, 200, convert_to($1, 'UTF8'))`,
 			`{"issue": "`+key+`"}`), want: []string{"request_keys.response = "}},
+		{name: "a test report that keeps the key as a declared check that it refused", writes: []string{"test_reports"}, kept: &keptReport,
+			send: reportOf(&keptReport, declared, refused)},
+		{name: "a test report that names the key beyond its declared checks", writes: []string{"test_reports"}, kept: &namingReport,
+			send: reportOf(&namingReport, `{"commit": "`+key+`", "inventory": {"declarations": []}}`, refused),
+			want: []string{"left in the tables it writes test_reports.payload = "}},
+		{name: "a test report that keeps the key as a declared check that it did not refuse", writes: []string{"test_reports"}, kept: &unrefusedReport,
+			send: reportOf(&unrefusedReport, declared, `{"refused": []}`),
+			want: []string{"with no refusal of a check of " + key, "left in the tables it writes test_reports.payload = "}},
 		{name: "detached work that queues on the key's owner lock", send: func(t *testing.T) {
 			t.Helper()
 			started := api.ServerDetachedForTest(tour.Served).Go(func() {
@@ -1254,7 +1290,11 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
-				found, _ := opened.Problems(t, nil, writer, "", "")
+				var kept keptRecord
+				if window.kept != nil {
+					kept.report = *window.kept
+				}
+				found, _ := opened.Problems(t, nil, writer, "", kept)
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {
