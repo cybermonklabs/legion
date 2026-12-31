@@ -38,7 +38,7 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 	})
 	t.Run("unmarked words pasted inside the commented words", func(t *testing.T) {
 		newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceComments...).run(t, []onePlaceStep{
-			{[]onePlaceEdit{pasteUnmarked(1, "blue", " red")}, onePlaceWant{drawn: "Intro. | A [blue] red[ sky]. | Other. | Tail.", quote: "blue red sky"}},
+			{[]onePlaceEdit{pasteUnmarked(1, "blue", " red")}, onePlaceWant{drawn: "Intro. | A [blue] red[ sky]. | Other. | Tail.", quote: "blue sky"}},
 		})
 	})
 	t.Run("half of the commented words moved to another paragraph", func(t *testing.T) {
@@ -223,7 +223,7 @@ func TestTornCommentedWordsKeepTheMarkOnEachPart(t *testing.T) {
 			onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. | Other. | Tail.", quote: "blue", names: "block 1"}}}},
 		{"both halves moved into one other paragraph", "Intro.\n\nA blue sky.\n\nOther.\n", "blue sky", []onePlaceStep{{[]onePlaceEdit{
 			moveWords(1, " sky", 2, "Other."), pasteUnmarked(2, "Other.", " and"), moveWords(1, "blue", 2, "Other.")},
-			onePlaceWant{drawn: "Intro. | A . | Other.[blue] and[ sky]", quote: "blue and sky"}}}},
+			onePlaceWant{drawn: "Intro. | A . | Other.[blue] and[ sky]", quote: "blue sky"}}}},
 		{"the halves moved into two other paragraphs", onePlaceText, "blue sky", []onePlaceStep{{[]onePlaceEdit{moveWords(1, " sky", 2, "Other."), moveWords(1, "blue", 0, "Intro.")},
 			onePlaceWant{drawn: "Intro.[blue] | A . | Other.[ sky] | Tail.", quote: "blue sky", names: "block 1"}}}},
 		{"the halves moved into two other paragraphs and the named one deleted", onePlaceText, "blue sky", []onePlaceStep{{[]onePlaceEdit{

@@ -14,6 +14,20 @@ type uploadAnchors struct {
 	liveQuotes, uploaded *pmdoc.QuoteFinder
 	stands               map[*pmdoc.Node]*pmdoc.Node
 	aligned              *pmdoc.StandIns
+	compared             map[[2]*pmdoc.Node]standInText
+}
+
+type standInText struct{ unchanged, begins bool }
+
+func (u uploadAnchors) compare(stand, live *pmdoc.Node) standInText {
+	pair := [2]*pmdoc.Node{stand, live}
+	text, known := u.compared[pair]
+	if !known {
+		text.unchanged = pmdoc.UnchangedUploadedBlock(stand, live)
+		text.begins = text.unchanged && strings.HasPrefix(pmdoc.QuotableText(live), pmdoc.QuotableText(stand))
+		u.compared[pair] = text
+	}
+	return text
 }
 
 type uploadPlace struct {
@@ -109,6 +123,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 	places map[pmdoc.MarkRef][]pmdoc.Range, decided map[anchorRowKey]markRecord, orphans int, err error,
 ) {
 	stands := u.stands
+	u.compared = map[[2]*pmdoc.Node]standInText{}
 	var ranges []pmdoc.Range
 	at := make(map[pmdoc.MarkRef]int, len(chosen))
 	for ref, own := range chosen {
@@ -270,15 +285,19 @@ func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pm
 	for index, block := range lies {
 		stand := u.stands[block.Node]
 		span, placed := spans[stand]
-		same := placed && pmdoc.UnchangedUploadedBlock(stand, block.Node)
-		if !same && len(lies) == 1 {
-			span, placed = changedOrNone(block.Node)
-			same = placed && pmdoc.UnchangedUploadedBlock(span.Node, block.Node)
+		var text standInText
+		if placed {
+			text = u.compare(stand, block.Node)
+		}
+		if !text.unchanged && len(lies) == 1 {
+			if span, placed = changedOrNone(block.Node); placed {
+				text = u.compare(span.Node, block.Node)
+			}
 		}
 		if !placed || index > 0 && !followsIn(order, standing[index-1].Node, stand) {
 			return nil, nil
 		}
-		unchanged = unchanged && same && strings.HasPrefix(pmdoc.QuotableText(block.Node), pmdoc.QuotableText(span.Node))
+		unchanged = unchanged && text.begins
 		standing = append(standing, span)
 	}
 	last := len(lies) - 1

@@ -959,9 +959,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				return err
 			}
 			for _, mark := range anchors {
-				for _, place := range places[mark.markRef()] {
-					reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: chosen[mark.markRef()].attrs})
+				ref := mark.markRef()
+				for _, place := range places[ref] {
+					reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: chosen[ref].attrs})
 				}
+				delete(places, ref)
 			}
 			if err := working(); err != nil {
 				return err

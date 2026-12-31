@@ -128,6 +128,9 @@ func (f *PlaceFinder) Pieces(mark MarkRef) ([]PlacePart, error) {
 			return nil, err
 		}
 		piece.Range, piece.Quote = place.Range, place.Quote
+		if place.Parts != nil {
+			piece.Quote = place.Parts[0].Quote
+		}
 		pieces = append(pieces, piece)
 		from = to
 	}

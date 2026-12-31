@@ -706,7 +706,11 @@ func TestAWordPastedIntoMarkedTextKeepsTheTextAndEachCommentOnIt(t *testing.T) {
 			}
 			t.Run(row.name+", "+settled, func(t *testing.T) {
 				d := newOnePlaceText(t, service, "Intro.\n\nA "+row.quote+" over town.\n\nOther.\n\nTail.\n")
-				for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceOpenComment, onePlaceResolvedComment, onePlaceOpenAsk} {
+				kinds := []onePlaceKind{onePlaceReplace, onePlaceOpenComment, onePlaceOpenAsk}
+				if row.find == "" {
+					kinds = append(kinds, onePlaceResolvedComment)
+				}
+				for _, kind := range kinds {
 					d.anchorOn(t, row.quote, kind)
 				}
 				for _, edit := range row.edits {

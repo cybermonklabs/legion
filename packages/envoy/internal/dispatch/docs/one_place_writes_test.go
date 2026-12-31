@@ -43,23 +43,25 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 		{onePlaceReplace, "Intro. | A green. | Other. | Tail."},
 		{onePlaceDelete, "Intro. | A . | Other. | Tail."},
 	} {
-		tornUntilSettled := func(t *testing.T) *onePlaceDocument {
+		torn := func(t *testing.T) *onePlaceDocument {
 			d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", row.onePlaceKind)
 			d.peerEdits(t, pasteUnmarked(1, "blue", " red"))
 			d.requireRefusedAccept(t, bob)
 			d.settle(t)
-			d.require(t, onePlaceWant{drawn: "Intro. | A [blue] red[ sky]. | Other. | Tail.", quote: "blue red sky"})
+			d.require(t, onePlaceWant{drawn: "Intro. | A [blue] red[ sky]. | Other. | Tail.", quote: "blue sky"})
 			return d
 		}
 		t.Run(row.name+" with unmarked words between the marked ones", func(t *testing.T) {
-			d := tornUntilSettled(t)
+			d := torn(t)
+			d.requireRefusedAccept(t, bob)
+			d.peerEdits(t, deleteWords(1, " red"))
 			if err := d.accept(bob); err != nil {
-				t.Fatalf("accept %s of the words its card shows: %v", row.name, err)
+				t.Fatalf("accept %s once the other word is gone: %v", row.name, err)
 			}
 			d.requireDrawnUntilSettled(t, "after the accept", row.left)
 		})
 		t.Run(row.name+" with one more unmarked word after a settlement", func(t *testing.T) {
-			d := tornUntilSettled(t)
+			d := torn(t)
 			d.peerEdits(t, pasteUnmarked(1, " red", " hot"))
 			d.requireDrawn(t, "after the edit", "Intro. | A [blue] red hot[ sky]. | Other. | Tail.")
 			d.requireRefusedAccept(t, bob)
@@ -654,7 +656,7 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 		d.settle(t)
 		d.upload(t, "Tail.", "Tail, changed.")
 		d.settle(t)
-		d.require(t, onePlaceWant{drawn: "Intro. | A [blue red sky]. | Other. | Tail, changed.", quote: "blue red sky"})
+		d.require(t, onePlaceWant{drawn: "Intro. | A [blue] red[ sky]. | Other. | Tail, changed.", quote: "blue sky"})
 	})
 	t.Run("with a word inside that lost the mark", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, "Intro.\n\nAlpha beta gamma delta end.\n\nTail.\n", "beta gamma delta", onePlaceOpenComment)
