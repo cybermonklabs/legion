@@ -21,13 +21,23 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
+	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay] PREVIOUS_RELEASE CANDIDATE")
+		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && flag.NArg() == 0 && !*replay {
+	if *apply != "" && flag.NArg() == 0 && !*replay && !*records {
 		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
+		return
+	}
+	if *records {
+		if flag.NArg() != 1 || *replay || *apply != "" {
+			flag.Usage()
+			os.Exit(2)
+		}
+		exitOnError(checkRecords(os.Stdout, flag.Arg(0)))
 		return
 	}
 	if flag.NArg() != 2 || *apply != "" {
@@ -88,7 +98,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var targets []columnChange
 	var indexes []indexCheck
 	var problems []error
-	var accepted strings.Builder // what records accept or do not, written after the summary line
+	var accepted strings.Builder
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
 			continue
@@ -101,7 +111,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		part.path = filename
 		part.record = recordFor(&accepted, filename, sql, previous)
 		if err != nil {
-			problems = append(problems, part.refuse(&accepted, fmt.Errorf("migration %s: %w", filename, err)))
+			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
 		targets = append(targets, part.changes...)
@@ -134,10 +144,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 }
 
 type migration struct {
-	path    string
-	record  *acceptedMigration
-	changes []columnChange
-	indexes []indexCheck
+	path     string
+	record   *recordMatch
+	changes  []columnChange
+	indexes  []indexCheck
+	refusals []statementRefusal
 }
 
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
@@ -154,9 +165,9 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 		for _, change := range m.changes {
 			source := reads[change.column]
 			if source != "" {
-				problems = append(problems, m.refuse(out, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source)))
+				problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source)))
 			} else if change.risk != "" {
-				problems = append(problems, m.refuse(out, fmt.Errorf("%s: %s", m.path, change.description())))
+				problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s", m.path, change.description())))
 			}
 		}
 	}

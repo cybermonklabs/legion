@@ -31,12 +31,6 @@ if ! git merge-base --is-ancestor "$previous" "$candidate"; then
   echo "Published daemon $previous_ref ($previous) is not an ancestor of the image commit $candidate." >&2
   exit 1
 fi
-path=':(glob)packages/daemon/internal/store/migrations/*.up.sql'
-added=$(git diff --name-only --no-renames --diff-filter=A "$previous" "$candidate" -- "$path")
-if [[ -z $added ]]; then
-  echo "No new daemon migrations between $previous_ref ($previous) and $candidate."
-  exit 0
-fi
 
 scratch=$(mktemp -d)
 container=
@@ -46,6 +40,14 @@ cleanup() {
 }
 trap cleanup EXIT
 CGO_ENABLED=1 go -C "$root" build -o "$scratch/checker" ./packages/daemon/cmd/migration-rollback-check
+"$scratch/checker" --records "$candidate"
+
+path=':(glob)packages/daemon/internal/store/migrations/*.up.sql'
+added=$(git diff --name-only --no-renames --diff-filter=A "$previous" "$candidate" -- "$path")
+if [[ -z $added ]]; then
+  echo "No new daemon migrations between $previous_ref ($previous) and $candidate."
+  exit 0
+fi
 
 if [[ -z ${LEGION_TEST_PG_DSN:-} ]]; then
   image=$(awk '
