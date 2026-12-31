@@ -8,7 +8,7 @@ import {
   parseEntry,
   renderEntry,
 } from "./entry.ts";
-import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
+import { datedDays, datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
 import { DispatchLedgerCreateUnknown } from "./ledger-day-create.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
@@ -20,6 +20,12 @@ export type { DispatchLedgerDeps };
 export interface LedgerSnapshot {
   markdown: string;
   token: string;
+}
+
+export interface LedgerInsert {
+  day: string;
+  section: string;
+  rendered: string;
 }
 
 export type InsertResult = { status: "sent" | "stale" | "ambiguous" | "rejected"; reason?: string };
@@ -35,6 +41,7 @@ export interface LedgerBackend {
     section: string,
     rendered: string
   ): Promise<InsertResult>;
+  insertBatch?(snapshot: LedgerSnapshot, inserts: readonly LedgerInsert[]): Promise<InsertResult>;
 }
 
 export interface Ledger {
@@ -42,6 +49,7 @@ export interface Ledger {
     entry: ProxyEntry,
     options?: { ifLatest?: string | null; ifRunning?: boolean }
   ): Promise<ProxyEntry>;
+  appendBatch(entries: readonly ProxyEntry[]): Promise<ProxyEntry[]>;
   readDays(from?: string, to?: string): Promise<ProxyEntry[]>;
   openEntries(now?: Date | string): Promise<ProxyEntry[]>;
 }
@@ -182,6 +190,70 @@ export function createLedger(backend: LedgerBackend): Ledger {
         );
       }
       throw new LedgerConflictError(`Ledger changed repeatedly while appending ${entry.id}`);
+    },
+    async appendBatch(input) {
+      const entries = input.map(parseEntry);
+      if (!entries.length) return [];
+      if (!backend.dated || !backend.insertBatch)
+        throw new Error("This ledger does not support atomic batches");
+      const readBatch = (snapshot: LedgerSnapshot) =>
+        new Map(
+          datedDays(snapshot.markdown).flatMap((day) =>
+            entriesOf(backend, snapshot, day).map((entry) => [entry.id, { entry, day }] as const)
+          )
+        );
+      const firstDay = (entries[0].arrived ?? entries[0].at).slice(0, 10);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const snapshot = await backend.read(firstDay);
+        const existing = readBatch(snapshot);
+        const inserts: LedgerInsert[] = [];
+        for (const entry of entries) {
+          const saved = existing.get(entry.id);
+          if (saved) {
+            if (!isDeepStrictEqual(saved.entry, entry))
+              throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
+            continue;
+          }
+          let day = (entry.arrived ?? entry.at).slice(0, 10);
+          if (entry.item && (entry.type !== "found" || entry.arrived == null)) {
+            const matches = [...existing.values()].filter(({ entry: row }) => sameItem(row, entry));
+            if (entry.arrived == null || !matches.some((row) => row.day === day)) {
+              const first = ordered(matches.map(({ entry }) => entry))[0];
+              if (first) day = (first.arrived ?? first.at).slice(0, 10);
+            }
+          }
+          inserts.push({ day, section: entrySection(entry), rendered: renderEntry(entry) });
+          existing.set(entry.id, { day, entry });
+        }
+        if (!inserts.length) return entries;
+        let result: InsertResult;
+        try {
+          result = await backend.insertBatch(snapshot, inserts);
+        } catch (error) {
+          if (error instanceof WakeDeadlineExceeded) throw error;
+          result = { status: "ambiguous", reason: String(error) };
+        }
+        if (result.status === "stale") continue;
+        if (result.status === "rejected") throw new Error(result.reason || "Ledger batch rejected");
+        let stored: ReturnType<typeof readBatch>;
+        try {
+          stored = readBatch(await backend.read(firstDay));
+        } catch (error) {
+          if (error instanceof WakeDeadlineExceeded) throw error;
+          throw new Error(`Ambiguous ledger batch: ${String(error)}`);
+        }
+        return entries.map((entry) => {
+          const saved = stored.get(entry.id)?.entry;
+          if (!saved)
+            throw new Error(
+              `Ambiguous ledger write ${entry.id}: ${result.reason ?? "entry did not read back"}`
+            );
+          if (!isDeepStrictEqual(entry, saved))
+            throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
+          return saved;
+        });
+      }
+      throw new LedgerConflictError("Ledger changed repeatedly while appending the batch");
     },
     async openEntries(now = new Date()) {
       const cutoff = new Date(now).valueOf();
