@@ -5,6 +5,8 @@ body: |-
   refusal rule: `unclassified`, or the class its rate headers name. It writes `github_quota_refusal`
   and names `class` on the airlock call line, where it named no refusal before. A 403's errors are
   read entry by entry, strings among them, so one entry of another form no longer hides the rest.
+  Only the body's own message excludes a permission 403: a permission message in an errors entry
+  no longer cancels a refusal.
 time: 2026-12-31T08:01:26Z
 custom:
   Issue: INFRA-3663

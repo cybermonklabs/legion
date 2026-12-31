@@ -26,6 +26,12 @@ type ruleBody struct {
 }
 
 func (b *ruleBody) note(errorType, message string) {
+	if b.noteLimit(errorType, message) {
+		b.permission = true
+	}
+}
+
+func (b *ruleBody) noteLimit(errorType, message string) bool {
 	said, permission := ruleMessage(message)
 	if said == NoLimit && errorType == GraphQLRateLimitedType {
 		said = UnclassifiedLimit
@@ -33,7 +39,7 @@ func (b *ruleBody) note(errorType, message string) {
 	if saidRank(said) > saidRank(b.said) {
 		b.said = said
 	}
-	b.permission = b.permission || permission
+	return permission
 }
 
 func saidRank(kind LimitKind) int {
@@ -119,7 +125,7 @@ func parseRuleBody(body []byte) ruleBody {
 			if json.Unmarshal(raw, &entry) != nil && json.Unmarshal(raw, &entry.Message) != nil {
 				continue
 			}
-			read.note(entry.Type, entry.Message)
+			read.noteLimit(entry.Type, entry.Message)
 			read.tooMany = read.tooMany || containsFold([]byte(entry.Message), tooManyRequestsPhrase)
 		}
 	}
