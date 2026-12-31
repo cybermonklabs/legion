@@ -969,6 +969,10 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  /** The write commits steps on other issues before Dispatch decides the named issue's close (a
+   *  status change with include_children or unlink_children), so a refusal of that close can
+   *  follow writes that landed. */
+  readonly commitsStepsFirst: boolean;
 }
 
 interface ProxyTransport {
@@ -1205,7 +1209,11 @@ function storedNothing(status: number, code: string | undefined): boolean {
   );
 }
 
-function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
+function answerEvent(
+  answer: WriteAnswer,
+  canTellDeadToken: boolean,
+  commitsStepsFirst: boolean
+): WriteEvent {
   const { status } = answer.response;
   if (answer.proxy !== undefined) return proxyEvent(status, answer.proxy.left);
   if (status >= 200 && status < 300) {
@@ -1232,6 +1240,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     if (status === 409) return "in-flight";
     if (
       status === 503 &&
+      !commitsStepsFirst &&
       answer.echoed &&
       answer.error !== undefined &&
       isIssueCloseRefusal(status, answer.code)
@@ -1371,6 +1380,7 @@ interface WriteOptions {
   readonly key?: string | undefined;
   readonly via?: ProxyTransport | undefined;
   readonly beforeSend?: (() => void) | undefined;
+  readonly commitsStepsFirst?: boolean | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -1891,7 +1901,9 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<StatusChangeAnswer>> {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
     try {
-      return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input);
+      return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input, {
+        commitsStepsFirst: input.include_children === true || input.unlink_children === true,
+      });
     } catch (error) {
       throw this.#refusalOfNoRoute(error, path, (route) =>
         statusChangeNoRouteRefusal(this.#baseUrl, route)
@@ -3412,7 +3424,7 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
-    const write = this.#writeCall(method, url, row, options.key);
+    const write = this.#writeCall(method, url, row, options.key, options.commitsStepsFirst);
     const answer = await this.#sendWrite(
       method,
       url,
@@ -3593,12 +3605,19 @@ export class DispatchClient {
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
-  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+  #writeCall(
+    method: WriteMethod,
+    url: string,
+    row: WriteRow,
+    key: string | undefined,
+    commitsStepsFirst = false
+  ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
+      commitsStepsFirst,
     };
   }
 
@@ -4085,7 +4104,11 @@ export class DispatchClient {
         };
       }
       return {
-        event: answerEvent(answer, credential.stale !== undefined && !deadTokenTold),
+        event: answerEvent(
+          answer,
+          credential.stale !== undefined && !deadTokenTold,
+          write.commitsStepsFirst
+        ),
         answer,
         presented,
         sent,

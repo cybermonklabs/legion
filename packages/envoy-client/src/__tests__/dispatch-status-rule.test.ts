@@ -467,7 +467,7 @@ describe("dispatch issue-update closes with a reason", () => {
     }
   );
 
-  test("an include-children close refused after preview reports the posted reason and its recipients", async () => {
+  test("an include-children close refused after preview reports the posted reason, and that whom the close reached is not known", async () => {
     const message = "A child's release check failed.";
     statusChange = {
       status: 409,
@@ -494,7 +494,52 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(stdout).toContain(`ISSUE_CHECKS_NOT_PASSING: ${message}`);
     expect(stdout).toContain("The reason was posted; the issue stayed open");
     expect(stdout).toContain("Retrying this call posts its reason again");
-    expect(stdout).toContain("Recipients: nobody.");
+    expect(stdout).toContain("Recipients: unknown.");
+  });
+
+  test("an include-children close that Dispatch keeps refusing with 503 ISSUE_CHECKS_CHANGED after a child closed retries under one key and names the child", async () => {
+    const message = "The inputs to the release check keep changing. Try the close again.";
+    statusChange = {
+      status: 503,
+      body: {
+        code: "ISSUE_CHECKS_CHANGED",
+        error: message,
+        changed: [{ key: "ACME-5", status: "done", parent: "ACME-4" }],
+      },
+    };
+    noteRecipients = {
+      known: true,
+      items: [{ kind: "session", id: "ses-9", state: "routed" }],
+      event_ids: [7],
+    };
+
+    const { code, stdout } = await runOnRetryClock([...close, "--include-children"]);
+
+    expect(made().slice(0, 4)).toEqual([
+      `GET ${issuePath}`,
+      "GET /api/v1/issues",
+      `POST ${dryRunPath}`,
+      `POST ${issuePath}/messages`,
+    ]);
+    const closes = requests.slice(4);
+    expect(closes.length).toBeGreaterThan(1);
+    const key = closes[0]?.key;
+    expect(key).toBeTruthy();
+    expect(closes).toEqual(
+      closes.map(() => ({
+        method: "POST",
+        path: dryRunPath,
+        search: "",
+        body: expect.objectContaining({ status: "done", include_children: true }),
+        key,
+      }))
+    );
+    for (const request of closes) expect(request.body).not.toHaveProperty("dry_run");
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CHECKS_CHANGED: ${message}`);
+    expect(stdout).toContain("The steps before the refusal changed ACME-5 (status todo -> done)");
+    expect(stdout).toContain("the close may or may not have taken effect");
+    expect(stdout).toContain("Recipients: unknown; known recipients: session:ses-9 (routed).");
   });
 });
 

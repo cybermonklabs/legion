@@ -204,7 +204,17 @@ export interface ClosingNote {
   readonly answer?: unknown;
 }
 
-export function closeAccount(error: unknown, closingNote: ClosingNote): string {
+/**
+ * The account of a close whose reason landed and whose write failed. `stepsFirst`: the write
+ * commits steps on other issues before Dispatch decides the named issue's close (a status change
+ * with include_children or unlink_children), so it can fail after issues it reached changed, and
+ * Dispatch's `changed` leaves out the issues the caller cannot see: whom it reached is not known.
+ */
+export function closeAccount(
+  error: unknown,
+  closingNote: ClosingNote,
+  { stepsFirst = false }: { readonly stepsFirst?: boolean } = {}
+): string {
   const refusedClose =
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
@@ -225,7 +235,7 @@ export function closeAccount(error: unknown, closingNote: ClosingNote): string {
     account = `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
   }
   return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
-    additional: uncertain ? [undefined] : [],
+    additional: uncertain || stepsFirst ? [undefined] : [],
   }).text;
 }
 
