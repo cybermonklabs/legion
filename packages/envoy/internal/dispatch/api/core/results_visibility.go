@@ -52,18 +52,27 @@ func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, 
 // WithholdUnseenSupersession drops what result says of an earlier result whose issue the request's viewer
 // does not see.
 func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaymodel.CheckResult) error {
-	if result.Supersession == nil || !ViewerHidesRows(ctx) {
+	if result.Supersession == nil {
 		return nil
+	}
+	seen, err := SeesResult(ctx, q, result.Supersession.Supersedes)
+	if err == nil && !seen {
+		result.Supersession = nil
+	}
+	return err
+}
+
+// SeesResult is whether the request's viewer sees the issue that the result with this id is recorded on.
+func SeesResult(ctx context.Context, q Queryer, id string) (bool, error) {
+	if !ViewerHidesRows(ctx) {
+		return true, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
 	var issue string
-	if err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, result.Supersession.Supersedes).Scan(&issue); err != nil {
-		return err
+	if err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, id).Scan(&issue); err != nil {
+		return false, err
 	}
-	if !IssueKeySeen(ctx)(issue) {
-		result.Supersession = nil
-	}
-	return nil
+	return IssueKeySeen(ctx)(issue), nil
 }
 
 // ProjectKeptResult is a kept answer that is a check result, less what it says of an earlier result whose issue the
@@ -79,12 +88,7 @@ func ProjectKeptResult(ctx context.Context, q Queryer, body []byte) ([]byte, err
 	if err := WithholdUnseenSupersession(ctx, q, &result); err != nil || result.Supersession != nil {
 		return body, err
 	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(body, &members); err != nil {
-		return nil, fmt.Errorf("decode a kept result: %w", err)
-	}
-	delete(members, "supersession")
-	return contracts.EncodeInStoredOrder(body, members)
+	return contracts.WithoutMembers(body, "supersession")
 }
 
 func wholeSubject(stands displaymodel.CheckPassStands) model.PassStandsSubject {

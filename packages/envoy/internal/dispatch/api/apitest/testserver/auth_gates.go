@@ -61,6 +61,7 @@ var UnmarkedGates = []string{
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
 	"select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')",
 	"select issue_key from check_results where id = $1",
+	"left join check_results result on result.id = listed.id",
 }
 
 type GateReads struct {

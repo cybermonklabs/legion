@@ -27,7 +27,6 @@ var (
 	tourKeyWord     = regexp.MustCompile(`(TOUR|Tour|tour)([0-9]+|ROSTER)\b`)
 	absentKeyWord   = regexp.MustCompile(`(NONE|None|none)([0-9]+|ROSTER)\b`)
 	rowID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	absentRowID     = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-ffff[0-9a-f]{8}`)
 	ownOfEachAnswer = regexp.MustCompile(`"(?:took_ms|search_id)":(?:"[^"]*"|[0-9]+)|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?|[0-9a-f]{40,64}|127\.0\.0\.1:\d+`)
 )
 
@@ -49,11 +48,16 @@ var leftOut = []string{
 
 type absentTwin map[string]string
 
+func otherHexDigit(digit rune) rune {
+	const digits = "0123456789abcdef"
+	return rune(digits[15-strings.IndexRune(digits, digit)])
+}
+
 func (twin absentTwin) of(text string) string {
 	words := map[string]string{"TOUR": "NONE", "Tour": "None", "tour": "none"}
 	text = tourKeyWord.ReplaceAllStringFunc(text, func(key string) string { return words[key[:4]] + key[4:] })
 	return rowID.ReplaceAllStringFunc(text, func(id string) string {
-		absent := id[:24] + "ffff" + id[28:]
+		absent := id[:24] + strings.Map(otherHexDigit, id[24:28]) + id[28:]
 		twin[absent] = id
 		return absent
 	})
@@ -62,7 +66,7 @@ func (twin absentTwin) of(text string) string {
 func (twin absentTwin) back(text string) string {
 	words := map[string]string{"NONE": "TOUR", "None": "Tour", "none": "tour"}
 	text = absentKeyWord.ReplaceAllStringFunc(text, func(key string) string { return words[key[:4]] + key[4:] })
-	return absentRowID.ReplaceAllStringFunc(text, func(id string) string {
+	return rowID.ReplaceAllStringFunc(text, func(id string) string {
 		if held, known := twin[id]; known {
 			return held
 		}

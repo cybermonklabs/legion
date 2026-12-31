@@ -68,23 +68,10 @@ func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
 }
 
 func withoutIssueEligibility(stored []byte) ([]byte, error) {
-	if !bytes.Contains(stored, []byte(`"eligible"`)) && !bytes.Contains(stored, []byte(`"unmet_blockers"`)) {
-		return stored, nil
-	}
 	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
 		return stored, nil
 	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(stored, &members); err != nil {
-		return nil, err
-	}
-	held := len(members)
-	delete(members, "eligible")
-	delete(members, "unmet_blockers")
-	if len(members) == held {
-		return stored, nil
-	}
-	return contracts.EncodeInStoredOrder(stored, members)
+	return contracts.WithoutMembers(stored, "eligible", "unmet_blockers")
 }
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {

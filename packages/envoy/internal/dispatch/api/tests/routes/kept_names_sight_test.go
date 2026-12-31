@@ -55,6 +55,14 @@ func TestAKeptResultOfAHiddenCheckIsNotRepeated(t *testing.T) {
 			t.Errorf("%s repeats: %d %s, want the first answer %s", member.name, again.Code, again.Body.String(), first.Body.String())
 		}
 		requireWithheld(t, other, path, result, key, http.StatusCreated)
+
+		path, key = path+"/dry-run", uuid.NewString()
+		tried := member.send(t, path, result, key)
+		requireWritten(t, "a dry run of the parent's check", tried, http.StatusOK)
+		if again := member.send(t, path, result, key); !isKeptAnswer(again, http.StatusOK) || again.Body.String() != tried.Body.String() {
+			t.Errorf("%s: %s repeats: %d %s, want the first answer %s", path, member.name, again.Code, again.Body.String(), tried.Body.String())
+		}
+		requireWithheld(t, other, path, result, key, http.StatusOK)
 	}
 }
 

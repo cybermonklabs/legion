@@ -365,13 +365,10 @@ func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	switch route.Shape.Response.(type) {
 	case model.PlanRecord:
 		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
-<<<<<<< refs/c/walk
 	case model.MessageDelivery:
 		cut, err = core.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
-=======
 	case displaymodel.CheckResult:
 		cut, err = core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
->>>>>>> refs/c/saved
 	default:
 		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
 	}
