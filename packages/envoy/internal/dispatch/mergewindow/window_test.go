@@ -1542,6 +1542,9 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		return mergewindow.Evaluate(s, a).Heads
 	}
 	conflicting := func(p *mergewindow.PullRequest) { p.Mergeable = mergewindow.MergeableConflicting }
+	// In the two rows below the replay of the peer's facts, at up to 64 outcomes, gives #2 its
+	// conflict with main in every outcome, so its run passes with that conflict while the peer is
+	// not read; "more peers not read than a completion tries" is the run that stays action_required.
 	t.Run("one layer GitHub answers conflicting, beside a new peer not read", func(t *testing.T) {
 		prs := []mergewindow.PullRequest{
 			pull(2, issueAt("ACME", 30), conflicting),
@@ -1550,12 +1553,12 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		for n := 11; n <= 14; n++ {
 			prs = append(prs, pull(n, issueAt("ACME", n-10)))
 		}
-		requireHeadKind(t, oneLayer(t, window(prs...)), 2, "action_required", mergewindow.ConflictsWithBase, "")
+		requireHeadKind(t, oneLayer(t, window(prs...)), 2, "success", mergewindow.ConflictsWithBase, "")
 	})
 	t.Run("one layer GitHub answers conflicting, with the merge bot, beside a peer not read", func(t *testing.T) {
 		s := window(pull(2, issueAt("ACME", 30), conflicting), pull(9, issueAt("ACME", 5)), pull(3, owed(3)))
 		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: "the Dispatch issue of #3"}}}
-		requireHeadKind(t, oneLayer(t, s), 2, "action_required", mergewindow.ConflictsWithBase, "")
+		requireHeadKind(t, oneLayer(t, s), 2, "success", mergewindow.ConflictsWithBase, "")
 	})
 	type landing struct{ below, head string }
 	type sharedHead struct {
@@ -1616,13 +1619,20 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 	})
 }
 
+// While #3 owes the read of its link, the head that a pull request's conflict with main holds gets
+// one run, and a second only where the read changes it. The subject's run while the read is owed is
+// action_required where the replay of #3's facts cannot decide it, and success with the conflict
+// with main where the replay, at up to 64 outcomes, gives that conflict in every outcome, as where
+// four ranked peers above the subject leave #3's rank between them. #3's own head, the control in
+// the second row, is not judged on its own rank until the read.
 func TestAPeersOwedLinkReadWritesOneRunAtAHeadThatConflictsWithMain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
+		owed string
 		open func(h *mergewindowtest.Harness, base string) (subject, control string)
 	}{
-		{"a layer above a lower layer whose change conflicts with the peer's", func(h *mergewindowtest.Harness, base string) (string, string) {
+		{"a layer above a lower layer whose change conflicts with the peer's", "action_required", func(h *mergewindowtest.Harness, base string) (string, string) {
 			l1 := h.Commit(base, "l1 edits s", map[string]string{"s.txt": "l1\n"})
 			l2 := h.Commit(l1, "l2 adds m", map[string]string{"m.txt": "l2\n"})
 			r := h.Commit(base, "r adds r", map[string]string{"r.txt": "r\n"})
@@ -1643,7 +1653,7 @@ func TestAPeersOwedLinkReadWritesOneRunAtAHeadThatConflictsWithMain(t *testing.T
 			h.Settle(4, r)
 			return l2, l1
 		}},
-		{"a pull request alone on main among more ranked peers than a completion places a rank between", func(h *mergewindowtest.Harness, base string) (string, string) {
+		{"a pull request alone on main among more ranked peers than a completion places a rank between", "success", func(h *mergewindowtest.Harness, base string) (string, string) {
 			p := h.Commit(base, "p adds m", map[string]string{"m.txt": "p\n"})
 			h.Issue("ACME-2", "ACME", 2, "0030")
 			h.Open(2, "ACME-2", p, "b2", "main")
@@ -1685,9 +1695,19 @@ func TestAPeersOwedLinkReadWritesOneRunAtAHeadThatConflictsWithMain(t *testing.T
 			h.Pass()
 			read := w.since()
 			for _, head := range []string{subject, control} {
+				want := "action_required"
+				if head == subject {
+					want = row.owed
+				}
 				first, settled := writesAt(owed, head), writesAt(read, head)
-				if len(first) != 1 || first[0].Method != http.MethodPost || first[0].Conclusion != "action_required" {
-					t.Fatalf("the head %s while #3's link read is owed: %+v, want one action_required create", head, first)
+				if len(first) != 1 || first[0].Method != http.MethodPost || first[0].Conclusion != want {
+					t.Fatalf("the head %s while #3's link read is owed: %+v, want one %s create", head, first, want)
+				}
+				if want == "success" {
+					if len(settled) != 0 {
+						t.Fatalf("the head %s once #3's link is read: %+v, want no write over its success", head, settled)
+					}
+					continue
 				}
 				if len(settled) != 1 || settled[0].Method != http.MethodPost || settled[0].Conclusion != "success" || settled[0].ID <= first[0].ID {
 					t.Fatalf("the head %s once #3's link is read: %+v, want one success create after %d", head, settled, first[0].ID)
@@ -2982,6 +3002,216 @@ func TestTheReplayTriesThePeerFactsThatHoldTheSubjectInNoOutcome(t *testing.T) {
 						t.Errorf("#%d's admission = kind %d (%q); want Not judged, as its verdict", n, c.Kind, c.Reason)
 					}
 				}
+			}
+		})
+	}
+}
+
+// The replay decides the verdicts that its outcomes agree on where two layers whose stacks are
+// unread, and the merge bot's answers for them, make more outcomes than sixteen: the table that
+// INFRA-10019's reviewer measured (run 20261231T130236Z-64b8dfd5641d-d5a6). Eight ready pull
+// requests; #2 at rank 30 above #1 in stack 7 and #4 at rank 40 above #3 in stack 8 have their
+// stacks unread, and the bot, on, takes the six others and has not answered for #2 or #4; #5 at
+// rank 10 conflicts with #2, #4 and #7; the queue is empty. The replay of #5 tries the stacks of #2
+// and #4 and the bot's answers for both, 36 outcomes. In each, #5 is Free and holds #7, so #5 is
+// Free and #7 Held by #5 under each cap, and the places go to the others in rank order. Where the
+// replay gives up past sixteen outcomes, every pull request is Not judged under caps 3, 2 and 1, and
+// #5 under cap 10.
+func TestTheReplayDecidesTwoUnreadStacksWithTheBotOnUnderEachCap(t *testing.T) {
+	t.Parallel()
+	const free, held, unread, waits = mergewindow.Free, mergewindow.Held, mergewindow.NotJudged, mergewindow.WaitsForCap
+	stackUnread := func(p *mergewindow.PullRequest) {
+		p.Stack, p.Unread = nil, append(p.Unread, mergewindow.UnreadStack)
+	}
+	for _, row := range []struct {
+		limit int
+		want  [9]mergewindow.VerdictKind
+	}{
+		{10, [9]mergewindow.VerdictKind{1: free, 2: unread, 3: free, 4: unread, 5: free, 6: free, 7: held, 8: free}},
+		{3, [9]mergewindow.VerdictKind{1: unread, 2: unread, 3: unread, 4: unread, 5: free, 6: free, 7: held, 8: waits}},
+		{2, [9]mergewindow.VerdictKind{1: waits, 2: unread, 3: waits, 4: unread, 5: free, 6: free, 7: held, 8: waits}},
+		{1, [9]mergewindow.VerdictKind{1: waits, 2: unread, 3: waits, 4: unread, 5: free, 6: waits, 7: held, 8: waits}},
+	} {
+		t.Run(fmt.Sprintf("cap %d", row.limit), func(t *testing.T) {
+			t.Parallel()
+			s := capped(row.limit, nil,
+				pull(1, issueAt("ACME", 50), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(7, "b1"), stackUnread),
+				pull(3, issueAt("ACME", 60), layerOf(8, "main")), pull(4, issueAt("ACME", 40), layerOf(8, "b3"), stackUnread),
+				pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 20)),
+				pull(7, issueAt("ACME", 25)), pull(8, issueAt("ACME", 70)),
+			)
+			take := mergewindow.BotTake{Take: true}
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: take, 3: take, 5: take, 6: take, 7: take, 8: take}}
+			edges := slices.Concat(conflictEdges("h5", "h2"), conflictEdges("h5", "h4"), conflictEdges("h5", "h7"))
+			e := capEvaluate(s, edges, make(mergewindow.Answers))
+			for n := 1; n <= 8; n++ {
+				h, v := verdictOf(t, e.Heads, n)
+				if v.Kind != row.want[n] {
+					t.Errorf("#%d = kind %d on %q held by %+v, title %q; want kind %d", n, v.Kind, v.Unread, v.Holders, h.Title, row.want[n])
+				}
+				if n == 7 && !slices.ContainsFunc(v.Holders, func(x mergewindow.Holder) bool { return x.Number == 5 }) {
+					t.Errorf("#7 held by %+v; want #5 among its holders", v.Holders)
+				}
+			}
+		})
+	}
+}
+
+// The replay decides the verdicts that its outcomes agree on where the two layers whose stacks are
+// unread conflict with pull requests in front of them: the rows that INFRA-10019's reviewer measured
+// under cap 3, with the eight pull requests, ranks and answers of the merge bot of the test above.
+// #5, #6 and #7, at ranks 10, 20 and 25, take the three places in each outcome where none of them is
+// held, so #1, #3 and #8 wait for the cap; #2 and #4 are Not judged on their own stacks. #8 at rank
+// 70 is held by #2 and #4 where it conflicts with them and either of them is ready, and waits for
+// the cap where neither is, so it is Not judged on their stacks; where #5 holds #7, the third place
+// goes to #2, #4 or #1, by their stacks, and #1 and #3 are Not judged. Where the replay gives up
+// past sixteen outcomes, every pull request but #5 is Not judged in the first three rows.
+func TestTheReplayDecidesWhereTwoUnreadStacksConflictWithPullRequestsInFront(t *testing.T) {
+	t.Parallel()
+	const free, held, unread, waits = mergewindow.Free, mergewindow.Held, mergewindow.NotJudged, mergewindow.WaitsForCap
+	stackUnread := func(p *mergewindow.PullRequest) {
+		p.Stack, p.Unread = nil, append(p.Unread, mergewindow.UnreadStack)
+	}
+	for _, row := range []struct {
+		name  string
+		edges []edge
+		want  [9]mergewindow.VerdictKind
+	}{
+		{"#5 conflicts with #2 and #4", slices.Concat(conflictEdges("h5", "h2"), conflictEdges("h5", "h4")),
+			[9]mergewindow.VerdictKind{1: waits, 2: unread, 3: waits, 4: unread, 5: free, 6: free, 7: free, 8: waits}},
+		{"#6 conflicts with #2 and #4", slices.Concat(conflictEdges("h6", "h2"), conflictEdges("h6", "h4")),
+			[9]mergewindow.VerdictKind{1: waits, 2: unread, 3: waits, 4: unread, 5: free, 6: free, 7: free, 8: waits}},
+		{"#5 conflicts with #2 and #6 with #4", slices.Concat(conflictEdges("h5", "h2"), conflictEdges("h6", "h4")),
+			[9]mergewindow.VerdictKind{1: waits, 2: unread, 3: waits, 4: unread, 5: free, 6: free, 7: free, 8: waits}},
+		{"#5 conflicts with #2 alone", conflictEdges("h5", "h2"),
+			[9]mergewindow.VerdictKind{1: waits, 2: unread, 3: waits, 4: unread, 5: free, 6: free, 7: free, 8: waits}},
+		{"#8 conflicts with #2 and #4", slices.Concat(conflictEdges("h8", "h2"), conflictEdges("h8", "h4")),
+			[9]mergewindow.VerdictKind{1: waits, 2: unread, 3: waits, 4: unread, 5: free, 6: free, 7: free, 8: unread}},
+		{"#5 conflicts with #7 alone", conflictEdges("h5", "h7"),
+			[9]mergewindow.VerdictKind{1: unread, 2: unread, 3: unread, 4: unread, 5: free, 6: free, 7: held, 8: waits}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(3, nil,
+				pull(1, issueAt("ACME", 50), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(7, "b1"), stackUnread),
+				pull(3, issueAt("ACME", 60), layerOf(8, "main")), pull(4, issueAt("ACME", 40), layerOf(8, "b3"), stackUnread),
+				pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 20)),
+				pull(7, issueAt("ACME", 25)), pull(8, issueAt("ACME", 70)),
+			)
+			take := mergewindow.BotTake{Take: true}
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: take, 3: take, 5: take, 6: take, 7: take, 8: take}}
+			e := capEvaluate(s, row.edges, make(mergewindow.Answers))
+			for n := 1; n <= 8; n++ {
+				if h, v := verdictOf(t, e.Heads, n); v.Kind != row.want[n] {
+					t.Errorf("#%d = kind %d on %q held by %+v, title %q; want kind %d", n, v.Kind, v.Unread, v.Holders, h.Title, row.want[n])
+				}
+			}
+		})
+	}
+}
+
+// A stack that stays unread for the read bound holds only its own layers and the pull requests that
+// an outcome of it holds; every other pull request goes on. #2 at rank 30 is the upper layer of a
+// stack on main whose lower layer is #1 at rank 50; its stack is unread, so whether it is a run on
+// main that takes a place is unread. #4 at rank 10 takes one of the two places of the cap; #3 at rank
+// 40, the subject, takes the other where #2 is no run and waits for the cap where #2 is. Rows: before
+// the bound, #3 is Not judged on the stack of #2; after it (StackUnreadEnded), the stack of #2 holds
+// #3 in no outcome, so #3 is Free whatever place #2 would take once read. Control: #2 conflicts with
+// #3 too, so where it is a run on main it holds #3 by its rank, and #3 stays Not judged on the stack
+// of #2 after the bound. #2 is Not judged on its own stack in each row.
+func TestAStackUnreadPastTheReadBoundHoldsOnlyWhatAnOutcomeOfItHolds(t *testing.T) {
+	t.Parallel()
+	const fact = "the stack of #2"
+	for _, row := range []struct {
+		name     string
+		ended    bool
+		edges    []edge
+		want     mergewindow.VerdictKind
+		wantFact bool
+	}{
+		{"before the read bound", false, nil, mergewindow.NotJudged, true},
+		{"after the read bound", true, nil, mergewindow.Free, false},
+		{"control: an outcome of the stack holds the subject", true, conflictEdges("h2", "h3"), mergewindow.NotJudged, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(2, nil,
+				pull(1, issueAt("ACME", 50), layerOf(7, "main")),
+				pull(2, issueAt("ACME", 30), layerOf(7, "b1"), func(p *mergewindow.PullRequest) {
+					p.Stack, p.Unread, p.StackUnreadEnded = nil, []string{mergewindow.UnreadStack}, row.ended
+				}),
+				pull(3, issueAt("ACME", 40)),
+				pull(4, issueAt("ACME", 10)),
+			)
+			e := capEvaluate(s, row.edges, make(mergewindow.Answers))
+			h, v := verdictOf(t, e.Heads, 3)
+			if v.Kind != row.want || slices.Contains(v.Unread, fact) != row.wantFact {
+				t.Errorf("#3 = kind %d on %q held by %+v, title %q; want kind %d, on %q %v", v.Kind, v.Unread, v.Holders, h.Title, row.want, fact, row.wantFact)
+			}
+			if h, v := verdictOf(t, e.Heads, 2); v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, fact) {
+				t.Errorf("#2 = kind %d on %q, title %q; want Not judged on %q", v.Kind, v.Unread, h.Title, fact)
+			}
+		})
+	}
+}
+
+// A stack unread past the read bound still leaves not judged a verdict that its outcomes decide in
+// more than a place under the queue cap, as before the bound (Sol's review of the end rule at
+// 09294008). Rows: "a layer based on main": #1 at rank 10, based on main, has its stack unread past
+// the bound, and #2 at rank 30, the bottom layer of stack 9 on main, conflicts with it under cap 2;
+// read in no stack, #1 holds #2, and read in stack 9, a layer of one stack with #2, it holds nothing,
+// so #2 is Not judged on the stack of #1, not Held. "the lower layer waited for": under cap 1, stack
+// 7 holds #1, #2 and #3 at ranks 40, 30 and 20, and stack 8 holds #4 at rank 50 below #5 at rank 10,
+// whose stack is unread past the bound; the conflict of #6 and #7 is unanswered, so the pass is
+// incomplete. Read in no stack, #5 lands nowhere, #1 takes the place by #3's rank and #3 waits for
+// #2; read in stack 8, #5 lends #4 rank 10, #4 takes the place and #3 waits for #1, so #3 is Not
+// judged on the stack of #5, not waiting for #2.
+func TestAStackUnreadPastTheReadBoundLeavesNotJudgedWhatItsOutcomesDecide(t *testing.T) {
+	t.Parallel()
+	ended := func(p *mergewindow.PullRequest) {
+		p.Stack, p.Unread, p.StackUnreadEnded = nil, []string{mergewindow.UnreadStack}, true
+	}
+	for _, row := range []struct {
+		name     string
+		subject  int
+		fact     string
+		s        mergewindow.Snapshot
+		edges    []edge
+		unasked  [2]string
+		wantKind mergewindow.VerdictKind
+	}{
+		{"a layer based on main", 2, "the stack of #1",
+			capped(2, nil, pull(1, issueAt("ACME", 10), ended), pull(2, issueAt("ACME", 30), layerOf(9, "main"))),
+			conflictEdges("h2", "h1"), [2]string{}, mergewindow.NotJudged},
+		{"the lower layer waited for", 3, "the stack of #5",
+			capped(1, nil,
+				pull(1, issueAt("ACME", 40), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(7, "b1")),
+				pull(3, issueAt("ACME", 20), layerOf(7, "b2")),
+				pull(4, issueAt("ACME", 50), layerOf(8, "main")), pull(5, issueAt("ACME", 10), layerOf(8, "b4"), ended),
+				pull(6, issueAt("ACME", 60)), pull(7, issueAt("ACME", 70))),
+			nil, [2]string{"h6", "h7"}, mergewindow.NotJudged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answers := make(mergewindow.Answers)
+			e := capEvaluate(row.s, row.edges, answers)
+			if row.unasked[0] != "" {
+				dropped := 0
+				for k := range answers {
+					if k.Head == row.unasked[0] && k.Protected == row.unasked[1] || k.Head == row.unasked[1] && k.Protected == row.unasked[0] {
+						delete(answers, k)
+						dropped++
+					}
+				}
+				if dropped == 0 {
+					t.Fatalf("no question of %s and %s to leave unanswered", row.unasked[0], row.unasked[1])
+				}
+				e = mergewindow.Evaluate(row.s, answers)
+			}
+			h, v := verdictOf(t, e.Heads, row.subject)
+			if v.Kind != row.wantKind || !slices.Contains(v.Unread, row.fact) {
+				t.Errorf("#%d = kind %d on %q held by %+v (lower layer %d), title %q; want kind %d on %q",
+					row.subject, v.Kind, v.Unread, v.Holders, v.LowerLayer, h.Title, row.wantKind, row.fact)
 			}
 		})
 	}

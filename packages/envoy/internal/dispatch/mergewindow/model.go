@@ -224,6 +224,10 @@ type PullRequest struct {
 	CrossRepository                   bool      `json:",omitempty"`
 	RequiredCheckStart                time.Time `json:",omitzero"`
 	RunningHolderEnded                bool      `json:",omitempty"`
+	// StackUnreadEnded marks a pull request whose stack has stayed unread at every judgement for
+	// GitHubReadBound (endUnreadStacks): from then on the replay holds by that stack only its own
+	// layers and the pull requests that an outcome of it holds (staleStackWorlds).
+	StackUnreadEnded bool `json:",omitempty"`
 }
 
 type CommitStatus struct {

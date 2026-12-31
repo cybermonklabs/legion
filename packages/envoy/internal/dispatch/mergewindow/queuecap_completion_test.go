@@ -529,3 +529,71 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 		t.Errorf("evaluating %d heads exceeds %s", count, limit)
 	}
 }
+
+// The replay of 64 outcomes stays within its time at 200 heads under a cap with the merge bot on and
+// two layers whose stacks are unread, as INFRA-10019's reviewer asked: #2 at rank 30 above #1 and #4
+// at rank 40 above #3 have their stacks unread and no answer of the bot, which takes each other pull
+// request; each other pull request conflicts with the one before it, and every second one has its
+// reviews unread, so each replay tries the stacks of #2 and #4, the bot's answers for both and the
+// reviews of its neighbours. Rows: #5 at rank 10 conflicts with #2 and #4; #5 conflicts with #2 and
+// #6 at rank 20 with #4. The outcomes of each replay depend on the pull requests it reads only by
+// the stacks it tries, so a replay of the same facts for another head reuses them.
+func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
+	const count = 200
+	stackUnread := func(p *mergewindow.PullRequest) {
+		p.Stack, p.Unread = nil, append(p.Unread, mergewindow.UnreadStack)
+	}
+	for _, row := range []struct {
+		name  string
+		edges []edge
+	}{
+		{"#5 conflicts with #2 and #4", slices.Concat(conflictEdges("h5", "h2"), conflictEdges("h5", "h4"))},
+		{"#5 conflicts with #2 and #6 with #4", slices.Concat(conflictEdges("h5", "h2"), conflictEdges("h6", "h4"))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			prs := []mergewindow.PullRequest{
+				pull(1, issueAt("ACME", 50), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(7, "b1"), stackUnread),
+				pull(3, issueAt("ACME", 60), layerOf(8, "main")), pull(4, issueAt("ACME", 40), layerOf(8, "b3"), stackUnread),
+				pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 20)),
+			}
+			edges := slices.Clone(row.edges)
+			take := mergewindow.BotTake{Take: true}
+			takes := map[int]mergewindow.BotTake{1: take, 3: take, 5: take, 6: take}
+			for n := 7; n <= count; n++ {
+				var edit []func(*mergewindow.PullRequest)
+				if n%2 == 0 {
+					edit = append(edit, capReviewsUnread.apply)
+				}
+				prs = append(prs, pull(n, issueAt("ACME", 100+n), edit...))
+				takes[n] = take
+				if n > 7 {
+					edges = append(edges, conflictEdges(headOf(n-1), headOf(n))...)
+				}
+			}
+			s := capped(5, nil, prs...)
+			s.Bot = &mergewindow.BotFacts{Takes: takes}
+			answers := make(mergewindow.Answers)
+			e := capEvaluate(s, edges, answers)
+			if len(e.Heads) != count {
+				t.Fatalf("judged %d heads, want %d", len(e.Heads), count)
+			}
+			if h, v := verdictOf(t, e.Heads, 5); v.Kind != mergewindow.Free {
+				t.Fatalf("#5 = kind %d on %q, title %q; want Free", v.Kind, v.Unread, h.Title)
+			}
+			const limit = 2 * time.Second
+			best := time.Duration(1<<63 - 1)
+			for range 3 {
+				start := time.Now()
+				mergewindow.Evaluate(s, answers)
+				best = min(best, time.Since(start))
+				if best < limit || best > 2*limit {
+					break
+				}
+			}
+			t.Logf("%d heads: Evaluate took %s (limit %s)", count, best, limit)
+			if best >= limit {
+				t.Errorf("evaluating %d heads exceeds %s", count, limit)
+			}
+		})
+	}
+}
