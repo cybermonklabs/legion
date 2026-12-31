@@ -123,7 +123,7 @@ func TestStartProjectReleaseKeepsTheQueuedRowsAndAnswersItsStopSet(t *testing.T)
 		if c.role == claim.RoleController {
 			tree = ""
 		}
-		want[token] = ProjectReleaseClaim{Token: token, Tree: tree, Issue: c.issue, Role: c.role, Session: "ses-" + string(token), State: c.state}
+		want[token] = ProjectReleaseClaim{Token: token, Tree: tree, Issue: c.issue, Role: c.role, Session: "ses-" + string(token), State: c.state, Generation: 1}
 	}
 	seedProjectClaim(t, st, "legion", "LEGION-209", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "legion", "LEGION-210", claim.RoleMerger, supervise.StateFailed)
@@ -222,7 +222,7 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 		t.Fatalf("the project holds %d release records (%v), want the one of the run that committed", records, err)
 	}
 	want := ProjectReleaseClaim{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Session: "ses-" + string(token), State: supervise.StateWorking}
+		Session: "ses-" + string(token), State: supervise.StateWorking, Generation: 1}
 	if len(stop) != 1 || stop[0] != want {
 		t.Fatalf("stop set = %+v, want %+v alone", stop, want)
 	}
