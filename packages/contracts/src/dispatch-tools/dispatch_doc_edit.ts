@@ -99,7 +99,7 @@ export function dispatch_doc_edit() {
                     "A literal match inside a block takes priority over Markdown. The occurrence field does not switch to markup matches. " +
                     "A literal find of '2*3*4' replaces the text without removing surrounding italics. " +
                     "When find matches by markup instead, with controls the matched span's formatting. " +
-                    "On FIND_CROSSES_SPAN, use the span's markup over the part your quote covers. If your quote names a link removed by the edit, use the exact URL and title. If part of the link survives, it keeps the URL and title. For a bare URL, autolink, www link or email address, match its full text. Give a complete new address or use other text to remove the link. Adjust the range if a split would leave a space at the edge of bold or italic text. You cannot match strikethrough markup. Edit the text outside it separately."
+                    "On FIND_CROSSES_SPAN, use the span's markup over the part your quote covers. If the quote skips an image, footnote reference or inline HTML, keep it in with, or edit the text on each side of it separately. If your quote names a link removed by the edit, use the exact URL and title. If part of the link survives, it keeps the URL and title. For a bare URL, autolink, www link or email address, match its full text. Give a complete new address or use other text to remove the link. Adjust the range if a split would leave a space at the edge of bold or italic text. You cannot match strikethrough markup. Edit the text outside it separately."
                 )
                 .optional(),
               occurrence: z
