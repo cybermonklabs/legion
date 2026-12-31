@@ -132,13 +132,9 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			options := opened.Meta.Claude.Options
-			tasks := func(filter map[string]string) bool {
-				return len(filter) == 2 && filter["type"] == "system" && filter["subtype"] == "background_tasks_changed"
-			}
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" ||
-				len(opened.Meta.Claude.Raw) != 5 || !slices.ContainsFunc(opened.Meta.Claude.Raw, tasks) {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
 				t.Fatalf("the program got %s", requests[1].Params)
 			}
 			var option struct{ ConfigID, Value string }
@@ -222,34 +218,6 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s says %+v, want %+v", message, got, want)
 		}
-	}
-}
-
-func TestJobsCountsTheBackgroundTasksOfClaudeCodesLastList(t *testing.T) {
-	t.Parallel()
-	const (
-		bash  = `{"task_id":"b79poa94j","run_id":"0mvuqtc4w-9b62c232","task_type":"local_bash","description":"Run background sleep and write command"}`
-		agent = `{"task_id":"a4c1e2f3b","task_type":"local_agent","description":"Read the tests"}`
-	)
-	claude, _ := prepare(t)
-	for _, step := range []struct {
-		message string
-		want    int
-	}{
-		{`{"type":"system","subtype":"session_state_changed","state":"running"}`, 0},
-		{`{"type":"system","subtype":"background_tasks_changed","tasks":[` + bash + `],"session_id":"` + conversation + `"}`, 1},
-		{`{"type":"system","subtype":"background_tasks_changed","tasks":[` + bash + `,` + agent + `]}`, 2},
-		{`{"type":"result","subtype":"success","total_cost_usd":0.1}`, 2},
-		{`{"type":"system","subtype":"session_state_changed","state":"idle"}`, 2},
-		{`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`, 0},
-	} {
-		raw(claude, step.message)
-		if got := claude.Jobs(); got != step.want {
-			t.Fatalf("after %s Jobs = %d, want %d", step.message, got, step.want)
-		}
-	}
-	if background := claude.Background(); background != nil {
-		t.Fatalf("Background = %v, want nil: Claude Code tells the agent itself which of its tasks did not end", background)
 	}
 }
 

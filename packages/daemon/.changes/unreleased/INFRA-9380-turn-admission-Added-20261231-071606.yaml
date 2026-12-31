@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The agent runner of `internal/agentrun` has a turn admission that Legion's daemon can close before it suspends an agent's actor, read, and open again. While it is closed no turn starts and no new message of a client goes in: the hub refuses it with its own error, so that the client sends it again after the open. A turn that runs goes on, a stop still ends it, and what waited starts its turn after the open in its order.
-  The launcher takes the order `launcher_admission` (close, open or status) on a role's connection and answers each in the order that they came with `launcher_admission_answer`: whether admission is closed, whether a turn of the runner or of the program runs, how many background jobs of the program run, Claude Code's background tasks among them, and whether input came since the close. A launcher without an agent run answers `unsupported`.
+  The launcher takes the order `launcher_admission` (close, open or status) on a role's connection and answers each in the order that they came with `launcher_admission_answer`: whether admission is closed, whether a turn is open, whether a background job of the program runs, whether the end of a job waits to go into the conversation, whether a new try or interrupted work waits, and whether input came since the close. The jobs that a person's stop ended wait for the next prompt and do not count. A launcher without an agent run answers `unsupported`.
   No daemon sends the order yet, so no agent runs differently.
 time: 2026-12-31T07:16:06Z
 custom:

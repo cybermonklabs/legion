@@ -2,8 +2,7 @@ package agentrun
 
 import (
 	"errors"
-
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"slices"
 )
 
 // ErrAdmissionClosed refuses the start of a turn while turn admission is closed. What asked for the
@@ -12,19 +11,25 @@ import (
 // again.
 var ErrAdmissionClosed = errors.New("turn admission is closed")
 
-// Admission is what the runner says of its turn admission and of what runs.
+// Admission is what the runner says of its turn admission, and of what the agent has to do.
 //
-// TurnRuns says that a turn runs that the runner started. ProgramTurnRuns says that a turn runs, or waits
-// for the journal, that the program started by itself (journal.KindProgram); the runner cannot refuse
-// such a turn, only stop it. BackgroundJobs counts the program's jobs that run on after their turn, as
-// Program.Jobs counts them. InputSinceClose says that since the close something asked for a turn: a
-// client's new message, a request on the agent's socket, the end of a job, a new try, interrupted work,
-// a compaction, or a turn of the program's own.
+// TurnOpen says that a turn runs or waits for the journal: one that the runner started, or one that the
+// program started by itself (journal.KindProgram), which the runner cannot refuse, only stop. JobsRunning
+// says that a background job of the program runs, as Program.Background gives the jobs. Claude Code's
+// Background gives no jobs yet, so its background jobs do not count here. ResultWaiting says that the end of
+// a job waits to go into the conversation; the jobs that a person's stop ended, which go in only before the
+// next prompt, do not count. A result that waits after a person's stop counts until the journal can tell a
+// person's stop from the controller's cancel; then such a result will not hold the actor. WorkOwed says that
+// the runner owes a turn after one that failed or was interrupted: a new try, or the rest of the work.
+// InputSinceClose says that since the close something asked for a turn: a client's new message, a request
+// on the agent's socket, the end of a job, a new try, interrupted work, a compaction, or a turn of the
+// program's own.
 type Admission struct {
 	Closed          bool
-	TurnRuns        bool
-	ProgramTurnRuns bool
-	BackgroundJobs  int
+	TurnOpen        bool
+	JobsRunning     bool
+	ResultWaiting   bool
+	WorkOwed        bool
 	InputSinceClose bool
 }
 
@@ -83,17 +88,15 @@ func (r *runner) CheckAdmission() error {
 }
 
 func (r *runner) admission(change func()) Admission {
-	r.reading.Lock()
-	defer r.reading.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	change()
-	t := r.turn
 	return Admission{
 		Closed:          r.gate.closed,
-		TurnRuns:        t != nil && t.kind != journal.KindProgram,
-		ProgramTurnRuns: (t != nil && t.kind == journal.KindProgram) || len(r.queue) > 0,
-		BackgroundJobs:  r.program.Jobs(),
+		TurnOpen:        !r.free(),
+		JobsRunning:     len(r.running) > 0,
+		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet }),
+		WorkOwed:        r.owes() || r.triesAgain(),
 		InputSinceClose: r.gate.input,
 	}
 }

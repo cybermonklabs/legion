@@ -256,7 +256,7 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 
 func TestAnAdmissionOrderAndItsAnswerRoundTripTheirWireLine(t *testing.T) {
 	t.Parallel()
-	status := &LauncherAdmissionStatus{Closed: true, TurnRuns: true, ProgramTurnRuns: true, BackgroundJobs: 2, InputSinceClose: true}
+	status := &LauncherAdmissionStatus{Closed: true, TurnOpen: true, ResultWaiting: true, InputSinceClose: true}
 	for _, tc := range []struct {
 		name, line string
 		frame      Frame
@@ -266,9 +266,11 @@ func TestAnAdmissionOrderAndItsAnswerRoundTripTheirWireLine(t *testing.T) {
 		{"a close", `{"type":"launcher_admission","id":"adm-1","generation":9,"op":"close"}`, LauncherAdmission{ID: "adm-1", Generation: 9, Op: AdmissionOpClose}},
 		{"an open", `{"type":"launcher_admission","id":"adm-2","generation":9,"op":"open"}`, LauncherAdmission{ID: "adm-2", Generation: 9, Op: AdmissionOpOpen}},
 		{"a question", `{"type":"launcher_admission","id":"adm-3","generation":9,"op":"status"}`, LauncherAdmission{ID: "adm-3", Generation: 9, Op: AdmissionOpStatus}},
-		{"the status after a close", `{"type":"launcher_admission_answer","id":"adm-1","status":{"closed":true,"turnRuns":true,"programTurnRuns":true,"backgroundJobs":2,"inputSinceClose":true}}`,
+		{"the status after a close", `{"type":"launcher_admission_answer","id":"adm-1","status":{"closed":true,"turnOpen":true,"jobsRunning":false,"resultWaiting":true,"workOwed":false,"inputSinceClose":true}}`,
 			LauncherAdmissionAnswer{ID: "adm-1", Status: status}},
-		{"an open gate with nothing in it", `{"type":"launcher_admission_answer","id":"adm-2","status":{"closed":false,"turnRuns":false,"programTurnRuns":false,"backgroundJobs":0,"inputSinceClose":false}}`,
+		{"an open gate with a job and owed work", `{"type":"launcher_admission_answer","id":"adm-3","status":{"closed":false,"turnOpen":false,"jobsRunning":true,"resultWaiting":false,"workOwed":true,"inputSinceClose":false}}`,
+			LauncherAdmissionAnswer{ID: "adm-3", Status: &LauncherAdmissionStatus{JobsRunning: true, WorkOwed: true}}},
+		{"an open gate with nothing in it", `{"type":"launcher_admission_answer","id":"adm-2","status":{"closed":false,"turnOpen":false,"jobsRunning":false,"resultWaiting":false,"workOwed":false,"inputSinceClose":false}}`,
 			LauncherAdmissionAnswer{ID: "adm-2", Status: &LauncherAdmissionStatus{}}},
 		{"a launcher without a runner", `{"type":"launcher_admission_answer","id":"adm-1","unsupported":true}`, LauncherAdmissionAnswer{ID: "adm-1", Unsupported: true}},
 		{"an order for a replaced run", `{"type":"launcher_admission_answer","id":"adm-1","error":{"code":"stale","message":"Generation 9 does not run."}}`,
@@ -331,7 +333,6 @@ func TestAnAdmissionOrderAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
 		{"an answer with a status and an error", "exactly one",
 			(LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{}, Error: &LauncherOrderError{Code: OrderStale}}).Validate()},
 		{"an answer with an unknown error", "code", (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: "tired"}}).Validate()},
-		{"a status with a negative count", "backgroundJobs", (LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{BackgroundJobs: -1}}).Validate()},
 		{"a cancel's answer with the code of a malformed admission order", "code",
 			(LauncherCancelTurnAnswer{ID: "c-1", Error: &LauncherOrderError{Code: OrderMalformed}}).Validate()},
 	} {

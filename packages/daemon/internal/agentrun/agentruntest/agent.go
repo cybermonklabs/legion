@@ -137,15 +137,6 @@ func (a *Agent) SendFrom(subagent string, update map[string]any) {
 	served.updateOf(subagent, update)
 }
 
-// SendRaw sends this message of Claude Code itself at once, outside the script of a turn, as the adapter
-// passes it on.
-func (a *Agent) SendRaw(message map[string]any) {
-	a.mu.Lock()
-	served := a.live
-	a.mu.Unlock()
-	served.raw(message)
-}
-
 // Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
 func (a *Agent) Serve(conn io.ReadWriter) error {
 	ctx, end := context.WithCancel(context.Background())

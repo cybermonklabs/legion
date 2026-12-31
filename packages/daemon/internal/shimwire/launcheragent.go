@@ -310,17 +310,20 @@ type LauncherAdmissionAnswer struct {
 	Error       *LauncherOrderError      `json:"error,omitempty"`
 }
 
-// LauncherAdmissionStatus is the turn admission of the runner, and what runs. TurnRuns is a turn that
-// the launcher started; ProgramTurnRuns one that the program started by itself, which the launcher can
-// stop but not refuse. BackgroundJobs counts the program's jobs that run on after their turn, Claude
-// Code's background tasks among them. InputSinceClose says that since the close something asked for a
-// turn: a new message, the end of a job, a new try, interrupted work, a compaction, or a turn of the
-// program's own.
+// LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
+// that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
+// can stop but not refuse. JobsRunning says that a background job of the program runs; Claude Code's background
+// jobs do not count yet, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
+// the conversation; the jobs that a person's stop ended do not count, and a result that waits after a person's
+// stop counts for now, as agentrun.Admission says. WorkOwed says that a new try or interrupted work waits.
+// InputSinceClose says that since the close something asked for a turn: a new message, the end of a job, a new
+// try, interrupted work, a compaction, or a turn of the program's own.
 type LauncherAdmissionStatus struct {
 	Closed          bool `json:"closed"`
-	TurnRuns        bool `json:"turnRuns"`
-	ProgramTurnRuns bool `json:"programTurnRuns"`
-	BackgroundJobs  int  `json:"backgroundJobs"`
+	TurnOpen        bool `json:"turnOpen"`
+	JobsRunning     bool `json:"jobsRunning"`
+	ResultWaiting   bool `json:"resultWaiting"`
+	WorkOwed        bool `json:"workOwed"`
 	InputSinceClose bool `json:"inputSinceClose"`
 }
 
@@ -595,8 +598,6 @@ func (f LauncherAdmissionAnswer) Validate() error {
 	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderBusy && f.Error.Code != OrderNotKnown &&
 		f.Error.Code != OrderMalformed:
 		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
-	case f.Status != nil && f.Status.BackgroundJobs < 0:
-		return fmt.Errorf("%w: launcher_admission_answer status counts %d backgroundJobs", ErrMalformedFrame, f.Status.BackgroundJobs)
 	}
 	return nil
 }

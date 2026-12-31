@@ -4,13 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -96,7 +94,7 @@ func TestATurnWaitsForTheGateToOpen(t *testing.T) {
 			r.jobEnds("job:call_1", result)
 			pass(time.Hour)
 			wantPrompts(t, r)
-			inputCame(t, r)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, ResultWaiting: true, InputSinceClose: true})
 			openAdmission(t, r)
 			pass(time.Second)
 			wantPrompts(t, r, result)
@@ -114,7 +112,7 @@ func TestATurnWaitsForTheGateToOpen(t *testing.T) {
 			closeAdmission(t, r)
 			pass(time.Hour)
 			wantPrompts(t, r, "Do it.")
-			inputCame(t, r)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, WorkOwed: true, InputSinceClose: true})
 			openAdmission(t, r)
 			pass(time.Minute)
 			wantPrompts(t, r, "Do it.", "Do it.")
@@ -143,7 +141,7 @@ func TestATurnWaitsForTheGateToOpen(t *testing.T) {
 			close(finish)
 			pass(time.Minute)
 			wantPrompts(t, r, "Do it.")
-			inputCame(t, r)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, WorkOwed: true, InputSinceClose: true})
 			openAdmission(t, r)
 			pass(time.Minute)
 			wantPrompts(t, r, "Do it.", "was interrupted")
@@ -342,7 +340,7 @@ func TestTheEndOfAJobGoesIntoTheTurnOnlyAfterTheGateOpens(t *testing.T) {
 			t.Fatalf("the program got %d steers while admission was closed", steers)
 		}
 		got := r.daemon.orders().AdmissionStatus()
-		wantAdmission(t, got, agentrun.Admission{Closed: true, TurnRuns: true, InputSinceClose: true})
+		wantAdmission(t, got, agentrun.Admission{Closed: true, TurnOpen: true, ResultWaiting: true, InputSinceClose: true})
 		openAdmission(t, r)
 		pass(time.Minute)
 		if steers := steersOf(r); steers != 1 {
@@ -375,7 +373,7 @@ func TestTheGateSaysWhatRunsAndWhatCame(t *testing.T) {
 
 		r.turn("m1", "Do it.").next()
 		got = gate.CloseAdmission()
-		wantAdmission(t, got, agentrun.Admission{Closed: true, TurnRuns: true})
+		wantAdmission(t, got, agentrun.Admission{Closed: true, TurnOpen: true})
 		close(finish)
 		pass(time.Second)
 		got = gate.AdmissionStatus()
@@ -388,7 +386,7 @@ func TestTheGateSaysWhatRunsAndWhatCame(t *testing.T) {
 		})
 		pass(time.Second)
 		got = gate.AdmissionStatus()
-		wantAdmission(t, got, agentrun.Admission{Closed: true, ProgramTurnRuns: true, InputSinceClose: true})
+		wantAdmission(t, got, agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true})
 		close(work)
 		pass(time.Second)
 		got = gate.AdmissionStatus()
@@ -422,60 +420,32 @@ func TestTheGateSaysWhatRunsAndWhatCame(t *testing.T) {
 		r.jobsRun("build")
 		synctest.Wait()
 		got = gate.AdmissionStatus()
-		wantAdmission(t, got, agentrun.Admission{BackgroundJobs: 1})
+		wantAdmission(t, got, agentrun.Admission{JobsRunning: true})
 		wantPrompts(t, r, "Do it.")
 	})
 }
 
-type telling struct {
-	agentrun.Program
-	armed   *atomic.Bool
-	entered chan struct{}
-}
-
-func (p telling) Update(update acpclient.Update) agentrun.Signal {
-	if p.armed.CompareAndSwap(true, false) {
-		p.entered <- struct{}{}
-	}
-	return p.Program.Update(update)
-}
-
-// TestTheGateReadsTheJobsOnlyBetweenTheProgramsUpdates reads the runner's Admission while the program
-// reads an update that changes its jobs: the gate waits for the update, and counts the job that it
-// started.
-func TestTheGateReadsTheJobsOnlyBetweenTheProgramsUpdates(t *testing.T) {
+// TestTheGateDoesNotCountTheJobsThatAPersonsStopEnded stops a turn, and the stop ends the job that ran: what
+// the model gets about that job waits for the next prompt, and the gate says that the agent has nothing to do,
+// while the gate is open and while it is closed.
+func TestTheGateDoesNotCountTheJobsThatAPersonsStopEnded(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := withJobs(t)
-		armed, entered, inner := new(atomic.Bool), make(chan struct{}), r.wrap
-		r.wrap = func(program agentrun.Program) agentrun.Program { return telling{inner(program), armed, entered} }
 		r.launch()
-		armed.Store(true)
-		r.jobsRun("build")
-		<-entered
-		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{BackgroundJobs: 1})
-	})
-}
-
-// TestTheGateCountsTheBackgroundTasksOfClaudeCode sends Claude Code's lists of its background tasks to the
-// runner: the gate counts the tasks of the last list.
-func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		task := func(id, kind string) map[string]any { return map[string]any{"task_id": id, "task_type": kind} }
-		for _, tc := range []struct {
-			tasks []any
-			want  int
-		}{
-			{[]any{task("b79poa94j", "local_bash")}, 1},
-			{[]any{task("b79poa94j", "local_bash"), task("a4c1e2f3b", "local_agent")}, 2},
-			{[]any{}, 0},
-		} {
-			r.agent.SendRaw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": tc.tasks})
-			synctest.Wait()
-			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{BackgroundJobs: tc.want})
-		}
+		r.jobsRun("One")
+		synctest.Wait()
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{JobsRunning: true})
+		r.stoppedTurn()
+		pass(time.Hour)
+		wantHeld(t, r, "job:One")
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{})
+		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true})
+		pass(time.Hour)
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true})
+		openAdmission(t, r)
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.")
 	})
 }
 
@@ -504,7 +474,7 @@ func TestAStopEndsTheTurnThatRunsWhileTheGateIsClosed(t *testing.T) {
 					return turn.Hold()
 				}
 				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-				wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, TurnRuns: true})
+				wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, TurnOpen: true})
 				stop(t, r, turn)
 				pass(time.Second)
 				wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true})
@@ -551,7 +521,7 @@ func TestAMessageThatWentInBeforeTheCloseGetsItsAnswer(t *testing.T) {
 			if steers := steersOf(r); steers != 1 {
 				t.Fatalf("the program got %d steers, want the message once", steers)
 			}
-			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnRuns: true})
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true})
 			close(finish)
 			pass(time.Minute)
 			wantPrompts(t, r, "Do it.")
@@ -569,7 +539,7 @@ func TestAMessageThatWentInBeforeTheCloseGetsItsAnswer(t *testing.T) {
 			closeAdmission(t, r)
 			again := v.prompt("m-81", "Use main.")
 			pass(time.Second)
-			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnRuns: true})
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true})
 			close(finish)
 			pass(time.Minute)
 			v.ended(first, `{"stopReason":"end_turn"}`)

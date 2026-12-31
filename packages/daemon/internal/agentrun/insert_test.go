@@ -52,8 +52,6 @@ func (p jobs) Background() []agentrun.Job {
 	return *p.running
 }
 
-func (p jobs) Jobs() int { return len(p.Background()) }
-
 func (p jobs) Update(update acpclient.Update) agentrun.Signal {
 	var line struct {
 		Update struct {

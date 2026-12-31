@@ -214,7 +214,7 @@ func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 	t.Parallel()
 	m := agentManager(t)
 	m.acknowledged = make(chan struct{})
-	gate := &toldGate{status: agentrun.Admission{TurnRuns: true, BackgroundJobs: 2}}
+	gate := &toldGate{status: agentrun.Admission{TurnOpen: true}}
 	compacting := heldOrders{toldGate: gate, began: make(chan struct{}), finish: make(chan struct{})}
 	m.child = &child{generation: 7, runEnded: make(chan struct{}), orders: compacting}
 	fromLauncher, toLauncher := net.Pipe()
@@ -259,11 +259,12 @@ func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 		before func(*agentrun.Admission)
 		want   shimwire.LauncherAdmissionStatus
 	}{
-		{shimwire.AdmissionOpClose, nil, shimwire.LauncherAdmissionStatus{Closed: true, TurnRuns: true, BackgroundJobs: 2}},
+		{shimwire.AdmissionOpClose, nil, shimwire.LauncherAdmissionStatus{Closed: true, TurnOpen: true}},
 		{shimwire.AdmissionOpStatus, func(status *agentrun.Admission) {
-			status.TurnRuns, status.ProgramTurnRuns, status.BackgroundJobs, status.InputSinceClose = false, true, 3, true
-		}, shimwire.LauncherAdmissionStatus{Closed: true, ProgramTurnRuns: true, BackgroundJobs: 3, InputSinceClose: true}},
-		{shimwire.AdmissionOpOpen, nil, shimwire.LauncherAdmissionStatus{ProgramTurnRuns: true, BackgroundJobs: 3}},
+			status.TurnOpen, status.JobsRunning, status.ResultWaiting, status.InputSinceClose = false, true, true, true
+		}, shimwire.LauncherAdmissionStatus{Closed: true, JobsRunning: true, ResultWaiting: true, InputSinceClose: true}},
+		{shimwire.AdmissionOpOpen, func(status *agentrun.Admission) { status.WorkOwed = true },
+			shimwire.LauncherAdmissionStatus{JobsRunning: true, ResultWaiting: true, WorkOwed: true}},
 	} {
 		if tc.before != nil {
 			tc.before(&gate.status)
