@@ -65,7 +65,9 @@ describe("the broker's refusals as it writes them", () => {
     const account = before(
       "system:serviceaccount:legion:worker's tokens name the session legion-broker."
     );
-    const workflow = before("the session ci-results:cybermonklabs/legion/.github/workflows/ci.yaml.");
+    const workflow = before(
+      "the session ci-results:cybermonklabs/legion/.github/workflows/ci.yaml."
+    );
     const several = before("the session example-probe or example-probe=sender,1.");
     const pods = before(
       "the session legion-broker, which every pod of it may use, so its pods are registered for no name."
@@ -88,7 +90,11 @@ describe("the broker's refusals as it writes them", () => {
     for (const text of listed("Ops.Release or Ops.Canary")) {
       expect(isKnownBrokerRefusal(text, sent), text).toBe(true);
     }
-    for (const fixed of ["a".repeat(201), "ops release"]) {
+    for (const fixed of [
+      "a".repeat(201),
+      "ops release",
+      `${"Ops.Release or ".repeat(32)}Ops.Canary`,
+    ]) {
       for (const text of [...single(fixed), ...listed(fixed)]) {
         expect(isKnownBrokerRefusal(text, sent), text).toBe(false);
       }

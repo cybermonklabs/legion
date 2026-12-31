@@ -39,7 +39,7 @@ var refusalSlots = map[string]string{
 	"refs":         `refs/[A-Za-z0-9._/*-]{1,60}(?:, refs/[A-Za-z0-9._/*-]{1,60}){0,9}`,
 	"repository":   repository,
 	"session":      sessionName + `|` + brokerSession,
-	"sessions":     fixedName + `(?: or ` + fixedName + `){0,31}`,
+	"sessions":     fixedName + `(?: or ` + fixedName + `)*`,
 	"url":          webAddress,
 	"workflow":     workflow,
 }
@@ -298,6 +298,10 @@ func brokerRefusalSlotsMatch(names, values []string, sentSession, sentPerson str
 		switch name {
 		case "issuers":
 			if strings.Count(value, " ") >= 32 {
+				return false
+			}
+		case "sessions":
+			if strings.Count(value, " or ") >= 32 {
 				return false
 			}
 		case "session":

@@ -51,10 +51,10 @@ func TestBrokerDescriptionPrintsAFixedSessionTheBrokerAllows(t *testing.T) {
 			t.Errorf("fixed sessions the broker allows were withheld from %q", text)
 		}
 	}
-	for _, fixed := range []string{"q8Zr4Kp2Xw9Lm3Nb7Vc1Td6Yh5Gf0Ja", "Ops.Release or q8Zr4Kp2Xw9Lm3Nb7Vc1Td6Yh5Gf0Ja", strings.Repeat("a", 201), "ops release"} {
+	for _, fixed := range []string{"q8Zr4Kp2Xw9Lm3Nb7Vc1Td6Yh5Gf0Ja", "Ops.Release or q8Zr4Kp2Xw9Lm3Nb7Vc1Td6Yh5Gf0Ja", strings.Repeat("a", 201), "ops release", strings.Repeat("Ops.Release or ", 32) + "Ops.Canary"} {
 		for _, text := range append(single(fixed), listed(fixed)...) {
 			if got := BrokerDescription(text, "a-session-of-its-own", ""); got == text {
-				t.Errorf("a credential-shaped, overlong or spaced fixed session printed whole in %q", text)
+				t.Errorf("a credential-shaped, overlong or spaced fixed session, or a list of 33, printed whole in %q", text)
 			}
 		}
 	}
