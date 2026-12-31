@@ -152,11 +152,14 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	_, messageRoute := core.MessageRouteOf(r)
 	repeatAnswered := messageRoute && core.RequestAPIVersion(r) == core.ApiV2
 	if repeatAnswered && attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn && AttemptIsFor(session, actor.ID) {
-		if err := tx.Commit(ctx); err != nil {
+		if err := tx.Rollback(ctx); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.AnswerPost(w, r, http.StatusOK, core.AcceptedCommentDelivery{CommentDelivery: attempt, Body: comment.Body})
+		core.WriteJSON(w, http.StatusOK, AcceptedMessageDeliveryV2{
+			AcceptedDelivery: core.AcceptedMessageOf(core.AcceptedCommentDelivery{CommentDelivery: attempt, Body: comment.Body}),
+			AlreadyAccepted:  true,
+		})
 		return
 	}
 	ownsAttempt := AttemptIsFor(session, actor.ID) || intentNamesActor

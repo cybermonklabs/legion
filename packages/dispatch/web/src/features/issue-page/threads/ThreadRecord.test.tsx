@@ -1295,53 +1295,56 @@ describe("a mention that could not be delivered", () => {
   test.each([
     ["in the same record", null],
     ["in a record of its own", { artifact_id: "", block_id: "", quote: "Ask again." }],
-  ])("a mention that failed offers no Retry once its agent answered the post %s", async (_place, reply_block) => {
-    const asked = REMARK.replies?.[0];
-    if (asked === undefined) throw new Error("The first comment has no reply.");
-    const window = stubWindow(1440);
-    answerThreads({
-      comments: () => ({
-        ...commentsInBody,
-        threads: COMMENTS.map((row) => ({
-          ...row,
-          replies:
-            row.comment.id === REMARK.comment.id
-              ? [
-                  ...(row.replies ?? []).map((reply) => refused(asked, reply)),
-                  {
-                    ...asked,
-                    answers: asked.id,
-                    author: { id: MARLIN.session, kind: "session" },
-                    body: "It is green.",
-                    body_tree: undefined,
-                    deliveries: [],
-                    id: "0f7e2c55-0000-4000-8000-000000000001",
-                    reply_block,
-                  },
-                ]
-              : row.replies,
-        })),
-      }),
-    });
-    answerRequests(
-      http.get("/api/v1/agents/known", () =>
-        Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
-      )
-    );
-    const drawn = drawThreads(threadsAt(REMARK.comment.id));
-    try {
-      await waitFor(() =>
-        expect(
-          within(entry(asked.id) ?? document.body).queryByRole("list", {
-            name: "Mention deliveries",
-          })?.textContent
-        ).toBe(`${MARLIN.title} · failed · ${GATE_REFUSAL}`)
+  ])(
+    "a mention that failed offers no Retry once its agent answered the post %s",
+    async (_place, reply_block) => {
+      const asked = REMARK.replies?.[0];
+      if (asked === undefined) throw new Error("The first comment has no reply.");
+      const window = stubWindow(1440);
+      answerThreads({
+        comments: () => ({
+          ...commentsInBody,
+          threads: COMMENTS.map((row) => ({
+            ...row,
+            replies:
+              row.comment.id === REMARK.comment.id
+                ? [
+                    ...(row.replies ?? []).map((reply) => refused(asked, reply)),
+                    {
+                      ...asked,
+                      answers: asked.id,
+                      author: { id: MARLIN.session, kind: "session" },
+                      body: "It is green.",
+                      body_tree: undefined,
+                      deliveries: [],
+                      id: "0f7e2c55-0000-4000-8000-000000000001",
+                      reply_block,
+                    },
+                  ]
+                : row.replies,
+          })),
+        }),
+      });
+      answerRequests(
+        http.get("/api/v1/agents/known", () =>
+          Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+        )
       );
-    } finally {
-      drawn.done();
-      window.restore();
+      const drawn = drawThreads(threadsAt(REMARK.comment.id));
+      try {
+        await waitFor(() =>
+          expect(
+            within(entry(asked.id) ?? document.body).queryByRole("list", {
+              name: "Mention deliveries",
+            })?.textContent
+          ).toBe(`${MARLIN.title} · failed · ${GATE_REFUSAL}`)
+        );
+      } finally {
+        drawn.done();
+        window.restore();
+      }
     }
-  });
+  );
 });
 
 describe("the new page's palette (R9, root R42)", () => {

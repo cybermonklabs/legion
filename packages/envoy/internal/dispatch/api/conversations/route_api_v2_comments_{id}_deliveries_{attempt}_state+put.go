@@ -30,10 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 " +
 			"ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 " +
 			"ACCEPT_WITHDRAWN. Answers the attempt with accepted_at and accepted_as and the post's stored body under " +
-			"comment_id, and appends comment.accepted. A second take by the same session is 409 " +
-			"ACCEPT_ALREADY_ACCEPTED too, but for one that repeats the first under its Idempotency-Key, which gets the " +
-			"first answer. An attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that has " +
-			"no such route answers it as no route.",
+			"comment_id, and appends comment.accepted. A repeat of a take under its Idempotency-Key gets the first answer; " +
+			"one under another key answers 409 ACCEPT_ALREADY_ACCEPTED until the plugins read already_accepted. An " +
+			"attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that has no such route " +
+			"answers it as no route.",
 		Handler:     (&Server{Server: s}).takeCommentDelivery,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "state", Kind: core.KindStateForAPI,

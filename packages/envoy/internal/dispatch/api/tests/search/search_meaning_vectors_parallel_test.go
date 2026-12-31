@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -319,50 +320,45 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 	})
 }
 
-const armsStopWithin = 5 * core.SearchClientConnectionCheckInterval
-
 // stop cancels each helper still running and returns only once each has ended: no item of a
 // search outlives it. The helper here is a goroutine the test starts by hand, which ends once its
-// context is cancelled and the test lets it go. A stop that does not cancel within armsStopWithin
-// fails the test rather than hanging it. The control is the same check of a stop that cancels and
-// does not wait, which returns before the helper ends.
+// context is cancelled and the test lets it go. The control is the same check of a stop that cancels
+// and does not wait, which returns before the helper ends.
 func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 	t.Parallel()
-	waits := func(stop func(*core.MeaningQueueForTest)) (bool, error) {
-		q := &core.MeaningQueueForTest{}
-		(*core.MeaningQueueChangedForTest(q)) = sync.NewCond(core.MeaningQueueMuForTest(q))
-		ctx, cancel := context.WithCancel(context.Background())
-		(*core.MeaningQueueCancelsForTest(q)) = []context.CancelFunc{cancel}
-		cancelled, done := make(chan struct{}), make(chan struct{})
-		core.MeaningQueueWaitForTest(q).Add(1)
-		go func() {
-			defer core.MeaningQueueWaitForTest(q).Done()
-			<-ctx.Done()
-			close(cancelled)
-			<-done
-		}()
-		returned := make(chan struct{})
-		go func() { stop(q); close(returned) }()
-		select {
-		case <-cancelled:
-		case <-time.After(armsStopWithin):
-			cancel()
+	waits := func(stop func(*core.MeaningQueueForTest)) (waited bool, err error) {
+		synctest.Test(t, func(t *testing.T) {
+			q := &core.MeaningQueueForTest{}
+			(*core.MeaningQueueChangedForTest(q)) = sync.NewCond(core.MeaningQueueMuForTest(q))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			(*core.MeaningQueueCancelsForTest(q)) = []context.CancelFunc{cancel}
+			done, returned := make(chan struct{}), make(chan struct{})
+			core.MeaningQueueWaitForTest(q).Go(func() {
+				<-ctx.Done()
+				<-done
+			})
+			go func() { stop(q); close(returned) }()
+			synctest.Wait()
+			if ctx.Err() == nil {
+				close(done)
+				err = errors.New("stop did not cancel the helper")
+				return
+			}
+			select {
+			case <-returned:
+			default:
+				waited = true
+			}
 			close(done)
-			return false, fmt.Errorf("stop did not cancel the helper within %s", armsStopWithin)
-		}
-		select {
-		case <-returned:
-			close(done)
-			return false, nil
-		case <-time.After(100 * time.Millisecond):
-		}
-		close(done)
-		select {
-		case <-returned:
-			return true, nil
-		case <-time.After(armsStopWithin):
-			return true, errors.New("stop did not return once the helper ended")
-		}
+			synctest.Wait()
+			select {
+			case <-returned:
+			default:
+				err = errors.New("stop did not return once the helper ended")
+			}
+		})
+		return waited, err
 	}
 	if waited, err := waits(core.MeaningQueueStopForTest); !waited || err != nil {
 		t.Errorf("stop waited for the helper %t (%v), want it to return only once the helper ended", waited, err)

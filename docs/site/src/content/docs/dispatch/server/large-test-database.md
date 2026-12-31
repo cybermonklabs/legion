@@ -13,13 +13,17 @@ The seed's Legion counts follow production's for each issue that Legion worked, 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--application-name <name>] [--profile expert-press] [--scale <f>] [--no-migrate]
 ```
 
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
 The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs; an attach that fails is only logged.
-The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`; the term statistics and the keyword fill still set bounds of their own.
+The seed disables `statement_timeout` on its connections, after their settings expand, because it loads a database it alone writes and its statements grow with `--scale`; the term statistics and the keyword fill still set bounds of their own.
+`--application-name` optionally selects the root PostgreSQL application name after the executable expands the supplied DSN, service and inherited environment.
+The name option leaves the DSN and opaque `options` unchanged; later intentionally named connections, including the seed's vacuum connection, keep their own names.
+Omit the flag to preserve the supplied root name; `--application-name=` explicitly clears it.
+An explicitly supplied flag, including an empty one, cannot be used with `--stored-questions`.
 
 After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server.
 The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.

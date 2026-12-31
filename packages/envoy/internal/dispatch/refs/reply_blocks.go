@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -241,6 +242,27 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	return scanReplyBlocks(rows, kind, seesStatusProject)
 }
 
+// DirectReplyBlocks is ReplyBlocks for the posts of direct conversations, for the reader of visibility (access.VisibilityArgument): a
+// reply to a post that this reader may not read gets no block.
+func DirectReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, visibility []byte, replyIDs []string) (map[string]*model.ReplyBlock, error) {
+	query, err := directReplyBlocksStatement()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, query, replyIDs, VisibilityArg(who), visibility)
+	if err != nil {
+		return nil, fmt.Errorf("read the blocks direct replies name: %w", err)
+	}
+	defer rows.Close()
+	return scanReplyBlocks(rows, ItemComment, nil)
+}
+
+func directReplyBlocksStatement() (string, error) {
+	blocks, err := ReplyBlocksStatement(ItemComment)
+	return blocks + `
+		  and ` + access.PostClause("post", "$3"), err
+}
+
 func scanReplyBlocks(rows pgx.Rows, kind ItemKind, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
 	blocks := make(map[string]*model.ReplyBlock)
 	for rows.Next() {
@@ -327,6 +349,20 @@ func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []s
 	b.Queue(query, replyIDs, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
 		var err error
 		*blocks, err = scanReplyBlocks(rows, kind, seesStatusProject)
+		return err
+	})
+	return nil
+}
+
+// QueueDirectReplyBlocks queues what DirectReplyBlocks reads in b, as QueueReplyBlocks queues what ReplyBlocks reads.
+func QueueDirectReplyBlocks(b *pgx.Batch, who model.Actor, visibility []byte, replyIDs []string, blocks *map[string]*model.ReplyBlock) error {
+	query, err := directReplyBlocksStatement()
+	if err != nil {
+		return err
+	}
+	b.Queue(query, replyIDs, VisibilityArg(who), visibility).Query(func(rows pgx.Rows) error {
+		var err error
+		*blocks, err = scanReplyBlocks(rows, ItemComment, nil)
 		return err
 	})
 	return nil

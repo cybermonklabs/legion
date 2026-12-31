@@ -94,7 +94,7 @@ func (route messageRoute) answer(value any, trees bool) any {
 	case model.CommentDelivery:
 		return messageDeliveryOf(value)
 	case AcceptedCommentDelivery:
-		return AcceptedDelivery{MessageDelivery: messageDeliveryOf(value.CommentDelivery), Body: value.Body}
+		return AcceptedMessageOf(value)
 	}
 	return value
 }
@@ -118,6 +118,10 @@ func messageCodeOf(code apicode.Code) apicode.Code {
 		return named
 	}
 	return code
+}
+
+func AcceptedMessageOf(accepted AcceptedCommentDelivery) AcceptedDelivery {
+	return AcceptedDelivery{MessageDelivery: messageDeliveryOf(accepted.CommentDelivery), Body: accepted.Body}
 }
 
 func ShapedMessageOf(comment displaymodel.ShapedComment) ShapedMessage {

@@ -146,6 +146,11 @@ type AcceptDeliveryStateInput struct {
 	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
+type AcceptedMessageDeliveryV2 struct {
+	core.AcceptedDelivery
+	AlreadyAccepted bool `json:"already_accepted,omitempty" description:"True where an earlier request of this session accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise."`
+}
+
 type MessageRepliesV2Query struct {
 	FollowUp bool `query:"follow_up"`
 }
@@ -568,7 +573,7 @@ func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), id, texttrees.Wanted(r))
+	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), id, core.MissingMessageV2(id), texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

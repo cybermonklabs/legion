@@ -363,13 +363,13 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, summaries)
 }
 
-func broadcastSummariesStatement(copies string) string {
+func broadcastSummariesStatement(copies, answered string) string {
 	return `
 		select b.id::text, b.author, b.body, b.delivery, b.created_at,
 		       count(distinct c.id),
 		       -- Recipients who answered, not answered attempts: one recipient that answered a
 		       -- retry as well as the original attempt is one answer, never two.
-		       count(distinct c.id) filter (where d.reply_id is not null)
+		       count(distinct c.id) filter (where ` + answered + `)
 		from broadcasts b
 		` + copies + `
 		left join comment_deliveries d on d.comment_id = c.id and d.reply_id is not null
@@ -380,9 +380,10 @@ func broadcastSummariesStatement(copies string) string {
 }
 
 var (
-	broadcastSummariesQuery     = broadcastSummariesStatement(`left join comments c on c.broadcast_id = b.id`)
-	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join comments c on c.broadcast_id = b.id and ` + access.PostClause("c", "$3"))
-	seenBroadcastCountQuery     = `select count(distinct c.broadcast_id) from comments c where c.broadcast_id is not null and ` + access.PostClause("c", "$1")
+	broadcastSummariesQuery     = broadcastSummariesStatement(`left join comments c on c.broadcast_id = b.id`, `d.reply_id is not null`)
+	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join comments c on c.broadcast_id = b.id and `+access.PostClause("c", "$3"),
+		`d.reply_id is not null and `+access.ConversationClause("c", "$3"))
+	seenBroadcastCountQuery = `select count(distinct c.broadcast_id) from comments c where c.broadcast_id is not null and ` + access.PostClause("c", "$1")
 )
 
 func (s *Server) countBroadcasts(ctx context.Context) (total int, err error) {
@@ -501,6 +502,9 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 		order by created_at, id
 	`, ids)
 	if err != nil {
+		return nil, err
+	}
+	if replies, err = core.ReadableReplies(ctx, s.Deps.Store.Pool, replies); err != nil {
 		return nil, err
 	}
 	posts, _, err := s.HydrateComments(ctx, s.Deps.Store.Pool, who, scopeFor, append(copies, replies...))

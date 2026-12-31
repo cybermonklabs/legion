@@ -782,6 +782,11 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, comment.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
 	var attempt model.CommentDelivery
 	var committed retriedIntent
@@ -795,7 +800,12 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.AwaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+	awaited := intentsOfRetry(committed)
+	if withheld {
+		core.WithholdWriteRecipients(r.Context())
+		attempt, awaited = core.AttemptsAsCommitted([]model.CommentDelivery{attempt})[0], nil
+	}
+	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
 		settled, err := core.LoadCommentDelivery(ctx, s.Deps.Store.Pool, comment.ID, target, attempt.Attempt)
 		if err != nil {
 			return false, err
@@ -1131,6 +1141,16 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
+		}
+		if reply.DirectSessionID != nil {
+			missing := error(core.Errorf(apicode.CommentNotFound, "comment not found"))
+			if core.OnMessageRoute(r.Context()) {
+				missing = core.ErrMessageMissing
+			}
+			if err := s.RefuseUnreadDirectPost(r.Context(), tx, reply.ID, missing); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 		}
 		if followUp && input.Body != nil {
 			posted, resent, err := s.followUpOf(r.Context(), tx, actor, comment, reply, input)

@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+var ErrMessageMissing = Errorf(apicode.MessageNotFound, "message not found")
+
 type CreateMessageInput struct {
 	Body           string       `json:"body" required:"true"`
 	InReplyTo      *string      `json:"in_reply_to"`

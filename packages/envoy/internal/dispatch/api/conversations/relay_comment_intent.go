@@ -167,8 +167,12 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	c.Comment = comment
-	if c.finding, _, err = loadFindingOrigin(ctx, c.S.Deps.Store.Pool, comment, c.Intent.Target); err != nil {
+	notice, _, err := loadFindingOrigin(ctx, c.S.Deps.Store.Pool, comment, c.Intent.Target)
+	if err != nil {
 		return resolvedDelivery{}, nil, err
+	}
+	if strings.HasPrefix(notice, core.TaskFixFindingIntentPrefix) {
+		c.finding = notice
 	}
 	created, err := (&Server{Server: c.S}).commentFrameEvent(ctx, c.S.Deps.Store.Pool, comment)
 	if err != nil {
@@ -297,7 +301,7 @@ func (c *CommentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	var assigned bool
-	err := pgx.BeginTxFunc(ctx, c.S.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := c.S.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *c.Comment.IssueKey)
 		if err != nil || !workflow.Open {
 			return err

@@ -179,7 +179,9 @@ func (s *server) projectScopeRefusal(
 			return err
 		}
 	}
-	credential := callerProject.Credential((token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly)
+	reader := reads
+	reader.Restricted = (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly
+	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()

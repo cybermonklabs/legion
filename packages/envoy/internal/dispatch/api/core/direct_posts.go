@@ -1,10 +1,14 @@
 package core
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
@@ -248,6 +253,149 @@ func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.View
 	var sees bool
 	err := q.QueryRow(ctx, sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
 	return sees, err
+}
+
+// RefuseUnreadDirectPost answers missing where the request's caller may not read the direct post id.
+func (s *Server) RefuseUnreadDirectPost(ctx context.Context, q Queryer, id string, missing error) error {
+	sees, err := s.seesNamedDirectPost(ctx, q, id)
+	if err == nil && !sees {
+		err = missing
+	}
+	return err
+}
+
+var unreadPostsQuery = hiddenDirectPostsQuery(access.PostClause("c", "$2"))
+
+// ReadableReplies leaves out the replies of a direct conversation that the request's viewer may not read. A reader of the first post
+// need not read each of them: an agent that the reader may not see can have written one.
+func ReadableReplies(ctx context.Context, q Queryer, replies []model.Comment) ([]model.Comment, error) {
+	hidden, err := hiddenDirectPosts(ctx, q, unreadPostsQuery, directPostIDs(replies))
+	if err != nil || len(hidden) == 0 {
+		return replies, err
+	}
+	return slices.DeleteFunc(replies, func(reply model.Comment) bool { return hidden[reply.ID] }), nil
+}
+
+func hiddenDirectPostsQuery(clause string) string {
+	return `select c.id::text from comments c where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null and not ` + clause
+}
+
+func directPostIDs(posts []model.Comment) []string {
+	var ids []string
+	for _, post := range posts {
+		if post.DirectSessionID != nil {
+			ids = append(ids, post.ID)
+		}
+	}
+	return ids
+}
+
+// hiddenDirectPosts is the direct posts of ids that query answers for the request's viewer. It asks nothing for a viewer that no row
+// is hidden from.
+func hiddenDirectPosts(ctx context.Context, q Queryer, query string, ids []string) (map[string]bool, error) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) || len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(asof.WithoutCut(ctx), query, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which direct posts are hidden from the caller: %w", err)
+	}
+	return scanHiddenDirectPosts(rows)
+}
+
+func scanHiddenDirectPosts(rows pgx.Rows) (map[string]bool, error) {
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which direct posts are hidden from the caller: %w", err)
+	}
+	hidden := make(map[string]bool, len(found))
+	for _, id := range found {
+		hidden[id] = true
+	}
+	return hidden, nil
+}
+
+var withheldAttemptsQuery = hiddenDirectPostsQuery(access.ConversationClause("c", "$2"))
+
+// withholdAttempts gives a reader who may not read what the session of a direct conversation answers (access.ConversationClause) the
+// attempts to deliver a post of it as they were committed. The agent that wrote the post reads the post all the same.
+func withholdAttempts(ctx context.Context, q Queryer, posts []model.Comment) error {
+	withheld, err := hiddenDirectPosts(ctx, q, withheldAttemptsQuery, directPostIDs(posts))
+	cutAttempts(posts, withheld)
+	return err
+}
+
+// queueWithheldAttempts queues in b what withholdAttempts reads, and answers what cuts the attempts once b is sent and the posts hold
+// their attempts.
+func queueWithheldAttempts(ctx context.Context, b *pgx.Batch, posts []model.Comment) func() {
+	viewer, held := ViewerFrom(ctx)
+	ids := directPostIDs(posts)
+	if !held || access.SeesEveryRow(viewer) || len(ids) == 0 {
+		return func() {}
+	}
+	var withheld map[string]bool
+	b.Queue(withheldAttemptsQuery, ids, access.VisibilityArgument(viewer)).Query(func(rows pgx.Rows) (err error) {
+		withheld, err = scanHiddenDirectPosts(rows)
+		return err
+	})
+	return func() { cutAttempts(posts, withheld) }
+}
+
+func cutAttempts(posts []model.Comment, withheld map[string]bool) {
+	for index := range posts {
+		if withheld[posts[index].ID] {
+			posts[index].Deliveries = AttemptsAsCommitted(posts[index].Deliveries)
+		}
+	}
+}
+
+// AttemptsWithheld tells whether the request's viewer gets the attempts to deliver the post id only as they were committed
+// (access.ConversationClause).
+func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
+	withheld, err := hiddenDirectPosts(ctx, q, withheldAttemptsQuery, []string{id})
+	return len(withheld) != 0, err
+}
+
+// AttemptsAsCommitted is what the writer of a direct post knew of its attempts when the post was stored. It tells nothing of the
+// session that it went to, not even whether there is one.
+func AttemptsAsCommitted(deliveries []model.CommentDelivery) []model.CommentDelivery {
+	if len(deliveries) == 0 {
+		return deliveries
+	}
+	first := deliveries[0]
+	return []model.CommentDelivery{{
+		CommentID: first.CommentID, Target: first.Target, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
+		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy, Urgency: first.Urgency, ConnectedOnly: first.ConnectedOnly,
+	}}
+}
+
+// ProjectKeptAttempt is the kept answer of one more attempt to deliver a post, on a comment route or on a message route. A caller who
+// may not read what became of it (AttemptsWithheld) gets the attempt as it was committed, with no recipient, as their first answer
+// would be now. An agent goes on reading the post that it wrote once the session that it wrote to is hidden, so its repeat reaches
+// the answer that was kept before.
+func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, error) {
+	var kept struct {
+		model.CommentDelivery
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(stored, &kept); err != nil {
+		return nil, fmt.Errorf("decode a kept attempt: %w", err)
+	}
+	if withheld, err := AttemptsWithheld(ctx, q, cmp.Or(kept.CommentID, kept.MessageID)); err != nil || !withheld {
+		return stored, err
+	}
+	attempt := AttemptsAsCommitted([]model.CommentDelivery{kept.CommentDelivery})[0]
+	var committed any = attempt
+	if kept.MessageID != "" {
+		attempt.CommentID = kept.MessageID
+		committed = messageDeliveryOf(attempt)
+	}
+	body, err := json.Marshal(committed)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(RecipientJSON{Body: body, Recipients: &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}})
 }
 
 func AnswersSideQuestion(route ApiRoute) bool {

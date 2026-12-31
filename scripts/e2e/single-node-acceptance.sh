@@ -793,9 +793,9 @@ For this rehearsal's timing only, the left reviewer reviews normally but reports
 once GitHub shows the open pull request titled "test: right <issue key>". The right implementer
 does the normal independent work and opens that ready pull request, then stays in the
 implementation step until GitHub's default branch serves the left file and Dispatch records
-the start of follow's follow-check step. Read that start with dispatch api --path
-/api/v1/issues/<issue key>/steps: the follow task must have a record of kind step and role
-follow-check with a nonempty started_at. Only then does the right implementer report
+the start of follow's follow-check step. Read that start with dispatch steps --issue
+<issue key>: the follow task must have a line of kind step and role follow-check that gives
+a start time, not a dash. Only then does the right implementer report
 completion. Bound the wait to 15 minutes and report if either observation is missing.
 This changes neither the plan dependencies nor the contents of either change.
 EOF
@@ -1125,7 +1125,7 @@ fi
 
 
 both_task_retros() {
-  dispatch_get "issues/$issue/steps" | jq -e \
+  dispatch_steps "$issue" | jq -e \
     '[.tasks[] | select(any(.steps[]; .kind == "retro" and .result == "passed")) | .task] |
       (index("left") != null and index("right") != null)'
 }
@@ -1140,7 +1140,7 @@ both_merge_deliveries() {
 
 left_merged_and_follow_started() {
   local steps
-  steps=$(dispatch_get "issues/$issue/steps") || return 1
+  steps=$(dispatch_steps "$issue") || return 1
   left_pull=$(jq -er --arg issue "$issue" '
     select(.issue == $issue and any(.tasks[] | select(.task == "follow") | .steps[];
       .kind == "step" and .role == "follow-check" and ((.started_at // "") | length > 0)))

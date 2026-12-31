@@ -298,7 +298,7 @@ var liveEventOfEveryProjectSQL = access.OpenClause(liveEventReaderSQL) + ` and (
 var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") + ` then ` + liveEventOfEveryProjectSQL + `
 	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
-	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
+	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.DirectEventClause("e.type", core.ConversationPostSQL, liveEventReaderSQL) + `
 	else ` + liveEventOfEveryProjectSQL + ` end)`
 
 func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64, error) {
@@ -379,7 +379,7 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 	case model.RoleUndeliveredEventType, model.ResultSuperseded.Type():
 		return eventAsked
 	case model.UserAgentStateUpdatedEventType:
-		if caller.Credential.Holds(model.ScopePerson) && markOf(viewer.Person, event) {
+		if access.AtOwnSignIn(caller) && markOf(viewer.Person, event) {
 			return eventSeen
 		}
 		return eventAsked

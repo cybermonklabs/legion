@@ -54,6 +54,7 @@ const (
 	matrixAnsweredWithdrawnMessage
 	matrixUnansweredWithdrawnMessage
 	matrixStoredAnswer
+	matrixPrivateAgentsMessage
 )
 
 func matrixMessageID(number int) string {
@@ -141,6 +142,10 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 	person := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 	session := model.Actor{Kind: "session", ID: apitest.BrokerTestSession}
 	acting := model.Actor{Kind: "session", ID: apitest.CapabilityActingSession}
+	const privateAgent = "ses_matrix_private"
+	if err := fill.Exec("the private project's agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, privateAgent, matrixMessagesPrivate); err != nil {
+		return err
+	}
 	posted := matrixMessagedKey(matrixMessagedIssue)
 	private := matrixMessagesPrivate + "-1"
 	recipient, unread, ownSession := apitest.UnreadableRowRecipient, matrixUnreadSession, apitest.BrokerTestSession
@@ -196,6 +201,13 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 			values ($1::uuid, $2, 1, 'btw', $3, 'sent', $4::jsonb, true)`, id, target, *message.session, author); err != nil {
 			return err
 		}
+	}
+	if err := fill.Exec("the message of the private project's agent in the person's conversation", `
+		insert into comments (id, direct_session_id, author, body, reply_to, answers)
+		select $1::uuid, direct_session_id, jsonb_build_object('kind', 'session', 'id', $2::text), 'A message in the person''s conversation.', id, id
+		from comments where id = $3::uuid`,
+		matrixMessageID(matrixPrivateAgentsMessage), privateAgent, matrixMessageID(matrixPersonDirectMessage)); err != nil {
+		return err
 	}
 	if err := fill.Exec("the stored answer", `update comment_deliveries set reply_id = $2::uuid where comment_id = $1::uuid`,
 		matrixMessageID(matrixAnsweredWithdrawnMessage), matrixMessageID(matrixStoredAnswer)); err != nil {
@@ -334,8 +346,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, apitest.WantAllowed(), nil)},
 	{tool: "dispatch_message", state: "on-a-private-issue",
 		targets: map[string]string{"issue": matrixMessagesPrivate + "-1"}, withheld: matrixPostBody,
-		want:   matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed(), "project-scoped": apitest.WantDenied("PROJECT_SCOPE")}),
-		unseen: &matrixUnseenTarget},
+		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed(), "project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_message", state: "on-a-missing-issue",
 		targets: map[string]string{"issue": matrixMessagedKey(999)}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
@@ -391,6 +402,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},
+	{tool: "dispatch_send_to_agent", state: "reply-to-a-private-projects-agent-in-a-readable-conversation",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixPrivateAgentsMessage)},
+		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()})},
 	{tool: "dispatch_send_to_agent", state: "reply-to-an-id-as-a-urn",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": "urn:uuid:" + matrixMessageID(matrixPersonDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},

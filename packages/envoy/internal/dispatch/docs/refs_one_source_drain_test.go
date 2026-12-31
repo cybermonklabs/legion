@@ -47,12 +47,6 @@ func (stored oneSourceStored) texts(message string) oneSourceTexts {
 	return oneSourceTexts{notes: stored.notes, ask: stored.ask, comment: stored.comment, plain: stored.plain, message: message}
 }
 
-// storeTextByTheRuleBefore writes oneSourceStored's texts and their edges as they stand once the
-// release before has indexed them and settled every queue: this build's own edges, which its
-// tick over the rows the writes owe writes, and beside them each row the rule before writes and
-// this rule does not. The ask's own edge to CORE-2 and its question part's, the document's edge
-// to CORE-3 and its paragraph's, and the comment's edge to CORE-3 and its block's. Those inserts
-// owe no queue, as nothing owes a text an index for its edges alone.
 func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -134,15 +128,19 @@ func runFormsDutyToItsEnd(ctx context.Context, t *testing.T, service *Service) {
 
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
+	owed := map[string]map[string]time.Time{}
 	for _, queue := range []string{
 		"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
 		"refs_one_source_owed", "refs_decisions_forms_seed_owed", "refs_one_source_seed_owed",
 	} {
-		owed := owedRowsOf(t, database, queue)
-		maps.DeleteFunc(owed, func(row string, _ time.Time) bool { return strings.HasPrefix(row, "message ") })
-		if len(owed) != 0 {
-			t.Fatalf("%s holds %v %s, want it empty", queue, owed, when)
+		rows := owedRowsOf(t, database, queue)
+		maps.DeleteFunc(rows, func(row string, _ time.Time) bool { return strings.HasPrefix(row, "message ") })
+		if len(rows) != 0 {
+			owed[queue] = rows
 		}
+	}
+	if len(owed) != 0 {
+		t.Fatalf("the forms queues hold %v %s, want each empty", owed, when)
 	}
 }
 
@@ -282,7 +280,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("after the drain CORE-2 counts %d backlinks, want %d", counts["CORE-2"], wantCORE2)
 			}
 			if row.seed && row.relay && row.drain && counts["CORE-3"] != 0 {
-				t.Fatalf("after the tick CORE-3 counts %d backlinks, want none: every source writes it bare in code", counts["CORE-3"])
+				t.Fatalf("after the ticks CORE-3 counts %d backlinks, want none: every source writes it bare in code", counts["CORE-3"])
 			}
 			fence := holderOf(t, service, stored.notes, "dispatch://CORE-4")
 			if !slices.ContainsFunc(blockPairsOf(t, database, stored.notes), func(pair blockPair) bool {
@@ -291,7 +289,16 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("the document's blocks hold %#v, want the fenced block %s citing CORE-4: an address in code is a reference", blockPairsOf(t, database, stored.notes), fence)
 			}
 			if row.drain {
-				requireFormsQueuesEmpty(t, database, "after the tick")
+				requireFormsQueuesEmpty(t, database, "after the ticks")
+				return
+			}
+			live := slices.Sorted(maps.Keys(oneSourceOwedRows(t, database)))
+			bootstrap := slices.Sorted(maps.Keys(oneSourceSeedOwedRows(t, database)))
+			wantBootstrap := []string{"artifact " + stored.notes, "ask " + stored.ask, "comment " + stored.comment}
+			slices.Sort(wantBootstrap)
+			if !slices.Equal(live, []string{"comment " + message, "message " + message}) || !slices.Equal(bootstrap, wantBootstrap) {
+				t.Fatalf("without the one source drain the live queue owes %v and the bootstrap queue %v, want the relayed message and its comment (%s) and the seeded texts (%v) still owed",
+					live, bootstrap, message, wantBootstrap)
 			}
 		})
 	}

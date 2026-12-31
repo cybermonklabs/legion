@@ -49,6 +49,7 @@ type directPostSight struct {
 	posts  []directPostOfHidden
 	own    directPostOfHidden
 	seen   directPostOfHidden
+	toSeen directPostOfHidden
 	naming string
 	since  int64
 }
@@ -95,8 +96,9 @@ func (f *directPostSight) plant(t *testing.T) {
 		f.answered(t, "a post of the comments route", "/api/v2/agents/"+directHiddenAgent+"/comments", apitest.BrokerTestPerson, directHiddenAgent, directHiddenWord),
 		f.answered(t, "a post of the messages route", "/api/v2/agents/"+directHiddenAgent+"/messages", apitest.BrokerTestPerson, directHiddenAgent, directHiddenWord),
 		f.copied(t),
-		f.ofAnotherAgent(t),
+		f.ofAgent(t, "a post of another agent", directHiddenPeer, directHiddenAgent),
 	}
+	f.toSeen = f.ofAgent(t, "a post of the hidden agent to an agent of the public project", directHiddenAgent, directSeenAgent)
 	f.own = f.answered(t, "the outsider's own post", "/api/v2/agents/"+directHiddenAgent+"/comments", apitest.SightOutsider, directHiddenAgent, directHiddenWord)
 	f.seen = f.answered(t, "a post to an agent of the public project", "/api/v2/agents/"+directSeenAgent+"/comments", apitest.BrokerTestPerson, directSeenAgent, directSeenWord)
 	var named []string
@@ -164,14 +166,14 @@ func (f *directPostSight) oldMessages(t *testing.T, uncopied bool, posts ...dire
 	}
 }
 
-func (f *directPostSight) ofAnotherAgent(t *testing.T) directPostOfHidden {
+func (f *directPostSight) ofAgent(t *testing.T, name, writer, session string) directPostOfHidden {
 	t.Helper()
-	post := directPostOfHidden{name: "a post of another agent", id: uuid.NewString(), answer: uuid.NewString()}
+	post := directPostOfHidden{name: name, id: uuid.NewString(), answer: uuid.NewString()}
 	apitest.SeedExec(t, f.Rig.Database, post.name, `
 		insert into comments (id, direct_session_id, author, body, reply_to, answers) values
 			($1, $3, jsonb_build_object('kind', 'session', 'id', $4::text), $5, null, null),
 			($2, $3, jsonb_build_object('kind', 'session', 'id', $3::text), $6, $1, $1)`,
-		post.id, post.answer, directHiddenAgent, directHiddenPeer, directHiddenWord+" post: "+post.name, directHiddenWord+" answer: "+post.name)
+		post.id, post.answer, session, writer, directHiddenWord+" post: "+post.name, directHiddenWord+" answer: "+post.name)
 	return post
 }
 
@@ -427,14 +429,26 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 			return f.as(t, directHiddenAgent, apitest.BrokerTestPerson, apitest.SightHidden, http.MethodGet, path, nil)
 		})
 	})
-	t.Run("an agent of the public project", func(t *testing.T) {
+	requireListedOfSeen := func(t *testing.T, login string, hidden bool) {
+		t.Helper()
 		for _, route := range directListRoutes() {
-			want := append(f.seen.words(), f.seen.id, f.seen.answer)
-			if route.counted {
-				want = append(want, `"total":1`)
+			answer := f.get(t, fmt.Sprintf(route.path, directSeenAgent), login)
+			want, total := append(f.seen.words(), f.seen.id, f.seen.answer), 2
+			if hidden {
+				requireDirectLacks(t, login+": GET "+route.path, answer, append(f.toSeen.words(), f.toSeen.id, f.toSeen.answer)...)
+				total = 1
+			} else {
+				want = append(want, append(f.toSeen.words(), f.toSeen.id, f.toSeen.answer)...)
 			}
-			requireDirectHolds(t, "GET "+route.path, f.get(t, fmt.Sprintf(route.path, directSeenAgent), apitest.SightOutsider), want...)
+			if route.counted {
+				want = append(want, fmt.Sprintf(`"total":%d`, total))
+			}
+			requireDirectHolds(t, login+": GET "+route.path, answer, want...)
 		}
+	}
+	t.Run("an agent of the public project", func(t *testing.T) {
+		requireListedOfSeen(t, apitest.SightOutsider, true)
+		requireListedOfSeen(t, apitest.SightControl, false)
 	})
 
 	t.Run("search", func(t *testing.T) {
@@ -498,6 +512,7 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 			return f.get(t, path, apitest.SightOutsider)
 		}
 		requireListed(t, "the outsider", outsider)
+		requireListedOfSeen(t, apitest.SightOutsider, false)
 		requireRead(t, "the outsider", outsider)
 		for _, path := range ofHerOwn {
 			requireDirectHolds(t, "the outsider: GET "+path, outsider(t, path), directHiddenAgent)

@@ -1647,6 +1647,7 @@ test("below the split width Escape on an answer option steps out to the view and
 });
 
 test("below the split width picking an option after j does not hand off the previous item's lost focus", async () => {
+  disarm();
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?", {

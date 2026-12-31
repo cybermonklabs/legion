@@ -9,7 +9,9 @@ import {
   createProject,
   getDocumentQuestions,
 } from "./api";
+import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
+import { questionMapOf } from "./question-documents";
 import { expect, type Locator, type Page, type Request } from "./test";
 
 export interface Shape {
@@ -84,17 +86,15 @@ export function recordMapRequests(page: Page): MapRequest[] {
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    const carried = url.pathname === "/api/v1/reference-reads";
-    if (!carried && url.pathname !== "/api/v1/references/questions") return;
+    const carried = apiPath(url.pathname) === "reference-reads";
     const paths = carried ? url.searchParams.getAll("read") : [`${url.pathname}${url.search}`];
     const reads = paths.flatMap((read, index) => {
-      const member = new URL(read, url);
-      if (member.pathname !== "/api/v1/references/questions") return [];
+      const map = questionMapOf(new URL(read, url));
+      if (map === undefined) return [];
       const entry: MapRequest = {
+        ...map,
         answered: false,
         document: null,
-        id: member.searchParams.get("id") ?? "",
-        kind: member.searchParams.get("kind") ?? "",
         read,
         status: null,
         via: carried ? "reference-reads" : "direct",
@@ -132,7 +132,7 @@ export function recordMapRequests(page: Page): MapRequest[] {
             typeof document === "string" &&
             document !== "" &&
             (entry.kind !== "artifact" || document === entry.id) &&
-            Array.isArray(field(body, "questions")),
+            Array.isArray(field(body, "questions") ?? field(body, "items")),
           body
         );
       }

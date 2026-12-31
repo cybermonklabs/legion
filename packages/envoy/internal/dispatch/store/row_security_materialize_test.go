@@ -44,6 +44,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}},
 		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
+		{"20261231001709_document_blocks_left_to_fill", RowSecurityLeftToFillSQL, RowSecurityLeftToFillDownSQL},
 		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 		{"20261231120021_comment_act_event_keys", RowSecurityCommentActsSQL, RowSecurityCommentActsDownSQL},
 	} {

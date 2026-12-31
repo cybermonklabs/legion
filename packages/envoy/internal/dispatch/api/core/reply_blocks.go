@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -183,13 +184,27 @@ func (block *namedBlock) NodeID() *string {
 
 func HydrateCommentReplyBlocks(ctx context.Context, q Queryer, who model.Actor, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
+	var direct []string
+	viewer, held := ViewerFrom(ctx)
+	hides := held && !access.SeesEveryRow(viewer)
 	for _, comment := range comments {
-		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
+		switch {
+		case comment.RepliesToBlock == nil || comment.ReplyBlock != nil:
+		case hides && comment.DirectSessionID != nil:
+			direct = append(direct, comment.ID)
+		default:
 			owner := refs.ReplyBlockOwner(*comment.RepliesToBlock)
 			ids[owner] = append(ids[owner], comment.ID)
 		}
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
+	if len(direct) != 0 {
+		found, err := refs.DirectReplyBlocks(ctx, q, who, access.VisibilityArgument(viewer), direct)
+		if err != nil {
+			return err
+		}
+		maps.Copy(blocks, found)
+	}
 	seesStatusProject := statusProjectSight(ctx)
 	for owner, owned := range ids {
 		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
@@ -216,9 +231,16 @@ func statusProjectSight(ctx context.Context) func(string) bool {
 func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
 	var ids [len(kinds)][]string
+	var direct []string
+	viewer, held := ViewerFrom(ctx)
+	hides := held && !access.SeesEveryRow(viewer)
 	for index := range comments {
 		comment := &comments[index]
 		if comment.RepliesToBlock == nil || comment.ReplyBlock != nil {
+			continue
+		}
+		if hides && comment.DirectSessionID != nil {
+			direct = append(direct, comment.ID)
 			continue
 		}
 		switch refs.ReplyBlockOwner(*comment.RepliesToBlock) {
@@ -228,7 +250,12 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 			ids[1] = append(ids[1], comment.ID)
 		}
 	}
-	var blocks [len(kinds)]map[string]*model.ReplyBlock
+	var blocks [len(kinds) + 1]map[string]*model.ReplyBlock
+	if len(direct) != 0 {
+		if err := refs.QueueDirectReplyBlocks(b, who, access.VisibilityArgument(viewer), direct, &blocks[len(kinds)]); err != nil {
+			return nil, err
+		}
+	}
 	seesStatusProject := statusProjectSight(ctx)
 	for index, kind := range kinds {
 		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, &blocks[index]); err != nil {

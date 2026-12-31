@@ -171,8 +171,11 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		if err := send(&first).Close(); err != nil {
 			return err
 		}
-		var second pgx.Batch
 		var err error
+		if comments, err = readableThread(ctx, s.Deps.Store.Pool, comments); err != nil {
+			return err
+		}
+		var second pgx.Batch
 		if applySides, err = core.QueueCommentSideTables(ctx, &second, who, &who, comments); err != nil {
 			return err
 		}
@@ -195,7 +198,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	pool := s.Deps.Store.Pool
 	var err error
 	if opts.includeBlocks {
-		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
 		})
 	} else {
@@ -243,6 +246,10 @@ func (s *Server) readCommentThreadRows(ctx context.Context, who model.Actor, id 
 	if err := pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
 		return nil, err
 	}
+	comments, err := readableThread(ctx, pool, comments)
+	if err != nil {
+		return nil, err
+	}
 	var second pgx.Batch
 	applySides, err := core.QueueCommentSideTables(ctx, &second, who, &who, comments)
 	if err != nil {
@@ -253,6 +260,11 @@ func (s *Server) readCommentThreadRows(ctx context.Context, who model.Actor, id 
 	}
 	applySides()
 	return comments, nil
+}
+
+func readableThread(ctx context.Context, q core.Queryer, posts []model.Comment) ([]model.Comment, error) {
+	replies, err := core.ReadableReplies(ctx, q, posts[1:])
+	return posts[:1+len(replies)], err
 }
 
 const commentThreadRepliesQuery = `
@@ -361,6 +373,11 @@ func (s *Server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id s
 	case status == http.StatusCreated:
 		s.rereadComment(w, r, id, status, stored)
 	default:
+		// A repeated report of a delivery gives out the answer that another agent can have written.
+		if err := s.RefuseUnreadDirectPost(r.Context(), s.Deps.Store.Pool, id, core.Errorf(apicode.CommentNotFound, "comment not found")); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		s.rereadDeletedComment(w, r, id, status, stored)
 	}
 }

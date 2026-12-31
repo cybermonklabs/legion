@@ -160,6 +160,10 @@ func (s *Server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
 		return
 	}
+	if err == nil && status == http.StatusOK && reply.DirectSessionID != nil {
+		// A repeated report of a delivery gives out the answer that another agent can have written.
+		err = s.RefuseUnreadDirectPost(r.Context(), s.Deps.Store.Pool, reply.ID, core.ErrMessageMissing)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -208,7 +212,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	if !ok || !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
-	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), r.PathValue("id"), texttrees.Wanted(r))
+	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), r.PathValue("id"), core.Errorf(apicode.NotFound, "message not found"), texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -217,13 +221,20 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) readMessageConversation(ctx context.Context, who model.Actor, id string, trees bool) (messageRead, error) {
+// readMessageConversation answers the thread of message id. Its opening message is another one where id is a reply, and a caller who may
+// not read that one gets missing: the thread stands on it.
+func (s *Server) readMessageConversation(ctx context.Context, who model.Actor, id string, missing error, trees bool) (messageRead, error) {
 	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, id)
 	if err != nil {
 		return messageRead{}, err
 	}
 	if comment.ReplyTo != nil {
 		id = *comment.ReplyTo
+		if comment.DirectSessionID != nil {
+			if err := s.RefuseUnreadDirectPost(ctx, s.Deps.Store.Pool, id, missing); err != nil {
+				return messageRead{}, err
+			}
+		}
 	}
 	return s.readMessageThread(ctx, who, id, trees)
 }

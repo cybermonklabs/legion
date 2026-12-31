@@ -413,8 +413,11 @@ func readablePost(viewer string, atCut bool) string {
 	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null`
 }
 
+// readableComment judges a direct post by its parties of now, also at a cut: who may see an agent is no question of the past. A
+// case in place of the two conditions makes the planner read a whole index of issues.
 func readableComment(viewer string, atCut bool) string {
-	return `(c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut) + `)`
+	return `((c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut) + `)
+	  and (c.issue_key is not null or c.artifact_id is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.CommentClause("c", "true", viewer) + `))`
 }
 
 var deliveredAsMessage = `coalesce((
@@ -628,7 +631,8 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 // every other post as a comment with no mark, since the session saw it as a mention.
 // A session that a session_projects pair, a session_reached_projects pair, a credential it used
 // (agent_sessions) or the listener's stored list places in a private project viewer does not see
-// lists nothing, unless viewer is that session; one that none of them places there keeps its list.
+// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
+// for the direct posts that viewer may not read (readableComment).
 // A post on a file of such a session's conversation is left out of every other session's list by
 // the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
 // are of the same moment.

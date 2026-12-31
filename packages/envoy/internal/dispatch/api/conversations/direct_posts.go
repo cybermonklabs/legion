@@ -116,21 +116,8 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor,
 	if err != nil {
 		return model.Comment{}, false, err
 	}
-	if comment.ReplyBlock != nil {
-		viewer, err := s.RequestViewer(ctx)
-		if err != nil {
-			return model.Comment{}, false, err
-		}
-		reads, err := core.SeesDirectPost(ctx, s.Database(), comment.ID, viewer)
-		if err != nil {
-			return model.Comment{}, false, err
-		}
-		if !reads {
-			comment.ReplyBlock = nil
-		}
-	}
 	if !seen {
-		comment.Deliveries = directAttemptAsCommitted(comment.Deliveries)
+		comment.Deliveries = core.AttemptsAsCommitted(comment.Deliveries)
 	}
 	return comment, !seen, nil
 }
@@ -138,17 +125,6 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor,
 func (s *Server) seesAgent(ctx context.Context, session string) (bool, error) {
 	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
 	return visibility.Seen[session], err
-}
-
-func directAttemptAsCommitted(deliveries []model.CommentDelivery) []model.CommentDelivery {
-	if len(deliveries) == 0 {
-		return deliveries
-	}
-	first := deliveries[0]
-	return []model.CommentDelivery{{
-		CommentID: first.CommentID, Target: first.Target, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
-		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy, Urgency: first.Urgency, ConnectedOnly: first.ConnectedOnly,
-	}}
 }
 
 func (input directPostInput) Comment() core.CommentInput {
@@ -522,7 +498,7 @@ func (s *Server) ListAgentComments(w http.ResponseWriter, r *http.Request) {
 func (s *Server) agentCommentReads(
 	ctx context.Context, who, caller model.Actor, args []any, count, roots string, more []any, trees bool,
 ) ([]agentCommentRow, int, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -583,6 +559,9 @@ func (s *Server) agentCommentRows(ctx context.Context, q core.Queryer, who model
 	}
 	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return core.ScanComment(row) })
 	if err != nil {
+		return nil, err
+	}
+	if replies, err = core.ReadableReplies(ctx, q, replies); err != nil {
 		return nil, err
 	}
 	every, err := s.HydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), replies...))

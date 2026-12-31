@@ -62,10 +62,11 @@ func loadFindingOrigin(ctx context.Context, q core.Queryer, comment model.Commen
 	}
 	err := q.QueryRow(ctx, `
 		select dedupe_id, event_id, coalesce(event_seq, 0) from delivery_intents
-		where post_kind = any($1) and post_id = $2 and target = $3 and attempt = 1 and dedupe_id like $4 || '%'
+		where post_kind = any($1) and post_id = $2 and target = $3 and attempt = 1
+			and (starts_with(dedupe_id, $4) or starts_with(dedupe_id, $5))
 		order by created_at, id
 		limit 1
-	`, model.IntentPostKinds, comment.ID, target, core.TaskFixFindingIntentPrefix).Scan(&key, &origin.eventID, &origin.eventSeq)
+	`, model.IntentPostKinds, comment.ID, target, core.TaskFixFindingIntentPrefix, core.CheckDefectNoticeKeyPrefix).Scan(&key, &origin.eventID, &origin.eventSeq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", retryOrigin{}, nil
 	}

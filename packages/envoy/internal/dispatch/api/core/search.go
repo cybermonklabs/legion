@@ -446,10 +446,6 @@ type SearchKinds uint8
 const SearchNoKind = SearchKinds(1<<len(SearchIndexedKinds) - 1)
 
 func (k SearchKinds) exclusion() string {
-	return k.exclusionOn("kind")
-}
-
-func (k SearchKinds) exclusionOn(column string) string {
 	if k == 0 {
 		return ""
 	}
@@ -459,7 +455,21 @@ func (k SearchKinds) exclusionOn(column string) string {
 			left = append(left, "'"+kind+"'")
 		}
 	}
-	return column + " in (" + strings.Join(left, ", ") + ")"
+	return "kind in (" + strings.Join(left, ", ") + ")"
+}
+
+func (k SearchKinds) versionsOn(column string) string {
+	k &^= 1 << searchDocumentKind
+	switch read := (k | 1<<searchDocumentKind).ranked(); {
+	case k == 0:
+		return "true"
+	case len(read) == 0:
+		return "false"
+	case k&(1<<searchCommentKind) == 0:
+		return column + " not " + strings.TrimPrefix(k.exclusion(), "kind ")
+	default:
+		return column + " in ('" + strings.Join(read, "', '") + "')"
+	}
 }
 
 func (k SearchKinds) candidateKinds() SearchKinds {
@@ -1521,6 +1531,9 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		err = s.searchReadFailed(ctx, err)
 		trace.settle(ctx, response, err)
 	}()
+	if parameters.namesProjects() && len(parameters.readableProjects()) == 0 {
+		return parameters.findNothing(ctx), nil
+	}
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.Text)
 	named, answered, err := s.searchIssueKey(ctx, parameters, keys)
@@ -1564,29 +1577,15 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		if nodes == 0 {
-			parameters.noteShape(ctx, searchShapeNone)
-			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.Limit, Offset: parameters.Offset}, nil
+			return parameters.findNothing(ctx), nil
 		}
 	}
-	response, err = s.runSearchPath(ctx, trace, parameters)
-	var shown *searchProjectShown
-	if errors.As(err, &shown) {
-		parameters.Viewer = shown.viewer
-		return s.runSearchPath(ctx, trace, parameters)
-	}
-	return response, err
-}
-
-func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	run := s.runKeywordOnlyDegraded
 	busy := false
 	switch {
 	case parameters.KeywordsOnly:
 		run = s.runKeywordsOnly
 	case parameters.wordsAloneAtACut():
-		run = s.runKeywordsOnly
-	case parameters.Project != "" && !parameters.Viewer.Reads(parameters.Project):
-		parameters.hiddenProject = true
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
@@ -1628,7 +1627,7 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 		}
 	}
 	trace.startStatement(searchStepStatement)
-	response, err := run(ctx, parameters)
+	response, err = run(ctx, parameters)
 	if err != nil {
 		err = SearchFailed(ctx, err)
 	}
@@ -1806,12 +1805,6 @@ func (s *Server) runKeywordsOnly(ctx context.Context, parameters SearchParameter
 	return s.RunKeywordSearch(ctx, parameters, s.StatementBound())
 }
 
-type searchProjectShown struct{ viewer model.Viewer }
-
-func (*searchProjectShown) Error() string {
-	return "api: a project the search names became readable while the search ran"
-}
-
 func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1825,9 +1818,6 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if ctx, parameters.Viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
-	if parameters.hiddenProject && parameters.Viewer.Reads(parameters.Project) {
-		return displaymodel.SearchResponse{}, &searchProjectShown{viewer: parameters.Viewer}
-	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
@@ -1839,9 +1829,9 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	broadened := false
 	var read searchBM25Read
 	if parameters.Versions == nil {
-		step := SearchTraceOf(ctx).startBM25()
+		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
 		read, err = readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
+		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
@@ -1967,14 +1957,17 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	var words json.RawMessage
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
-		if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
+		words, err = rankWordsAtACut(ctx, tx, parameters)
+		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
+		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
 	}
 	if parameters.Versions == nil {
-		step := SearchTraceOf(ctx).startBM25()
+		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
 		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)
-		step.finishBM25(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
+		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}

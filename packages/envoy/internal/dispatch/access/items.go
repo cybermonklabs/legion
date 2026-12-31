@@ -3,6 +3,9 @@ package access
 import (
 	"strings"
 	"unicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func IssueProjectClause(keyExpr, viewerParam string) string {
@@ -50,34 +53,93 @@ func DocumentClause(alias, viewerParam string) string {
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
 
+// CommentPartiesSQL names those whom a reader of the post idExpr of a direct conversation has to be allowed to see: the author of
+// its first post, the session that it is addressed to and, while a project is private, the session that wrote the post and the one
+// that wrote the first. An agent that works for a person writes as that person, so the authors do not name its session.
+//
+// Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
+// addressed to, which goes on working with what it was sent, and the one that wrote the post. An agent that began a conversation
+// with a hidden one is neither for its answers, and does not read them.
 func CommentPartiesSQL(idExpr string) string {
-	return fragment("CommentPartiesSQL", `(select array_remove(array[
+	return fragment("CommentPartiesSQL", directPartiesSQL(idExpr, `(`+writingSession("direct_post.author")+`, true, true),`))
+}
+
+// ConversationPartiesSQL names those whom a reader of what the session that a direct conversation is addressed to answered in it
+// has to be allowed to see. idExpr is the id of any post of the conversation. What became of the attempts to deliver a post
+// belongs to that session as its answers do, also for the agent that wrote the post and reads it.
+func ConversationPartiesSQL(idExpr string) string {
+	return fragment("ConversationPartiesSQL", directPartiesSQL(idExpr, ""))
+}
+
+func directPartiesSQL(idExpr, writer string) string {
+	return `(select case when not (select exists (select 1 from public.projects where visibility = 'private')) then held.parties
+			else held.parties || array(
+				select distinct stands.party
+				from (values ` + writer + `
+					(` + writingSession("direct_root.author") + `, true, false),
+					(direct_root.direct_session_id, false, true)) named(session, wrote, reads)
+				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
+				where named.session is not null and stands.holds and stands.party <> all(held.parties)
+				order by stands.party) end
+		from comments direct_post
+		join comments direct_root on direct_root.id = coalesce(direct_post.reply_to, direct_post.id)
+		cross join lateral (select array_remove(array[
 			case
 				when direct_root.author->>'kind' = 'user' and coalesce(direct_root.author->>'id', '') <> ''
-					then 'person:' || `+canonicalLoginSQL(`direct_root.author->>'id'`)+`
+					then 'person:' || ` + canonicalLoginSQL(`direct_root.author->>'id'`) + `
 				when direct_root.author->>'kind' = 'session' and coalesce(direct_root.author->>'id', '') <> ''
 					then 'session:' || (direct_root.author->>'id')
 				when coalesce(direct_root.author->>'owner', '') <> ''
-					then 'person:' || `+canonicalLoginSQL(`direct_root.author->>'owner'`)+`
+					then 'person:' || ` + canonicalLoginSQL(`direct_root.author->>'owner'`) + `
 			end,
-			'session:' || direct_root.direct_session_id], null)
-		from comments direct_post
-		join comments direct_root on direct_root.id = coalesce(direct_post.reply_to, direct_post.id)
-		where direct_post.id = (`+idExpr+`))::text[]`)
+			'session:' || direct_root.direct_session_id], null) as parties) held
+		where direct_post.id = (` + idExpr + `))::text[]`
+}
+
+func writingSession(actor string) string {
+	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
+}
+
+func partiesClause(parties, viewerParam string) string {
+	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated)`
 }
 
 // CommentClause passes a comment, the comments row alias names: one of an issue or a document by
-// ownedClause, its owner's own rule, and one of neither, a direct post, by the parties of its
-// conversation (CommentPartiesSQL).
+// ownedClause, its owner's own rule, and one of neither, a direct post, by its parties
+// (CommentPartiesSQL).
 func CommentClause(alias, ownedClause, viewerParam string) string {
 	return clause("CommentClause", `(case when `+alias+`.issue_key is null and `+alias+`.artifact_id is null
-		then `+PartyClause(CommentPartiesSQL(alias+`.id`), viewerParam)+`
+		then `+partiesClause(CommentPartiesSQL(alias+`.id`), viewerParam)+`
 		else `+ownedClause+` end)`)
 }
 
 // PostClause is CommentClause of a comment of any kind, with ItemClause as its owner's rule.
 func PostClause(alias, viewerParam string) string {
 	return CommentClause(alias, ItemClause(alias, viewerParam), viewerParam)
+}
+
+// ConversationClause passes a direct conversation, the row of any post of it at alias, when the viewer may read what the session
+// that it is addressed to answers in it (ConversationPartiesSQL). A list or a count of conversations asks it, and not PostClause of
+// the first post, which an agent reads that wrote to one whose answers it may not read. What became of the attempts to deliver a
+// post asks it too. For a comment of an issue or a document it is PostClause.
+func ConversationClause(alias, viewerParam string) string {
+	return clause("ConversationClause", `(case when `+alias+`.issue_key is null and `+alias+`.artifact_id is null
+		then `+partiesClause(ConversationPartiesSQL(alias+`.id`), viewerParam)+`
+		else `+ItemClause(alias, viewerParam)+` end)`)
+}
+
+// DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). One that says what
+// became of the post has to pass by ConversationPartiesSQL too: an agent may read what it wrote to an agent that it may not see, and
+// a post by an agent that the viewer may not see can stand in a conversation of agents that they may. typeExpr is the event's type
+// and postExpr the id of its post, which a message of an older build shares with the comment that it is kept as.
+func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
+	post := store.CastableUUID(postExpr)
+	return `(` + partiesClause(CommentPartiesSQL(post), viewerParam) + `
+		and case when ` + typeExpr + ` in ('` + strings.Join([]string{
+		model.MessageDeliveryEvent.Type(), model.MessageAccepted.Type(), model.MessageWithdrawn.Type(),
+		model.CommentDeliveryEvent.Type(), model.CommentAccepted.Type(), model.CommentWithdrawn.Type(),
+	}, `', '`) + `')
+			then ` + partiesClause(ConversationPartiesSQL(post), viewerParam) + ` else true end)`
 }
 
 // ItemClause passes a comment or an ask, the row alias names, as ItemOwnerClause passes its owner,

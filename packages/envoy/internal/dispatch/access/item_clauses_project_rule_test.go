@@ -16,7 +16,7 @@ import (
 var projectRowAuthors = map[string]string{"PUB": bob, "PRIV": alice, "OTHER": carol}
 
 // TestEachItemClausePassesAProjectRowByItsProjectAlone holds IssueProjectClause, ItemOwnerClause,
-// ItemClause, OwnedRowClause, DocumentClause and CommentClause to the project rule (ProjectClause)
+// ItemClause, OwnedRowClause, DocumentClause, CommentClause and ConversationClause to the project rule (ProjectClause)
 // over every row of a project, for every seeded viewer and the server. The search word counts are
 // kept per project, one count for every reader of the project, so a row that only some of its
 // readers could read would be counted for the others.
@@ -80,6 +80,11 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 		{"DocumentClause", `select 'document ' || a.ref_key, ` + DocumentClause("a", "$1") + `, a.project_key from artifacts a`, 6},
 		{"CommentClause", `
 			select 'comment on ' || coalesce(c.issue_key, owner_document.ref_key), ` + CommentClause("c", ItemClause("c", "$1"), "$1") + `,
+				coalesce(owner_issue.project_key, owner_document.project_key)
+			from comments c left join issues owner_issue on owner_issue.key = c.issue_key
+			left join artifacts owner_document on owner_document.id = c.artifact_id`, 9},
+		{"ConversationClause", `
+			select 'comment on ' || coalesce(c.issue_key, owner_document.ref_key), ` + ConversationClause("c", "$1") + `,
 				coalesce(owner_issue.project_key, owner_document.project_key)
 			from comments c left join issues owner_issue on owner_issue.key = c.issue_key
 			left join artifacts owner_document on owner_document.id = c.artifact_id`, 9},

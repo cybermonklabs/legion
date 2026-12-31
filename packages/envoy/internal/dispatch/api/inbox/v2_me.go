@@ -198,8 +198,8 @@ var (
 	threadSeenSQL = `
 		select exists (select 1 from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id = $1)
 		    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
-		         and ` + access.PostClause("c", "$2") + `)`
-	messageSeenSQL = `select exists (select 1 from comments c where c.id = $1 and ` + access.PostClause("c", "$2") + `)`
+		         and ` + access.ConversationClause("c", "$2") + `)`
+	messageSeenSQL = `select exists (select 1 from comments c where c.id = $1 and ` + core.MarkedMessageSeen("c", "$2") + `)`
 )
 
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {

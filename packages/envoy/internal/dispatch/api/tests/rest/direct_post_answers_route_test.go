@@ -20,8 +20,8 @@ import (
 // TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage: v1 GET /agents/S/answers, its
 // after read and its v2 row list a person's new direct post to S, which S took, and a person's
 // moved direct message to S, whose attempt to S, copied with it, S had taken, each with its body,
-// to the person and to a credential that names another session, as main lists a direct message
-// (readableMessage). The v2 row, and a v1 reader that sends targeted_comments, get both as comments
+// to the person and to a credential that names another session, as main lists a direct message.
+// The v2 row, and a v1 reader that sends targeted_comments, get both as comments
 // marked targeted. A v1 reader that does not gets the moved message, which the base's message frame
 // brought to S, as a message marked targeted, and the direct post, like a mention of S, as a comment
 // with no mark. A flag value other than one true or false is 400 INVALID_QUERY on each v1 read, and

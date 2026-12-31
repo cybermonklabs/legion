@@ -508,6 +508,9 @@ func HydrateCommentSides(ctx context.Context, q Queryer, scopeFor *model.Actor, 
 		return nil, err
 	}
 	scopes := applyCommentSides(comments, sides, scopeFor != nil)
+	if err := withholdAttempts(ctx, q, comments); err != nil {
+		return nil, err
+	}
 	if err := LoadCommentAttemptTimes(ctx, q, failedCommentAttempts(comments)); err != nil {
 		return nil, err
 	}
@@ -570,6 +573,7 @@ func applyCommentSides(comments []model.Comment, sides map[string]CommentSideRow
 
 func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, scopeFor, comments)
+	applyWithheld := queueWithheldAttempts(ctx, b, comments)
 	applyTimes := queueCommentAttemptTimes(ctx, b, comments)
 	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)
 	if err != nil {
@@ -578,6 +582,7 @@ func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	return func() {
 		applyBlocks()
 		applySides()
+		applyWithheld()
 		applyTimes()
 		projectStatusComments(ctx, comments)
 	}, nil

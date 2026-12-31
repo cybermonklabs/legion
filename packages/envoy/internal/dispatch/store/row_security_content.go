@@ -296,7 +296,7 @@ func init() {
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeNodeChanged(beforeCommentActs(beforeJoinedStage(RowSecurityClasses)))
+	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeCommentActs(beforeJoinedStage(RowSecurityClasses))))
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
@@ -305,7 +305,7 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeNodeChanged(beforeCommentActs(beforeJoinedStage(RowSecurityClasses)))
+	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeCommentActs(beforeJoinedStage(RowSecurityClasses))))
 	markOnePlan(RowSecurityClasses, true)
 }
 

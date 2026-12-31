@@ -236,10 +236,7 @@ test("the first load keeps the draft under a Threads reply box's former name in 
   const older = `dispatch.draft:unsent:${at("threads-message")}`;
   const kept = JSON.stringify({ login: "alice", text: "Not sent yet", version: 1 });
   storage.setItem(older, kept);
-  const store = createDraftStore(
-    "unsent",
-    storageWithRoomFor(older.length + kept.length, storage)
-  );
+  const store = createDraftStore("unsent", storageWithRoomFor(older.length + kept.length, storage));
   store.signedIn("alice");
   expect(store.read(at("threads-reply"))).toBe("Not sent yet");
 });

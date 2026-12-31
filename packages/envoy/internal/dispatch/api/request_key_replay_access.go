@@ -281,7 +281,7 @@ select named.place
               when 'document' then exists (select from artifacts a
                 where a.id = ` + store.CastableUUID("named.id") + ` and ` + access.DocumentClause("a", "$6") + ` offset 0)
               when 'comment' then exists (select from comments c
-                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$6") + `
+                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.PostClause("c", "$6") + `
                   and ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` = c.body offset 0)
               when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
                 where k.id = ` + store.CastableUUID("named.id") + `
@@ -310,7 +310,7 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 	if !ok {
 		return held, false, core.ErrNoAdmittedCaller
 	}
-	err = s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		readable, err := readableKeptNames(ctx, tx, caller, places)
 		if err != nil {
 			return err
@@ -353,8 +353,9 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 	return readable, nil
 }
 
-// keptAnswerFor is a kept answer less the hidden issues that its own members name. What the stored answer has behind its
-// last brace stays, since the encoder of a cut one leaves it out and the repeat would tell by that that it was cut.
+// keptAnswerFor is a kept answer less the hidden issues that its own members name, and less what became of a post that went to
+// an agent whose answers the caller may not read. What the stored answer has behind its last brace stays, since the encoder of a
+// cut one leaves it out and the repeat would tell by that that it was cut.
 func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
 	ctx, stored := r.Context(), held.StoredSuccess()
 	route, mounted := core.MountedRoute(ctx)
@@ -363,9 +364,12 @@ func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	}
 	var cut []byte
 	var err error
-	if _, plan := route.Shape.Response.(model.PlanRecord); plan {
+	switch route.Shape.Response.(type) {
+	case model.PlanRecord:
 		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
-	} else {
+	case model.CommentDelivery, model.MessageDelivery:
+		cut, err = core.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+	default:
 		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
 	}
 	if err != nil || bytes.Equal(cut, stored) {
