@@ -3,6 +3,7 @@ import { screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { IssueSteps } from "../../api/types";
@@ -139,6 +140,42 @@ test("Steps links each attempt to its recorded session even when the agent names
     expect(within(legacy).queryByRole("link")).not.toBeInTheDocument();
   } finally {
     tab.restore();
+  }
+});
+
+test("Steps draws a run whose conversation the reader cannot open as text, and sends no request with its session", async () => {
+  const unavailable = "omp:unavailable-run";
+  const fetches = spyOn(globalThis, "fetch");
+  const tab = renderTab(async () => ({
+    conversation_sessions: ["omp:readable-run"],
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [
+          record({ id: "readable", agent: "parser-worker", session: "omp:readable-run" }),
+          record({ id: "unavailable", agent: "parser-worker", attempt: 2, session: unavailable }),
+        ],
+        task: "default",
+      },
+    ],
+  }));
+  try {
+    const table = await screen.findByRole("table", { name: "Steps of task default" });
+    const [, readable, hidden] = within(table).getAllByRole("row");
+    if (!readable || !hidden) throw new Error("Expected two attempt rows");
+    expect(within(readable).getByRole("link", { name: "parser-worker" })).toHaveAttribute(
+      "href",
+      "/agents/omp%3Areadable-run/live"
+    );
+    await titleLookupsStarted();
+    expect(requestsNaming(fetches.mock.calls, unavailable)).toEqual([]);
+    expect(within(hidden).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(hidden).getByText("parser-worker")).toHaveAttribute("title", unavailable);
+  } finally {
+    tab.restore();
+    fetches.mockRestore();
   }
 });
 

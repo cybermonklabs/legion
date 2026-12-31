@@ -38,6 +38,7 @@ import {
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -3169,7 +3170,7 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
-  test("T1b: a run's agent links to its recorded session as Steps does, and a session named . or .. stays plain text", async () => {
+  test("T1b: a run's agent links to its recorded session as Steps does, and a session named . or .. or one the reader cannot open stays plain text and is never requested", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue({
       ...stepsOf([
@@ -3185,6 +3186,7 @@ describe("the history is the issue's one timeline", () => {
       if (field === null) throw new Error(`run ${id} draws no agent`);
       return field;
     };
+    const fetches = spyOn(globalThis, "fetch");
     let unmount: (() => void) | undefined;
     try {
       unmount = drawHistory(undefined).unmount;
@@ -3196,8 +3198,11 @@ describe("the history is the issue's one timeline", () => {
         expect(within(agent(id)).queryByRole("link"), `the agent of run ${id}`).toBeNull();
         expect(agent(id).textContent).toBe("legion-core-core-1-implementer");
       }
+      await titleLookupsStarted();
+      expect(requestsNaming(fetches.mock.calls, "omp:missing")).toEqual([]);
     } finally {
       unmount?.();
+      fetches.mockRestore();
       restoreReads();
     }
   });
@@ -3257,7 +3262,7 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
-  test("T2b: a handoff links its recorded session only when the issue's Steps answer allows it", async () => {
+  test("T2b: a handoff links its recorded session only when the issue's Steps answer allows it, and never requests the other", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue({
       ...stepsOf([]),
@@ -3278,6 +3283,7 @@ describe("the history is the issue's one timeline", () => {
     ]);
     const near = installIntersectionObserver();
     const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+    const fetches = spyOn(globalThis, "fetch");
     let unmount: (() => void) | undefined;
     try {
       unmount = drawHistory(undefined).unmount;
@@ -3295,6 +3301,8 @@ describe("the history is the issue's one timeline", () => {
       const missing = document.querySelector('[data-handoff-step-session="omp:missing-handoff"]');
       expect(missing?.querySelector("a")).toBeNull();
       expect(missing).toHaveTextContent("omp:missing-handoff");
+      await titleLookupsStarted();
+      expect(requestsNaming(fetches.mock.calls, "omp:missing-handoff")).toEqual([]);
       expect(
         document
           .querySelector('[data-handoff-line="by-session"]')
@@ -3305,6 +3313,7 @@ describe("the history is the issue's one timeline", () => {
       unmount?.();
       near.restore();
       bodies.mockRestore();
+      fetches.mockRestore();
       restoreReads();
     }
   });

@@ -1,5 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import {
+  CancelledError,
   QueryClient,
   QueryClientProvider,
   type QueryKey,
@@ -2216,7 +2217,7 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project access change refreshes that project's access and Finished reads", () => {
+test("a direct access change refreshes that project's access panel and clears open Finished and Steps reads", () => {
   const queryClient = new QueryClient();
   const changed = ["project-access", "PROJ"];
   const unchanged = ["project-access", "OTHER"];
@@ -2234,8 +2235,12 @@ test("a project access change refreshes that project's access and Finished reads
   expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
   expect(queryClient.getQueryState(finished)?.isInvalidated).toBe(true);
-  expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(otherSteps)?.isInvalidated).toBe(true);
+  for (const key of [finished, otherFinished, otherSteps]) {
+    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
+  }
+  expect(queryClient.getQueryData(changed)).toEqual({ owner: "previous@example.com" });
   expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
 
@@ -2274,11 +2279,15 @@ test("an access group change refreshes Finished reads across projects", () => {
   expect(queryClient.getQueryState(access)?.isInvalidated).toBe(false);
   expect(queryClient.getQueryState(issue)?.isInvalidated).toBe(false);
   expect(queryClient.getQueryState(steps)?.isInvalidated).toBe(true);
+  for (const key of [finished, otherFinished, steps]) {
+    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
+  }
+  expect(queryClient.getQueryData(issue)).toEqual({ key: "OTHER-1" });
   expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
 
 test.each(["access_group.changed", "project.access_changed"] as const)(
-  "%s reaches the owner of a Steps read before its in-flight answer lands",
+  "%s cancels an in-flight Steps answer, keeps it off the cache and notifies its owner",
   async (type) => {
     const queryClient = new QueryClient();
     const queryKey = issueStepsQuery("OTHER-1").queryKey;
@@ -2293,10 +2302,17 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
       expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
       refreshQueries(queryClient, eventRefreshTargets(eventsByType[type], "alice"));
       expect(notifications).toBe(1);
+      answer.resolve({ tasks: [] });
+      const outcome = await pending.then(
+        () => "the answer landed",
+        (error: unknown) => error
+      );
+      expect(outcome).toBeInstanceOf(CancelledError);
+      expect(queryClient.getQueryData(queryKey)).toBeUndefined();
     } finally {
       owner.stop();
       answer.resolve({ tasks: [] });
-      await pending;
+      await pending.catch(() => undefined);
       queryClient.clear();
     }
   }
