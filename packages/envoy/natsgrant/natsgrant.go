@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -991,6 +992,18 @@ func CaptureRead() Permissions {
 // in again before then; natscred.LoginLife holds the one value both read.
 const CalloutUserLife = natscred.LoginLife
 
+// ShortestCalloutLife is the shortest life that the hub's auth callout draws for a service's login with
+// left to live, which is CalloutUserLife or the rest of its token, whichever is less. The callout draws
+// evenly from here up to left, so that logins that began together need not end together. With less than
+// two minutes left it draws nothing: a client that renews early would else sign in again and again at
+// the end of a token that nobody renews.
+func ShortestCalloutLife(left time.Duration) time.Duration {
+	if left < 2*time.Minute {
+		return left
+	}
+	return left * 7 / 10
+}
+
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
 // account that serves the request.
 const AuditSubject = "$JS.EVENT.ADVISORY.API"
@@ -1268,17 +1281,31 @@ func operatorHeld() []string {
 	return append(publish, operatorHeldRows()...)
 }
 
+// Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
+// outside the three, as while the hold row cannot be read, gets the released grant without the
+// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
+	case OperatorPhaseReleased:
+		publish = append(operatorReleased(), roleServiceStoreDeletes()...)
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		publish = append(operatorPrepare(), roleServiceStoreDeletes()...)
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
 		publish = operatorReleased()
 	}
 	return operatorGrant(phase, publish)
+}
+
+// HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
+// row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
+// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
+// move reads: under a hold, the operator user of the account that holds the store has the deletes
+// (OperatorHeldIn).
+func HeldClientsOperator() Permissions {
+	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {

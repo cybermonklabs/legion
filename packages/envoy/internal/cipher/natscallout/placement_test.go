@@ -157,7 +157,7 @@ func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags .
 	t.Helper()
 	req := r.request(t, occupant, tags)
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now())
+	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now(), nil)
 	return decision, user, refused
 }
 
@@ -517,15 +517,16 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 }
 
 // Under a step, the operator entry's user service sits in CLIENTS, which holds no store, so while
-// the hold row reads held it is answered with the prepare phase's grant and none of the rows only
-// the held phase adds: those go to each store account's operator user. With no step tag, its held
-// grant is the full list (natsgrant.Operator), as before any step, with the global account's side
-// of the first hold's moves (noTagOperatorGrant).
+// the hold row reads held it is answered with natsgrant.HeldClientsOperator and none of the rows only
+// the held phase adds: those go to each store account's operator user. Once the row reads released
+// again, it holds Operator(released) whole at the same step, the deletes of the role service's stores
+// included. With no step tag, its held grant is the full list (natsgrant.Operator), as before any
+// step, with the global account's side of the first hold's moves (noTagOperatorGrant).
 func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	t.Parallel()
-	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare)
+	clients := natsgrant.HeldClientsOperator()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
-	heldOnly := slices.DeleteFunc(slices.Clone(held.Publish), func(entry string) bool { return slices.Contains(prepare.Publish, entry) })
+	heldOnly := slices.DeleteFunc(slices.Clone(held.Publish), func(entry string) bool { return slices.Contains(clients.Publish, entry) })
 	require.NotEmpty(t, heldOnly, "the held phase adds no row")
 	r := newPlacementRig(t, config.NATSOperator)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
@@ -533,7 +534,7 @@ func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 		decision, user, refused := r.placed(t, operatorService, tag)
 		require.Nil(t, refused, "the operator's service user at %s", step)
 		require.Equal(t, "CLIENTS", user.Audience, "the operator's service user at %s", step)
-		require.Equal(t, prepare, decision.Grant, "the operator's service user's held grant at %s", step)
+		require.Equal(t, clients, decision.Grant, "the operator's service user's held grant at %s", step)
 		for _, row := range heldOnly {
 			require.NotContains(t, decision.Grant.Publish, row, "the operator's service user at %s", step)
 		}
@@ -542,6 +543,15 @@ func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	require.Nil(t, refused)
 	require.Equal(t, placementAccount, user.Audience)
 	require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), decision.Grant, "the operator's held grant with no step tag")
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	for step, tag := range stepTags {
+		decision, _, refused := r.placed(t, operatorService, tag)
+		require.Nil(t, refused, "the operator's service user at %s after the hold", step)
+		require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased), decision.Grant, "the operator's service user's grant at %s after the hold", step)
+		for _, store := range roleServiceStores {
+			require.Contains(t, decision.Grant.Publish, "$JS.API.STREAM.DELETE."+store, "the operator's service user at %s after the hold", step)
+		}
+	}
 }
 
 // with is grant with publish and subscribe added to its allow lists.
@@ -615,7 +625,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
 			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
 				require.Equal(t, row.account, user.Audience)

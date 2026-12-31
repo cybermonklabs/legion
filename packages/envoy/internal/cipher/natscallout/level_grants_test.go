@@ -65,6 +65,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
 	stores := 0
 	for _, layout := range layouts {
+		operator("HeldClientsOperator", natscred.ServiceUser, layout)
 		for _, account := range layout.StoreAccounts() {
 			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
 			stores++
