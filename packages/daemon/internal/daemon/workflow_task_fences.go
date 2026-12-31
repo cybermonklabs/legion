@@ -34,7 +34,17 @@ func childArchitectRetryHolds(ctx context.Context, st *store.Store, c supervise.
 			return false, nil
 		}
 		run, err := records.RoleRun(ctx, tx, c.Token, *child, claim.RoleArchitect)
-		return workflow.ActingStop(run, *root) == 0, err
+		if err != nil {
+			return false, err
+		}
+		ending, stopped := workflow.ChildArchitectRetryStops(run, *root)
+		if stopped {
+			return false, nil
+		}
+		if ending {
+			return false, wait.Routine(wait.New("the child architect's retry waits for its queued suspension"))
+		}
+		return true, nil
 	})
 	if err != nil {
 		return err

@@ -130,7 +130,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 }
 
 func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, fact.Launch)
+	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, fact.Launch, false)
 	if err != nil || !wanted {
 		return err
 	}
@@ -154,7 +154,7 @@ func (e *Engine) RetryFailedChildArchitect(ctx context.Context, tx pgx.Tx, key s
 	if err != nil || issue == nil {
 		return err
 	}
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, *issue, launch)
+	run, wanted, err := e.failedChildArchitectRun(ctx, tx, *issue, launch, false)
 	if err != nil || !wanted {
 		return err
 	}
@@ -175,7 +175,7 @@ func (e *Engine) RetryFailedChildArchitectOf(ctx context.Context, tx pgx.Tx, iss
 	if err != nil || held.Claim == nil || held.Claim.State != supervise.StateFailed {
 		return err
 	}
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, held.Claim.Launch)
+	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, held.Claim.Launch, true)
 	if err != nil || !wanted {
 		return err
 	}
@@ -183,7 +183,7 @@ func (e *Engine) RetryFailedChildArchitectOf(ctx context.Context, tx pgx.Tx, iss
 	return err
 }
 
-func (e *Engine) failedChildArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) (record.RoleRun, bool, error) {
+func (e *Engine) failedChildArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64, treeReopened bool) (record.RoleRun, bool, error) {
 	if !record.WantsChildArchitect(issue) {
 		return record.RoleRun{}, false, nil
 	}
@@ -197,10 +197,11 @@ func (e *Engine) failedChildArchitectRun(ctx context.Context, tx pgx.Tx, issue r
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
 	if err != nil || run.Claim == nil || run.Claim.State != supervise.StateFailed || (run.Claim.Tree != issue.Tree && run.Claim.Tree != issue.Key) ||
-		run.Claim.Launch != launch || run.Claim.StopHolds() || ActingStop(run, *root) != 0 {
+		run.Claim.Launch != launch || run.Claim.StopHolds() {
 		return record.RoleRun{}, false, err
 	}
-	return run, true, nil
+	ending, stopped := ChildArchitectRetryStops(run, *root)
+	return run, !stopped && (!ending || treeReopened), nil
 }
 
 func (e *Engine) queueFailedChildArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun) (ownerRestart, error) {

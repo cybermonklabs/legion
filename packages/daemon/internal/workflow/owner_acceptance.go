@@ -282,7 +282,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			restart, err = e.restartFailedOwner(ctx, tx, issue)
 		} else {
-			failed, wanted, readErr := e.failedChildArchitectRun(ctx, tx, issue, run.Claim.Launch)
+			failed, wanted, readErr := e.failedChildArchitectRun(ctx, tx, issue, run.Claim.Launch, false)
 			err = readErr
 			if err == nil && wanted {
 				restart, err = e.queueFailedChildArchitect(ctx, tx, issue, failed)
