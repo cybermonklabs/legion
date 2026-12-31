@@ -504,9 +504,9 @@ func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
 // said has Claude Code's own messages, with what the end of a job or a prompt with this ID adds to them.
 var claudeRuns = map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"}
 
-// A turn that waited behind a stop is saved with its stop at once. A launcher that died between two saves would ask the
-// agent to go on with the stopped work. So the first state on the disk that has the turn must say that it is settled.
-func TestAStoppedTurnAndItsStopAreOneSave(t *testing.T) {
+// A turn of Claude Code itself that waited behind a stop is saved, and then that the stop ended it. A launcher that dies
+// between the two starts nothing.
+func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)

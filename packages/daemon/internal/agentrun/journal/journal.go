@@ -550,17 +550,7 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client bool) (Turn, error) {
-	return j.begin(Turn{Kind: kind, Message: message}, actor, blocks, client)
-}
-
-// BeginSettled records a new open turn of the program that was there when an earlier turn was stopped. One save has
-// both: a launcher that dies between two would start the stopped work again.
-func (j *Journal) BeginSettled() (Turn, error) {
-	return j.begin(Turn{Kind: KindProgram, Settled: true}, "", 0, false)
-}
-
-func (j *Journal) begin(begun Turn, actor string, blocks int, client bool) (Turn, error) {
-	kind, message := begun.Kind, begun.Message
+	var begun Turn
 	err := j.change(func(s *state, now time.Time) error {
 		switch {
 		case message != "" && s.Messages[message].Proof != "":
@@ -570,7 +560,7 @@ func (j *Journal) begin(begun Turn, actor string, blocks int, client bool) (Turn
 		case s.Conversation == Conversation{}:
 			return ErrNoConversation
 		}
-		begun.ID, begun.Conversation, begun.Run, begun.Started = uuid.NewString(), s.Conversation.ID, s.Run, now
+		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		last, _ := s.lastEnd()
 		unread := kind == KindCompact && !last.Holds()
