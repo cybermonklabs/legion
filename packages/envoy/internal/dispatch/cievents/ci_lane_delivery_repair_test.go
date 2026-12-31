@@ -388,10 +388,13 @@ func TestStageOneWaitsForTheSavedTailWithoutACopyReadAnswer(t *testing.T) {
 	durable := proofRepairAckCopies(rig, 15, 30)
 	proofRepairPosition(rig, 29, durable.Created)
 	subject := "$JS.API.STREAM.MSG.GET." + cievidence.CopiesStream
+	const unavailable = "fixture.copy-read-unavailable"
+	testnats.RespondOn(t, rig.client.Connection(), unavailable,
+		`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":403,"description":"permission denied"}}`)
 	relay := testnats.StartUnansweredRelayOn(t, rig.client.Connection().ConnectedUrl(), subject)
 	rig.step.Publisher.Bus = envoybustest.TestClient(t, relay.URL(),
 		envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
-	relay.Arm(10)
+	relay.Misdirect(0, 1, unavailable)
 
 	if err := rig.pass(ctx); err != nil {
 		t.Fatalf("stage one with an unanswered copy read: %v", err)
@@ -774,6 +777,19 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 18}); err != nil {
 				t.Fatalf("remove copy 15: %v", err)
 			}
+			if tc.name == "end_of_range" {
+				if err := rig.pass(t.Context()); err != nil {
+					t.Fatalf("repair while the saved tail is retained: %v", err)
+				}
+				if requests := rig.requests.Load(); requests != 0 {
+					t.Fatalf("ordinary repair before its committed copy position reached the tail sent %d GitHub requests, want none", requests)
+				}
+				durable, err := rig.client.CIConsumerInfoOn(t.Context(), cievidence.CopiesStream, bus.DispatchCIDurable)
+				if err != nil || !durable.Exists {
+					t.Fatalf("read copy durable after the wait: %+v, %v", durable, err)
+				}
+				proofRepairPosition(rig, 18, durable.Created)
+			}
 			if tc.watermark == 19 {
 				if err := rig.pass(t.Context()); err != nil {
 					t.Fatalf("repair while the stream is short of the watermark: %v", err)
@@ -1091,21 +1107,15 @@ func TestAStageOneUpdateBehindAHeldRangeFailsAtTheRoleDefaultAndChangesNothing(t
 	}
 }
 
-// TestAnUnprovedTailWhoseCopiesAnotherReaderHoldsWaitsAtTheAppliedGate pins the plan owner's M6
-// ruling at the repair. A quiet tail 11..12 has no delivery proof, and another reader of the copy
-// durable holds the stream's copies 15..30 unacknowledged. Retained through the stream's last
-// sequence 30, as this release's intake writes a tail, the applied gate fails (the durable's floor
-// is below 30), so the pass sends no GitHub object read, claims no debt and does not finish the
-// row. The control keeps the same tail through its own end at 12. That range
-// can read its own receipt while the later copies are unacknowledged.
-// Red on the parent: none in this package, since the gate is PR-α's; the parent's intake wrote the
-// tail through 12, which TestOnlyADeliveryProofIsRetainedThroughItsOwnLastCopy pins.
+// A quiet, unproved tail cannot start paging while its request watermark
+// is short. An older range through its own end can page and save the copy
+// wait. That receipt becomes readable when the broker passes the saved tail.
 func TestAnUnprovedTailWhoseCopiesAnotherReaderHoldsWaitsAtTheAppliedGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		retained int64
-		reads    bool
+		pages    bool
 	}{
 		{"retained through the stream's last sequence 30", 30, false},
 		{"control: retained through its own end 12, as the parent wrote it", 12, true},
@@ -1134,15 +1144,30 @@ func TestAnUnprovedTailWhoseCopiesAnotherReaderHoldsWaitsAtTheAppliedGate(t *tes
 			if err := rig.pass(ctx); err != nil {
 				t.Fatalf("the pass: %v", err)
 			}
-			reads := rig.reads.Load()
-			switch {
-			case !tc.reads && (reads != 0 || laneRepairClaimed(t, rig.pool, "early-5") != 0 || laneRepairClaimed(t, rig.pool, "tail-12") != 0):
-				t.Errorf("the pass sent %d GitHub object reads or claimed a debt for a tail whose copies another reader holds, want none", reads)
-			case tc.reads && (reads != 1 || laneRepairClaimed(t, rig.pool, "tail-12") == 0 || laneRepairClaimed(t, rig.pool, "early-5") != 0):
-				t.Errorf("control: the pass sent %d GitHub object reads, want one for copy 12 and no claim at copy 5", reads)
+			if requests := rig.requests.Load(); requests != 0 || laneRepairClaimed(t, rig.pool, "early-5") != 0 ||
+				laneRepairClaimed(t, rig.pool, "tail-12") != 0 {
+				t.Fatalf("the held tail sent %d GitHub requests or claimed a receipt, want none", requests)
 			}
-			if r := rig.row(11, 12); !tc.reads && (r.phase != "ready" || r.after != (lossPosition{})) {
-				t.Errorf("the tail's work row is %+v after the pass, want it ready at the start: the gate stopped it", r)
+			saved := rig.count(`select count(*) from ci_receipt_debts
+				where stream_epoch=$1 and delivery_guid='tail-12' and copy_wait_through=30`, rig.epoch) == 1
+			if saved != tc.pages {
+				t.Errorf("a receipt in the unproved tail saved its copy wait=%t, want %t", saved, tc.pages)
+			}
+			if !tc.pages {
+				if r := rig.row(11, 12); r.phase != "ready" || r.after != (lossPosition{}) {
+					t.Errorf("the tail's work row is %+v after the pass, want it ready at the start: the gate stopped it", r)
+				}
+				return
+			}
+			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 31}); err != nil {
+				t.Fatalf("clear the saved tail: %v", err)
+			}
+			if err := rig.pass(ctx); err != nil {
+				t.Fatalf("the pass once the broker passed the saved tail: %v", err)
+			}
+			if reads, requests := rig.reads.Load(), rig.requests.Load(); reads != 1 || requests != 3 ||
+				laneRepairClaimed(t, rig.pool, "tail-12") == 0 || laneRepairClaimed(t, rig.pool, "early-5") != 0 {
+				t.Errorf("the pass sent %d object reads and %d total requests, want one read and two credential calls for copy 12 and no claim at copy 5", reads, requests)
 			}
 		})
 	}
