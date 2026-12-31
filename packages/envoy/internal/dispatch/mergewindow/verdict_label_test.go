@@ -203,8 +203,10 @@ func TestMergeWindowPeerReadKeepsHeldLabel(t *testing.T) {
 // TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel: in a repository of the CI gate, after
 // each decision the window sets merge-window:held to match the verdict, also where another writer
 // changed the label: a held verdict adds it, a free or unread one removes it, and a pull request
-// whose label already matches gets no write. A write GitHub refused is sent again by the next pass,
-// though nothing changed. A repository outside the gate gets no write.
+// whose label already matches gets no write. A write that was certainly not made (GitHub refused it,
+// or no request was sent) waits a minute, then two, doubling with each refusal in a row of the same
+// write at the same head; once its wait ends, the next pass sends it, though nothing changed. A
+// repository outside the gate gets no write.
 func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 	t.Parallel()
 	holderAndHeld := func(r *verdictRig) {
@@ -270,22 +272,35 @@ func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 		requireWrites(t, "after another writer removed the label", labels, "add "+mergewindowtest.Repo+" #2")
 	})
 
-	t.Run("a write GitHub refused is sent again by the next pass", func(t *testing.T) {
+	t.Run("a refused write waits before a pass sends it again", func(t *testing.T) {
 		t.Parallel()
 		r, labels := gatedRig(t)
 		holderAndHeld(r)
+		add := "add " + mergewindowtest.Repo + " #2"
 		labels.refuse(true)
 		r.pass(true)
-		requireWrites(t, "the refused pass", labels, "add "+mergewindowtest.Repo+" #2")
+		requireWrites(t, "the refused pass", labels, add)
 		requireJournalledLabelWrite(t, r, 2, "add", "failed")
-		labels.refuse(false)
 		judged := r.judgements()
 		r.pass(false)
 		if r.judgements() != judged {
 			t.Fatal("the pass after the refusal judged the repository again; want it to find the input unchanged")
 		}
-		requireWrites(t, "the next pass", labels, "add "+mergewindowtest.Repo+" #2")
+		requireWrites(t, "the pass right after the refusal", labels)
+		for refusals, wait := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
+			r.h.Clock.Advance(wait - 10*time.Second)
+			r.pass(false)
+			requireWrites(t, fmt.Sprintf("10 s before %s after %d refusals", wait, refusals+1), labels)
+			r.h.Clock.Advance(10 * time.Second)
+			if refusals == 2 {
+				labels.refuse(false)
+			}
+			r.pass(false)
+			requireWrites(t, fmt.Sprintf("%s after %d refusals", wait, refusals+1), labels, add)
+		}
 		requireJournalledLabelWrite(t, r, 2, "add", "written")
+		r.pass(false)
+		requireWrites(t, "the pass after GitHub took the write", labels)
 	})
 
 	t.Run("a repository outside the setting gets no write", func(t *testing.T) {
@@ -319,8 +334,8 @@ func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 
 // TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff: once a repository
 // leaves the CI gate, the window removes each label whose last journalled write GitHub took was its
-// own add, once, a removal GitHub refused again at the next pass, and leaves every other label as
-// it stands, one another writer added among them.
+// own add, once, a removal GitHub refused again a minute later, and leaves every other label as it
+// stands, one another writer added among them.
 func TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff(t *testing.T) {
 	t.Parallel()
 	r, labels := gatedRig(t)
@@ -340,6 +355,9 @@ func TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff
 	requireWrites(t, "the refused pass with the gate off", labels, "remove "+mergewindowtest.Repo+" #2")
 	requireJournalledLabelWrite(t, r, 2, "remove", "failed")
 	labels.refuse(false)
+	r.pass(true)
+	requireWrites(t, "the pass right after the refused remove", labels)
+	r.h.Clock.Advance(time.Minute)
 	r.pass(true)
 	requireWrites(t, "the first pass GitHub takes with the gate off", labels, "remove "+mergewindowtest.Repo+" #2")
 	requireJournalledLabelWrite(t, r, 2, "remove", "written")
@@ -420,21 +438,22 @@ func TestMergeWindowVerdictForEveryPullRequestCountsAnAddOfUnknownOutcomeAsItsOw
 
 // TestMergeWindowVerdictForEveryPullRequestResendsALabelInARetryWait: a pass whose check posts
 // GitHub refused leaves its repository in a retry wait, which the next pass does not judge; that
-// pass still sends again the label write the failed pass left unmatched, from the decisions it
+// pass still sends again the label write the failed pass left unanswered, from the decisions it
 // recorded.
 func TestMergeWindowVerdictForEveryPullRequestResendsALabelInARetryWait(t *testing.T) {
 	t.Parallel()
 	r, labels := gatedRig(t)
+	r.h.Evaluator.LabelBudget = 300 * time.Millisecond
 	r.issue("ACME-1", "ACME", 1, "A")
 	r.issue("ACME-2", "ACME", 2, "M")
 	r.open(1, "ACME-1", true, "s.txt")
 	r.open(2, "ACME-2", true, "s.txt")
 	r.h.GitHub.RefuseWrites(http.MethodPost, http.StatusInternalServerError, 100)
-	labels.refuse(true)
+	labels.stall(true)
 	r.pass(true)
 	requireWrites(t, "the pass whose check posts failed", labels, "add "+mergewindowtest.Repo+" #2")
-	requireJournalledLabelWrite(t, r, 2, "add", "failed")
-	labels.refuse(false)
+	requireJournalledLabelWrite(t, r, 2, "add", "unknown")
+	labels.stall(false)
 	judged := r.judgements()
 	r.pass(false)
 	if r.judgements() != judged {
@@ -472,9 +491,9 @@ func TestMergeWindowVerdictForEveryPullRequestRemovesItsOwnLabelsOfOpenPullReque
 }
 
 type answeredLabels struct {
-	mu       sync.Mutex
-	writes   []string
-	refusing bool
+	mu         sync.Mutex
+	writes     []string
+	unanswered bool
 }
 
 func (l *answeredLabels) AddHeld(_ context.Context, repo string, number int) ([]string, error) {
@@ -489,8 +508,8 @@ func (l *answeredLabels) write(repo string, number int, action string, after []s
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.writes = append(l.writes, fmt.Sprintf("%s %s #%d", action, repo, number))
-	if l.refusing {
-		return nil, fmt.Errorf("%w: GitHub answered HTTP 422", mergewindow.ErrHeldLabelNotWritten)
+	if l.unanswered {
+		return nil, errors.New("GitHub answered nothing")
 	}
 	return after, nil
 }
@@ -512,7 +531,7 @@ func TestMergeWindowVerdictForEveryPullRequestResendsALabelWhenTheJudgementStops
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	h.Evaluator.Clock = h.Clock
-	labels := &answeredLabels{refusing: true}
+	labels := &answeredLabels{unanswered: true}
 	h.Evaluator.CIGate, h.Evaluator.Labels = []string{"o/r"}, labels
 	held, free := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
@@ -529,10 +548,10 @@ func TestMergeWindowVerdictForEveryPullRequestResendsALabelWhenTheJudgementStops
 	h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
 	h.Pass()
 	if got, want := labels.taken(), []string{"remove o/r #1"}; !slices.Equal(got, want) {
-		t.Fatalf("the first pass sent %q; want %q, which GitHub refused", got, want)
+		t.Fatalf("the first pass sent %q; want %q, which GitHub did not answer", got, want)
 	}
 	labels.mu.Lock()
-	labels.refusing = false
+	labels.unanswered = false
 	labels.mu.Unlock()
 	if _, err := h.Store.Pool.Exec(t.Context(), `create function refuse_or_pass() returns trigger language plpgsql as $$
 		begin if new.repo = 'o/r' then raise exception 'the test refuses o/r''s pass row'; end if; return new; end $$;

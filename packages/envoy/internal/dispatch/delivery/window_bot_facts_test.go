@@ -638,7 +638,18 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 			}
 			fake.mu.Lock()
 			fake.omitDirect = nil
+			asked8 := fake.initialReads[8]
 			fake.mu.Unlock()
+			if err := r.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			askedAgain := fake.initialReads[8] - asked8
+			fake.mu.Unlock()
+			if waited8, _ := readPair(8); askedAgain != 0 || !waited8.Equal(oldRead) {
+				t.Fatalf("the refresh right after the omitted alias asked for #8 %d times and stamped %v; want no read for 30 s and the old read %v", askedAgain, waited8, oldRead)
+			}
+			backdateMergeableAttempt(t, r, 8, 30*time.Second)
 			if err := r.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -646,12 +657,71 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 			after7, _ := readPair(7)
 			after9, _ := readPair(9)
 			if after8.Before(started) || restored8 == nil || *restored8 != "head-8" || !after7.Equal(first7) || !after9.Equal(first9) {
-				t.Fatalf("next pass did not select only the unanswered alias: #7=%v #8=%v/%v #9=%v", after7, after8, restored8, after9)
+				t.Fatalf("the refresh 30 s later did not select only the unanswered alias: #7=%v #8=%v/%v #9=%v", after7, after8, restored8, after9)
 			}
 			lines = logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh"))
-			if len(lines) != 2 || lines[1]["missing_pull_aliases"] != float64(0) {
-				t.Fatalf("next summary must have no missing aliases: %s", logs.String())
+			if len(lines) != 3 || lines[2]["missing_pull_aliases"] != float64(0) {
+				t.Fatalf("the last summary must have no missing aliases: %s", logs.String())
 			}
 		})
 	}
+}
+
+func backdateMergeableAttempt(t *testing.T, r *WindowReconcile, number int, by time.Duration) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_mergeable_attempts set attempted_at = attempted_at - make_interval(secs => $2)
+		where repo = 'acme/widgets' and number = $1`, number, by.Seconds()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An alias that GitHub fails stays unread, and the refresh asks for it again 30 s after the
+// attempt, then 60 s, doubling with each such attempt in a row up to 10 min. A new head is asked
+// for at once.
+func TestAFailedMergeabilityAliasWaitsLongerAfterEachAttempt(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, mergeable_read_at)
+		values ('acme/widgets', 8, 'head-8', clock_timestamp() - interval '1 hour')
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, mergeable_read_at = excluded.mergeable_read_at`); err != nil {
+		t.Fatal(err)
+	}
+	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+	fake.mu.Lock()
+	fake.nodeRefused = map[int]string{8: "."}
+	fake.mu.Unlock()
+	asked := 0
+	requireAsked := func(step string, want bool) {
+		t.Helper()
+		err := r.readStaleMergeability(ctx, &windowPassCost{})
+		fake.mu.Lock()
+		reads := fake.initialReads[8]
+		fake.mu.Unlock()
+		if got := reads > asked; got != want || got != (err != nil) {
+			t.Fatalf("%s: #8 asked %t (%d reads, the refresh answered %v); want asked %t, and an error naming the failed alias whenever it is asked", step, got, reads, err, want)
+		}
+		asked = reads
+	}
+	requireAsked("the first refresh", true)
+	requireAsked("the refresh right after it", false)
+	for _, wait := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute} {
+		backdateMergeableAttempt(t, r, 8, wait-5*time.Second)
+		requireAsked(fmt.Sprintf("5 s before %s", wait), false)
+		backdateMergeableAttempt(t, r, 8, 5*time.Second)
+		requireAsked(fmt.Sprintf("%s after the last attempt", wait), true)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_mergeable_attempts set failures = 20 where repo = 'acme/widgets' and number = 8`); err != nil {
+		t.Fatal(err)
+	}
+	backdateMergeableAttempt(t, r, 8, 10*time.Minute-5*time.Second)
+	requireAsked("5 s before the 10 min cap", false)
+	backdateMergeableAttempt(t, r, 8, 5*time.Second)
+	requireAsked("10 min after the last attempt", true)
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set head_sha = 'head-8b' where repo = 'acme/widgets' and number = 8;
+		update pull_request_heads set head_sha = 'head-8b' where repo = 'acme/widgets' and number = 8`); err != nil {
+		t.Fatal(err)
+	}
+	requireAsked("a new head", true)
 }

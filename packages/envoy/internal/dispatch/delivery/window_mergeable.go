@@ -26,13 +26,18 @@ func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, numbe
 	return err
 }
 
-const windowMergeableReads = 20
+const (
+	windowMergeableReads      = 20
+	windowMergeableRetry      = 30 * time.Second
+	windowMergeableRetryLimit = 10 * time.Minute
+)
 
 type windowMergeableTarget struct {
-	repo   string
-	number int
-	head   string
-	base   string
+	repo     string
+	number   int
+	head     string
+	base     string
+	failures int
 }
 
 func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow time.Duration) *WindowReconcile {
@@ -62,7 +67,8 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 				join server_process_mergeable_barriers b on b.instance = p.instance
 				where p.heartbeat_at > now() - make_interval(secs => $4))) as read_since
 		)
-		select f.repo, h.number, h.head_sha, h.base_ref
+		select f.repo, h.number, h.head_sha, h.base_ref,
+			case when a.attempted_at > coalesce(f.mergeable_read_at, '-infinity') then a.failures + 1 else 0 end
 		from pull_request_heads h
 		join pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
 		left join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = f.number
@@ -72,17 +78,22 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 			and lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
 			and f.head_sha = h.head_sha
 			and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
+			-- An attempt after the last answer stamped nothing: GitHub omitted or failed the alias.
+			-- Ask again 30 s later, doubling with each such attempt in a row, up to 10 min.
+			and (a.attempted_at is null or a.attempted_at <= coalesce(f.mergeable_read_at, '-infinity')
+				or a.attempted_at <= clock_timestamp() - make_interval(secs => least($5 * power(2, least(a.failures, 20)), $6)))
 		-- The stalest observation or repair attempt first, so an answer GitHub omitted waits
 		-- behind heads nobody tried since, and an ordinary head keeps its observation's place.
 		-- Every head row of one facts row shares its rank.
 		order by greatest(a.attempted_at, f.mergeable_read_at) nulls first, f.repo, h.number limit $3`,
-		r.repos, ownCutoff, windowMergeableReads+1, r.mergeableLiveWindow.Seconds())
+		r.repos, ownCutoff, windowMergeableReads+1, r.mergeableLiveWindow.Seconds(),
+		windowMergeableRetry.Seconds(), windowMergeableRetryLimit.Seconds())
 	if err != nil {
 		return err
 	}
 	targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowMergeableTarget, error) {
 		var target windowMergeableTarget
-		err := row.Scan(&target.repo, &target.number, &target.head, &target.base)
+		err := row.Scan(&target.repo, &target.number, &target.head, &target.base, &target.failures)
 		return target, err
 	})
 	if err != nil {
@@ -120,17 +131,18 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowRepo, targets []windowMergeableTarget, cost *windowPassCost) error {
 	numbers := make([]int, len(targets))
 	heads := make([]string, len(targets))
+	failures := make([]int, len(targets))
 	for i, target := range targets {
-		numbers[i], heads[i] = target.number, target.head
+		numbers[i], heads[i], failures[i] = target.number, target.head, target.failures
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
-		insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
-		select distinct on (target.number) $1, target.number, target.head, clock_timestamp()
-		from unnest($2::integer[], $3::text[]) as target(number, head)
+		insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at, failures)
+		select distinct on (target.number) $1, target.number, target.head, clock_timestamp(), target.failures
+		from unnest($2::integer[], $3::text[], $4::integer[]) as target(number, head, failures)
 		order by target.number
 		on conflict (repo, number) do update set head_sha = excluded.head_sha,
-			attempted_at = excluded.attempted_at`,
-		repo.full, numbers, heads); err != nil {
+			attempted_at = excluded.attempted_at, failures = excluded.failures`,
+		repo.full, numbers, heads, failures); err != nil {
 		return fmt.Errorf("record mergeability attempts: %w", err)
 	}
 	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}

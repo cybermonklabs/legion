@@ -96,7 +96,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `merge-window:held` while their verdict is held. After each decision there the window adds the
   label to a held pull request and removes it from a free or unread one, also where another
   writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
-  session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
+  session the bot's writes use; a write that GitHub refused, or that was never sent, is sent
+  again by the first pass a minute after it, and each further refusal in a row of the same write
+  at the same head doubles that wait, up to 30 minutes. The window
   leaves a pull request's label alone until its peer-read deadline has passed. A pass
   spends at most 20 seconds on label writes, because it holds the merge-window lease meanwhile; a write left over then is sent by the next pass. A gated
   start with no broker, or whose broker refuses that profile or serves it with a token that does
@@ -345,7 +347,9 @@ and a slow repository cannot keep other heads from their turn. C stable stale ca
 `ceil(C / 20)` successful lease passes on the five-minute cadence. A pass has a four-minute deadline.
 The two-second wake gap can finish pending batches sooner. This bound assumes GitHub and database
 availability, a pass whose repository reads leave it time, and no event that fences out the read. Fenced and omitted aliases, and failed ones but
-for `NOT_FOUND`, stay unstamped for another pass.
+for `NOT_FOUND`, stay unstamped for another pass. Such a head is tried again only 30 seconds after
+the attempt, and each further attempt in a row at that head doubles the wait, up to 10 minutes
+(`merge_window_mergeable_attempts.failures`); a new head is tried at once.
 
 Without an enabled bot repository, boot reads no barrier clock, and the process publishes no
 barrier. Its reconcile still runs the targeted stale read, which selects heads only while a live
@@ -981,8 +985,8 @@ In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each wri
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
 did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
 answer that tells whether it landed). A write whose journal insert fails is logged and has no row.
-The next pass sends again each label a failed write, or one
-of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
+The next pass sends again each label a write of unknown outcome left unmatched, and the first pass
+past its wait each label a failed write left unmatched (above). The last counted write of each pull request is kept; every
 other write past 30 days is deleted.
 `GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
 oldest first, and writes nothing.

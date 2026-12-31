@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,8 @@ const (
 	labelsAtOnce       = 4
 	defaultLabelBudget = 20 * time.Second
 	labelWriteLife     = 30 * 24 * time.Hour
+	labelRefusedWait   = time.Minute
+	labelRefusedCap    = 30 * time.Minute
 )
 
 type labelBudget struct {
@@ -221,6 +224,9 @@ func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo s
 		return
 	}
 	log := e.log().With("repository", repo)
+	if writes = e.pastRefusals(ctx, lease, repo, writes, log); len(writes) == 0 {
+		return
+	}
 	if budget.left <= 0 {
 		log.Warn("dispatch: merge window: the pass's label budget is spent; the writes wait for the next pass", "writes", len(writes))
 		return
@@ -269,8 +275,8 @@ func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo s
 			continue
 		}
 		sent++
-		if _, err := lease.Exec(ctx, `insert into merge_window_label_writes (repo, number, head, action, outcome) values ($1, $2, $3, $4, $5)`,
-			repo, w.number, w.head, w.action(), w.outcome); err != nil {
+		if _, err := lease.Exec(ctx, `insert into merge_window_label_writes (repo, number, head, action, outcome, written_at) values ($1, $2, $3, $4, $5, $6)`,
+			repo, w.number, w.head, w.action(), w.outcome, e.clock().Now()); err != nil {
 			log.Error("dispatch: merge window: journal a write of the held label", "number", w.number, "action", w.action(), "error", err)
 		}
 		if w.labels == nil {
@@ -286,4 +292,58 @@ func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo s
 		log.Warn("dispatch: merge window: the pass's label budget is spent; the writes left wait for the next pass", "unsent", len(writes)-sent)
 	}
 	log.Info("dispatch: merge window: wrote the held label", "writes", sent)
+}
+
+func refusedLabelWait(refusals int) time.Duration {
+	wait := labelRefusedWait
+	for range refusals - 1 {
+		if wait >= labelRefusedCap {
+			break
+		}
+		wait *= 2
+	}
+	return min(wait, labelRefusedCap)
+}
+
+type labelRefusals struct {
+	number int
+	count  int
+	last   time.Time
+}
+
+func (e *Evaluator) pastRefusals(ctx context.Context, lease *pgxpool.Conn, repo string, writes []labelWrite, log *slog.Logger) []labelWrite {
+	numbers, heads, actions := make([]int, len(writes)), make([]string, len(writes)), make([]string, len(writes))
+	for i, w := range writes {
+		numbers[i], heads[i], actions[i] = w.number, w.head, w.action()
+	}
+	rows, err := lease.Query(ctx, `select t.number, count(*)::int, max(w.written_at)
+		from unnest($2::integer[], $3::text[], $4::text[]) as t(number, head, action)
+		join merge_window_label_writes w on w.repo = $1 and w.number = t.number and w.head = t.head and w.action = t.action and w.outcome = $5
+			and w.id > coalesce((select max(o.id) from merge_window_label_writes o where o.repo = $1 and o.number = t.number
+				and (o.head <> t.head or o.action <> t.action or o.outcome <> $5)), 0)
+		group by t.number`, repo, numbers, heads, actions, labelFailed)
+	var refusals []labelRefusals
+	if err == nil {
+		refusals, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (labelRefusals, error) {
+			var r labelRefusals
+			return r, row.Scan(&r.number, &r.count, &r.last)
+		})
+	}
+	if err != nil {
+		log.Error("dispatch: merge window: read the refused writes of the held label", "error", err)
+		return writes
+	}
+	now := e.clock().Now()
+	kept := writes[:0]
+	for _, w := range writes {
+		if i := slices.IndexFunc(refusals, func(r labelRefusals) bool { return r.number == w.number }); i >= 0 &&
+			now.Before(refusals[i].last.Add(refusedLabelWait(refusals[i].count))) {
+			continue
+		}
+		kept = append(kept, w)
+	}
+	if waiting := len(writes) - len(kept); waiting > 0 {
+		log.Info("dispatch: merge window: writes of the held label GitHub refused wait before they are sent again", "waiting", waiting)
+	}
+	return kept
 }
