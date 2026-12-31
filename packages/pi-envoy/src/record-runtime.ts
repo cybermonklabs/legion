@@ -23,6 +23,7 @@ import type {
   HostRecordPayloads,
   ImportedOutcome,
   RecordView,
+  RowReference,
   Unavailable,
 } from "@legion/envoy-client/host/records";
 import { hostRecord } from "@legion/envoy-client/host/records";
@@ -36,6 +37,11 @@ import { relayPosition, savedFollows } from "@legion/envoy-client/host/saved-fol
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
+import {
+  type HostRecordsProofOperation,
+  hostRecordsProof,
+  provenRecords,
+} from "./host-records-proof";
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
@@ -97,6 +103,11 @@ export interface RecordRuntime {
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
   takeBack(work: DeliveryWork<unknown>): boolean;
+  reach(
+    step: HostRecordsProofOperation,
+    identity: HandledIdentity,
+    row?: RowReference
+  ): Promise<void>;
   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
   took(identity: HandledIdentity): void;
@@ -125,7 +136,7 @@ export interface RecordRuntimeOptions {
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
   const { host, log } = options;
-  const records = createEntryRecords(host, options.manager);
+  const records = provenRecords(createEntryRecords(host, options.manager));
   const { binding, store } = records;
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -193,12 +204,20 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const complete = (identity: HandledIdentity, outcome: HandledOutcome): Promise<void> =>
     save("completion", { identity, confirmation: store.capability, outcome } as CompletionPayload);
 
+  const reach: RecordRuntime["reach"] = async (step, identity, row) => {
+    await settled(
+      async () =>
+        (await hostRecordsProof(step, { binding, identity, row })) ?? { kind: "found" as const }
+    );
+  };
+
   const shown = async (identity: HandledIdentity): Promise<HandledOutcome | undefined> => {
     for (;;) {
       const row = await settled(() => store.findRow(binding, identity));
       if (row.kind !== "found") return undefined;
       const listed = await settled(() => records.effectOf(row.value));
       if (listed.kind === "found") {
+        await reach("after-confirmRow", identity, row.value);
         return { kind: "conversation", shown: true, effect: listed.value };
       }
       await pause(STORE_RETRY_MS);
@@ -302,6 +321,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       return coordinator.deliver({ ...request, binding, signal: closing });
     },
     takeBack: (work) => coordinator.takeBack(work),
+    reach,
     shown,
     async saveEntry(customType, data) {
       let isWritten = false;
