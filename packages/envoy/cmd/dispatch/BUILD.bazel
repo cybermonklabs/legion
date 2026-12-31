@@ -1843,11 +1843,7 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join([
-            case
-            for case in _TWOBUILD_LONG_CASES
-            if case != "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"
-        ] + ["TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk"]),
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
