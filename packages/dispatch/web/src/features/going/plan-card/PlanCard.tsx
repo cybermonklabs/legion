@@ -1403,27 +1403,34 @@ function markScrollSides(pre: HTMLElement): void {
   else if (pre.dataset.more !== more) pre.dataset.more = more;
 }
 
-function useScrollSides(words: RefObject<HTMLElement | null>): void {
+function markAllScrollSides(root: HTMLElement): void {
+  for (const pre of root.querySelectorAll<HTMLElement>("pre")) markScrollSides(pre);
+}
+
+function useScrollSides(shown: RefObject<HTMLElement | null>, words: string): void {
   useLayoutEffect(() => {
-    const root = words.current;
+    const root = shown.current;
     if (root === null) return;
-    const markAll = () => {
-      for (const pre of root.querySelectorAll<HTMLElement>("pre")) markScrollSides(pre);
-    };
     const onScroll = (event: Event) => {
       if (event.target instanceof HTMLElement && event.target.tagName === "PRE") {
         markScrollSides(event.target);
       }
     };
-    markAll();
     root.addEventListener("scroll", onScroll, true);
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(markAll);
+    const sizes =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => markAllScrollSides(root));
     sizes?.observe(root);
     return () => {
       root.removeEventListener("scroll", onScroll, true);
       sizes?.disconnect();
     };
-  });
+  }, [shown]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the words are the trigger: each new piece of the answer may draw or widen a code block, and the marks read the drawn blocks, not the words.
+  useLayoutEffect(() => {
+    if (shown.current !== null) markAllScrollSides(shown.current);
+  }, [shown, words]);
 }
 
 function RunWords({
@@ -1434,7 +1441,7 @@ function RunWords({
   readonly words: string;
 }): ReactNode {
   const shown = useRef<HTMLDivElement>(null);
-  useScrollSides(shown);
+  useScrollSides(shown, words);
   return (
     <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
       <span className="inline-flex h-5 shrink-0 items-center">

@@ -230,3 +230,37 @@ test("a code block wider than the answer marks each side it can still scroll to"
     bar.restore();
   }
 });
+
+test("an answer that streams in many pieces watches the size of its words with one observer", async () => {
+  const before = globalThis.ResizeObserver;
+  let made = 0;
+  const watching = new Set<object>();
+  globalThis.ResizeObserver = class {
+    disconnect() {
+      watching.delete(this);
+    }
+    observe(target: Element) {
+      if (!target.hasAttribute("data-plan-words")) return;
+      made += 1;
+      watching.add(this);
+    }
+    unobserve() {}
+  } as unknown as typeof ResizeObserver;
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "Two " });
+    await flush();
+    const first = made;
+    for (const piece of ["are ", "open ", "now."]) {
+      await give(bar, "run-1", "text", { text: piece });
+    }
+    await flush();
+    expect(runView().querySelector("[data-plan-words]")?.textContent).toBe("Two are open now.");
+    expect(made).toBe(first);
+    expect(watching.size).toBe(1);
+  } finally {
+    bar.restore();
+    globalThis.ResizeObserver = before;
+  }
+});
