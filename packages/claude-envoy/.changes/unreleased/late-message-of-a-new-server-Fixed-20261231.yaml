@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's message that Claude Code took up while the plugin's server was gone could wait until the
+  running turn had ended, where the new server sent it again in the moment in which the plugin asked
+  whether the old copy may still be written. The new copy now enters the running turn.
+time: 2026-12-31T23:55:00Z
+custom:
+  Issue: INFRA-8612
