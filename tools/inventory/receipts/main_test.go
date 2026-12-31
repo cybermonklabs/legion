@@ -886,6 +886,48 @@ func TestReceiptOnlyCreditsTheSubtestNamedInReviewedEvidence(t *testing.T) {
 	}
 }
 
+func TestReceiptRejectsDuplicateNestedReplacementFields(t *testing.T) {
+	const replacement = `"historical_test":"TestRecordsResult/old","current_test":"TestRecordsResult/replacement"`
+	for _, tc := range []struct{ field, prefix string }{
+		{"", ""},
+		{"historical_test", `"historical_test":"TestRecordsResult/other",`},
+		{"current_test", `"current_test":"TestRecordsResult/other",`},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			history := packageLog(oldPackage, "fail", eventLine("run", oldPackage, failedCase)+
+				caseLog(oldPackage, failedCase+"/old", "fail")+eventLine("fail", oldPackage, failedCase)+
+				caseLog(oldPackage, skippedCase, "skip"))
+			current := packageLog(newPackage, "pass", eventLine("run", newPackage, failedCase)+
+				caseLog(newPackage, failedCase+"/replacement", "pass")+eventLine("pass", newPackage, failedCase)+
+				caseLog(newPackage, skippedCase, "pass"))
+			args, files := comparisonArgs(t, defaultMap(), current)
+			dir := filepath.Dir(files[0])
+			writeFixture(t, dir, "baseline.jsonl", history)
+			proof := writeFixture(t, dir, "approval.json", `[{
+				"baseline_package":"example.org/project/internal/api",
+				"baseline_test":"TestRecordsResult",
+				"current_package":"example.org/project/internal/api",
+				"current_test":"TestRecordsResult",
+				"baseline_revision":"`+testBaselineRevision+`",
+				"current_revision":"`+testCurrentRevision+`",
+				"equivalence":"https://example.org/reviews/retired-assertion",
+				"required_current_tests":["TestRecordsResult/replacement"],
+				"subtest_replacements":[{`+tc.prefix+replacement+`}]
+			}]`)
+			args = append(args, "--replacement-evidence", proof, "--baseline-revision", testBaselineRevision)
+			if tc.field == "" {
+				rows, _ := invoke(t, 0, args...)
+				wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+			} else {
+				rows, stderr := invoke(t, 2, args...)
+				if len(rows) != 0 || !strings.Contains(stderr, "duplicate") || !strings.Contains(stderr, tc.field) {
+					t.Fatalf("duplicate nested %s emitted %v / %q", tc.field, rows, stderr)
+				}
+			}
+		})
+	}
+}
+
 func TestReceiptRequiresReviewedCurrentObservations(t *testing.T) {
 	for _, tc := range []struct {
 		name, verdict, status string
@@ -1333,6 +1375,62 @@ func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorEnds(t *testing
 				if !reflect.DeepEqual(rows[0]["observed_current_terminals"], want) {
 					t.Fatalf("receipt did not identify the observed terminals: %v", rows[0])
 				}
+			}
+		})
+	}
+}
+
+func TestReceiptRequiresPassingObservedAncestorsForMappedLeaf(t *testing.T) {
+	const root, apparentParent, leaf = "TestGate", "TestGate/group", "TestGate/group/leaf"
+	const selector = "^TestGate$/^group$/^leaf$"
+	passed := eventLine("run", newPackage, root) + caseLog(newPackage, leaf, "pass") + eventLine("pass", newPackage, root)
+	for _, tc := range []struct {
+		name, body, packageAction, observed string
+		anotherPass                         bool
+	}{
+		{"pass", passed, "pass", "", false},
+		{"literal slash after disjoint prefix", eventLine("run", newPackage, root) + caseLog(newPackage, apparentParent, "skip") +
+			caseLog(newPackage, leaf, "pass") + eventLine("pass", newPackage, root), "pass", "", false},
+		{"fail", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("fail", newPackage, root), 1), "fail", "FAIL", false},
+		{"skip", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("skip", newPackage, root), 1), "pass", "SKIP", false},
+		{"fail alongside another pass", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("fail", newPackage, root), 1), "fail", "FAIL", true},
+		{"skip alongside another pass", strings.Replace(passed, eventLine("pass", newPackage, root), eventLine("skip", newPackage, root), 1), "pass", "SKIP", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := []string{packageLog(newPackage, tc.packageAction, tc.body)}
+			if tc.anotherPass {
+				logs = append(logs, packageLog(newPackage, "pass", passed))
+			}
+			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, newPackage, leaf)}, logs...)
+			approval := writeFixture(t, filepath.Dir(files[0]), "approval.json", `[{
+				"baseline_package":"example.org/project/internal/api",
+				"baseline_test":"TestRecordsResult",
+				"current_package":"example.org/project/internal/api",
+				"current_test":"TestGate/group/leaf",
+				"baseline_revision":"`+testBaselineRevision+`",
+				"current_revision":"`+testCurrentRevision+`",
+				"equivalence":"https://example.org/reviews/gate",
+				"required_current_tests":["TestGate/group/leaf"]
+			}]`)
+			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
+			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "-run", selector, "."})
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			if tc.observed == "" {
+				wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", "absent-mapping")
+				return
+			}
+			wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "absent-mapping")
+			want := []any{
+				map[string]any{"test": root, "verdict": tc.observed, "file": files[0], "line": float64(7)},
+				map[string]any{"test": leaf, "verdict": "PASS", "file": files[0], "line": float64(5)},
+			}
+			if tc.anotherPass {
+				want = append(want, map[string]any{"test": leaf, "verdict": "PASS", "file": files[1], "line": float64(5)})
+			} else if rows[0]["observed_current_verdict"] != tc.observed {
+				t.Fatalf("receipt lost the enclosing test's %s: %v", tc.observed, rows[0])
+			}
+			if !reflect.DeepEqual(rows[0]["observed_current_terminals"], want) || rows[0]["missing_current_tests"] != nil {
+				t.Fatalf("receipt did not distinguish an observed ancestor from a missing leaf: %v", rows[0])
 			}
 		})
 	}
