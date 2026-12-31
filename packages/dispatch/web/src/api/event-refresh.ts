@@ -12,7 +12,6 @@ import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
-  architectureSourcesQuery,
   artifactReviewsQuery,
   inboxKey,
   inboxThreadsKey,
@@ -177,10 +176,15 @@ function contentTargets(
 
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
   return [
-    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
-    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
-  ].map((document) => document.id);
+    ...new Set(
+      [
+        ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
+        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+      ].map((document) => document.id)
+    ),
+  ];
 }
 
 function payloadValue(event: DispatchEvent, key: string): unknown {
@@ -1343,7 +1347,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       throw new Error("project event is missing its project");
     }
     return [
-      { queryKey: architectureSourcesQuery().queryKey },
       { queryKey: projectArchitectureSourcesQuery(event.project).queryKey },
       { queryKey: ["components", event.project] },
       { queryKey: ["architecture", event.project] },
@@ -1963,6 +1966,32 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     default:
       return [];
   }
+}
+
+/** What a new version of `document` refreshes, for a page that learns of it without its event. */
+export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
+  const version = {
+    authors: [],
+    created_at: document.created_at,
+    named: false,
+    number: 0,
+    summary: null,
+  };
+  return eventRefreshTargets(
+    {
+      actor: document.created_by,
+      artifact_id: document.id,
+      created_at: document.created_at,
+      id: 0,
+      issue_key: document.issue_key,
+      notify: false,
+      payload: { artifact_id: document.id, name: document.name, version },
+      project: document.project,
+      seq: 0,
+      type: "artifact.version",
+    },
+    signedInLogin
+  );
 }
 
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
