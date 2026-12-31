@@ -2363,6 +2363,9 @@ var stampPullRequestHeadChecked = `
 // A merged row whose commit list no read of the merged pull request answered for takes the answer
 // that none will (commit_list_read merged_unread), but where the read failed only for now.
 //
+// The stamp ends the reads of a merged row, so a refresh whose read GitHub refused first writes the
+// finalized event that the stored row owes (writeOwedFinalizedEvents).
+//
 // unreadMarks is the number of the newest mark when the read began, 0 where none had been made. A
 // row with a later mark is left unread (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
@@ -3097,9 +3100,10 @@ func (a *Attributor) RefreshPullRequestHead(
 }
 
 // UnstoredHead is the error of a read of GitHub whose answer its write did not store: Pulls holds the
-// row the read built, so its caller can store that answer again (StoreCommitPulls) without reading
-// GitHub again. It wraps the write's error, or, where the guard kept a stored row's newer facts
-// over the answer's (upsertHeadGuard), an error that says so; both are ErrHeadNotStored.
+// row the read built, so its caller can store that answer again (StoreAcceptedCommitPulls,
+// StoreHeadEvidence) without reading GitHub again. It wraps the write's error, or, where the guard
+// kept a stored row's newer facts over the answer's (upsertHeadGuard), an error that says so; both
+// are ErrHeadNotStored.
 type UnstoredHead struct {
 	Pulls CommitPulls
 	err   error
@@ -3178,6 +3182,9 @@ func (a *Attributor) freshPullRequestHead(
 ) (headRefresh, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
 	if stamp {
+		if writeErr := writeOwedFinalizedEvents(ctx, pool, broker, repoFull, number); writeErr != nil {
+			return headRefresh{}, errors.Join(err, writeErr)
+		}
 		if !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, read.head.unreadMarks, now))
 		}

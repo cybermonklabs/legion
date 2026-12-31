@@ -550,10 +550,10 @@ func (f *liveFacts) storesMergeForClose(ctx context.Context, row mergeRow, pulls
 		return false
 	}
 	states, err := f.storedHeadStates(ctx, pulls.Heads)
-	if err != nil || states[row].state != "closed" && !movesCreditOf(f.revision.Issue, states[row], pulls.Heads[0]) {
+	if err != nil || !f.storesFirst(states[row], pulls.Heads[0]) {
 		return false
 	}
-	accepted, _ := f.applyClosedPull(ctx, f.revision.Issue, pulls, pulls.Heads[0])
+	accepted, _ := f.storePullForClose(ctx, f.revision.Issue, pulls, pulls.Heads[0])
 	return accepted
 }
 
@@ -657,7 +657,7 @@ func (f *liveFacts) markRefusedPullsUnread(ctx context.Context, issue string, bl
 	}
 }
 
-func (f *liveFacts) applyClosedPull(ctx context.Context, issue string, pulls delivery.CommitPulls, head delivery.PullRequestHead) (accepted, applied bool) {
+func (f *liveFacts) storePullForClose(ctx context.Context, issue string, pulls delivery.CommitPulls, head delivery.PullRequestHead) (accepted, applied bool) {
 	s, request := f.server, f.requestOf(ctx)
 	row := mergeRowOf(head.Repo, head.Number)
 	if held, attempted := request.applied[row]; attempted {
@@ -679,11 +679,15 @@ func (f *liveFacts) applyClosedPull(ctx context.Context, issue string, pulls del
 	}
 	keepAnswer(&request.applied, row, accepted)
 	if !accepted {
-		accesslog.Logger(ctx).Warn("dispatch: a close needs a closed pull request whose fetched answer was not stored",
+		accesslog.Logger(ctx).Warn("dispatch: a close needs a pull request whose fetched answer was not stored",
 			"issue", issue, "repo", head.Repo, "number", head.Number, "error", err)
 		return false, written > 0
 	}
 	return true, true
+}
+
+func (f *liveFacts) storesFirst(stored storedHeadState, head delivery.PullRequestHead) bool {
+	return stored.state == "closed" || f.revision != nil && movesCreditOf(f.revision.Issue, stored, head)
 }
 
 func movesCreditOf(issue string, stored storedHeadState, head delivery.PullRequestHead) bool {
@@ -712,7 +716,7 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 		row := mergeRowOf(head.Repo, head.Number)
 		switch before := states[row]; {
 		case !openOrMerged(head):
-		case f.neededHeads[row] && (before.state == "closed" || f.revision != nil && movesCreditOf(f.revision.Issue, before, head)):
+		case f.neededHeads[row] && f.storesFirst(before, head):
 			eventful = append(eventful, head)
 		case before.state != "closed":
 			neutral.Heads = append(neutral.Heads, head)
@@ -732,7 +736,7 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 		}
 	}
 	for _, head := range eventful {
-		accepted, applied := f.applyClosedPull(ctx, issue, held.pulls, head)
+		accepted, applied := f.storePullForClose(ctx, issue, held.pulls, head)
 		stored, retry = stored && accepted, retry || applied
 	}
 	if stored {

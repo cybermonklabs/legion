@@ -546,11 +546,6 @@ func (v *closeView) factsOf(issue string, proposed, discovers bool, remote *clos
 				f.facts.Heads = append(f.facts.Heads, head)
 			}
 		}
-		for pair, answer := range requested.predicates {
-			if len(requested.heads[pair]) == 0 {
-				active.predicates[pair] = answer
-			}
-		}
 		f.requested = active
 	}
 	return f
@@ -612,7 +607,9 @@ func (f *viewFacts) Predicate(_ context.Context, repo, sha, issue string) predic
 	case read && live.failed:
 		return predicateAnswer{failed: true}
 	case f.remote.unstored[pair]:
-		f.unstored.predicates = append(f.unstored.predicates, delivery.CloseHeadQuery{Repo: repo, Commit: sha})
+		if f.requested == nil {
+			f.unstored.predicates = append(f.unstored.predicates, delivery.CloseHeadQuery{Repo: repo, Commit: sha})
+		}
 		return predicateAnswer{failed: f.proposed && !f.remote.storageOnly}
 	case read:
 		return predicateAnswer{}

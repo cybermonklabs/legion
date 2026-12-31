@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The description of the verified POST /close says that a refused close can raise the issue's
+  last_seq, because Dispatch stores the newer pull request facts that the checks need before
+  it decides. No code or status changes.
+time: 2026-12-31T01:10:00Z
+custom:
+  Issue: INFRA-8661

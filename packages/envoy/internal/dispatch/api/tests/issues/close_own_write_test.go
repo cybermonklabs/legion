@@ -84,23 +84,39 @@ func TestAVerifiedCloseStoresAnotherMergeBesideItsDelivery(t *testing.T) {
 
 func TestAVerifiedCloseStoresTheMoveOfAMergeThatItsChecksOrder(t *testing.T) {
 	t.Parallel()
-	rig := newCloseEvidenceRig(t, "VCEA", "merged", "merged", false, true, false, "k2")
-	rig.Record(t, "k1", "pass", closeEvidenceHead)
-	apitest.SeedExec(t, rig.Database, "the stored merge has the head that GitHub answers", `
-		update pull_request_heads set head_sha = $2 where repo = $1 and number = 91`, rig.repo, closeEvidenceHead)
-	expected := rig.Revision(t)
-	record := testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), expected), core.CloseOutcomeClosedForTest)
-	if record.ExpectedRevision != int64(expected) || record.Revision != int64(rig.Revision(t)) {
-		t.Errorf("the close answered %+v, want the expected revision %d and the issue's revision %d", record, expected, rig.Revision(t))
-	}
-	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
-		where repo = $1 and number = 91 and state = 'merged' and issue_key = $2 and merged_at is not null`, rig.repo, rig.other); got != 1 {
-		t.Errorf("the close stored %d merges for %s, want one", got, rig.other)
-	}
-	for _, issue := range []string{rig.Issue, rig.other} {
-		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
-			t.Errorf("%s has %d credit events, want one", issue, got)
-		}
+	for _, tc := range []struct {
+		name, project string
+		atMerge       bool
+	}{
+		{name: "a result names the merge's head", project: "VCEA", atMerge: true},
+		{name: "only the read of the merge itself shows the move", project: "VCGS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseEvidenceRig(t, tc.project, "merged", "merged", false, true, false, "k2")
+			if tc.atMerge {
+				rig.Record(t, "k1", "pass", closeEvidenceHead)
+			} else {
+				apitest.SeedExec(t, rig.Database, "no result names the merge's head",
+					`delete from check_results where check_issue_key = $1 and commit_sha = $2`, rig.Issue, closeEvidenceHead)
+			}
+			apitest.SeedExec(t, rig.Database, "the stored merge has the head that GitHub answers", `
+				update pull_request_heads set head_sha = $2 where repo = $1 and number = 91`, rig.repo, closeEvidenceHead)
+			expected := rig.Revision(t)
+			record := testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), expected), core.CloseOutcomeClosedForTest)
+			if record.ExpectedRevision != int64(expected) || record.Revision != int64(rig.Revision(t)) {
+				t.Errorf("the close answered %+v, want the expected revision %d and the issue's revision %d", record, expected, rig.Revision(t))
+			}
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+				where repo = $1 and number = 91 and state = 'merged' and issue_key = $2 and merged_at is not null`, rig.repo, rig.other); got != 1 {
+				t.Errorf("the close stored %d merges for %s, want one", got, rig.other)
+			}
+			for _, issue := range []string{rig.Issue, rig.other} {
+				if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
+					t.Errorf("%s has %d credit events, want one", issue, got)
+				}
+			}
+		})
 	}
 }
 

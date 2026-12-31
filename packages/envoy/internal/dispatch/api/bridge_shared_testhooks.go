@@ -873,7 +873,7 @@ var ServerQueueIssueCommentForTest = (*server).QueueIssueComment
 
 var ServerReadCloseChecksForTest = (*server).ReadCloseChecks
 
-var ServerReadVerifiedCloseStateForTest = (*server).readVerifiedCloseState
+var ServerReadVerifiedCloseStateForTest = (*server).ReadVerifiedCloseState
 
 var ServerReadCommentListBasisForTest = (*server).ReadCommentListBasis
 

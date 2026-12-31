@@ -61,16 +61,11 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 	}
 	sees := core.CloseSight(ctx)
 	for range core.CloseCheckAttempts {
-		read, err := s.readVerifiedCloseState(ctx, key)
+		read, err := s.ReadVerifiedCloseState(ctx, key)
 		if err != nil {
 			return issueCloseState{}, err
 		}
-		confirmed := func() {}
-		if s.CloseConfirming != nil {
-			if done := s.CloseConfirming(ctx, key); done != nil {
-				confirmed = done
-			}
-		}
+		confirmed := s.ConfirmingClose(ctx, key)
 		answer := issueCloseState{Issue: key, Blockers: []core.IssueCloseBlocker{}}
 		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}

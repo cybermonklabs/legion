@@ -1013,6 +1013,13 @@ func TestTheTimerFinalizesTheMergeThatACloseStoredForAnotherIssue(t *testing.T) 
 		take["dependency_inputs"] = slot.DependencyInputs
 		apitest.WantStatus(t, "start the waiting task", waiter.Call(t, http.MethodPost, "/tasks/start/take", waiter.Daemon, take), http.StatusOK)
 	})
+	t.Run("GitHub no longer has the pull request", func(t *testing.T) {
+		t.Parallel()
+		rig := closeEvidenceOwedMerge(t, "VCGR")
+		gone := http.HandlerFunc(http.NotFound)
+		rig.otherPull.Store(&gone)
+		wantTimerFinalizesOwedMergeOnce(t, rig)
+	})
 	for _, tc := range []struct {
 		name, project string
 		verified      bool
@@ -1229,7 +1236,7 @@ func TestAClosedPullApplicationRejectsANewerSameSHAWithAnotherBase(t *testing.T)
 	before := closeEvidenceRow(t, rig)
 	facts := core.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
 	for range 2 {
-		if accepted, applied := core.LiveFactsApplyClosedPullForTest(facts, ctx, rig.Issue, pulls, pulls.Heads[0]); accepted || applied {
+		if accepted, applied := core.LiveFactsStorePullForCloseForTest(facts, ctx, rig.Issue, pulls, pulls.Heads[0]); accepted || applied {
 			t.Fatalf("guard-rejected same-SHA row accepted=%t applied=%t; want neither", accepted, applied)
 		}
 	}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A task that waits for the merge of another issue starts also where GitHub no longer has that
+  pull request. When a close has stored the merge and the timer's own read gets a 404, Dispatch
+  now writes the finalized event before it settles the row.
+time: 2026-12-31T01:10:00Z
+custom:
+  Issue: INFRA-8661

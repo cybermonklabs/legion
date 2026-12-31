@@ -446,7 +446,7 @@ type LegionBoardPopulationForTest = legionBoardPopulation
 
 var LegionIssueStateOfForTest = legionIssueStateOf
 
-var LiveFactsApplyClosedPullForTest = (*liveFacts).applyClosedPull
+var LiveFactsStorePullForCloseForTest = (*liveFacts).storePullForClose
 
 func LiveFactsBranchRowsForTest(v *liveFacts) map[delivery.CloseBranchQuery]bool { return v.branchRows }
 

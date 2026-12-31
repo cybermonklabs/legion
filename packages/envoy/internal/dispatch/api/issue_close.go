@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -71,38 +70,6 @@ func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*
 		return nil, fmt.Errorf("read the newest close request of %s: %w", issue, err)
 	}
 	return &record, nil
-}
-
-func (s *server) readVerifiedCloseState(ctx context.Context, issueKey string) (*core.VerifiedCloseCheckRead, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return nil, err
-	}
-	if _, open, err := core.IssueStatus(ctx, issueKey, core.PooledOwnerRead(pool)); err != nil || !open {
-		return nil, err
-	}
-	inputs, checks, err := s.VerifiedCloseChecksOf(ctx, pool, issueKey)
-	if err != nil {
-		return nil, err
-	}
-	read := &core.VerifiedCloseCheckRead{Close: &core.CloseCheckRead{Inputs: inputs, Verified: true}}
-	if len(checks) == 0 {
-		return read, nil
-	}
-	ctx, reader, release, err := s.VerifiedCloseReader(ctx, issueKey, inputs)
-	defer release()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.DecideChecks(ctx, reader, issueKey, checks, nil); err != nil {
-		return nil, err
-	}
-	read.Checks = checks
-	read.Close.Containing = reader.ContainingMerges
-	read.Close.Branches = maps.Clone(reader.Live().Observed)
-	read.ExactCommits = reader.ExactCommits
-	read.Close.Deploys = core.CheckedDeployReads(checks, reader.Deploys)
-	return read, nil
 }
 
 func (s *server) verifiedCloseStateBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *core.VerifiedCloseCheckRead, sees func(string) bool) ([]core.CloseBlock, error) {

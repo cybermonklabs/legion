@@ -554,17 +554,24 @@ func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key str
 	return read, nil
 }
 
+// ConfirmingClose runs the server's CloseConfirming for key, and answers what its caller runs once the
+// confirmation ended.
+func (s *Server) ConfirmingClose(ctx context.Context, key string) (done func()) {
+	if s.CloseConfirming != nil {
+		if done := s.CloseConfirming(ctx, key); done != nil {
+			return done
+		}
+	}
+	return func() {}
+}
+
 // ConfirmDryRunClose confirms the live read of a close's dry run with ConfirmLiveCloseRead, then
 // answers the read's own refusal. It decides no check again.
 func (s *Server) ConfirmDryRunClose(ctx context.Context, q Queryer, key string, read *CloseCheckRead) error {
 	if read == nil {
 		return ErrStaleCloseChecks
 	}
-	if s.CloseConfirming != nil {
-		if done := s.CloseConfirming(ctx, key); done != nil {
-			defer done()
-		}
-	}
+	defer s.ConfirmingClose(ctx, key)()
 	if err := s.ConfirmLiveCloseRead(ctx, q, key, read); err != nil {
 		return err
 	}
@@ -625,7 +632,7 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 			}
 		}
 		for {
-			var misses, fills closeMisses
+			var misses closeMisses
 			remote := read.remote(ctx)
 			for _, proposed := range view.decided() {
 				var requested *closeRequested
@@ -639,15 +646,14 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 				run.keys.add(decided.wanted)
 				run.keys.add(decided.misses.keys)
 				misses.add(decided.misses)
-				fills.add(decided.misses)
 			}
 			if !misses.any() {
 				return nil
 			}
-			if fills.strict() {
-				fills.predicates = nil
+			if misses.strict() {
+				misses.predicates = nil
 			}
-			filled, restate, retry, err := s.fillCloseMisses(ctx, key, read, fills)
+			filled, restate, retry, err := s.fillCloseMisses(ctx, key, read, misses)
 			if err != nil {
 				return err
 			}
@@ -848,11 +854,7 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 	if read == nil {
 		return false, ErrStaleCloseChecks
 	}
-	if s.CloseConfirming != nil {
-		if done := s.CloseConfirming(ctx, key); done != nil {
-			defer done()
-		}
-	}
+	defer s.ConfirmingClose(ctx, key)()
 	queries := delivery.CloseFactQueries{Edit: read.edit}
 	if read.run != nil {
 		queries = read.run.queries(read.edit, read.copies)
