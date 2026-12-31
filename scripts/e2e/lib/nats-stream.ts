@@ -134,7 +134,7 @@ export async function writeMove(
   }
   const log = (await jsm.streams.info("ENVOY_NOTIFICATIONS")).config.metadata?.[streamIdentity];
   if (!log) throw new Error(`ENVOY_NOTIFICATIONS carries no ${streamIdentity}`);
-  const now = new Date().toISOString();
+  const now = `${new Date().toISOString().slice(0, 19)}Z`;
   const known = {
     v: ENVOY_TRANSFER_VERSION,
     session: sessionId,
