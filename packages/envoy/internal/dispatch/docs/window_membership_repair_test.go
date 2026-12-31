@@ -129,7 +129,8 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
-// the queue.
+// the queue. The migrations end at the one that stops the triggers: a later one that builds an index
+// concurrently would wait for the call that the test holds open.
 func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -200,7 +201,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 		})
 	}()
 	storetest.WaitForLockWaiters(t, slot, 1)
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, 20261230232000); err != nil {
 		t.Fatalf("stop the older triggers beside the repair: %v", err)
 	}
 	var stand bool
