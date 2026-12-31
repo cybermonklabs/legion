@@ -52,7 +52,7 @@ func startServerAs(t *testing.T, natsURL, token string) (base string, stop func(
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
 	logs := &logtest.Buffer{}
-	go func() { ended <- Run(ctx, values, slog.New(slog.NewJSONHandler(logs, nil))) }()
+	go func() { ended <- Run(ctx, values, func() {}, slog.New(slog.NewJSONHandler(logs, nil))) }()
 	stopped := false
 	stop = func() error {
 		stopped = true
@@ -308,7 +308,7 @@ func runShifts(t *testing.T, shifts *Shifts) (base string, stop context.CancelFu
 	require.NoError(t, err)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- runOn(ctx, address, shifts, slog.New(slog.DiscardHandler)) }()
+	go func() { done <- runOn(ctx, address, shifts, func() {}, slog.New(slog.DiscardHandler)) }()
 	return "http://" + address.Addr().String(), stop, done
 }
 
