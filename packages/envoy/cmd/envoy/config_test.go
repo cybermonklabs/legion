@@ -188,7 +188,12 @@ func TestLeafRunsTheTokenCommandOnlyWhenItsTokenIsUsed(t *testing.T) {
 				}
 				expectBearer(t, r, "variable-token")
 			}},
-		{"the section is not enabled", func(url string) map[string]any { return map[string]any{"url": url} }, nil, func(*testing.T, *envoyopstest.Rig, call) {}},
+		{"the section is not enabled", func(url string) map[string]any { return map[string]any{"url": url} }, nil,
+			func(t *testing.T, _ *envoyopstest.Rig, c call) {
+				if c.exit != 0 {
+					t.Fatalf("exit %d, %q", c.exit, c.stderr)
+				}
+			}},
 		{"ENVOY_URL names another listener", func(string) map[string]any { return map[string]any{"enabled": true, "url": "http://other.test"} }, nil,
 			func(t *testing.T, r *envoyopstest.Rig, c call) {
 				problem := expectFailure(t, c, 1, "SETTINGS_INVALID")
