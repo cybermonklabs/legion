@@ -528,8 +528,8 @@ function threadsAt(key: string, record?: string): string {
   return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
 }
 
-// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 28 presses and clicks each.
-test("the Threads tab answers the Inbox's keys press for press beside the list and in the single list: j, k, the arrows, l, Escape, r, Enter, f and a caret in a box that types the letters", async ({
+// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 42 presses and clicks each.
+test("the Threads tab answers the Inbox's keys press for press beside the list and in the single list: j, k, the arrows, l, h, Escape, r, Enter, f, a search that hides the open thread and a caret in a box that types the letters", async ({
   browser,
 }, testInfo) => {
   const seeded = await seed({ more: true });
