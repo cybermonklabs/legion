@@ -22,7 +22,7 @@ func beforeRoleFailed(classes RowSecurityList) RowSecurityList {
 	staged := cloneRowSecurityClasses(classes)
 	events := staged["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(ownerlessEventTypes, slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == roleFailedEventType
+		return kind == roleFailedEventType || slices.Contains(commentActTypes, kind)
 	}))
 	staged["events"] = events
 	return staged
