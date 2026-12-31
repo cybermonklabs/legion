@@ -107,6 +107,12 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		for i := range staging.Cancels {
 			staging.Cancels[i].Work = ""
 		}
+		for i := range staging.Pushes {
+			blankMergeBotBuildRun(staging.Pushes[i].Build)
+		}
+		for i := range staging.MainRuns {
+			blankMergeBotBuildRun(&staging.MainRuns[i].Build)
+		}
 	}
 	for i := range staging.Left {
 		left := &staging.Left[i]
@@ -115,6 +121,28 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		}
 		if s.hidden[left.Number] || s.hidesDeparture(left.Reason, batchHidden) {
 			left.Test = ""
+		}
+	}
+}
+
+// blankMergeBotBuildRun empties what can name a test in a build run of a batch that holds a hidden
+// pull request: its result's reason, its Jobs' lost reasons and its stored objects' names. The
+// outcome, the run ids and the states stay.
+func blankMergeBotBuildRun(run *mergeBotBuildRunV2) {
+	if run == nil {
+		return
+	}
+	if run.Result != nil {
+		result := *run.Result
+		result.Reason = ""
+		run.Result = &result
+	}
+	for i := range run.Jobs {
+		job := &run.Jobs[i]
+		job.LostReason = ""
+		job.Objects = slices.Clone(job.Objects)
+		for j := range job.Objects {
+			job.Objects[j].Name = ""
 		}
 	}
 }
