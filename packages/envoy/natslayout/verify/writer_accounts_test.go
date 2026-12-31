@@ -15,7 +15,6 @@ import (
 
 func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
 	withoutPlacement := map[string][]string{
-		reviewed.IdentityRoleStorage: {natslayout.RoleAccount},
 		reviewed.IdentityRoleMove:    {natslayout.RoleAccount},
 		reviewed.IdentitySessionMove: nil,
 	}
@@ -62,6 +61,8 @@ func storeAccount(judged *judge, step natslayout.Step, pattern string) string {
 		stream = kvStream + bucket
 	} else if pattern == bus.MailboxHoldBarrier {
 		stream = native.MailboxStream
+	} else if pattern == bus.RoleMailboxHoldBarrier {
+		stream = native.RoleMailboxStream
 	}
 	if account := judged.holder(stream); account != "" {
 		return account

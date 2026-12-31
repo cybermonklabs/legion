@@ -102,7 +102,7 @@ func TestNativeScopeEndAfterRolesContainerRestartNeedsLaunchAndLauncherEvidence(
 			t.Fatalf("%s: native scope ended %t, error %v, want ended %t", label, ended, err, want)
 		}
 	}
-	g.r.launchers.accept(workerToken, launcherIssue(workerToken), time.Time{},
+	g.r.launchers.Accept(workerToken, launcherIssue(workerToken), time.Time{},
 		shimwire.LauncherHello{PodUID: recorded, LauncherID: "launcher-after-restart"})
 	check("launcher has yet to send its state", &beforeRestart, false)
 

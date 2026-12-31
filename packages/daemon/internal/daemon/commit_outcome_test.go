@@ -333,15 +333,14 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	reconcileAdmission(t, direct, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, 1000), intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
 	seedFixtureRank(t, direct, "CAPTURE", nil, []string{"LEGION-HELD", "LEGION-NEXT"}, []string{"LEGION-HELD", "LEGION-NEXT"})
 
 	const id = "held-release-with-lost-reply"
-	version, target := admission.HoldTarget()
-	position := intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version}
+	position := heldPosition(admission, 1000)
 	fired := fault.Cut(faultMatch, testdb.CutAfterCommitRefusing)
 	_, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, position, engine, admission)
 	testdb.Met(t, fired)

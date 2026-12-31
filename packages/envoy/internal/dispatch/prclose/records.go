@@ -17,19 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const PullRequestClosedEventType = "issue.pull_request_closed"
-
-type IssuePullRequestClosedEventPayload struct {
-	Repo       string    `json:"repo"`
-	Number     int       `json:"number"`
-	URL        string    `json:"url"`
-	Rule       string    `json:"rule"`
-	Status     string    `json:"status"`
-	Since      time.Time `json:"since"`
-	CommentID  int64     `json:"comment_id"`
-	CommentURL string    `json:"comment_url"`
-}
-
 type attempt struct {
 	id          int64
 	attemptedAt time.Time
@@ -323,14 +310,12 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	event, err := c.broker.Append(ctx, tx, model.Event{
-		IssueKey: &row.issue, Type: PullRequestClosedEventType,
-		Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
-		Payload: IssuePullRequestClosedEventPayload{
+	event, err := c.broker.Append(ctx, tx, model.IssuePullRequestClosed.New(model.Event{IssueKey: &row.issue},
+		model.Actor{Kind: "system", ID: "pull-request-close"},
+		model.IssuePullRequestClosedEventPayload{
 			Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
 			CommentID: *row.attempt.commentID, CommentURL: commentURL,
-		},
-	})
+		}))
 	if err != nil {
 		return false, err
 	}

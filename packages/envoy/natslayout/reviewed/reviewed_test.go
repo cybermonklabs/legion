@@ -237,39 +237,43 @@ func rowsHidingOthers(families []Family) []string {
 	return hiding
 }
 
-func TestTheMailboxRowExcludesTheMailboxBarrier(t *testing.T) {
-	if err := mailboxRowExcludesBarrier(Families()); err != nil {
-		t.Fatal(err)
+func TestEachMailboxRowExcludesItsBarriers(t *testing.T) {
+	const all, role = "notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"
+	const barrier, roleBarrier = "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"
+	for _, row := range [][2]string{{all, barrier}, {all, roleBarrier}, {role, roleBarrier}} {
+		if err := rowExcludesBarrier(Families(), row[0], row[1]); err != nil {
+			t.Error(err)
+		}
 	}
 	withOperator := Families()
 	for index, family := range withOperator {
-		if family.Pattern == "notifications.envoy.mailbox.>" {
+		if family.Pattern == all {
 			withOperator[index].Writers = append(family.Writers, IdentityHeldOperator)
 			withOperator[index].Except = nil
 		}
 	}
-	if mailboxRowExcludesBarrier(withOperator) == nil {
+	if rowExcludesBarrier(withOperator, all, barrier) == nil {
 		t.Error("a notifications.envoy.mailbox.> row naming the held operator, with no exception, passed")
 	}
 }
 
-func mailboxRowExcludesBarrier(families []Family) error {
-	mailbox, ok := familyOf(families, "notifications.envoy.mailbox.>")
+func rowExcludesBarrier(families []Family, pattern, barrierPattern string) error {
+	mailbox, ok := familyOf(families, pattern)
 	if !ok {
-		return fmt.Errorf("no row for notifications.envoy.mailbox.>")
+		return fmt.Errorf("no row for %s", pattern)
 	}
-	barrier, ok := familyOf(families, "notifications.envoy.mailbox.hold.barrier")
+	barrier, ok := familyOf(families, barrierPattern)
 	if !ok {
-		return fmt.Errorf("no row for notifications.envoy.mailbox.hold.barrier")
+		return fmt.Errorf("no row for %s", barrierPattern)
 	}
 	if !slices.Equal(barrier.Writers, []string{IdentityHeldOperator}) {
-		return fmt.Errorf("the mailbox barrier's writers are %q, not the held operator alone", barrier.Writers)
+		return fmt.Errorf("the writers of %s are %q, not the held operator alone", barrierPattern, barrier.Writers)
 	}
 	if !slices.Contains(mailbox.Except, barrier.Pattern) {
-		return fmt.Errorf("the mailbox row's exceptions %q leave out %s", mailbox.Except, barrier.Pattern)
+		return fmt.Errorf("the exceptions %q of %s leave out %s", mailbox.Except, pattern, barrier.Pattern)
 	}
 	if slices.Contains(mailbox.Writers, IdentityHeldOperator) {
-		return fmt.Errorf("the mailbox row names the held operator among its writers %q", mailbox.Writers)
+		return fmt.Errorf("the row %s names the held operator among its writers %q", pattern, mailbox.Writers)
 	}
 	return nil
 }
@@ -327,14 +331,11 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 // Each row that differs, or that one of the two lacks, is named here, but for a store's hold barrier,
 // which only the denies name.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
-	const unused = "role storage has a crossing that no program uses, and each login is denied the family"
 	wanted := map[string]string{
-		"$KV.envoy_fanout.>":                   "the operator writes the note of a turn of the lead outside a hold too, which this table names with that right's crossing",
-		"notifications.envoy.kept.session.>":   unused,
-		"notifications.envoy.deadletter.r.*.*": unused,
-		"notifications.envoy.kept.for.>":       "the deny covers the cursors too, which role-move writes",
-		"notifications.envoy.mailbox.>":        "the deny covers the barrier too, which the held operator writes",
-		"notifications.envoy.mailbox.role.>":   "the deny covers the barriers too, which the held operator writes",
+		"$KV.envoy_fanout.>":                 "the operator writes the note of a turn of the lead outside a hold too, which this table names with that right's crossing",
+		"notifications.envoy.kept.for.>":     "the deny covers the cursors too, which role-move writes",
+		"notifications.envoy.mailbox.>":      "the deny covers the barrier too, which the held operator writes",
+		"notifications.envoy.mailbox.role.>": "the deny covers the barriers too, which the held operator writes",
 	}
 	wantReviewedAlone := []string{
 		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
@@ -345,7 +346,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff",
 		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
-		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier",
+		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier",
 		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
 		"private.*.notifications.legion.*.wake",
 	}
@@ -428,7 +429,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.relayreply.>":                     {"edge-listener"},
 		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
 		"notifications.legion.*.wake":                          {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
-		"notifications.envoy.kept.session.>":                   {"role-storage"},
+		"notifications.envoy.kept.session.>":                   {},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage", "role-move"},
 		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
@@ -485,7 +486,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-		natsgrant.KindCaptureRead, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
+		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,
 		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl,

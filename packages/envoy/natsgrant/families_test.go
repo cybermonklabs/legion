@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
+// An unreached row is one that no grant built on the listener grant allows, so none takes its deny.
 type earlyFamilyRow struct {
 	capture, deny string
 	writers       []string
@@ -131,7 +132,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 
 func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
 	const relayReceipts = "notifications.envoy.relayreply.>"
-	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	for _, lane := range []string{
 		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.role.>",
@@ -178,6 +179,10 @@ func earlyFamilyName(label string) string {
 		return name + "(" + strings.TrimSuffix(connection, "/"+tableGeneration+")") + ")"
 	case "BrokerWake":
 		return "kind:broker-wake"
+	case "RoleStorage":
+		return "kind:role-storage"
+	case "CatchupStore":
+		return "kind:catchup-store"
 	}
 	return name
 }
@@ -209,11 +214,11 @@ func narrowedBuilders(deny, narrower string) []natsgrant.Builder {
 func TestEarlyFamilyGrants(t *testing.T) {
 	const machine = "m"
 	listeners := map[string]natsgrant.Permissions{
-		"Listener":            natsgrant.Listener(machine),
-		"ListenerHost":        natsgrant.ListenerHost(machine),
-		"WebhookListener":     natsgrant.WebhookListener(machine),
-		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine),
-		"Dispatch":            natsgrant.Dispatch(machine),
+		"Listener":            natsgrant.Listener(machine, storeWords),
+		"ListenerHost":        natsgrant.ListenerHost(machine, storeWords),
+		"WebhookListener":     natsgrant.WebhookListener(machine, storeWords),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine, storeWords),
+		"Dispatch":            natsgrant.Dispatch(machine, storeWords),
 	}
 	host := natsgrant.Host(machine)
 	for name, built := range listeners {
@@ -240,9 +245,9 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	require.Equal(t, pinned.PublishDeny, built.PublishDeny)
 	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
 	requireEarlyFamilyDenies(t, "Edge", built, earlyFamilyBuilder(t, "Edge"))
-	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine).PublishDeny, "a pin rule compares the builder's own list")
+	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine, storeWords).PublishDeny, "a pin rule compares the builder's own list")
 
-	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
@@ -321,7 +326,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
-		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"DaemonGenerationGrant(legion-go-FIXTURE-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-github)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-kept)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",
@@ -331,9 +336,10 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"Dispatch", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
-		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
+		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {

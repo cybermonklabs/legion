@@ -302,3 +302,36 @@ func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {
 		}
 	})
 }
+
+func TestAnEndCancelsTheRequeuedLaunchBeforeBootCanStartIt(t *testing.T) {
+	t.Parallel()
+	for _, end := range []bool{false, true} {
+		name := "an outstanding launch starts"
+		if end {
+			name = "an ended launch stays stopped"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := queuedClaim()
+			c.State, c.Generation = StateLaunching, 1
+			h := newHarnessOf(t, c)
+			if queued, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !queued {
+				t.Fatalf("requeue the unfinished start: queued = %t, error = %v", queued, err)
+			}
+			if end {
+				h.must(RequestEnd{Claim: h.token, Reason: "end the claim's session before the boot relaunch"})
+			}
+			h.restart()
+			h.must(RequestSpawn{Claim: h.token, Unfinished: true, UnfinishedGeneration: new(c.Generation - 1)})
+			h.wantCalls("Spawn", 0)
+			h.must(RequestSpawn{Claim: h.token, Unfinished: true, UnfinishedGeneration: new(c.Generation)})
+			if end {
+				h.wantState(StateQueued)
+				h.wantCalls("Spawn", 0)
+				return
+			}
+			h.wantCalls("Spawn", 1)
+			h.wantState(StateLaunching)
+		})
+	}
+}

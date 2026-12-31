@@ -4,7 +4,7 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -116,7 +116,7 @@
+@@ -120,7 +120,7 @@
  		family(native.MailboxFencePrefix+">", writerFanout),
  		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
  		family(native.SessionMailboxPrefix+">", writerFanout),
@@ -12,4 +12,4 @@
 +		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove),
  		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
  		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
- 		family(native.RoleMailboxPrefix+"hold.barrier", writerHeldOperator, writerStoreOperator),
+ 		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),

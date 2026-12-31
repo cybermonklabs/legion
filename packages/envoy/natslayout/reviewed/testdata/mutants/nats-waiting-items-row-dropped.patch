@@ -1,6 +1,6 @@
-# nats-waiting-items-row-dropped: the reviewed table loses the store of the items that wait for an answer, so nothing refuses a crossing from the clients into it.
-# package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/waiting-items-crossed-outside-the-closed-list
+# nats-waiting-items-row-dropped: the reviewed table loses the store of the items that wait for an answer, which the denies still name.
+# package: ./natslayout/reviewed/
+# must fail: TestBothTablesNameTheSameWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
 @@ -369,14 +369,6 @@

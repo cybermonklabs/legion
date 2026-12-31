@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 var streamConfigurationCalls = []string{
@@ -140,7 +141,7 @@ func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	}
 	require.Contains(t, rules["example-listener"].Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events")
 	users := renderedPublish(t, text)
-	require.Equal(t, natsgrant.ForCallout(natsgrant.ListenerHost("example-hub")).Publish, users["example-listener"],
+	require.Equal(t, natsgrant.ForCallout(natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords())).Publish, users["example-listener"],
 		"the listener's rendered list beside a callout is not its grant less its stream calls")
 	require.Equal(t, []string{"$SYS._INBOX.>"}, users["example-auth"], "the auth service's own user was changed")
 }
@@ -229,7 +230,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	text, err := static.Render(hubHeader)
 	require.NoError(t, err)
 	want := renderedPublishRules(t, text)
-	require.Equal(t, natsgrant.ListenerHost("example-hub").Publish, want["example-listener"].Allow, "a static listener was narrowed with no callout")
+	require.Equal(t, natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords()).Publish, want["example-listener"].Allow, "a static listener was narrowed with no callout")
 
 	beside := withCallout()
 	beside.Users = append(slices.Clone(grants), authService())
@@ -237,7 +238,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	text, err = beside.Render(hubHeader)
 	require.NoError(t, err)
 	got := renderedPublishRules(t, text)
-	require.Equal(t, natsgrant.ListenerHost("example-hub").Publish, got["example-listener"].Allow,
+	require.Equal(t, natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords()).Publish, got["example-listener"].Allow,
 		"a static listener beside a callout was narrowed with streamsOperatorMade unset")
 	want["example-auth"] = *authService().Publish
 	require.Equal(t, want, got, "a static user beside a callout renders other rules than without one, with streamsOperatorMade unset")

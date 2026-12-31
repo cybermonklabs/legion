@@ -23,7 +23,7 @@ const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
 	writerCatchupStore  = "kind:" + KindCatchupStore
 	writerFanout        = "kind:" + KindFanout
-	writerRoleStorage   = "kind:role-storage"
+	writerRoleStorage   = "kind:" + KindRoleStorage
 	writerRoleMove      = "kind:role-move"
 	writerStoreOperator = "OperatorHeldIn"
 )
@@ -80,7 +80,7 @@ func protectedFamilies() []protectedFamily {
 		captured(native.CopyFencePrefix+">", bus.FanoutTopicPrefix+">", writerFanout),
 		family(bus.AuthorityTopicPrefix+">", writerFanout),
 		family(native.DeadLetterPrefix+"*.*", writerCatchupStore),
-		family(bus.RoleDeadLetterSubjects),
+		family(native.RoleDeadLetterPrefix + "*.*"),
 		family(native.CatchupVisibilitySubject, writerCatchupStore),
 		family(envoyLane+"catchup.witness", writerCatchupStore),
 		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
@@ -91,7 +91,7 @@ func protectedFamilies() []protectedFamily {
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 		family(topology.ControlPrefix+"catchup.>", writerCatchupStore),
 		family(topology.ControlPrefix+"fanout.>", writerFanout),
-		family(bus.KeptSessionPrefix + ">"),
+		family(bus.KeptTopicPrefix + "session.>"),
 		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
 		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
@@ -123,12 +123,12 @@ func protectedFamilies() []protectedFamily {
 		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
 		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
-		family(native.RoleMailboxPrefix+"hold.barrier", writerHeldOperator, writerStoreOperator),
+		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
-		sessionListenerWritten(kvSubjects+"envoy_waiting_items.>", writerHeldOperator, writerStoreOperator),
+		sessionListenerWritten(kvSubjects+bus.WaitingItemsBucket+".>", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator, operatorBuilder(OperatorPhasePrepare), operatorBuilder(OperatorPhaseReleased)),
 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
@@ -136,10 +136,10 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleLeasesBucket+"."+roleCutoffs, writerRoleMove),
 		family(kvSubjects+bus.RoleClaimBucket+"."+roleCutoffs, writerRoleMove),
 		family(kvSubjects+bus.RoleSuccessionBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_outcomes.>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_groups.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_groups_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_groups.proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleOutcomesBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleGroupsBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleGroupsBucket+"_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.TransfersBucket+".>", "kind:"+KindSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
@@ -199,6 +199,8 @@ const (
 	FamilyGrantHost
 	FamilyGrantDispatch
 	FamilyGrantEdge
+	FamilyGrantRoleStorage
+	FamilyGrantCatchupStore
 )
 
 // The listener beside Dispatch, which signs in with Dispatch's grant, serves no session.
@@ -207,7 +209,7 @@ func sessionListenerBuilders() []string {
 }
 
 // FamilyDeny is apart from ProtectedConsumers.Deny because it needs no inventory: a hub given none
-// still renders these denies.
+// still renders these denies. It adds the deny of each family that p would publish otherwise.
 func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 	name := ""
 	switch grant {
@@ -219,6 +221,10 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 		name = "Dispatch"
 	case FamilyGrantEdge:
 		name = "Edge"
+	case FamilyGrantRoleStorage:
+		name = writerRoleStorage
+	case FamilyGrantCatchupStore:
+		name = writerCatchupStore
 	}
 	if name == "" {
 		return p
@@ -245,18 +251,18 @@ func subscribes(p Permissions, subject string) bool {
 }
 
 // Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
-// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, so that a
-// family's writer keeps its name when its kind gets a grant. It lacks the protected-consumer denies
-// (ProtectedConsumers.Deny), which come from a deployment's own lists. Each phase of Operator is an
-// entry of its own, and so are each consumer of DaemonGenerationGrant and each grant that a builder
-// makes of another builder's grant, such as HeldAPI(Measure).
+// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, RoleStorage and
+// CatchupStore, so that a family's writer keeps its name when its kind gets a grant. It lacks the
+// protected-consumer denies (ProtectedConsumers.Deny), which come from a deployment's own lists. Each
+// phase of Operator is an entry of its own, and so are each consumer of DaemonGenerationGrant and each
+// grant that a builder makes of another builder's grant, such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
 }
 
 func Builders() []Builder {
-	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"},
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"},
 		"system:serviceaccount:fixture:daemon", strings.Repeat("0", consumernames.FreshSuffixLength))
 	if err != nil {
 		panic("natsgrant: Builders' own input is refused: " + err.Error())
@@ -273,6 +279,10 @@ func Builders() []Builder {
 			name += "(" + consumer + ")"
 		} else if name == "BrokerWake" {
 			name = writerBrokerWake
+		} else if name == "RoleStorage" {
+			name = writerRoleStorage
+		} else if name == "CatchupStore" {
+			name = writerCatchupStore
 		}
 		family := FamilyGrantNone
 		switch {
@@ -282,6 +292,10 @@ func Builders() []Builder {
 			family = FamilyGrantDispatch
 		case name == "Edge":
 			family = FamilyGrantEdge
+		case name == writerRoleStorage:
+			family = FamilyGrantRoleStorage
+		case name == writerCatchupStore:
+			family = FamilyGrantCatchupStore
 		case slices.Contains(sessionListenerBuilders(), name):
 			family = FamilyGrantListener
 		}

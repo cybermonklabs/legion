@@ -137,11 +137,13 @@ func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
 		"almost-two-minutes": {account: daemonAccount, issued: now, expiry: now.Add(119 * time.Second)},
 		"operator":           {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
 		"topology":           {account: "system:serviceaccount:example-ns:example-topology", issued: now, expiry: now.Add(time.Hour)},
+		"mail":               {account: roleServiceAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	settings := serviceSettings(t, url, keys)
-	settings.Services = append(slices.Clone(holdServices), config.NATSService{
-		Kind: config.NATSTopology, Account: inCluster(tokens["topology"].account), AllProjects: true,
-	})
+	settings.Services = append(slices.Clone(holdServices),
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(tokens["topology"].account), AllProjects: true},
+		config.NATSService{Kind: config.NATSRoleService, Account: inCluster(roleServiceAccount), AllProjects: true},
+	)
 	startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now }, LoginDraw: draw}, Decide)
 	for _, row := range []struct {
 		token string
@@ -153,12 +155,17 @@ func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
 		{"almost-two-minutes", []int64{119, 119, 119, 119, 119}},
 		{"operator", []int64{600, 600, 600, 600, 600}},
 		{"topology", []int64{900, 900, 900, 900, 900}},
+		{"mail", []int64{420, 465, 510, 555, 600}},
 	} {
 		t.Run(row.token, func(t *testing.T) {
 			var spans []int64
 			before := draws.Load()
+			signInAs := natscred.ServiceUser
+			if row.token == "mail" {
+				signInAs = natscred.RoleServiceUser
+			}
 			for range row.spans {
-				request, user := wire.login(t, connectWithPassword(t, url, natscred.ServiceUser, row.token))
+				request, user := wire.login(t, connectWithPassword(t, url, signInAs, row.token))
 				span := user.Expires - request.IssuedAt
 				require.GreaterOrEqual(t, span, row.spans[0])
 				require.LessOrEqual(t, span, row.spans[len(row.spans)-1])

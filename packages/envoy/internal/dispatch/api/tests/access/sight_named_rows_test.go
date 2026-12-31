@@ -350,7 +350,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
 		}
 	}
-	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, context.Background(), f.Rig.Database.Pool, nil,
+	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, context.Background(), f.Rig.Database.Pool, core.TermsUnheld(),
 		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
 	if err != nil {
 		t.Fatalf("judge %s: %v", document, err)

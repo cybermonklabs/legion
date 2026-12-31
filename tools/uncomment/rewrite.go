@@ -40,7 +40,7 @@ func protectedPath(path string) bool {
 			return true
 		}
 	}
-	if goFixture(path) {
+	if goFixture(path) || verbatimCopy(path) {
 		return true
 	}
 	name := filepath.Base(path)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // TestNoNonOperatorGrantCanSourceTheNotificationStreamInProcess is
@@ -118,8 +119,8 @@ func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnat
 	}
 	rows := []sourceAttack{
 		{name: "session", connect: session, inbox: bus.DeliverSubject(a.id), src: privateSubject},
-		{name: "dispatch", connect: service("dispatch-token"), raw: natsgrant.Dispatch("example-dispatch"), inbox: "_INBOX.attack.dispatch", src: ">", reply: "_INBOX.reply.dispatch"},
-		{name: "listener", connect: service("listener-token"), raw: natsgrant.Listener("example-hub"), inbox: "_INBOX.attack.listener", src: ">", reply: "_INBOX.reply.listener"},
+		{name: "dispatch", connect: service("dispatch-token"), raw: natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords()), inbox: "_INBOX.attack.dispatch", src: ">", reply: "_INBOX.reply.dispatch"},
+		{name: "listener", connect: service("listener-token"), raw: natsgrant.Listener("example-hub", natslayout.StoreAccountWords()), inbox: "_INBOX.attack.listener", src: ">", reply: "_INBOX.reply.listener"},
 		{name: "daemon", connect: service("daemon-token"), raw: natsgrant.Daemon(), inbox: "_INBOX.attack.daemon", src: ">", reply: "_INBOX.reply.daemon"},
 		{name: "measure", connect: service("measure-token"), raw: measureGrantBefore(), inbox: "_INBOX_envoy_measure.attack", src: ">", reply: "_INBOX_envoy_measure.reply"},
 	}

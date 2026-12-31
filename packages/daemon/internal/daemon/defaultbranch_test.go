@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -222,5 +223,120 @@ func TestDefaultBranchesSharesOneReadInFlight(t *testing.T) {
 	}
 	if reads := github.reads.Load(); reads != 1 {
 		t.Fatalf("%d overlapping reads asked GitHub %d times, want once", readers, reads)
+	}
+}
+
+func TestDefaultBranchesKeepsAGoodReadThroughAnOverlappingRead(t *testing.T) {
+	t.Parallel()
+	type read struct {
+		method string
+		status int
+		branch string
+	}
+	for _, tc := range []struct {
+		name            string
+		kept            bool
+		first, second   read
+		secondEndsFirst bool
+	}{
+		{name: "a later fresh read fails", first: read{"Fresh", http.StatusOK, "trunk"}, second: read{"Fresh", http.StatusBadGateway, ""}},
+		{name: "a later fresh read fails over an older kept answer", kept: true,
+			first: read{"Fresh", http.StatusOK, "trunk"}, second: read{"Fresh", http.StatusBadGateway, ""}},
+		{name: "a fresh read fails during a named read", first: read{"Named", http.StatusOK, "trunk"}, second: read{"Fresh", http.StatusBadGateway, ""}},
+		{name: "an earlier fresh read ends last with an older answer", secondEndsFirst: true,
+			first: read{"Fresh", http.StatusOK, "main"}, second: read{"Fresh", http.StatusOK, "trunk"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRepositoryGitHub(t, "main")
+			branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)
+			repo := ghrepo.MustParse("acme/widgets")
+			var before int32
+			if tc.kept {
+				if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" {
+					t.Fatalf("first lookup = %+v, %v; want main", got, err)
+				}
+				before = 1
+			}
+			type answer struct {
+				branch string
+				err    error
+			}
+			start := func(r read) (<-chan answer, func()) {
+				t.Helper()
+				started, resume := github.pauseNextRead(t, r.status, r.branch, "")
+				lookup := branches.Fresh
+				if r.method == "Named" {
+					lookup = branches.Named
+				}
+				answered := make(chan answer, 1)
+				go func() {
+					got, err := lookup(t.Context(), repo)
+					answered <- answer{got.DefaultBranch, err}
+				}()
+				testwait.Receive(t, "the "+r.method+" read to reach GitHub", started)
+				return answered, resume
+			}
+			end := func(r read, answered <-chan answer, resume func()) {
+				t.Helper()
+				resume()
+				got := testwait.Receive(t, "the "+r.method+" read to return", answered)
+				if (got.err == nil) != (r.status == http.StatusOK) || got.branch != r.branch {
+					t.Fatalf("the %s read = %q, %v; want GitHub's %d answer %q", r.method, got.branch, got.err, r.status, r.branch)
+				}
+			}
+			firstAnswered, resumeFirst := start(tc.first)
+			secondAnswered, resumeSecond := start(tc.second)
+			if tc.secondEndsFirst {
+				end(tc.second, secondAnswered, resumeSecond)
+				end(tc.first, firstAnswered, resumeFirst)
+			} else {
+				end(tc.first, firstAnswered, resumeFirst)
+				end(tc.second, secondAnswered, resumeSecond)
+			}
+
+			github.mu.Lock()
+			github.status, github.defaultBranch = http.StatusOK, "later"
+			github.mu.Unlock()
+			got, err := branches.Named(t.Context(), repo)
+			if reads := github.reads.Load(); err != nil || got.DefaultBranch != "trunk" || reads != before+2 {
+				t.Fatalf("lookup after the overlapping reads = %+v, %v after %d GitHub reads; want the good read's trunk after %d", got, err, reads, before+2)
+			}
+		})
+	}
+}
+
+func TestDefaultBranchesKeepsAHeldBranchOverAnOlderRead(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "main")
+	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)
+	repo := ghrepo.MustParse("acme/widgets")
+	start := func(branch string) (<-chan string, func()) {
+		t.Helper()
+		started, resume := github.pauseNextRead(t, http.StatusOK, branch, "")
+		answered := make(chan string, 1)
+		go func() {
+			got, err := branches.Fresh(t.Context(), repo)
+			if err != nil {
+				t.Errorf("fresh lookup: %v", err)
+			}
+			answered <- got.DefaultBranch
+		}()
+		testwait.Receive(t, "the fresh request to reach GitHub", started)
+		return answered, resume
+	}
+	older, resumeOlder := start("main")
+	newer, resumeNewer := start("trunk")
+	resumeNewer()
+	if got := testwait.Receive(t, "the newer fresh lookup", newer); got != "trunk" {
+		t.Fatalf("newer fresh lookup = %q; want trunk", got)
+	}
+	branches.hold(repo, ghbranch.Repository{Name: repo, DefaultBranch: "release", ID: 541}, time.Now().Add(time.Hour))
+	resumeOlder()
+	if got := testwait.Receive(t, "the older fresh lookup", older); got != "main" {
+		t.Fatalf("older fresh lookup = %q; want main", got)
+	}
+	if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "release" || github.reads.Load() != 2 {
+		t.Fatalf("lookup during the hold = %+v, %v after %d reads; want the held release after two", got, err, github.reads.Load())
 	}
 }

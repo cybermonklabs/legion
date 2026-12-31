@@ -1,0 +1,16 @@
+# nats-sweep-kept-plan: PostgreSQL keeps the plans of the sweep, those of a foreign key too.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepIsPlannedForTheRowsThatAreThereNow/DPoP_proofs/1
+# must fail: TestASweepIsPlannedForTheRowsThatAreThereNow/DPoP_proofs/20
+# must fail: TestASweepIsPlannedForTheRowsThatAreThereNow/refresh_tokens/1
+# must fail: TestASweepFindsTheRowsThatGoWithAnAccessTokenByTheirKey
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -93,7 +93,6 @@
+ func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, error) {
+ 	var both pgx.Batch
+ 	var deleted int64
+-	both.Queue(sweepPlans)
+ 	both.Queue(sql, batch).Exec(func(tag pgconn.CommandTag) error {
+ 		deleted = tag.RowsAffected()
+ 		return nil

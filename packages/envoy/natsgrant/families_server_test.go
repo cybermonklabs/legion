@@ -207,17 +207,17 @@ func TestEarlyFamilyServer(t *testing.T) {
 	listener := func(grant natsgrant.Permissions) natsgrant.Permissions {
 		return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 	}
-	add("Listener", listener(natsgrant.Listener(machine)))
-	add("ListenerHost", listener(natsgrant.ListenerHost(machine)))
-	add("WebhookListener", listener(natsgrant.WebhookListener(machine)))
-	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine)))
-	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantDispatch))
+	add("Listener", listener(natsgrant.Listener(machine, storeWords)))
+	add("ListenerHost", listener(natsgrant.ListenerHost(machine, storeWords)))
+	add("WebhookListener", listener(natsgrant.WebhookListener(machine, storeWords)))
+	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
+	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
 	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
-		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox,
-		"WithinProjects(Daemon)":           natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
+		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
@@ -268,6 +268,10 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, name := range six {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		refused(name, conn, errs)
+	}
+	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindCatchupStore} {
+		conn, errs := connected("kind:" + kind)
+		refused("kind:"+kind, conn, errs)
 	}
 	writer, writerErrs := intakeSeedConnection(t, server.URL(), seeds["writer"])
 	for _, row := range earlyFamilyRows() {
@@ -321,11 +325,19 @@ func TestEarlyFamilyServer(t *testing.T) {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}
-	for name, held := range map[string][]string{
-		"Operator(held)": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
+	for name, written := range map[string][]string{
+		"Operator(held)": {
+			"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
+			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
+		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
+		"kind:" + natsgrant.KindRoleStorage: {
+			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.wake",
+			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.example",
+		},
 	} {
-		for _, subject := range held {
+		for _, subject := range written {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}
@@ -350,8 +362,8 @@ func TestDaemonInstructionsRefuseStrangers(t *testing.T) {
 		seed  string
 	}{
 		{name: "other-daemon", grant: other, inbox: natsgrant.InboxPrefix("system:serviceaccount:other:daemon")},
-		{name: "listener", grant: natsgrant.FamilyDeny(natsgrant.Listener("example-listener"), natsgrant.FamilyGrantListener)},
-		{name: "dispatch", grant: natsgrant.FamilyDeny(natsgrant.Dispatch("example-dispatch"), natsgrant.FamilyGrantDispatch)},
+		{name: "listener", grant: natsgrant.FamilyDeny(natsgrant.Listener("example-listener", storeWords), natsgrant.FamilyGrantListener)},
+		{name: "dispatch", grant: natsgrant.FamilyDeny(natsgrant.Dispatch("example-dispatch", storeWords), natsgrant.FamilyGrantDispatch)},
 		{name: "edge", grant: natsgrant.FamilyDeny(edge, natsgrant.FamilyGrantEdge), inbox: natsgrant.EdgeInboxPrefix("example-edge")},
 		{name: "own-daemon", grant: own, inbox: natsgrant.InboxPrefix(account)},
 	}

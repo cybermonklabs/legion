@@ -101,6 +101,27 @@ func TestTheMarkerNamesTheObject(t *testing.T) {
 	}
 }
 
+func TestTheMarkerOfABranchDeletionNamesNoHead(t *testing.T) {
+	t.Parallel()
+	for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			before := strings.Repeat("4", digits)
+			raw := changedBody(t, "push.json", func(body map[string]any) {
+				body["ref"], body["before"], body["after"] = "refs/heads/release", before, strings.Repeat("0", digits)
+				body["deleted"], body["head_commit"], body["commits"] = true, nil, []any{}
+			})
+			input := bodyInput(t, bodyDelivery{"a branch deletion", "push", raw})
+			marker := GithubBodyMarker(GithubEnvelope(input), input, len(raw), "too large for the test").GithubBodyOmitted
+			want := EnvelopeGithubBodyOmitted{BodyOmitted: "too large for the test", BodyBytes: int64(len(raw)), Event: "push", Delivery: "d-body",
+				Repository: "example-org/example-repo", ObjectName: "refs/heads/release", Before: before, Pusher: "octocat", Sender: "octocat"}
+			if marker == nil || *marker != want {
+				t.Fatalf("the marker names %+v, want %+v", marker, want)
+			}
+		})
+	}
+}
+
 func TestStreamIsANamedOnlyKind(t *testing.T) {
 	t.Parallel()
 	if !slices.Contains(GithubTopicKinds, "stream") {
