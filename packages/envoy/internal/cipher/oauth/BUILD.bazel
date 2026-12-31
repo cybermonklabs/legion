@@ -18,6 +18,7 @@ go_library(
         "pane_sessions.go",
         "provider.go",
         "result_grant.go",
+        "session_move.go",
         "session_path.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauth",
