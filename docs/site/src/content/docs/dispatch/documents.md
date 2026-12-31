@@ -432,10 +432,11 @@ to open it for search alone.
 
 ![The search palette with actions for the current page above search results](/legion/media/dispatch/palette.png)
 
-Search covers issue titles, the latest text of every document, comments, asks and their answers,
-messages, and the text files uploaded to an issue or a project, by the first 1 MiB of their latest
-version. A query needs at least two characters and can be up to 1,000. You can use quotes for a
-phrase, `OR` between words, and `-` before a word to leave it out: `"merge queue" -draft`.
+Search covers issue titles, the latest text of every document, comments, asks and their answers, and
+messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
+project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
+up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
+out: `"merge queue" -draft`.
 
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes

@@ -587,6 +587,69 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 	}
 }
 
+// TestSearchFindsAFileOnceAllFilesAreSearched: at off a search finds no uploaded file, and the
+// backlog lane rests with a file left in file_text_search_owed. A process of the value all then
+// queues the file's item. A process of the value off that takes the queue row before it stops leaves
+// the file out again, and the change of the live processes that its stop makes brings the file back.
+func TestSearchFindsAFileOnceAllFilesAreSearched(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	database.FileSearch = store.FileSearchOff
+	off, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	issue := testserver.FileIssue(t, off)
+	id, _ := testserver.UploadFileVersion(t, off, issue, "audit.log", "text/plain", []byte("the quokkaline ledger balances\n"))
+	found := func(handler http.Handler) bool {
+		t.Helper()
+		_, ok := searchFileHit(t, handler, "quokkaline", id)
+		return ok
+	}
+	if found(off) {
+		t.Fatal("at off a search finds the uploaded file")
+	}
+	requireFileTextState(t, database, "the upload at off", id, 1, "text", "the quokkaline ledger balances\n")
+	execFileText(t, database, "leave the file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, id)
+	resting := apitest.RunWokenLoop(t, func(ctx context.Context) duty.WokenLoop {
+		return documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(database, "", clocktest.New(fileTextClockStart)), ctx, nil, nil)
+	})
+	apitest.RestAfter(t, resting, 1, "the lane's wait at off with a file owed its item")
+
+	later := storetest.SecondProcess(t, database)
+	later.FileSearch = store.FileSearchAll
+	all, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: later})
+	fake := clocktest.New(fileTextClockStart)
+	membership := make(chan struct{}, 1)
+	run := apitest.RunWokenLoop(t, func(ctx context.Context) duty.WokenLoop {
+		return documents.FileTextExtractorBacklogForTest(documents.NewFileTextExtractorForTest(later, "", fake), ctx, nil, membership)
+	})
+	awaitQueued := func(when string) {
+		t.Helper()
+		for {
+			run.Next(t, when)
+			if queued, err := later.DocumentItemsQueued(ctx, []string{id}); err != nil {
+				t.Fatal(err)
+			} else if queued {
+				return
+			}
+			execFileText(t, database, "end the pause", `update file_text_backlog_turn set next_at = now()`)
+			run.Release(t)
+			fake.Advance(time.Minute)
+		}
+	}
+	awaitQueued("the lane's wait after it queued the file at all")
+	if found(off) {
+		t.Fatal("a process at off that took the file's queue row wrote its item")
+	}
+	if found(all) {
+		t.Fatal("a search finds the file though a process at off took its queue row")
+	}
+	membership <- struct{}{}
+	awaitQueued("the lane's wait after the process at off left")
+	if !found(all) {
+		t.Fatal("at all a search does not find the file that was uploaded at off")
+	}
+}
+
 // TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted: the worker the server
 // runs (RunFileTextExtractor) writes the text of a version the release before this one inserted,
 // which writes none, from its row and from the file store, with no search or other read asking for
