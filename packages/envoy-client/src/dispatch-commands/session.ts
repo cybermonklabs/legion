@@ -63,6 +63,7 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
   const proved = identity.kind === "agent" ? (identity.session ?? null) : null;
   const project = identity.kind === "agent" ? (identity.project ?? null) : null;
   const projectScope = identity.kind === "agent" ? (identity.project_scope ?? null) : null;
+  const projectLost = identity.kind === "agent" && identity.project_lost === true;
   const readOnly = identity.scopes?.includes("read") === true;
   const cut = identity.kind === "agent" ? (identity.cut ?? null) : null;
   const scopes = identity.scopes ?? null;
@@ -102,11 +103,13 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
   }
   const projectSentence = readOnly
     ? ""
-    : project !== null
-      ? ` Its token names project ${project}.`
-      : writesAsService
-        ? " It names no one project, so it may write wherever a token that names no project may."
-        : "";
+    : projectLost
+      ? " Its token lost the project that it named, so Dispatch refuses it every write that belongs to the whole deployment and every write in a private project."
+      : project !== null
+        ? ` Its token names project ${project}.`
+        : writesAsService
+          ? " It names no one project, so it may write wherever a token that names no project may."
+          : "";
   const holds =
     scopes === null
       ? ""
@@ -115,7 +118,15 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
         : ` Its credential holds the ${scopes.length === 1 ? "scope" : "scopes"} ${scopes.join(", ")}.`;
   return {
     text: acting + elsewhere + projectSentence + holds,
-    details: { session, owner, service, project, project_scope: projectScope, scopes },
+    details: {
+      session,
+      owner,
+      service,
+      project,
+      project_scope: projectScope,
+      ...(projectLost ? { project_lost: true } : {}),
+      scopes,
+    },
   };
 }
 
