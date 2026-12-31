@@ -4464,7 +4464,7 @@ function installRoleRecord(
   const loseRole = async (role: string, holder: string, file: string): Promise<void> => {
     const sessionID = identity.id
     await dropLostRole(role, file)
-    tellOfRole(role, lostRoleText(role, holder), sessionID)
+    if (vars.shuttingDown) tellOfRole(role, lostRoleText(role, holder), sessionID)
   }
 
   const returnToLeftRole = async ({ role, leaves }: AskedRole): Promise<void> => {
