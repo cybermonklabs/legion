@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read: core.AnswersAtACut(core.ArtifactIncludeRead, "At a cut the route lists the documents, files and images that the project held then, its own and its issues' but the issues' specs, "+
 			"issue=none its own, and slug= those at that slug or of that file name then. "+documentListAtACut+
 			" issue=<key> and reference= are 400 AS_OF_NOT_SERVED too. A project made after the cut is 404 PROJECT_NOT_FOUND."),
@@ -30,13 +31,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IncludedPageLimitText(core.V2ArtifactList, projectArtifactsV2Query{}) + " 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectArtifactsV2,
-		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
 		Query:         projectArtifactsV2Query{},
 		List:          core.V2ArtifactList,
 		Shape:         core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
-		DocumentOwner: core.DocumentOwnerProjectForAPI,
+		DocumentOwner: routing.DocumentOwnerProject,
 		AbsentFields:  slices.Concat(asof.DocumentFields("/items/*"), asof.BlockFields("/items/*/blocks/*")),
 		Refusals:      documentAtACutRefusals(core.ListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
-		RefusalForm:   core.RefusalProblem,
+		RefusalForm:   routing.RefusalProblem,
 	}
 })

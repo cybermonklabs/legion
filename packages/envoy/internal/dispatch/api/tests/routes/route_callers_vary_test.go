@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type callerValueCheck struct {
@@ -93,7 +94,7 @@ var callerValueChecks = []callerValueCheck{
 			switch kind := mount.rule().Kind; {
 			case testserver.JudgesItsWriterByBody(kind):
 				return !credential.person
-			case kind == core.CallerOwnSessionForTest:
+			case kind == routing.CallerOwnSession:
 				return !core.ApiRouteDecodedForTest(mount.route)
 			}
 			return false
@@ -518,7 +519,7 @@ func (v callerVary) Send(t *testing.T, send callerSend, target callerTarget) cal
 	return v.w.Send(t, v.mount, request)
 }
 
-func declaresActor(body core.RequestBodyForTest) bool {
+func declaresActor(body routing.RequestBody) bool {
 	return slices.ContainsFunc(core.BodyTypesForTest(body), func(typ reflect.Type) bool {
 		return core.DeclaresMemberForTest(core.MembersDeclaredByForTest(typ), "actor")
 	})

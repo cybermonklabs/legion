@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -140,7 +141,7 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 	default:
 		s.GoingRunEvents.NotifyRunChanged(id)
-		core.WriteJSON(w, http.StatusOK, plan)
+		routing.WriteJSON(w, http.StatusOK, plan)
 	}
 }
 

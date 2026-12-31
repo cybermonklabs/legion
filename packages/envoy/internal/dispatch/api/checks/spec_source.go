@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type putSpecSourceInput struct {
@@ -101,7 +102,7 @@ func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(r.Context(), event)
 	source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
-	core.WriteJSON(w, http.StatusOK, source)
+	routing.WriteJSON(w, http.StatusOK, source)
 }
 
 func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +132,7 @@ func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {

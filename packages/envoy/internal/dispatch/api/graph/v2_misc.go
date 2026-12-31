@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -48,7 +49,7 @@ func (s *Server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
+	routing.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
 }
 
 type referenceTargetsV2Query struct {
@@ -73,7 +74,7 @@ func (s *Server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	if core.AnswerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) string {

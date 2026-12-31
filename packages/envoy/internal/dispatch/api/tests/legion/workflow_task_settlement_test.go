@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1005,7 +1006,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			original := intents[0]
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+fixer.Token {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"session_id": fixer.Token, "state": dispatchenvoy.StateGone})
+					routing.WriteJSON(w, http.StatusOK, map[string]string{"session_id": fixer.Token, "state": dispatchenvoy.StateGone})
 					return
 				}
 				t.Errorf("the gone-session fixture did not expect %s %s", r.Method, r.URL.Path)

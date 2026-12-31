@@ -3,13 +3,14 @@ package conversations
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI, TargetsPathIssue: true,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, TargetsPathIssue: true,
+		Sight: routing.SightPath,
 		Description: "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. " +
 			core.LimitedCommentMentionDescription +
 			"A reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of " +
@@ -24,14 +25,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +
 			"the write, 404 ISSUE_NOT_FOUND. " + core.CommentQuoteDescription(),
 		Handler:  (&Server{Server: s}).createIssueCommentV2,
-		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
+		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: append(core.AnchorRefusalAnswers(), core.UploadPreconditionRefusalAnswers()...),
 		},
-		Delegation: core.DelegationIssueCommentForAPI,
-		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Delegation: routing.DelegationIssueComment,
+		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Replay: core.ReplayRecovered(s, s.ReplayComment),
 		Refusals: core.CommentWriteRefusals(
 			core.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,

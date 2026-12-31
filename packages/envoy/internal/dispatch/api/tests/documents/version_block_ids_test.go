@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -137,7 +138,7 @@ func versionRoutePatterns() []string {
 		if row.Method != http.MethodGet || !strings.HasSuffix(row.Pattern, "/versions/{number}") {
 			continue
 		}
-		if row.Versions != core.OnlyV2ForTest {
+		if row.Versions != routing.OnlyV2 {
 			patterns = append(patterns, row.Method+" /api/v1"+row.Pattern)
 		}
 		patterns = append(patterns, row.Method+" /api/v2"+row.Pattern)

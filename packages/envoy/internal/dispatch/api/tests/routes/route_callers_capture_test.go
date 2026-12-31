@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -337,7 +338,7 @@ func callerNarrowed(t *testing.T, w *callerWorld, kind string) ciphertoken.Intro
 }
 
 func (mount callerMount) Writes() bool {
-	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != core.ReadWritesNothingForTest)
+	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != routing.ReadWritesNothing)
 }
 
 func (mount callerMount) needsPerson() bool {

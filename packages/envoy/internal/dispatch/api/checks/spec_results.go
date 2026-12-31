@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -85,7 +86,7 @@ func (s *Server) admittedResultsToken(w http.ResponseWriter, r *http.Request) (*
 		return nil, false
 	}
 	if !core.ProvesResultsToken(actor.Credential) {
-		s.RefuseCaller(w, r, core.CallerRule{Kind: core.CallerResultsTokenForAPI})
+		s.RefuseCaller(w, r, routing.Caller{Kind: routing.CallerResultsToken})
 		return nil, false
 	}
 	return actor.Credential, true
@@ -175,7 +176,7 @@ func (s *Server) recordSpecCheckResultAs(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, fmt.Errorf("commit a spec check result: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, result)
+	routing.WriteJSON(w, http.StatusCreated, result)
 }
 
 func validSpecCheckResultInput(input specCheckResultInput) error {
@@ -237,7 +238,7 @@ func (s *Server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit, read string) bool {
@@ -258,7 +259,7 @@ func (s *Server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(results, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(results, query.PageQuery))
 }
 
 func (s *Server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +272,7 @@ func (s *Server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(reads, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(reads, query.PageQuery))
 }
 
 func (s *Server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {

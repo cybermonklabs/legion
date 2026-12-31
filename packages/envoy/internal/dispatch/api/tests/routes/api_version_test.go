@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope: a route served from inside another route's
@@ -49,7 +51,7 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 			t.Parallel()
 			var heard []apirefusal.Violation
 			nested := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: row.policy}), func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.Write(w, r, apirefusal.V2, row.code, "m")
+				apirefusal.Write(w, r, refusalform.V2, row.code, "m")
 			})
 			served := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: outer}), api.WithinHandlerScopeForTest(func(w http.ResponseWriter, r *http.Request) {
 				nested(w, r.WithContext(apirefusal.WithViolationReport(r.Context(), func(v apirefusal.Violation) { heard = append(heard, v) })))
@@ -67,7 +69,7 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	problems := 0
 	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Version != core.ApiV2ForTest || route.OfINFRA979 || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+		if route.Version != core.ApiV2ForTest || route.Undecoded || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			continue
 		}
 		problems++
@@ -93,7 +95,7 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 		t.Fatal("the route table has no API v2 route to exercise")
 	}
 	plain := api.MountRowForTest(core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: core.OnlyV2ForTest, OfINFRA979: true,
+		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: routing.OnlyV2, Undecoded: true,
 	})[0]
 	for _, control := range []struct {
 		path    string

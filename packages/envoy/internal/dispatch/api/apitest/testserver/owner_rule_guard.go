@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 var undeclaredRules struct {
@@ -26,7 +26,7 @@ func ExpectUndeclaredRules(ctx context.Context, heard *atomic.Int64) context.Con
 	return context.WithValue(ctx, expectsUndeclaredRules{}, heard)
 }
 
-func recordUndeclaredRule(ctx context.Context, route string, rule store.OwnerRule) {
+func recordUndeclaredRule(ctx context.Context, route string, rule ownerrule.Rule) {
 	if expected, _ := ctx.Value(expectsUndeclaredRules{}).(*atomic.Int64); expected != nil {
 		expected.Add(1)
 		return
