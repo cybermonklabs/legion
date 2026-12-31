@@ -11,8 +11,8 @@ export const isOwnLoss = ({ kind, session }: SessionMailPage["gaps"][number]): b
   kind === "lost" && session === SESSION;
 
 /** @internal A page of a full record brings its gaps alone. It moves no number and no place, and is no first page. One that is `isLate`
- * comes after its read has ended, and says nothing of what the reads owe. Where another log or mailbox has been named since the
- * read went out, the library may drop the page: a later one can bring the gap once the recovery is over. */
+ * comes after its read has ended, and says nothing of what the reads owe. The library may drop that one, and one where another log
+ * or mailbox has been named since the read went out: a later page can bring the gap once the recovery is over. */
 export function fullPageFacts(
   facts: Facts,
   call: number,
@@ -31,7 +31,8 @@ export function fullPageFacts(
   const next = crossesGaps(facts, page);
   const { slept } = next;
   const isOpen = (slept.isLost || slept.from !== undefined) && call > facts.invalidatedThrough;
-  const isTaken = isOpen && call > Math.max(facts.listResetThrough, facts.movedAt);
+  const isTaken = isOpen && !isLate && call > Math.max(facts.listResetThrough, facts.movedAt);
+  const isLeft = page.mailbox_id !== facts.store && call < facts.storeFrom;
   const words = page.gaps
     .filter((gap) => isOwnLoss(gap) && (isOpen || isAsked || slept.isLost))
     .map(gapName)
@@ -48,7 +49,7 @@ export function fullPageFacts(
           refusedReads: { ...NO_REFUSED_READS, link: facts.link },
         }),
     broughtGaps: new Set([...next.broughtGaps, ...names]),
-    fullGaps: new Set([...next.fullGaps, ...names]),
+    fullGaps: isLeft ? next.fullGaps : new Set([...next.fullGaps, ...names]),
     slept: { ...slept, gaps: new Map([...words, ...slept.gaps]) },
   };
 }

@@ -138,7 +138,8 @@ export interface Follows extends NewsQueue, NamedChanges {
   readonly listAsk?: number;
   readonly askCount: number;
   readonly isPastGaps?: true;
-  readonly split: readonly (readonly string[])[];
+  /** The parts of the calls that were too long. One that `isApart` was so together with notices, and goes after them. */
+  readonly split: readonly { readonly ids: readonly string[]; readonly isApart: boolean }[];
   /** How many notices one list names: more of them were too long for one call. */
   readonly mostNotices: number;
   readonly endIsOut: boolean;
@@ -356,9 +357,10 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   if (!isSignInOwed(state)) {
     changes = readyChanges(state, now);
     const ready = new Set(changes.map(({ id }) => id));
-    const part = state.split.find((ids) => ids.some((id) => ready.has(id)));
+    const part = state.split.find(({ ids }) => ids.some((id) => ready.has(id)));
     if (part !== undefined)
-      changes = notices.size > 0 ? [] : changes.filter(({ id }) => part.includes(id));
+      changes =
+        part.isApart && notices.size > 0 ? [] : changes.filter(({ id }) => part.ids.includes(id));
     if (changes.length === 0 && notices.size === 0 && state.otherList === undefined)
       return undefined;
   }
