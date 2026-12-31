@@ -393,7 +393,13 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
-	return !a.Delivered && a.Decision != report.TaskWaiting
+	// A waiting decision settles only while its inputs stand (SettleReviewChecks), or as an
+	// unreleased member of an open failure round, which waits for it (FinishFailureRounds). Past
+	// both it can never settle, so it no longer holds the slot.
+	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
+	})
+	return !a.Delivered && (a.Decision != report.TaskWaiting || !w.InputsCurrent(a) && !member)
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {
