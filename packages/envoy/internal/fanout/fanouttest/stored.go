@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// StoredCopy is one entry of a session's mailbox: its number there, and the number and time at which
-// the log stored its message, which a gap can lack.
+// StoredCopy is one entry of a session's mailbox: the context whose rights it was stored under, its number
+// there, and the number and time at which the log stored its message, which a gap can lack.
 type StoredCopy struct {
 	Session  string
+	Context  string
 	Seq      uint64
 	Kind     string
 	LogSeq   uint64
@@ -26,9 +27,9 @@ type StoredCopy struct {
 	StoredAt int64
 }
 
-func mailboxSession(subject string) string {
-	session, _, _ := strings.Cut(strings.TrimPrefix(subject, native.SessionMailboxPrefix), ".")
-	return session
+func mailboxOf(subject string) (session, context string) {
+	session, context, _ = strings.Cut(strings.TrimPrefix(subject, native.SessionMailboxPrefix), ".")
+	return session, context
 }
 
 // ReadCopies reads every entry of ENVOY_MAILBOXES past the number after, and refuses a mailbox that
@@ -77,7 +78,11 @@ func ReadCopies(ctx context.Context, urls []string, after uint64) ([]StoredCopy,
 		if err != nil {
 			return nil, fmt.Errorf("entry %d of %s: %w", meta.Sequence.Stream, native.MailboxStream, err)
 		}
-		copies = append(copies, StoredCopy{Session: mailboxSession(entry.Subject()), Seq: meta.Sequence.Stream, Kind: header.Kind, LogSeq: header.LogSeq, LogTime: header.LogTime, StoredAt: meta.Timestamp.UnixNano()})
+		session, context := mailboxOf(entry.Subject())
+		if context == "" {
+			return nil, fmt.Errorf("entry %d of %s is under %s, which names no context", meta.Sequence.Stream, native.MailboxStream, entry.Subject())
+		}
+		copies = append(copies, StoredCopy{Session: session, Context: context, Seq: meta.Sequence.Stream, Kind: header.Kind, LogSeq: header.LogSeq, LogTime: header.LogTime, StoredAt: meta.Timestamp.UnixNano()})
 	}
 	return copies, nil
 }

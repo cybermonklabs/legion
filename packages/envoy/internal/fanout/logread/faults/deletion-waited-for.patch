@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -375,7 +375,11 @@
+@@ -387,7 +387,11 @@
  	r.endBatch()
  	r.handle = nil
  	conn := r.js.Conn()
