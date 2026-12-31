@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -16,23 +17,32 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+var givenFrom = hoursAgo(72)
+
 func givenOf(page native.SessionMailPage) (given []string) {
 	for _, copied := range page.GivenAgain {
-		given = append(given, fmt.Sprint(copied.Session, " ", copied.Seq, " of ", copied.GivenAt))
+		given = append(given, fmt.Sprint(copied.Session, " ", copied.Seq, " of ", int64(copied.GivenAt)-givenFrom))
 	}
 	return given
 }
 
 func givesAgain(record *stores.Session, next, to uint64) {
-	record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":%d,"given_at":77}`, lossMailbox, next, to, hoursAgo(10)))
+	record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":%d,"given_at":%d}`, lossMailbox, next, to, hoursAgo(10), givenFrom+77))
 }
 
 func lateAt(numbers ...uint64) json.RawMessage {
 	var out []string
 	for _, seq := range numbers {
-		out = append(out, fmt.Sprintf(`{"seq":%d,"log_seq":%d,"given_at":%d}`, seq, 10*seq, 100+seq))
+		out = append(out, fmt.Sprintf(`{"seq":%d,"log_seq":%d,"given_at":%d}`, seq, 10*seq, givenFrom+100+int64(seq)))
 	}
 	return json.RawMessage("[" + strings.Join(out, ",") + "]")
+}
+
+func lateIn(numbers mailrules.MailboxNumbers) (seqs []uint64) {
+	for _, late := range numbers.Late {
+		seqs = append(seqs, late.Position.Seq)
+	}
+	return seqs
 }
 
 func upTo(last uint64) (numbers []uint64) {
@@ -94,28 +104,40 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		box := p.lists(replacer, record, rowOn(0, upTo(8)...), ofReplica())
 		require.Equal(t, []string{"ses_a 6 of 77"}, givenOf(p.reads()))
 		require.Equal(t, uint64(6), box.numbers.GivenAgain.Next)
+		require.Empty(t, p.late)
 
 		p = newPage(t)
 		p.holds(old, removed)
-		record = recordAt(2)
-		givesAgain(&record, 1, 2)
-		box = p.lists(replacer, record, rowOn(0, 1, 2), ofReplica())
+		p.stands[3] = single{found: chains.Nowhere}
+		record = recordAt(3)
+		givesAgain(&record, 1, 3)
+		box = p.lists(replacer, record, rowOn(0, 1, 2, 3), ofReplica())
 		require.Empty(t, givenOf(p.reads()))
 		require.Nil(t, box.numbers.GivenAgain, "nothing of it is left")
 	})
 
 	t.Run("a_late_copy_stays_until_it_ends", func(t *testing.T) {
 		t.Parallel()
-		p := newPage(t)
-		p.private.Projects = []string{"SECRET"}
-		p.holds(linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", 2, 1), directTo(replacer, 3, 2))
-		p.stands[1] = single{found: chains.Below}
-		record := recordAt(8)
-		record.Late = lateAt(1, 2, 3)
-		box := p.lists(replacer, record, rowOn(0, upTo(8)...), ofReplica())
-		require.Equal(t, []string{"ses_a 3 of 103"}, givenOf(p.reads()))
-		require.Equal(t, []uint64{2, 3}, []uint64{box.numbers.Late[0].Position.Seq, box.numbers.Late[1].Position.Seq}, "a later reader can have other rights")
-		require.Len(t, box.numbers.Late, 2)
+		for name, store := range map[string]bus.StreamInfo{"its first message is old": firstStored(hoursAgo(72)), "it is young": firstStored(lossNow), "there is none": {}} {
+			p := newPage(t)
+			p.store = store
+			p.private.Projects = []string{"SECRET"}
+			p.holds(linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", 2, 1), directTo(replacer, 3, 2))
+			p.stands[1], p.stands[4], p.stands[5] = single{found: chains.Below}, single{found: chains.Absent}, single{found: chains.NoAnswer}
+			p.stands[6], p.stands[7] = single{found: chains.Nowhere}, single{found: chains.Below}
+			record, row := recordAt(8), rowOn(0, upTo(8)...)
+			record.Late = lateAt(upTo(7)...)
+			box := p.lists(replacer, record, row, ofReplica())
+			require.Equal(t, []string{"ses_a 3 of 103"}, givenOf(p.reads()), name)
+			require.ElementsMatch(t, upTo(7), p.late)
+			require.Equal(t, []uint64{1, 2, 3, 4, 5, 7}, lateIn(box.numbers), "%s: only the word of all three servers ends a young one, and a later reader can have other rights", name)
+
+			p.now += 105
+			box = p.goesOn(replacer, box.numbers, row, ofReplica())
+			require.Empty(t, givenOf(p.reads()))
+			require.Equal(t, []uint64{7}, p.asked, "%s: what was given 72 hours ago has ended", name)
+			require.Equal(t, []uint64{7}, lateIn(box.numbers), name)
+		}
 	})
 
 	t.Run("hidden_ones_take_no_place", func(t *testing.T) {
@@ -225,24 +247,29 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 
 	t.Run("eight_late_copies_without_an_answer_are_the_most_of_one_call", func(t *testing.T) {
 		t.Parallel()
-		p := newPage(t)
-		p.holds(directTo(replacer, 21, 20))
-		record := recordAt(21)
-		record.Late = lateAt(upTo(21)...)
-		for _, row := range []struct {
-			asked []uint64
-			given []string
-		}{
-			{upTo(8), nil},
-			{[]uint64{9, 10, 11, 12, 13, 14, 15, 16}, nil},
-			{[]uint64{17, 18, 19, 20, 21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, []string{"ses_a 21 of 121"}},
-		} {
-			p.boxes, p.asked = nil, nil
-			p.lists(replacer, record, rowOn(0, append(upTo(21), 40)...), ofReplica(directTo(replacer, 40, 21)))
-			page := p.reads()
-			require.Equal(t, []string{"ses_a 40"}, numbersOf(page), "the other mail comes with each page")
-			require.Equal(t, row.given, givenOf(page))
-			require.ElementsMatch(t, row.asked, p.asked)
+		for _, found := range []chains.Found{chains.Absent, chains.Below, chains.NoAnswer} {
+			p := newPage(t)
+			for _, seq := range upTo(20) {
+				p.stands[seq] = single{found: found}
+			}
+			p.holds(directTo(replacer, 21, 20))
+			record := recordAt(21)
+			record.Late = lateAt(upTo(21)...)
+			for _, row := range []struct {
+				asked []uint64
+				given []string
+			}{
+				{upTo(8), nil},
+				{[]uint64{9, 10, 11, 12, 13, 14, 15, 16}, nil},
+				{[]uint64{17, 18, 19, 20, 21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, []string{"ses_a 21 of 121"}},
+			} {
+				p.boxes, p.asked = nil, nil
+				p.lists(replacer, record, rowOn(0, append(upTo(21), 40)...), ofReplica(directTo(replacer, 40, 21)))
+				page := p.reads()
+				require.Equal(t, []string{"ses_a 40"}, numbersOf(page), "the other mail comes with each page")
+				require.Equal(t, row.given, givenOf(page), found)
+				require.ElementsMatch(t, row.asked, p.asked, found)
+			}
 		}
 	})
 

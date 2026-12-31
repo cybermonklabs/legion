@@ -19,9 +19,10 @@ const (
 	missPause   = 50 * time.Millisecond
 )
 
-// Found is what the gets of one number have shown. Below is a number below the first one of the store, and Absent one
+// Found is what a question for one number has shown. Below is a number below the first one of the store, and Absent one
 // of which the leader says again and again that nothing stands there, since a leader that has just taken over can lack
-// for a moment a number that the servers have. Neither proves that a copy is lost.
+// for a moment a number that the servers have. Neither proves that a copy is lost. Nowhere does: one question has heard
+// from all three servers that they lack the copy. Only Old.Entry returns it.
 type Found string
 
 const (
@@ -30,6 +31,7 @@ const (
 	Unread   Found = "unread"
 	Below    Found = "below"
 	Absent   Found = "absent"
+	Nowhere  Found = "nowhere"
 	NoAnswer Found = "no_answer"
 )
 
@@ -39,17 +41,34 @@ func (w *Walker) One(ctx context.Context, page *stores.MailboxPage, session stri
 	return w.one(ctx, leader{at: page.Identity(), read: page.Read}, session, seq)
 }
 
+// Late reads a copy that a server brought late, as One does. It asks Old below the leader's first number too, since the
+// copy can still stand on another server.
+func (w *Walker) Late(ctx context.Context, page *stores.MailboxPage, session string, seq uint64) (copies.Entry, Found) {
+	return w.late(ctx, leader{at: page.Identity(), read: page.Read}, session, seq)
+}
+
+func (w *Walker) late(ctx context.Context, from leader, session string, seq uint64) (copies.Entry, Found) {
+	if seq < from.at.Info.State.FirstSeq {
+		return w.fromOld(ctx, from.at, session, seq)
+	}
+	return w.one(ctx, from, session, seq)
+}
+
 func (w *Walker) one(ctx context.Context, from leader, session string, seq uint64) (copies.Entry, Found) {
 	if !from.old(seq) || seq < from.at.Info.State.FirstSeq {
 		read := w.get(ctx, from, session, seq)
 		return read.entry, read.found
 	}
+	return w.fromOld(ctx, from.at, session, seq)
+}
+
+func (w *Walker) fromOld(ctx context.Context, mailbox stores.Identity, session string, seq uint64) (copies.Entry, Found) {
 	if w.Old == nil {
 		return copies.Entry{}, NoAnswer
 	}
 	ctx, cancel := w.Clock.WithTimeout(ctx, oldWithin)
 	defer cancel()
-	entry, found, err := w.Old.Entry(ctx, from.at, session, seq)
+	entry, found, err := w.Old.Entry(ctx, mailbox, session, seq)
 	if err != nil {
 		return copies.Entry{}, NoAnswer
 	}

@@ -5,12 +5,15 @@ package calls
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/chains"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -39,6 +42,9 @@ func (s *stocked) saves(session string, page native.SessionMailPage) {
 	request := native.SessionReceiptRequest{Places: page.Through}
 	for _, gap := range page.Gaps {
 		request.Gaps = append(request.Gaps, native.SessionGapID{Session: gap.Session, GapID: gap.GapID})
+	}
+	for _, given := range page.GivenAgain {
+		request.GivenAgain = append(request.GivenAgain, native.SessionGivenID{GivenAt: given.GivenAt, Session: given.Session, Seq: given.Seq})
 	}
 	_, err := s.receiptOf(s.replica, session, fullScope, request)
 	require.NoError(s.t, err)
@@ -356,4 +362,113 @@ func TestAQuestionStandsUntilItsCopyHasComeOrEnded(t *testing.T) {
 	s.mail(session, nil)
 	require.Empty(t, s.numbersIn(session).MustAsk)
 	s.leavesAfterTwoLooks(session)
+}
+
+func (s *stocked) comesLate(session string, places ...native.SessionPlace) (givenAt []uint64) {
+	s.t.Helper()
+	now := s.clock.Now().UnixMilli()
+	s.changeRecord(session, func(record *stores.Session) {
+		require.NoError(s.t, changeNumbers(session, record, func(numbers *mailrules.MailboxNumbers) {
+			for i, place := range places {
+				numbers.MustAsk = slices.DeleteFunc(numbers.MustAsk, func(asked mailrules.CopyQuestion) bool { return asked.Seq == place.Seq })
+				numbers.Late = append(numbers.Late, mailrules.LateCopy{Position: mailrules.Position(place), GivenAt: now + int64(i)})
+				givenAt = append(givenAt, uint64(now+int64(i)))
+			}
+		}))
+	})
+	return givenAt
+}
+
+func (s *stocked) tellsNothing(session string) {
+	s.t.Helper()
+	page := s.mail(session, nil)
+	require.Empty(s.t, page.Copies)
+	require.Empty(s.t, page.Gaps)
+	require.Empty(s.t, page.GivenAgain)
+}
+
+func TestALostCopyThatAServerBringsBackComesLateAndMarked(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.holds(session, nil)
+	s.saves(session, s.mail(session, nil))
+	lost, next := s.holds(session, nil), s.holds(session, nil).Seq
+	entry := s.entryAt(lost.Seq)
+	require.NoError(t, s.js.PurgeStream(native.MailboxStream, &nats.StreamPurgeRequest{Sequence: next}))
+	s.oldSays(session, chains.Lost{Gone: lost.Seq, First: next}, next)
+	require.NotZero(t, s.mail(session, nil).RetryAfterMs)
+	s.advance(waitsAtMost)
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{session: {next}}, seqsOf(page))
+	s.tellsOf(page, session, lost.Seq)
+	s.saves(session, page)
+
+	spoiled, last := s.holds(session, damaged).Seq, s.holds(session, nil).Seq
+	s.oldSays(session, chains.Lost{Gone: spoiled, First: next}, last)
+	require.NotZero(t, s.mail(session, nil).RetryAfterMs)
+	s.advance(waitsAtMost)
+	page = s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{session: {last}}, seqsOf(page))
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, spoiled, page.Gaps[0].LastLost)
+	s.saves(session, page)
+	numbers := s.numbersIn(session)
+	require.True(t, numbers.Noted(lost.Seq))
+	require.Len(t, numbers.MustAsk, 2)
+	require.Equal(t, lost.Seq, numbers.MustAsk[0].Seq, "its server can still come back")
+
+	givenAt := s.comesLate(session, lost)
+	s.serversSay(lost.Seq, single{entry, chains.Here})
+	for range 2 {
+		page = s.mail(session, nil)
+		require.Empty(t, page.Copies)
+		require.Empty(t, page.Gaps)
+		require.Len(t, page.GivenAgain, 1, "until a receipt names it")
+		require.Equal(t, lost.Seq, page.GivenAgain[0].Seq)
+		require.Equal(t, givenAt[0], page.GivenAgain[0].GivenAt)
+	}
+	s.saves(session, page)
+	require.Empty(t, s.numbersIn(session).Late)
+	s.tellsNothing(session)
+}
+
+func TestALateCopyThatNoServerHasLeavesWithoutAWord(t *testing.T) {
+	for name, empty := range map[string]bool{"the_mailboxes_hold_newer_mail": false, "the_mailboxes_are_empty": true} {
+		t.Run(name, func(t *testing.T) {
+			r := startRig(t)
+			s := stock(r)
+			const session, replaced = "ses_a", "ses_b"
+			s.signIn(session, ownTopic)
+			s.replaces(session, replaced)
+			s.holds(session, nil)
+			gone, unanswered, newer := s.holds(replaced, nil), s.holds(replaced, nil), s.holds(replaced, nil)
+			for range 2 {
+				s.saves(session, s.mail(session, nil))
+			}
+			purge := &nats.StreamPurgeRequest{Sequence: newer.Seq}
+			if empty {
+				purge = &nats.StreamPurgeRequest{}
+			}
+			require.NoError(t, s.js.PurgeStream(native.MailboxStream, purge))
+			s.fanoutReads(session, s.rowOf(session))
+
+			s.comesLate(replaced, gone, unanswered)
+			s.tellsNothing(session)
+			require.Equal(t, []uint64{gone.Seq, unanswered.Seq}, lateIn(s.numbersIn(replaced)), "nobody has said yet that they have ended")
+			s.serversSay(gone.Seq, single{found: chains.Nowhere})
+			s.tellsNothing(session)
+			require.Equal(t, []uint64{unanswered.Seq}, lateIn(s.numbersIn(replaced)))
+
+			s.advance(71 * time.Hour)
+			s.tellsNothing(session)
+			require.Equal(t, []uint64{unanswered.Seq}, lateIn(s.numbersIn(replaced)), "the server that is silent can still have it")
+			require.Equal(t, []string{replaced}, s.record(session).Unfinished)
+			s.advance(time.Hour)
+			s.tellsNothing(session)
+			require.Empty(t, s.numbersIn(replaced).Late)
+			s.leavesAfterTwoLooks(session)
+		})
+	}
 }

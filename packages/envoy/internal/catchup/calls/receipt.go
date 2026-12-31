@@ -179,7 +179,7 @@ func (c *receiptCall) checkPlaces(ctx context.Context, own lists.State, behind [
 		if err != nil || numbers.MailboxID != own.Mailboxes.Name || place <= newestIn(each) || place < own.Mailboxes.Info.State.FirstSeq {
 			continue
 		}
-		if _, found := c.settings.Walker.One(ctx, page, each.Session, place); found == chains.Foreign || found == chains.Absent {
+		if _, found := c.settings.Walker.One(ctx, page, each.Session, place); found == chains.Foreign || found == chains.Absent || found == chains.Nowhere {
 			wrong = append(wrong, each.Session)
 		}
 	}

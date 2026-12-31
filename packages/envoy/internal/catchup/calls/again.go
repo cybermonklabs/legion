@@ -35,10 +35,10 @@ type hiddenLate struct {
 	seq     uint64
 }
 
-func (b *mailbox) lateCopies(at int) (out []*givenCopy) {
-	for i := range b.numbers.Late {
-		late := &b.numbers.Late[i]
-		out = append(out, &givenCopy{box: b, at: at, late: late, seq: late.Position.Seq})
+func (b *mailbox) lateCopies(at int, now int64) (out []*givenCopy) {
+	late := mailrules.StillLate(b.numbers.Late, nil, now)
+	for i := range late {
+		out = append(out, &givenCopy{box: b, at: at, late: &late[i], seq: late[i].Position.Seq})
 	}
 	slices.SortStableFunc(out, func(a, b *givenCopy) int { return cmp.Compare(a.seq, b.seq) })
 	return out
@@ -63,11 +63,11 @@ func (b *mailbox) shownAgain(at int) (out []*givenCopy) {
 	return out
 }
 
-func toGive(boxes []*mailbox, behind hiddenLate) []*givenCopy {
+func toGive(boxes []*mailbox, behind hiddenLate, now int64) []*givenCopy {
 	var late, shown []*givenCopy
 	from := 0
 	for i, box := range boxes {
-		for _, each := range box.lateCopies(i) {
+		for _, each := range box.lateCopies(i, now) {
 			late = append(late, each)
 			if box.at.Session == behind.session && each.seq <= behind.seq {
 				from = len(late)
@@ -78,8 +78,8 @@ func toGive(boxes []*mailbox, behind hiddenLate) []*givenCopy {
 	return slices.Concat(late[from:], shown, late[:from])
 }
 
-func (m *mailCall) readAgain(ctx context.Context, one readOne, sees func() (copies.Viewer, error), boxes []*mailbox) (read []*givenCopy, err error) {
-	wanted := toGive(boxes, m.hiddenBefore())
+func (m *mailCall) readAgain(ctx context.Context, now int64, one, late readOne, sees func() (copies.Viewer, error), boxes []*mailbox) (read []*givenCopy, err error) {
+	wanted := toGive(boxes, m.hiddenBefore(), now)
 	if len(wanted) == 0 {
 		return nil, nil
 	}
@@ -95,6 +95,9 @@ func (m *mailCall) readAgain(ctx context.Context, one readOne, sees func() (copi
 		next := wanted[:min(len(wanted), againAtOnce)]
 		wanted = wanted[len(next):]
 		found, _ := gather(ctx, next, func(ctx context.Context, each *givenCopy) (single, error) {
+			if each.late != nil {
+				return late(ctx, each.box.at.Session, each.seq), nil
+			}
 			return one(ctx, each.box.at.Session, each.seq), nil
 		})
 		looked := ctx.Err() == nil || behind == nil
@@ -160,8 +163,10 @@ func (g *givenCopy) word(visibility string) string {
 		}
 		facts.LogAt, facts.Kind = g.entry.Header.LogTime/int64(time.Millisecond), g.entry.Header.Kind
 	case chains.Below:
-		facts.State = "ended"
-	case chains.Foreign, chains.Unread:
+		if g.late == nil {
+			facts.State = "ended"
+		}
+	case chains.Foreign, chains.Unread, chains.Nowhere:
 		facts.State = "absent"
 	}
 	if g.late != nil {
@@ -208,8 +213,8 @@ func judgeAgain(v copies.Viewer, again []*givenCopy) {
 
 func (g *givenCopy) passed(begun bool) {
 	switch {
-	case g.late != nil && g.found == chains.Below:
-		g.box.ended = append(g.box.ended, *g.late)
+	case g.late != nil && g.found == chains.Nowhere:
+		g.box.nowhere = append(g.box.nowhere, g.seq)
 	case g.late != nil || begun:
 	case g.last:
 		g.box.replay = nil

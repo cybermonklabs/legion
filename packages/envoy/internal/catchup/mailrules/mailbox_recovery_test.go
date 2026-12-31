@@ -245,3 +245,27 @@ func TestAQuestionLeavesOnceItsCopyHasEnded(t *testing.T) {
 		})
 	}
 }
+
+func TestALateCopyLeavesByTheRuleOfAQuestion(t *testing.T) {
+	at := func(seq uint64, givenAt int64) LateCopy {
+		return LateCopy{Position: Position{Seq: seq}, GivenAt: givenAt}
+	}
+	saved := []LateCopy{at(9, 1), at(4, 1), at(5, 2), at(3, 3)}
+	read := slices.Clone(saved)
+	for _, tc := range []struct {
+		name  string
+		ended []uint64
+		now   int64
+		want  []LateCopy
+	}{
+		{"each_is_younger_than_72_hours", nil, mailKeptMS, read},
+		{"those_of_72_hours", nil, mailKeptMS + 1, []LateCopy{at(5, 2), at(3, 3)}},
+		{"one_that_no_server_has", []uint64{3, 8}, mailKeptMS, []LateCopy{at(9, 1), at(4, 1), at(5, 2)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StillLate(saved, tc.ended, tc.now); !slices.Equal(got, tc.want) || !slices.Equal(saved, read) {
+				t.Fatalf("got %v, want %v and the input as it was", got, tc.want)
+			}
+		})
+	}
+}

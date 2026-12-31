@@ -27,6 +27,14 @@ func StillToAsk(saved []CopyQuestion, ended []uint64, place uint64, now int64) [
 	})
 }
 
+// StillLate leaves out of saved the copies whose numbers are in ended, and those given 72 hours ago, since each was
+// stored before that. It goes by the age of a question, whatever the place: no page asks for a late copy anew.
+func StillLate(saved []LateCopy, ended []uint64, now int64) []LateCopy {
+	return slices.DeleteFunc(slices.Clone(saved), func(late LateCopy) bool {
+		return slices.Contains(ended, late.Position.Seq) || CopyQuestion{Seq: late.Position.Seq, Since: late.GivenAt}.endedBy(now)
+	})
+}
+
 const questionsMax = 256
 
 // AskFor adds those of numbers that saved lacks, each since now. A page waits at the last of numbers. Of more than 256 the

@@ -35,7 +35,7 @@ type mailbox struct {
 	hidden  []uint64
 	seen    []uint64
 	replay  *mailrules.ReplayStretch
-	ended   []mailrules.LateCopy
+	nowhere []uint64
 	expired int
 }
 
@@ -280,8 +280,8 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	if b.replay != next.GivenAgain {
 		next.GivenAgain, changed = b.replay, true
 	}
-	if len(b.ended) != 0 {
-		next.Late, changed = slices.DeleteFunc(slices.Clone(next.Late), func(late mailrules.LateCopy) bool { return slices.Contains(b.ended, late) }), true
+	if late := mailrules.StillLate(next.Late, b.nowhere, now); len(late) != len(next.Late) {
+		next.Late, changed = late, true
 	}
 	return next, changed, false
 }
