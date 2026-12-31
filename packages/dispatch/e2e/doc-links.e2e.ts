@@ -7,8 +7,8 @@
  * for one, over the world `e2e/doc-links-seed.ts` seeds.
  *
  * No test target runs it: `e2e_population` in `BUILD.bazel` names it on demand. `chromium` lists
- * its row only where `DOC_LINKS_MODE` is set (`e2e/doc-links-listing.test.ts`), and the row fails
- * unless that names a mode; `e2e/README.md` has the two commands.
+ * its row only where `DOC_LINKS_MODE` is set, and the row fails unless that names a mode;
+ * `e2e/README.md` has the two commands.
  *
  * - `base`, at the commit of `main` the change starts from. It records what each link draws - its
  *   text, its title and its target, every seeded id written as its token - what each open-ask card
