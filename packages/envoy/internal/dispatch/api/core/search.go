@@ -1629,6 +1629,9 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	var shown *searchProjectShown
 	if errors.As(err, &shown) {
 		parameters.Viewer = shown.viewer
+		// The first decision read the keys as the first viewer saw them. Its project is readable now,
+		// so a search of issue keys alone keeps its order (RE6).
+		parameters.rerank = parameters.rerank && len(searchKeyProjectsAlone(parameters.Text)) == 0
 		page, err = s.runSearchPath(ctx, trace, parameters)
 	}
 	if err != nil || !parameters.rerank {

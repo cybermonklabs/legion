@@ -1285,6 +1285,10 @@ var DuplicateLatestDocumentVectorSQLForTest = duplicateLatestDocumentVectorSQL
 
 const SearchStepRerankForTest = searchStepRerank
 
+// SearchKeysViewerSQLForTest is the statement that reads whether each issue key of a search names a
+// project its caller reads, from which the search decides about the reranker.
+var SearchKeysViewerSQLForTest = searchEngineAndKeysReadingSQL
+
 type SearchPageForTest = searchPage
 
 type SearchPageFieldsForTest struct {

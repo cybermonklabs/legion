@@ -323,6 +323,82 @@ func TestASearchRunAgainForAProjectGivenToItsReaderReranksOnceAndHoldsNoSlot(t *
 	}
 }
 
+// afterTheKeysRead gives the project once, right after the statement that reads whether each issue
+// key of a search names a project its caller reads: the search decides about the reranker from that
+// statement, and the grant comes before the search's own reads.
+type afterTheKeysRead struct {
+	armed, ran atomic.Bool
+	act        func()
+}
+
+type keysReadKey struct{}
+
+func (h *afterTheKeysRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, keysReadKey{}, strings.Contains(data.SQL, core.SearchKeysViewerSQLForTest))
+}
+
+func (h *afterTheKeysRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if read, _ := ctx.Value(keysReadKey{}).(bool); read && h.armed.CompareAndSwap(true, false) {
+		h.act()
+		h.ran.Store(true)
+	}
+}
+
+// A search of an issue key alone keeps its order (RE6). Where the key's project is given to the
+// caller after the search read the key as hidden, its first run finds the project shown and the
+// search runs again; that second run leaves the reranker out too.
+func TestASearchOfAKeyAloneRunAgainForItsProjectKeepsItsOrder(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheKeysRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Embedder: &apitest.FakeEmbedder{}})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	key := rig.Issue(t, apitest.PrivateTestProject, "Lanternwort orrery", nil)
+	rig.Issue(t, apitest.PrivateTestProject, "Lanternwort harbour", nil)
+	rig.MakePrivate(t)
+	testserver.AwaitQuietDatabase(t, rig.Database, false)
+	var reranks atomic.Int32
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		reranks.Add(1)
+		return reverseRerank(ctx, q, inputs)
+	})}
+	hook.act = func() {
+		apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+				model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+			return err
+		})
+	}
+	hook.armed.Store(true)
+	path := "/api/v1/search?" + url.Values{"q": {key}, "project": {apitest.PrivateTestProject}}.Encode()
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	if !hook.ran.Load() {
+		t.Fatalf("%s did not read whether its key names a project its caller reads, so nothing was given between that read and its own: %d %s", path, response.Code, response.Body.String())
+	}
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), key) {
+		t.Fatalf("%s as %s answered %d %s, want %s", path, apitest.SnapshotReader, response.Code, response.Body.String(), key)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", key)
+	if len(records) != 1 {
+		t.Fatalf("%d searches are on record, want 1", len(records))
+	}
+	var statements, reranked []string
+	for _, step := range records[0].Steps {
+		switch step.Name {
+		case core.SearchStepStatementForTest:
+			statements = append(statements, step.Outcome)
+		case core.SearchStepRerankForTest:
+			reranked = append(reranked, step.Outcome)
+		}
+	}
+	if len(statements) != 2 {
+		t.Fatalf("the record holds the statements %q, want two: the search did not run again, so the test shows nothing", statements)
+	}
+	if got := reranks.Load(); got != 0 || len(reranked) != 0 {
+		t.Errorf("a search of the key %s alone called the reranker %d times and recorded the rerank steps %q, want none: it keeps its order", key, got, reranked)
+	}
+}
+
 type pageHeldPastItsContext struct{ armed, held atomic.Bool }
 
 func (p *pageHeldPastItsContext) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
