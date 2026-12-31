@@ -37,6 +37,9 @@ const tookNoWork = "names no pull request, and its attempt took no attempt of th
 var noTaskAcceptance = verificationMissing{Kind: "acceptance",
 	Detail: "no acceptance names #70: no standing report of an acceptance task accepts it at " + taskVerificationHead[:10]}
 
+var gateNeedsAcceptance = verificationMissing{Kind: "acceptance",
+	Detail: "an acceptance task the merge gate needs has no standing pass for #70 at " + taskVerificationHead[:10]}
+
 type taskVerificationRig struct {
 	testserver.TaskSettlementFixture
 	gate *api.GateReader
@@ -509,13 +512,18 @@ func (atTheHeadAlone) JoinedTree(context.Context, string, string, []workflowstor
 }
 
 // evidence is the merge gate's task evidence of #70 at the head, read as the decision reads it.
-func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence {
+func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow {
 	t.Helper()
 	w, err := api.NewVerificationReader(*api.ServerDepsForTest(r.Served)).TaskWorkflow(t.Context(), r.Issue.Key)
 	if err != nil {
 		t.Fatalf("read the task workflow: %v", err)
 	}
-	evidence, err := w.MergeEvidence(t.Context(), atTheHeadAlone{}, taskVerificationHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+	return w
+}
+
+func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence {
+	t.Helper()
+	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, taskVerificationHead, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil {
 		t.Fatalf("decide the task evidence at the head: %v", err)
 	}
@@ -588,27 +596,31 @@ func TestTheVerificationDecisionRefusesACheckingReportThatNamesAnotherPullReques
 	}
 }
 
-// TestTheVerificationDecisionRefusesAnAcceptanceItsLaunchAloneBinds decides #70 under a plan whose
-// accept task needs nothing, so its attempt takes no attempt of join's work. accept reports its pass
-// at the head, naming no pull request, from a launch placed on #70. The merge gate counts the report
-// by that placement; the decision refuses it, as neither the report names #70 nor its attempt took
-// the work that binds #70.
-func TestTheVerificationDecisionRefusesAnAcceptanceItsLaunchAloneBinds(t *testing.T) {
+// TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest decides #70 under a plan
+// whose accept task needs nothing, so its attempt takes no attempt of join's work. accept reports
+// its pass at the head, naming no pull request, from a launch placed on #70: the run names #70
+// (spec R25 (3)), so the decision counts the acceptance, as the merge gate does.
+func TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest(t *testing.T) {
 	t.Parallel()
 	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), map[string]any{"id": "accept", "role": "acceptance"}))
 	r.join(t)
 	r.review(t, "review")
-	_, accepted, _ := r.accept(t)
+	attempt, accepted, _ := r.accept(t)
+	a := r.workflow(t).Attempt(attempt)
+	if a == nil || a.Report == nil || a.Report.PullRequest != nil || len(a.Inputs) != 0 || !slices.ContainsFunc(a.Launches, func(launch workflowstore.AttemptLaunch) bool {
+		return uint64(launch.Number) == a.Report.Launch && launch.Placement != nil && launch.Placement.PullRequest == apitest.SettlementPull
+	}) {
+		t.Fatalf("accept's attempt is %+v; want its report naming no pull request, from a launch placed on #70, and no saved inputs", a)
+	}
 	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
 		return deciding.Receipt == accepted.ID
 	}) {
 		t.Fatalf("the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, accepted.ID)
 	}
 	gated, decided := r.gated(t), r.decided(t)
-	want := []verificationMissing{refusedAcceptance("accept", accepted.ID, tookNoWork), noTaskAcceptance}
-	if !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "acceptance")) != 0 {
-		t.Fatalf("with accept launched on #70 alone: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting no acceptance and missing %+v",
-			gated, decided, want)
+	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || !decided.Pass || len(accepts) != 1 || accepts[0].ID != accepted.ID {
+		t.Fatalf("with accept launched on #70: the gate answers %+v and the decision %+v; want both passing, with accept's report %s counted",
+			gated, decided, accepted.ID)
 	}
 }
 
@@ -645,7 +657,7 @@ func TestTheVerificationDecisionRefusesAnyAcceptanceItCannotCount(t *testing.T) 
 // with two acceptance tasks, accept and notes, each launched on #70. accept reports its pass for
 // #70; notes has not reported. The merge gate's acceptance fails, as it needs notes too. The decision
 // counts accept's report, and names the acceptance the gate still needs as missing, not as if no
-// acceptance named #70.
+// acceptance named #70. When notes reports its pass, the gate and the decision both pass.
 func TestTheVerificationDecisionCountsAnAcceptanceWhereTheGateNeedsAnother(t *testing.T) {
 	t.Parallel()
 	notes := map[string]any{"id": "notes", "role": "acceptance", "needs": []string{"review"}}
@@ -654,13 +666,48 @@ func TestTheVerificationDecisionCountsAnAcceptanceWhereTheGateNeedsAnother(t *te
 	r.review(t, "review")
 	_, accepted, owner := r.accept(t)
 	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "notes"))
-	r.ConfirmAt(t, attempt, owner, taskVerificationHead)
+	binding := r.ConfirmAt(t, attempt, owner, taskVerificationHead)
 	gated, decided := r.gated(t), r.decided(t)
-	want := []verificationMissing{{Kind: "acceptance", Detail: "an acceptance task the merge gate needs has no standing pass for #70 at " + taskVerificationHead[:10]}}
-	if accepts := countedKinds(decided, "acceptance"); gated.AcceptancePassed || decided.Pass || !slices.Equal(decided.Missing, want) ||
+	want := []verificationMissing{gateNeedsAcceptance}
+	if accepts := countedKinds(decided, "acceptance"); !gated.Read || gated.AcceptancePassed || decided.Pass || !slices.Equal(decided.Missing, want) ||
 		len(accepts) != 1 || accepts[0].ID != accepted.ID {
-		t.Fatalf("with notes not reported: the gate answers %+v and the decision %+v; want the gate's acceptance failing, and the decision counting accept's report %s and missing %+v",
+		t.Fatalf("with notes not reported: the gate answers %+v and the decision %+v; want the gate read with its acceptance failing, and the decision counting accept's report %s and missing %+v",
 			gated, decided, accepted.ID, want)
+	}
+
+	noted := r.ReportFor(t, attempt, binding, owner, report.Facts{Summary: "Accepted the notes", Verdict: "pass", Commit: taskVerificationHead})
+	gated, decided = r.gated(t), r.decided(t)
+	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || !decided.Pass || len(decided.Missing) != 0 ||
+		len(accepts) != 2 || !slices.ContainsFunc(accepts, func(c verificationCounted) bool { return c.ID == noted.ID }) {
+		t.Fatalf("with notes reported: the gate answers %+v and the decision %+v; want both passing, with accept's report %s and notes' report %s counted",
+			gated, decided, accepted.ID, noted.ID)
+	}
+}
+
+// TestTheVerificationDecisionNamesTheGatesMissingAcceptanceWhereNoneCounts decides #70 under the
+// same plan, where accept reports its pass for #71 and notes has not reported. The merge gate counts
+// accept's report, and its acceptance fails, as it needs notes too. The decision refuses accept's
+// report, says that no acceptance names #70, and also names the acceptance the gate still needs.
+func TestTheVerificationDecisionNamesTheGatesMissingAcceptanceWhereNoneCounts(t *testing.T) {
+	t.Parallel()
+	notes := map[string]any{"id": "notes", "role": "acceptance", "needs": []string{"review"}}
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask(), notes))
+	r.join(t)
+	r.review(t, "review")
+	owner := r.architect(t, "session-task-architect")
+	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "accept"))
+	reported := r.reports71(t, attempt, r.ConfirmAt(t, attempt, owner, taskVerificationHead), owner, "")
+	r.ConfirmAt(t, testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "notes")), owner, taskVerificationHead)
+	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
+		return deciding.Receipt == reported.ID
+	}) {
+		t.Fatalf("the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, reported.ID)
+	}
+	gated, decided := r.gated(t), r.decided(t)
+	want := []verificationMissing{refusedAcceptance("accept", reported.ID, namesPull71), noTaskAcceptance, gateNeedsAcceptance}
+	if !gated.Read || gated.AcceptancePassed || decided.Pass || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "acceptance")) != 0 {
+		t.Fatalf("with accept reporting #71 and notes not reported: the gate answers %+v and the decision %+v; want the gate read with its acceptance failing, and the decision counting no acceptance and missing %+v",
+			gated, decided, want)
 	}
 }
 
@@ -918,7 +965,7 @@ func TestTheVerificationDecisionCountsAnAcceptanceMadeAfterACIFixOfTheWork(t *te
 	r.join(t)
 	r.review(t, "review")
 	fix := r.fixJoinAtTheHead(t)
-	_, accepted, _ := r.accept(t)
+	_, accepted := r.acceptAsTheDaemonLaunchesIt(t)
 	r.wantAcceptanceAfterAFix(t, fix, accepted)
 }
 
@@ -929,7 +976,7 @@ func TestTheVerificationDecisionCountsAnAcceptanceMadeBeforeACIFixOfTheWork(t *t
 	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
 	r.join(t)
 	r.review(t, "review")
-	_, accepted, _ := r.accept(t)
+	_, accepted := r.acceptAsTheDaemonLaunchesIt(t)
 	fix := r.fixJoinAtTheHead(t)
 	r.wantAcceptanceAfterAFix(t, fix, accepted)
 }
