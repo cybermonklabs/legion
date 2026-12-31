@@ -1456,9 +1456,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		query, err := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
-		if err != nil {
-			writeSessionsQueryRefusal(w, err.(*listenerwire.SessionsQueryError))
+		query, refusal := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
+		if refusal != nil {
+			writeSessionsQueryRefusal(w, refusal)
 			return
 		}
 		list := sessions.List
