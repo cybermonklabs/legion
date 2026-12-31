@@ -361,7 +361,7 @@ func TestTheStoredBatchMovesAMergedRowToItsBranchKeyWithNoHeadRead(t *testing.T)
 	storeMergedDeclaredHead(t, ctx, pool, number, pull, issues.mentioned)
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.mentioned)
 
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, events.NewBroker(), AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	if head := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(head.IssueKey) != issues.declared {
@@ -484,33 +484,43 @@ func TestAPrivateProjectsKeyGetsNoProjectHoldWhereAPublicCheckShowsIt(t *testing
 			if tc.held {
 				return
 			}
-			wantSameReason(t, ctx, pool, named.number, none.number, issues.declared)
+			// The credit's event carries the reason a reader of the credited issue sees: it must
+			// not tell that the title's key names an issue.
+			namedReason := creditReason(t, ctx, pool, 652, named.pull, issues.mentioned)
+			if noneReason := creditReason(t, ctx, pool, 653, none.pull, issues.mentioned); namedReason != noneReason {
+				t.Errorf("the credit of a pull request whose title names %s gives the reason %q, and of one whose title's key names no issue %q: want the same words",
+					issues.declared, namedReason, noneReason)
+			}
 		})
 	}
 }
 
-// wantSameReason checks that the head rows of named, whose title names key, and of none, whose
-// title's key names no issue, give the same reason for their credit.
-func wantSameReason(t *testing.T, ctx context.Context, pool *store.Pool, named, none int, key string) {
+// creditReason reads number, a pull request no read stored, once with an event broker, and returns
+// the reason of the attribution event its credit to issue records, "" where it records none.
+func creditReason(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue string) string {
 	t.Helper()
-	reasons := map[int]string{}
-	for _, number := range []int{named, none} {
-		var reason string
-		if err := pool.QueryRow(ctx, `select coalesce(attribution_reason, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&reason); err != nil {
-			t.Fatalf("read the attribution reason of #%d: %v", number, err)
+	if len(pull.commits) == 0 {
+		pull.commits = []string{"Do the work"}
+	}
+	fake := newFakeGitHub(t)
+	serveFirstSourcePull(t, fake, number, &pull)
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, gadgetsRepo, number, time.Now()); err != nil {
+		t.Fatalf("refresh #%d: %v", number, err)
+	}
+	found := attributionEvents(t, ctx, pool, issue)
+	for i := len(found) - 1; i >= 0; i-- {
+		if found[i].Payload.Number == number {
+			return found[i].Payload.Reason
 		}
-		reasons[number] = reason
 	}
-	if reasons[named] != reasons[none] {
-		t.Errorf("the reason for #%d, whose title names %s, is %q, and for #%d, whose title's key names no issue, %q: want the same words",
-			named, key, reasons[named], none, reasons[none])
-	}
+	t.Errorf("#%d's credit to %s recorded no attribution event", number, issue)
+	return ""
 }
 
 // A project holds a pull request's repository id only while it names the repository it recorded
 // the id for, as its default repository or as an issue's own (recordProjectRepositoryIDs). Once no
 // issue of WORK names acme/gadgets, the id WORK recorded holds nothing, and a title's key of a WORK
-// issue answers there as a key that names no issue does.
+// issue answers there as a key that names no issue does: it credits nobody, after a commit read.
 func TestAProjectThatNamesTheRepositoryNoMoreHoldsNoKeyThere(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -525,5 +535,4 @@ func TestAProjectThatNamesTheRepositoryNoMoreHoldsNoKeyThere(t *testing.T) {
 	wantDeclaredKeyEachWay(t, ctx, pool, issues, named)
 	none := firstSourceCase{number: 662, pull: firstSourcePull{title: title("WORK-9999"), branch: "topic"}, from: sourceNone, readsCommits: true}
 	wantDeclaredKeyEachWay(t, ctx, pool, issues, none)
-	wantSameReason(t, ctx, pool, named.number, none.number, issues.declared)
 }
