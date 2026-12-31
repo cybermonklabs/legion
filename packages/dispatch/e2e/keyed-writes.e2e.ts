@@ -25,9 +25,11 @@ import {
   requestApproval,
   slowWrites,
   userHeaders,
+  withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { askControls } from "./inbox-pane";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
@@ -42,7 +44,7 @@ import {
   watchRoutedAnswers,
   watchWrites,
 } from "./keyed-writes";
-import { refuseIssuePatches, stopTrying } from "./pick-writes";
+import { inboxRead, refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
@@ -529,6 +531,153 @@ for (const way of ["its Retry", "a reload"] as const) {
         .poll(async () => (await getArtifact(spec)).approval)
         .toMatchObject({ state: "approved", version: 2 });
     } finally {
+      await alice.close();
+    }
+  });
+}
+
+const PROBE_CARD = [
+  {
+    label: "Approval of spec.md",
+    press: "Approve",
+    recorded: "approved",
+    stopped: "Dispatch has not confirmed your approval",
+  },
+  {
+    label: "Answer to",
+    press: "Send request for changes",
+    recorded: "changes_requested",
+    stopped: "Dispatch has not confirmed your answer",
+  },
+] as const;
+
+async function probeSay(page: Page, card: Locator, at: string): Promise<void> {
+  const flat = (text: string | null) => (text ?? "").replace(/\s+/gu, " ").slice(0, 1200);
+  const drawn = (await card.count()) === 0 ? "NO CARD" : flat(await card.first().innerText());
+  const alerts = (await page.getByRole("alert").allInnerTexts()).map(flat);
+  const pending =
+    (await pendingWrites(page).count()) === 0 ? "none" : flat(await pendingWrites(page).innerText());
+  console.log(`PROBE ${at}\n  CARD ${drawn}\n  ALERTS ${JSON.stringify(alerts)}\n  PENDING ${pending}`);
+}
+
+for (const { label, press, recorded, stopped } of PROBE_CARD) {
+  for (const way of ["its Retry", "a reload"] as const) {
+    test(`PROBE ${press} on the card, sent again by ${way}`, async ({ browser }) => {
+      await createProject({ key: "KW", name: "Keyed writes" });
+      const issue = await createIssue({ project: "KW", spec: "The plan.\n", title: "A new version" });
+      const spec = issue.primary_artifact_id;
+      const { ask } = withOpenedAsk(await requestApproval(spec, {}, agent));
+      const alice = await asUser(browser, "alice");
+      try {
+        const page = await alice.newPage();
+        page.on("dialog", (dialog) => void dialog.accept());
+        await page.setViewportSize({ height: 900, width: 1440 });
+        const path = `/api/v1/asks/${ask.id}/answer`;
+        const network = await outage(page, `**${path}`, "POST");
+        const sent = watchWrites(page, "POST", path);
+        await page.clock.install();
+        await page.goto("/");
+        const card = await askControls(page, ask.id);
+        await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+        if (press !== "Approve") {
+          await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+          await card
+            .getByRole("textbox", { exact: true, name: "Reason (required)" })
+            .fill("Name the rollback step.");
+        }
+        await card.getByRole("button", { exact: true, name: press }).click();
+        await expect(pendingWrites(page)).toBeVisible();
+        if (way === "its Retry") {
+          await page.clock.fastForward(SEND_DEADLINE_MS);
+          await stopTrying(page, label).click();
+          await expect(card).toContainText(stopped);
+        }
+        await probeSay(page, card, `${press} ${way} stopped`);
+        await editArtifact(spec, { ops: [{ find: "plan", op: "replace", with: "second plan" }] });
+        await expect
+          .poll(async () => (await getAsk(ask.id)).ask.approval?.documents?.map((d) => d.version))
+          .toEqual([2]);
+        const refused = page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" && new URL(response.url()).pathname === path
+        );
+        if (way === "its Retry") {
+          network.end();
+          await card.getByRole("button", { exact: true, name: "Retry" }).click();
+        } else {
+          await page.reload();
+          network.end();
+        }
+        const answer = await refused;
+        console.log("PROBE ANSWER", answer.status(), await answer.text());
+        expect(answer.status()).toBe(409);
+        await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+        await probeSay(page, card, `${press} ${way} refused`);
+        console.log("PROBE SENT", JSON.stringify(sent.map(({ input }) => input)));
+        expect((await getArtifact(spec)).approval).toMatchObject({
+          latest_version: 2,
+          state: "awaiting",
+        });
+        expect((await getAsk(ask.id)).ask.state).toBe("open");
+        await card.getByRole("button", { exact: true, name: press }).click();
+        await expect
+          .poll(async () => (await getArtifact(spec)).approval)
+          .toMatchObject({ state: recorded, version: 2 });
+        await probeSay(page, card, `${press} ${way} recorded`);
+      } finally {
+        await alice.close();
+      }
+    });
+  }
+
+  test(`PROBE ${press} on the card pressed again while the Inbox has not read the newer version`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "KW", name: "Keyed writes" });
+    const issue = await createIssue({ project: "KW", spec: "The plan.\n", title: "A new version" });
+    const spec = issue.primary_artifact_id;
+    const { ask } = withOpenedAsk(await requestApproval(spec, {}, agent));
+    const alice = await asUser(browser, "alice");
+    const release = Promise.withResolvers<void>();
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      const path = `/api/v1/asks/${ask.id}/answer`;
+      const sent = watchWrites(page, "POST", path);
+      await page.goto("/");
+      const card = await askControls(page, ask.id);
+      await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+      await page.route(inboxRead, async (route) => {
+        await release.promise;
+        await route.continue();
+      });
+      if (press !== "Approve") {
+        await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+        await card
+          .getByRole("textbox", { exact: true, name: "Reason (required)" })
+          .fill("Name the rollback step.");
+      }
+      await editArtifact(spec, { ops: [{ find: "plan", op: "replace", with: "second plan" }] });
+      await expect
+        .poll(async () => (await getAsk(ask.id)).ask.approval?.documents?.map((d) => d.version))
+        .toEqual([2]);
+      const answers: string[] = [];
+      page.on("response", (response) => {
+        if (response.request().method() !== "POST" || !response.url().endsWith(path)) return;
+        void response.text().then((text) => answers.push(`${response.status()} ${text.slice(0, 200)}`));
+      });
+      await card.getByRole("button", { exact: true, name: press }).click();
+      await expect.poll(() => answers.length).toBe(1);
+      await page.waitForTimeout(1_500);
+      await probeSay(page, card, `WINDOW ${press} refused`);
+      await card.getByRole("button", { exact: true, name: press }).click();
+      await expect.poll(() => answers.length).toBe(2);
+      await probeSay(page, card, `WINDOW ${press} pressed again`);
+      console.log("PROBE WINDOW ANSWERS", JSON.stringify(answers));
+      console.log("PROBE WINDOW SENT", JSON.stringify(sent.map(({ input }) => input)));
+      console.log("PROBE WINDOW APPROVAL", JSON.stringify((await getArtifact(spec)).approval));
+    } finally {
+      release.resolve();
       await alice.close();
     }
   });
