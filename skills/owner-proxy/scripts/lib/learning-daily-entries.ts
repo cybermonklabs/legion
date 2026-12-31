@@ -54,6 +54,12 @@ registerEntryType("learning_day", (entry) => {
   for (const value of [...entry.edits, ...drafts]) {
     const edit = asObject(value);
     const keep = asObject(edit?.keep);
+    const removal =
+      edit?.text === "" &&
+      isRequestKey(edit.revert) &&
+      hasText(edit.block) &&
+      integerAtLeast(edit.baseVersion, 1) &&
+      !drafts.includes(value);
     if (
       !edit ||
       !hasText(edit.artifact) ||
@@ -62,7 +68,7 @@ registerEntryType("learning_day", (entry) => {
       !projectKey.test(edit.project) ||
       !hasText(edit.document) ||
       !/^spec-[\w-]+\.md$/i.test(edit.document) ||
-      !hasText(edit.text) ||
+      (!hasText(edit.text) && !removal) ||
       !hasText(edit.source) ||
       !isRequestKey(edit.words) ||
       (edit.baseVersion !== undefined && !integerAtLeast(edit.baseVersion, 1)) ||

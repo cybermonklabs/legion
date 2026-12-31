@@ -28,7 +28,7 @@
 // by the compiler, so they build no edge a bundler would follow to the schemas.
 import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
-import { EVENT_TYPE_MEMBERS, type EventTextEffect } from "./dispatch-api-event-members";
+import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
@@ -1121,14 +1121,12 @@ export async function retryNoRoute<T>(
 
 /**
  * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
- * checked against `EVENT_TYPE_MEMBERS` here. `scripts/gen-go.ts` writes it into envoy's
+ * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
  * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
  * keyword fill's inventory test does, learns of a new one from the same list.
  */
 export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
-  Object.keys(
-    EVENT_TYPE_MEMBERS satisfies Record<EventType, EventTextEffect>
-  ) as (keyof typeof EVENT_TYPE_MEMBERS)[]
+  Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
 ).sort();
 
 /**

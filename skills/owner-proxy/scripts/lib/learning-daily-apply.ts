@@ -4,6 +4,8 @@ import { dailyEditKey } from "./learning-daily-batches.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
 import { readWrittenSpecEdit } from "./learning-daily-edit-receipt.ts";
 import { prepareDailyEditRevision } from "./learning-daily-edit-revision.ts";
+import { savedSpecNoticePlan } from "./learning-daily-followups-entries.ts";
+import { specNoticeTargets } from "./learning-daily-followups-notices.ts";
 import { recordDailyWriteAttempt, recoverDailyWrite } from "./learning-daily-write-recovery.ts";
 import {
   attributeCommittedLearningCreate,
@@ -122,6 +124,14 @@ export async function applyDailyEdit(
         return true;
       }
     } else {
+      if (removing && edit.block !== null && !savedSpecNoticePlan(records, key)?.complete) {
+        const plan = await specNoticeTargets(
+          { ...edit, block: edit.block },
+          { pinned: { config: journal.readConfig, version: baseVersion } }
+        );
+        await beforeWrite();
+        await append({ type: "learning_spec_notice_plan", edit_key: key, ...plan });
+      }
       if ("stillCurrent" in authority && !(await authority.stillCurrent())) return;
       const outcome = await postLearningCreate(`${root}/edits`, write, payload, requestKey).catch(
         async (error) => {

@@ -45,12 +45,13 @@ export async function ownerWords(
   const events = [];
   for await (const event of learningEvents(head, cursor, lower)) events.push(event);
   const through = dailySourceThrough(events, storeTo, head, cursor);
-  const unread = await verifyDailySourceCoverage(
+  const { unread, skipped } = await verifyDailySourceCoverage(
     config,
     events,
     { from: storeFrom, to: storeTo, owner, after, head },
     unavailable
   );
+  const verifiedEvents = events.filter(({ id }) => !skipped.has(id));
   const proxyAnswers = proxyAnswerEvents(records);
   const sourceReceipts = records.filter(
     ({ type }) => type !== "owner_answer" && type !== "review_comment_done"
@@ -143,7 +144,7 @@ export async function ownerWords(
     });
     consumed.set(sample.link, sample.project);
   }
-  for (const event of events) {
+  for (const event of verifiedEvents) {
     const { id, project, issue_key } = event;
     if (!withinDailyCut(event.created_at, storeTo)) continue;
     const key = `event:${id}`;
@@ -177,6 +178,6 @@ export async function ownerWords(
       ),
     consumed,
     through: unread.size === 0 ? through : cursor,
-    events,
+    events: verifiedEvents,
   };
 }

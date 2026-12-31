@@ -747,12 +747,8 @@ test("daily learning retains a decision when another project is readable", async
     expect(
       (await fixture.rows()).find(({ type }) => type === "learning_day")?.source_cursor
     ).toBeUndefined();
-    expect(await fixture.rows()).toContainEqual(
-      expect.objectContaining({
-        type: "report",
-        failure_type: "source_unreadable",
-      })
-    );
+    expect((await fixture.rows()).some(({ verdict }) => verdict === "cannot_judge")).toBe(false);
+    expect(await fixture.reports()).toEqual([]);
     await fixture.update({ unreadableProject: undefined });
     await fixture.run("2026-12-31", "recovered-project-reader");
     const second = await fixture.read();
@@ -797,7 +793,9 @@ test("daily learning keeps another project moving when a pending own ask is unre
     await fixture.update({ events: [first, reply, independent], unreadableAsks: "CASE" });
     await fixture.run("2026-12-31", "pending-ask-reader");
     const resumed = await fixture.read();
-    expect(resumed.posts.slice(0, 2)).toEqual([interrupted.posts[0], interrupted.posts[0]]);
+    expect(resumed.posts).toHaveLength(2);
+    expect(resumed.posts[0]).toBe(interrupted.posts[0]);
+    expect(resumed.posts[1]).not.toBe(interrupted.posts[0]);
     expect(resumed.modelInputs).toEqual([[first.text], [independent.text]]);
     expect(resumed.asks).toHaveLength(2);
     expect(resumed.asks[1]?.options[0]?.description).toContain("in OTHER");
@@ -1178,7 +1176,9 @@ test.each(["version", "Markdown"] as const)(
       expect(state.paragraphs).toEqual([change.markdown.trim()]);
       expect(state.edits).toEqual([]);
       expect(state.asks).toEqual([]);
-      expect(rows.some(({ source_cursor }) => source_cursor !== undefined)).toBe(false);
+      expect(rows).toContainEqual(
+        expect.objectContaining({ type: "learning_day", day: "2026-12-30", source_cursor: 13 })
+      );
     });
   }
 );
@@ -1224,7 +1224,9 @@ test("daily learning retries a missing public source while keeping a confirmed p
           "events.dispatch_events_public source event 13 and /api/v2/projects/OTHER/access",
       }),
     ]);
-    expect(rows.some(({ source_cursor }) => source_cursor !== undefined)).toBe(false);
+    expect(rows).toContainEqual(
+      expect.objectContaining({ type: "learning_day", day: "2026-12-31", source_cursor: 13 })
+    );
     expect((await fixture.read()).modelInputs).toEqual([[privateSource.text]]);
   });
 });

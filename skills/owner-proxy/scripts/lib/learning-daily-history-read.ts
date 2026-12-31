@@ -5,7 +5,12 @@ import {
   UnreadableDispatchFact,
   withJudgeRead,
 } from "./judge-read-failures.ts";
-import { readSpecText, type SpecSnapshot } from "./learning-daily-documents.ts";
+import {
+  type ProjectSpec,
+  projectSpec,
+  readSpecText,
+  type SpecSnapshot,
+} from "./learning-daily-documents.ts";
 import { learningDispatchGet } from "./learning-dispatch-create.ts";
 import { VersionTextMismatch } from "./learning-version-text.ts";
 import type { RequestBinding } from "./request-binding.ts";
@@ -44,7 +49,15 @@ export async function readDailyFact<T>(
       config,
       scope,
       read,
-      operation,
+      async () => {
+        try {
+          return await operation();
+        } catch (error) {
+          if (error instanceof VersionTextMismatch)
+            throw new UnreadableDispatchFact(error.message, { cause: error });
+          throw error;
+        }
+      },
       undefined,
       (error) => !(error instanceof WakeDeadlineExceeded)
     );
@@ -52,6 +65,40 @@ export async function readDailyFact<T>(
     if (error instanceof WakeDeadlineExceeded) throw error;
     throw new DailyReadFailure(scope.item, scope.project, scope.revision, read, error);
   }
+}
+
+export function readDailySpecText(
+  config: DailyReadConfig,
+  { artifact, project }: Pick<ProjectSpec, "artifact" | "project">,
+  at?: string
+) {
+  const item = `dispatch://${project}/artifact/${artifact}`;
+  const path = `/api/v1/artifacts/${artifact}/text?blocks=true`;
+  return readDailyFact(
+    config,
+    { kind: "proxy", item, project, revision: at ?? "current", arrived: null },
+    at === undefined ? path : `${path}&as_of=${encodeURIComponent(at)}`,
+    () => readSpecText(artifact, at, undefined, getDailyFact)
+  );
+}
+
+export function readDailySpecMetadata(
+  config: DailyReadConfig,
+  { artifact, project }: Pick<ProjectSpec, "artifact" | "project">
+) {
+  const item = `dispatch://${project}/artifact/${artifact}`;
+  const path = `/api/v1/artifacts/${artifact}`;
+  return readDailyFact(
+    config,
+    { kind: "proxy", item, project, revision: "current", arrived: null },
+    path,
+    async () => {
+      const spec = projectSpec(await getDailyFact(path), project);
+      if (spec?.artifact !== artifact)
+        throw new UnreadableDispatchFact(`Dispatch did not return Spec metadata for ${artifact}`);
+      return spec;
+    }
+  );
 }
 
 export function dailyHistoryReader(config: ProxyConfig) {
@@ -66,15 +113,7 @@ export function dailyHistoryReader(config: ProxyConfig) {
       config,
       { kind: "proxy", item, project, revision: version, arrived: null },
       read,
-      async () => {
-        try {
-          return await readSpecText(artifact, version, immutable, getDailyFact);
-        } catch (error) {
-          if (error instanceof VersionTextMismatch)
-            throw new UnreadableDispatchFact(error.message, { cause: error });
-          throw error;
-        }
-      }
+      () => readSpecText(artifact, version, immutable, getDailyFact)
     );
     reads.set(key, result);
     return result;

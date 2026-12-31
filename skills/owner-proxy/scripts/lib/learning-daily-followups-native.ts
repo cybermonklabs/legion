@@ -20,7 +20,7 @@ export function approvalFollowupKey({
   return dispatchCreateKey("learning-spec-approval", artifact, String(version));
 }
 
-export function specRef({ project, slug }: AppliedSpecEdit) {
+export function specRef({ project, slug }: Pick<AppliedSpecEdit, "project" | "slug">) {
   return `dispatch://${project}/artifact/${slug}`;
 }
 
@@ -82,7 +82,10 @@ export function specApproval(
   for (const change of changes) {
     if (seen.has(change.block)) continue;
     seen.add(change.block);
-    const line = change.text.trim();
+    const line =
+      change.text === "" && change.old !== null
+        ? `Removed paragraph: ${change.old.trim()}`
+        : change.text.trim();
     lines.push(/[.!?]$/.test(line) ? line : `${line}.`);
   }
   const details = lines.join("\n\n");

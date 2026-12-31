@@ -349,6 +349,7 @@ _SHARDS = {
     "daily_native_fixture_contract": {
         "t7-daily-fixture-contract": [
             "daily learning reads a truncated comment at the comment's own microsecond cut",
+            "daily learning applies the selected edit when ask reference counts change",
             "daily learning classifies required comment reads answered with HTTP 404",
             "daily learning classifies required comment reads answered with HTTP 503",
             "daily fixture separates document metadata, numbered text and missing versions",
@@ -394,6 +395,7 @@ _SHARDS = {
             "daily learning after a token answer a direct replacement applies only its ticks",
             "daily learning after a token answer an unjoined replacement authorizes no edits",
             "daily learning checks the latest owner selection before each edit POST",
+            "daily learning follows up after reverting an inserted paragraph",
             "daily learning offers the deselected edit as a separate revert and applies a newly selected tick",
             "saved learning proposals keep their original slug or UUID wording across a restart",
         ],

@@ -1,15 +1,11 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import { dailyCitedContext } from "./learning-daily-context.ts";
-import {
-  type DailyEdit,
-  type ProjectSpec,
-  projectSpec,
-  readSpecText,
-} from "./learning-daily-documents.ts";
-import { getLearning } from "./learning-daily-events.ts";
+import { type DailyEdit, type ProjectSpec, projectSpec } from "./learning-daily-documents.ts";
 import { type DailySpecDocument, findAndCheckDailyEdits } from "./learning-daily-find-check.ts";
+import { getDailyFact, readDailyFact, readDailySpecText } from "./learning-daily-history-read.ts";
 import type { OwnerWords } from "./learning-daily-sources.ts";
 import { collectDirectSpecEdits, type SpecReaders } from "./learning-run-input-owner-edits.ts";
 
@@ -38,21 +34,42 @@ export async function proposeEdits(
   for (const project of projects) {
     if (unreadProjects.has("") || unreadProjects.has(project)) continue;
     try {
-      const items = await getLearning(`/api/v1/projects/${project}/artifacts?unlinked=true`);
-      if (!Array.isArray(items)) throw new Error("Dispatch did not return the project documents");
+      const path = `/api/v1/projects/${project}/artifacts?unlinked=true`;
+      const items = await readDailyFact(
+        config,
+        {
+          kind: "proxy",
+          item: `dispatch://${project}`,
+          project,
+          revision: "current",
+          arrived: null,
+        },
+        path,
+        async () => {
+          const items = await getDailyFact(path);
+          if (!Array.isArray(items))
+            throw new UnreadableDispatchFact("Dispatch did not return the project documents");
+          return items;
+        }
+      );
       for (const item of items) {
         const spec = projectSpec(item, project);
         if (!spec) continue;
         try {
-          const current = await readSpecText(spec.artifact);
+          const current = await readDailySpecText(config, spec);
           const created = asObject(item)?.created_at;
           const baseline =
             typeof created === "string" && Date.parse(created) > Date.parse(start)
               ? { markdown: "", version: null, paragraphs: new Map<string, string>() }
-              : await readSpecText(spec.artifact, start);
+              : await readDailySpecText(config, spec, start);
           docs.push({ ...spec, ...current, start: baseline });
         } catch (error) {
-          unavailable(project, `dispatch://${project}/artifact/${spec.artifact}`, error);
+          historyUnavailable(
+            project,
+            `dispatch://${project}/artifact/${spec.artifact}`,
+            error,
+            spec.artifact
+          );
         }
       }
     } catch (error) {
@@ -65,7 +82,7 @@ export async function proposeEdits(
     owner,
     input.bounds,
     historyUnavailable,
-    { readSnapshot }
+    { config, readSnapshot }
   );
   const newDirect = direct.filter(({ eventId }) => !input.seen.has(`event:${eventId}`));
   const readyDocs = docs.filter(

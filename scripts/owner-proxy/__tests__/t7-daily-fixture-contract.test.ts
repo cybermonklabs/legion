@@ -31,6 +31,22 @@ test("daily learning reads a truncated comment at the comment's own microsecond 
   });
 });
 
+test("daily learning applies the selected edit when ask reference counts change", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    expect((await fixture.run()).exitCode).toBe(0);
+    await fixture.answer(["Edit 1"], "Apply the first edit.");
+    await fixture.update({ changeAskMetadataOnRead: true });
+    const resumed = await fixture.run("2026-12-31", "approved-editor");
+    expect(resumed.exitCode, resumed.stderr).toBe(0);
+    const state = await fixture.read();
+    expect(state.calls.filter((call) => /^POST .*\/edits$/.test(call))).toHaveLength(1);
+    expect(state.paragraphs).toEqual([
+      "Restore from backup before switching traffic.",
+      "Keep the last healthy replica.",
+    ]);
+  });
+});
+
 test.each(["404", "503"] as const)(
   "daily learning classifies required comment reads answered with HTTP %s",
   async (status) => {
@@ -38,17 +54,16 @@ test.each(["404", "503"] as const)(
       const commentAt = "2026-12-30T23:03:00.200001Z";
       const id = "331ed017-ac56-4ae6-9b40-000000000014";
       const path = `/api/v1/comments/${id}?as_of=${encodeURIComponent(commentAt)}`;
+      const event = {
+        id: 14,
+        at: "2026-12-30T23:03:00.200002Z",
+        commentAt,
+        type: "comment.answered" as const,
+        text: "Keep a verified fallback. Restore it before switching traffic.",
+        excerpt: "Keep a verified fallback.",
+      };
       await fixture.update({
-        events: [
-          {
-            id: 14,
-            at: "2026-12-30T23:03:00.200002Z",
-            commentAt,
-            type: "comment.answered",
-            text: "Keep a verified fallback. Restore it before switching traffic.",
-            excerpt: "Keep a verified fallback.",
-          },
-        ],
+        events: [event],
         modelFault: "empty",
         commentReadStatus: status === "404" ? 404 : 503,
       });
@@ -60,9 +75,27 @@ test.each(["404", "503"] as const)(
       const expected = { required_read: path, item: `dispatch://CASE-24/comment/${id}` };
       if (status === "404") {
         expect(await outcomes()).toEqual([expect.objectContaining(expected)]);
+        expect(await fixture.rows()).toContainEqual(
+          expect.objectContaining({ type: "learning_day", day: "2026-12-30", source_cursor: 14 })
+        );
+        const later = {
+          id: 15,
+          at: "2026-12-31T22:00:00Z",
+          text: "Keep a second verified backup in the same project.",
+        };
+        await fixture.update({ events: [event, later] });
+        const next = await fixture.run("2026-12-31", "later-decision", "2026-12-31T23:45:00Z");
+        expect(next.exitCode, next.stderr).toBe(0);
+        expect(await fixture.rows()).toContainEqual(
+          expect.objectContaining({ type: "learning_day", day: "2026-12-31", source_cursor: 15 })
+        );
+        expect(await outcomes()).toEqual([expect.objectContaining(expected)]);
       } else {
         expect(await outcomes()).toEqual([]);
         expect(await fixture.reports()).toEqual([]);
+        expect(
+          (await fixture.rows()).some(({ source_cursor }) => source_cursor !== undefined)
+        ).toBe(false);
         const lastAt = "2026-12-31T00:15:00.000Z";
         const retry = await fixture.run("2026-12-31", "last-read", lastAt);
         expect(retry.exitCode, retry.stderr).toBe(0);
@@ -73,13 +106,22 @@ test.each(["404", "503"] as const)(
             last_failure_at: lastAt,
           }),
         ]);
+        expect(await fixture.rows()).toContainEqual(
+          expect.objectContaining({ type: "learning_day", day: "2026-12-31", source_cursor: 14 })
+        );
       }
       const state = await fixture.read();
       expect(state.requests?.filter(({ argv }) => argv.at(-1) === path)).toHaveLength(
         status === "404" ? 1 : 2
       );
-      expect(state.modelInputs ?? []).toEqual([]);
+      expect(state.modelInputs ?? []).toEqual(
+        status === "404" ? [["Keep a second verified backup in the same project."]] : []
+      );
       expect(state.edits).toEqual([]);
+      const notices = (await fixture.rows()).filter(
+        ({ type, failure_type }) => type === "report" && failure_type === "cannot_judge"
+      );
+      expect(notices).toHaveLength(1);
     });
   }
 );

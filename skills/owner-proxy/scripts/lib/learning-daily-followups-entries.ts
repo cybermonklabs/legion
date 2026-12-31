@@ -35,6 +35,13 @@ export function readNoticePlan(
   return { targets: entry.targets, complete: entry.complete };
 }
 
+export function savedSpecNoticePlan(records: readonly ProxyEntry[], editKey: string) {
+  const row = records.findLast(
+    (entry) => entry.type === "learning_spec_notice_plan" && entry.edit_key === editKey
+  );
+  return row && readNoticePlan(row);
+}
+
 registerEntryType("learning_spec_notice_plan", (entry) => {
   if (
     entry.kind !== "proxy" ||

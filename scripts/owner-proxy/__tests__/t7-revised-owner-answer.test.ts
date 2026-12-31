@@ -93,6 +93,55 @@ test("daily learning offers the deselected edit as a separate revert and applies
   });
 });
 
+test("daily learning follows up after reverting an inserted paragraph", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const inserted = "Keep one restored replica available for the traffic switch.";
+    const block = "d4176b19-2a0a-46d8-94cc-000000000002";
+    await fixture.update({ insertParagraph: inserted });
+    const opened = await fixture.run();
+    expect(opened.exitCode, opened.stderr).toBe(0);
+    await fixture.answer(["Edit 1"], "Add the paragraph");
+    const added = await fixture.run("2026-12-31", "insert-answer", "2026-12-31T01:01:30Z");
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect((await fixture.read()).paragraphs).toEqual([original, untouched, inserted]);
+
+    await fixture.update({ modelFault: "empty", noticeIssue: "CASE-99", noticeBlock: block });
+    await fixture.answer([], "Withdraw the insertion", "changed owner answer");
+    const offered = await fixture.run("2027-01-01", "revised-insert-answer");
+    expect(offered.exitCode, offered.stderr).toBe(0);
+    expect((await fixture.read()).asks[1]?.options[0]?.description).toContain(
+      `Old: "${inserted}"\nNew: ""`
+    );
+
+    await fixture.answer(["Edit 1"], "Remove the paragraph", undefined, 1);
+    const removed = await fixture.run("2027-01-01", "insert-revert", "2027-01-01T00:11:00Z");
+    expect(removed.exitCode, removed.stderr).toBe(0);
+    const final = await fixture.read();
+    expect(final.paragraphs).toEqual([original, untouched]);
+    expect(final.edits).toEqual([
+      { op: "insert", after: "end", markdown: inserted },
+      { op: "delete", block },
+    ]);
+
+    const previous =
+      "dispatch://CASE/artifact/spec-service-md#b-d4176b19-2a0a-46d8-94cc-000000000002@v2";
+    const references = `/api/v1/references?to=${encodeURIComponent(previous)}`;
+    expect(final.requests?.some(({ argv }) => argv.includes(references))).toBe(true);
+    expect(final.approvalRequests).toHaveLength(2);
+    expect(final.approvalRequests?.at(-1)?.ask).toMatchObject({
+      approval: { documents: [{ version: 3, requested_version: 3 }] },
+    });
+    expect(final.approvalRequests?.at(-1)?.summary.split("\n\n")[0]).toContain(inserted);
+    expect(final.notices).toHaveLength(1);
+    expect(final.notices?.[0]?.body).toContain(previous);
+    expect(final.notices?.[0]).toMatchObject({ issue_key: "CASE-99" });
+    expect(JSON.parse(removed.stdout)).toMatchObject({ pending: 0, failures: 0 });
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({ type: "learning_spec_notice_plan", complete: true })
+    );
+  });
+});
+
 test("saved learning proposals keep their original slug or UUID wording across a restart", () => {
   const owner = "owner@example.test";
   const day = "2026-12-30";

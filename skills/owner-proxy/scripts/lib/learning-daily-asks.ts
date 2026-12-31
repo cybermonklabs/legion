@@ -2,6 +2,7 @@ import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { type Batch, batchRows } from "./learning-daily-batches.ts";
 import { scopedLearningEvent, scopedLearningEvents } from "./learning-daily-events.ts";
+import type { DailyReadConfig } from "./learning-daily-history-read.ts";
 import { getLearning, uuid } from "./learning-daily-sources.ts";
 import {
   dailyWriteEvents,
@@ -19,6 +20,7 @@ export interface LearningJournal {
   records: ProxyEntry[];
   session: string;
   owner: string;
+  readConfig: DailyReadConfig;
   beforeWrite: () => Promise<void>;
   verifyWriter: () => Promise<void>;
   append: (fields: Record<string, unknown>) => Promise<ProxyEntry>;

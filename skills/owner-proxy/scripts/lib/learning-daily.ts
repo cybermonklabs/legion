@@ -32,6 +32,7 @@ export async function runDailyLearning(
     records,
     session,
     owner,
+    readConfig: config,
     async beforeWrite() {
       checkWakeDeadline();
       const current = loadConfig(config.path);
@@ -72,6 +73,48 @@ export async function runDailyLearning(
     items.add(ref);
     failures.set(cause, items);
   }
+  const report = async (type: string, key: string, message: string, item?: string) => {
+    if (records.some((row) => row.type === "report" && row.failure_key === key)) return;
+    if (stopIsCurrent(await ledger.readDays())) {
+      await journal.append({ type: "report", failure_type: type, failure_key: key, message });
+    } else {
+      await reportUsingLedger(
+        config,
+        { type, key, at: new Date().toISOString(), kind: "proxy", item, message },
+        session,
+        ledger
+      );
+    }
+  };
+  const reportedReads = new Set<string>();
+  const recordTerminalReads = async () => {
+    for (const [ref, failure] of readFailures) {
+      if (!failure.terminal || reportedReads.has(ref)) continue;
+      const key = dispatchCreateKey("learning-spec-read", owner, ref, failure.read);
+      const { cause } = failure;
+      const times =
+        cause instanceof PersistentJudgeReadFailure
+          ? { first_failure_at: cause.firstFailureAt, last_failure_at: cause.lastFailureAt }
+          : {};
+      if (!records.some((row) => row.type === "verdict" && row.failure_key === key)) {
+        await journal.append({
+          type: "verdict",
+          state: "verdict",
+          mode: "shadow",
+          item: failure.item,
+          ...(failure.project && { project: failure.project }),
+          revision: failure.revision,
+          verdict: "cannot_judge",
+          cannot_judge_reason: failure.message,
+          failure_key: key,
+          required_read: failure.read,
+          ...times,
+        });
+      }
+      await report("cannot_judge", key, failure.message, failure.item);
+      reportedReads.add(ref);
+    }
+  };
   const plans = dayPlans(records, owner);
   const blocked = new Set<string>();
   let pending = 0;
@@ -106,6 +149,8 @@ export async function runDailyLearning(
         settlePrevious
       );
       await journal.beforeWrite();
+      await recordTerminalReads();
+      const readsComplete = ![...readFailures.values()].some(({ terminal }) => !terminal);
       try {
         records.push(
           await ledger.append(
@@ -122,8 +167,8 @@ export async function runDailyLearning(
               learning_issue: issue,
               edits,
               draft_edits: drafts,
-              source_cursor: sourceCursor,
-              source_cursor_at: sourceCursorAt,
+              source_cursor: readsComplete ? sourceCursor : undefined,
+              source_cursor_at: readsComplete ? sourceCursorAt : undefined,
               source_ids: sourceIds,
               arrived: startedAt.toISOString(),
               state: "final",
@@ -154,44 +199,7 @@ export async function runDailyLearning(
     ),
     failed
   );
-  const report = async (type: string, key: string, message: string, item?: string) => {
-    if (records.some((row) => row.type === "report" && row.failure_key === key)) return;
-    if (stopIsCurrent(await ledger.readDays())) {
-      await journal.append({ type: "report", failure_type: type, failure_key: key, message });
-    } else {
-      await reportUsingLedger(
-        config,
-        { type, key, at: new Date().toISOString(), kind: "proxy", item, message },
-        session,
-        ledger
-      );
-    }
-  };
-  for (const [ref, failure] of readFailures) {
-    if (!failure.terminal) continue;
-    const key = dispatchCreateKey("learning-spec-read", owner, ref, failure.read);
-    const { cause } = failure;
-    const times =
-      cause instanceof PersistentJudgeReadFailure
-        ? { first_failure_at: cause.firstFailureAt, last_failure_at: cause.lastFailureAt }
-        : {};
-    if (!records.some((row) => row.type === "verdict" && row.failure_key === key)) {
-      await journal.append({
-        type: "verdict",
-        state: "verdict",
-        mode: "shadow",
-        item: failure.item,
-        ...(failure.project && { project: failure.project }),
-        revision: failure.revision,
-        verdict: "cannot_judge",
-        cannot_judge_reason: failure.message,
-        failure_key: key,
-        required_read: failure.read,
-        ...times,
-      });
-    }
-    await report("cannot_judge", key, failure.message, failure.item);
-  }
+  await recordTerminalReads();
   for (const [cause, items] of failures) {
     const key = dispatchCreateKey("learning-daily-failure", owner, day, cause);
     await report("source_unreadable", key, `${cause}\n\n${[...items].join("\n")}`);

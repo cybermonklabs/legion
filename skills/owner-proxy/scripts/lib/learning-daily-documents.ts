@@ -2,7 +2,7 @@ import { asObject } from "./json.ts";
 import { getLearning } from "./learning-daily-events.ts";
 import { blockId } from "./learning-daily-find-check-input.ts";
 import { uuid } from "./learning-daily-store-identity.ts";
-import { readVisibleVersionBlocks } from "./learning-version-text.ts";
+import { readVisibleVersionBlocks, VersionTextMismatch } from "./learning-version-text.ts";
 
 export interface ProjectSpec {
   project: string;
@@ -46,7 +46,7 @@ export { plainLine } from "./learning-daily-find-check-input.ts";
 export function readSpecText(artifact: string): Promise<SpecText>;
 export function readSpecText(
   artifact: string,
-  historicalAt: string | number,
+  historicalAt: string | number | undefined,
   immutable?: unknown,
   read?: (path: string) => Promise<unknown>
 ): Promise<SpecSnapshot>;
@@ -65,14 +65,15 @@ export async function readSpecText(
           await read(historicalAt ? `${path}&as_of=${encodeURIComponent(historicalAt)}` : path)
         ) ?? {});
   const { markdown, blocks, token, delete_count, unsettled, version } = value;
+  if (unsettled === true)
+    throw new Error(`${path} did not return settled document text, revision and blocks`);
   if (
-    unsettled === true ||
     typeof markdown !== "string" ||
     !Array.isArray(blocks) ||
     (version !== null &&
       (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1))
   ) {
-    throw new Error(`${path} did not return settled document text, revision and blocks`);
+    throw new VersionTextMismatch(`${path} did not return document text, revision and blocks`);
   }
   const bytes = Buffer.from(markdown);
   const paragraphs = new Map<string, string>();
@@ -95,7 +96,7 @@ export async function readSpecText(
       type === "paragraph" &&
       (!valid || (!historical && (typeof blockToken !== "string" || !blockToken)))
     )
-      throw new Error(`${path} returned an invalid paragraph range or ID`);
+      throw new VersionTextMismatch(`${path} returned an invalid paragraph range or ID`);
     if (!valid) continue;
     const wording = bytes.subarray(from, to).toString().trim();
     byId.set(id, wording);
@@ -110,7 +111,7 @@ export async function readSpecText(
     !Number.isSafeInteger(delete_count) ||
     delete_count < 0
   ) {
-    throw new Error(`${path} did not return a write precondition`);
+    throw new VersionTextMismatch(`${path} did not return a write precondition`);
   }
   const current: SpecText = { ...snapshot, token, deleteCount: delete_count };
   return current;

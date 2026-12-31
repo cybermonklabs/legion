@@ -1,5 +1,6 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import { getLearning } from "./learning-daily-events.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import {
@@ -10,33 +11,75 @@ import {
 } from "./learning-daily-followups-entries.ts";
 import { specRef } from "./learning-daily-followups-native.ts";
 import type { FollowupWrite } from "./learning-daily-followups-send.ts";
+import {
+  type DailyReadConfig,
+  getDailyFact,
+  readDailyFact,
+} from "./learning-daily-history-read.ts";
 import { learningWriter } from "./learning-dispatch-create.ts";
+
+type NoticeBlock = Pick<AppliedSpecEdit, "artifact" | "project" | "slug" | "block" | "old">;
+
+function paragraphRef(edit: NoticeBlock, version?: number) {
+  const block = `${specRef(edit)}#b-${encodeURIComponent(edit.block)}`;
+  return version === undefined ? block : `${block}@v${version}`;
+}
 
 export function noticeFollowupKey({ editKey }: AppliedSpecEdit, { issue, owner }: NoticeTarget) {
   return dispatchCreateKey("learning-spec-notice", editKey, issue, owner);
 }
 
 export async function specNoticeTargets(
-  edit: AppliedSpecEdit,
-  known: readonly NoticeTarget[],
-  failed: (ref: string, error: unknown) => void
+  edit: NoticeBlock,
+  {
+    known = [],
+    failed,
+    pinned,
+  }: {
+    known?: readonly NoticeTarget[];
+    failed?: (ref: string, error: unknown) => void;
+    pinned?: { config: DailyReadConfig; version: number };
+  }
 ) {
-  const ref = `${specRef(edit)}#b-${encodeURIComponent(edit.block)}`;
-  const graph = asObject(await getLearning(`/api/v1/references?to=${encodeURIComponent(ref)}`));
-  const node = asObject(graph?.node);
-  const parent = asObject(node?.parent);
-  if (
-    node?.kind !== "block" ||
-    node.block_id !== edit.block ||
-    node.project !== edit.project ||
-    parent?.kind !== "artifact" ||
-    parent.id !== edit.artifact ||
-    !Array.isArray(graph?.edges)
-  )
-    throw new Error(`Dispatch did not identify the changed paragraph at ${ref}`);
+  const ref = paragraphRef(edit, pinned?.version);
+  function readFact<T>(path: string, validate: (value: unknown) => T) {
+    if (!pinned) return getLearning(path).then(validate);
+    return readDailyFact(
+      pinned.config,
+      { kind: "proxy", item: ref, project: edit.project, revision: pinned.version, arrived: null },
+      path,
+      async () => validate(await getDailyFact(path))
+    );
+  }
+
+  const edges = await readFact(`/api/v1/references?to=${encodeURIComponent(ref)}`, (value) => {
+    const graph = asObject(value);
+    const node = asObject(graph?.node);
+    const parent = asObject(node?.parent);
+    const pin = asObject(node?.pin);
+    if (
+      node?.kind !== "block" ||
+      node.block_id !== edit.block ||
+      node.project !== edit.project ||
+      parent?.kind !== "artifact" ||
+      parent.id !== edit.artifact ||
+      !Array.isArray(graph?.edges)
+    )
+      throw new UnreadableDispatchFact(`Dispatch did not identify the changed paragraph at ${ref}`);
+    if (
+      pinned &&
+      (pin?.version !== pinned.version ||
+        typeof pin.text !== "string" ||
+        pin.text.trim() !== edit.old)
+    )
+      throw new UnreadableDispatchFact(
+        `Dispatch did not prove the text of the removed paragraph at ${ref}`
+      );
+    return graph.edges;
+  });
 
   const sources = new Map<string, Set<string>>();
-  for (const value of graph.edges) {
+  for (const value of edges) {
     const edge = asObject(value);
     if (edge?.direction !== "in" || edge.kind !== "mentions") continue;
     const from = asObject(edge.node);
@@ -62,13 +105,18 @@ export async function specNoticeTargets(
   for (const [issue, candidates] of sources) {
     if (known.some((target) => target.issue === issue)) continue;
     try {
-      const fact = asObject(await getLearning(`/api/v1/issues/${issue}`));
-      const spec = fact?.primary_artifact_id;
-      if (fact?.key !== issue) throw new Error(`Dispatch did not identify issue ${issue}`);
+      const fact = await readFact(`/api/v1/issues/${issue}`, (value) => {
+        const result = asObject(value);
+        if (result?.key !== issue)
+          throw new UnreadableDispatchFact(`Dispatch did not identify issue ${issue}`);
+        return result;
+      });
+      const spec = fact.primary_artifact_id;
       if (typeof spec !== "string" || !candidates.has(spec)) continue;
       if (typeof fact.assignee === "string" && personLogin.test(fact.assignee))
         targets.push({ issue, owner: fact.assignee });
     } catch (error) {
+      if (!failed) throw error;
       complete = false;
       failed(`dispatch://${issue}`, error);
     }
@@ -81,14 +129,18 @@ export function specNotice(edit: AppliedSpecEdit, target: NoticeTarget): Followu
   const key = noticeFollowupKey(edit, target);
   const root = `/api/v1/issues/${issue}`;
   const ref = `dispatch://${issue}`;
-  const block = `${specRef(edit)}#b-${encodeURIComponent(edit.block)}@v${edit.version}`;
+  const removal = edit.text === "" && edit.old !== null;
+  const block = paragraphRef(edit, removal ? edit.version - 1 : edit.version);
+  const change = removal ? edit.old : edit.text;
+  const action = removal ? "was removed" : "changed";
+  const label = removal ? "Removed paragraph" : "Changed paragraph";
   const marker = `Owner proxy request key: ${key}`;
   const recipient = `[@${owner}](dispatch://person/${owner})`;
   return {
     write: { key, ref, operation: "learning_daily_notice" },
     root,
     route: `${root}/comments`,
-    message: `${recipient}, a paragraph that your Spec cites changed.\n\n${marker}\n\n${edit.text}\n\n[Changed paragraph](${block}) · [Source decision](${edit.source})`,
+    message: `${recipient}, a paragraph that your Spec cites ${action}.\n\n${marker}\n\n${change}\n\n[${label}](${block}) · [Source decision](${edit.source})`,
     payload: (body) => ({ body, mentions: [{ target: `person:${owner}` }] }),
     receipt(value, message) {
       const post = asObject(value);

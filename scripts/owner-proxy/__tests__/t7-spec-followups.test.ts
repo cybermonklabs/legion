@@ -349,6 +349,10 @@ async function withFixture(
           records,
           session,
           owner,
+          readConfig: {
+            path: join(dir, "owner-proxy.json"),
+            owner: { email: owner, github: "fixture" },
+          },
           beforeWrite: async () => {},
           verifyWriter: async () => {},
           async append(fields) {

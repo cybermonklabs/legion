@@ -125,8 +125,9 @@ export async function dailySelection(
     selected: [...latest.answer.selected].sort(),
     answer_event_id: latest.id,
     async stillCurrent() {
-      const current = asObject(await getLearning(`/api/v1/asks/${id}`));
-      return isDeepStrictEqual(current?.ask, ask);
+      const response = asObject(await getLearning(`/api/v1/asks/${id}`));
+      const current = asObject(response?.ask);
+      return current?.state === ask.state && isDeepStrictEqual(current?.answer, answer);
     },
   };
 }

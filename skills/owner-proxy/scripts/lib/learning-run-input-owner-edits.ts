@@ -1,5 +1,10 @@
 import { asObject } from "./json.ts";
-import { getLearning } from "./learning-daily-events.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import {
+  type DailyReadConfig,
+  getDailyFact,
+  readDailyFact,
+} from "./learning-daily-history-read.ts";
 import type { OwnerWords } from "./learning-daily-sources.ts";
 import { verifiedOwnerActor } from "./learning-daily-store-identity.ts";
 import { type DailyRunInput, withinDailyCut } from "./learning-run-input.ts";
@@ -27,6 +32,7 @@ interface ImmutableSpecVersion {
 }
 
 export interface SpecReaders {
+  config?: DailyReadConfig;
   readSnapshot: (
     artifact: string,
     version: number,
@@ -72,25 +78,65 @@ function inRun(event: NativeEvent, bounds: RunBounds) {
 }
 
 async function immutableSpecVersion(
-  artifact: string,
+  spec: SpecIdentity,
   number: number,
-  readVersion: NonNullable<SpecReaders["readVersion"]>
+  readVersion: NonNullable<SpecReaders["readVersion"]>,
+  config: DailyReadConfig | undefined,
+  expected?: { createdAt: unknown; owner: string }
 ): Promise<ImmutableSpecVersion> {
-  const version = asObject(await readVersion(`/api/v1/artifacts/${artifact}/versions/${number}`));
-  if (
-    version?.number !== number ||
-    typeof version.markdown !== "string" ||
-    typeof version.created_at !== "string" ||
-    !Number.isFinite(Date.parse(version.created_at))
-  ) {
-    throw new Error(`Dispatch did not return immutable version ${number} of the Spec`);
-  }
-  return {
-    number,
-    created_at: version.created_at,
-    markdown: version.markdown,
-    authors: version.authors,
+  const path = `/api/v1/artifacts/${spec.artifact}/versions/${number}`;
+  const read = async () => {
+    const version = asObject(await readVersion(path));
+    if (
+      version?.number !== number ||
+      typeof version.markdown !== "string" ||
+      typeof version.created_at !== "string" ||
+      !Number.isFinite(Date.parse(version.created_at))
+    ) {
+      throw new UnreadableDispatchFact(
+        `Dispatch did not return immutable version ${number} of the Spec`
+      );
+    }
+    if (
+      expected &&
+      (version.created_at !== expected.createdAt ||
+        !soleDirectAuthor(version.authors, expected.owner))
+    ) {
+      throw new UnreadableDispatchFact(
+        `Immutable Spec version ${number} disagrees with its owner event`
+      );
+    }
+    return {
+      number,
+      created_at: version.created_at,
+      markdown: version.markdown,
+      authors: version.authors,
+    };
   };
+  return config ? readDailyFact(config, ownerEditRead(spec, number), path, read) : read();
+}
+
+function ownerEditRead(spec: SpecIdentity, revision: number) {
+  return {
+    kind: "proxy" as const,
+    item: `dispatch://${spec.project}/artifact/${spec.artifact}`,
+    project: spec.project,
+    revision,
+    arrived: null,
+  };
+}
+
+async function unreadableOwnerEdit(
+  config: DailyReadConfig | undefined,
+  spec: SpecIdentity,
+  revision: number,
+  read: string,
+  message: string
+): Promise<never> {
+  const fail = async () => {
+    throw new UnreadableDispatchFact(message);
+  };
+  return config ? readDailyFact(config, ownerEditRead(spec, revision), read, fail) : fail();
 }
 
 async function exactBlocks(
@@ -114,7 +160,7 @@ export async function collectDirectSpecEdits(
   owner: string,
   bounds: RunBounds,
   unavailable: (project: string, ref: string, error: unknown, artifact: string) => void,
-  { readSnapshot, readVersion = getLearning }: SpecReaders
+  { config, readSnapshot, readVersion = getDailyFact }: SpecReaders
 ) {
   const byArtifact = new Map(specs.map((spec) => [spec.artifact, spec]));
   const words: OwnerSpecWords[] = [];
@@ -141,31 +187,46 @@ export async function collectDirectSpecEdits(
       !Number.isSafeInteger(number) ||
       number < 1
     ) {
-      unavailable(
-        spec.project,
-        root,
-        new Error("Dispatch did not identify the owner's Spec version"),
-        spec.artifact
-      );
+      try {
+        await unreadableOwnerEdit(
+          config,
+          spec,
+          event.id,
+          `Dispatch event ${event.id}`,
+          "Dispatch did not identify the owner's Spec version"
+        );
+      } catch (error) {
+        unavailable(spec.project, root, error, spec.artifact);
+      }
       continue;
     }
     if (number === 1 || !soleDirectAuthor(version?.authors, ownerId)) continue;
     try {
       if (spec.version === null || number > spec.version) {
-        throw new Error(`The current Spec snapshot does not include owner version ${number}`);
+        await unreadableOwnerEdit(
+          config,
+          spec,
+          number,
+          "current Spec text",
+          `The current Spec snapshot does not include owner version ${number}`
+        );
       }
-      const after = await immutableSpecVersion(spec.artifact, number, readVersion);
-      if (after.created_at !== version?.created_at || !soleDirectAuthor(after.authors, ownerId)) {
-        throw new Error(`Immutable Spec version ${number} disagrees with its owner event`);
-      }
-      const before = await immutableSpecVersion(spec.artifact, number - 1, readVersion);
+      const after = await immutableSpecVersion(spec, number, readVersion, config, {
+        createdAt: version?.created_at,
+        owner: ownerId,
+      });
+      const before = await immutableSpecVersion(spec, number - 1, readVersion, config);
       if (before.markdown.trimEnd() === after.markdown.trimEnd()) continue;
       const [prior, edited] = await Promise.all([
         exactBlocks(spec, before, readSnapshot),
         exactBlocks(spec, after, readSnapshot),
       ]);
       if (prior.size === 0 && edited.size === 0) {
-        throw new Error(
+        await unreadableOwnerEdit(
+          config,
+          spec,
+          number,
+          "addressable historical Spec blocks",
           `Dispatch did not return any addressable blocks for changed Spec version ${number}`
         );
       }

@@ -8,10 +8,15 @@ import {
   dailyDraftBatchKey,
   dailyEditKey,
 } from "./learning-daily-batches.ts";
-import { type DailyEdit, projectSpec, readSpecText } from "./learning-daily-documents.ts";
+import type { DailyEdit } from "./learning-daily-documents.ts";
 import { editResult, partitionSpecEdits } from "./learning-daily-drafts.ts";
-import { getLearning, learningEventHead } from "./learning-daily-events.ts";
-import { DailyReadFailure, dailyHistoryReader } from "./learning-daily-history-read.ts";
+import { learningEventHead } from "./learning-daily-events.ts";
+import {
+  DailyReadFailure,
+  dailyHistoryReader,
+  readDailySpecMetadata,
+  readDailySpecText,
+} from "./learning-daily-history-read.ts";
 import { proposeEdits } from "./learning-daily-propose.ts";
 import { planDeselectedLearningReverts } from "./learning-daily-reverts.ts";
 import { dayPlans, pendingDailyAsks, unfinishedBatch } from "./learning-daily-schedule.ts";
@@ -36,24 +41,22 @@ export async function planDailyEdits(
   const seen = new Set(plans.flatMap((plan) => plan.sourceIds));
   const head = await learningEventHead();
   const unreadProjects = new Set<string>();
-  const unavailable = (project: string, ref: string, error: unknown) => {
-    unreadProjects.add(project);
+  const unreadArtifacts = new Set(blocked);
+  let pendingRead = false;
+  const noteReadFailure = (ref: string, error: unknown) => {
+    const terminal = error instanceof DailyReadFailure && error.terminal;
+    if (!terminal) pendingRead = true;
     failed(ref, error);
+    return terminal;
+  };
+  const unavailable = (project: string, ref: string, error: unknown) => {
+    if (!noteReadFailure(ref, error)) unreadProjects.add(project);
   };
   const deferredProjects = new Set<string>();
   const readHistory = dailyHistoryReader(config);
   const historyUnavailable = (project: string, ref: string, error: unknown, artifact: string) => {
-    blocked.add(artifact);
-    deferredProjects.add(project);
-    if (error instanceof DailyReadFailure && error.terminal) {
-      unreadProjects.add(project);
-      for (const plan of plans) {
-        for (const edit of [...plan.edits, ...plan.drafts]) {
-          if (edit.project === project) blocked.add(edit.artifact);
-        }
-      }
-    }
-    failed(ref, error);
+    unreadArtifacts.add(artifact);
+    if (!noteReadFailure(ref, error)) deferredProjects.add(project);
   };
   const pendingAsks = new Set<string>();
   const unreadableRoots: string[] = [];
@@ -96,11 +99,12 @@ export async function planDailyEdits(
     historyUnavailable,
     unavailable,
     unreadProjects,
-    blocked,
+    unreadArtifacts,
     (artifact, version, immutable, project) => readHistory(artifact, project, version, immutable)
   );
   const beforeSettlement = records.length;
   await settlePrevious();
+  for (const artifact of blocked) unreadArtifacts.add(artifact);
   const appliedDuringSettlement = new Set(
     records
       .slice(beforeSettlement)
@@ -108,13 +112,16 @@ export async function planDailyEdits(
       .map(({ edit_key }) => edit_key)
   );
   const reverts = await planDeselectedLearningReverts(
+    config,
     records,
     plans,
     owner,
     config.learning_to,
     day,
-    blocked,
-    failed
+    unreadArtifacts,
+    (ref, error) => {
+      noteReadFailure(ref, error);
+    }
   );
   const { excluded, stale, races } = priorChoices(
     records,
@@ -123,10 +130,10 @@ export async function planDailyEdits(
     day,
     appliedDuringSettlement
   );
-  const renewed = await renewStaleEdits(stale, blocked, failed);
+  const renewed = await renewStaleEdits(config, stale, unreadArtifacts, noteReadFailure);
   const targets = new Set<string>();
   const choices = [...reverts, ...races, ...renewed, ...proposals].filter((edit) => {
-    if (blocked.has(edit.artifact)) return false;
+    if (unreadArtifacts.has(edit.artifact)) return false;
     const location = JSON.stringify([edit.artifact, edit.block ?? edit.text]);
     if (
       !edit.keep &&
@@ -151,7 +158,7 @@ export async function planDailyEdits(
   const { checkpoint } = dailyRunInput(records, owner, startedAt, {
     head,
     through: sources.through,
-    complete: +bounds.from < +bounds.to && unreadProjects.size === 0 && blocked.size === 0,
+    complete: +bounds.from < +bounds.to && !pendingRead && blocked.size === 0,
   });
   return { edits, drafts, sourceCursor: checkpoint?.id, sourceCursorAt: checkpoint?.at, sourceIds };
 }
@@ -251,6 +258,7 @@ function priorChoices(
 }
 
 async function renewStaleEdits(
+  config: ProxyConfig,
   stale: ReadonlyMap<string, DailyEdit>,
   blocked: ReadonlySet<string>,
   failed: (ref: string, error: unknown) => void
@@ -260,12 +268,8 @@ async function renewStaleEdits(
     if (blocked.has(edit.artifact)) continue;
     const ref = `dispatch://${edit.project}/artifact/${edit.artifact}`;
     try {
-      const spec = projectSpec(
-        await getLearning(`/api/v1/artifacts/${edit.artifact}`),
-        edit.project
-      );
-      if (!spec) continue;
-      const current = await readSpecText(edit.artifact);
+      const spec = await readDailySpecMetadata(config, edit);
+      const current = await readDailySpecText(config, edit);
       if ([...current.paragraphs.values()].includes(edit.text)) continue;
       const old = edit.block === null ? null : current.paragraphs.get(edit.block);
       if (old === undefined) continue;

@@ -17,8 +17,9 @@ export async function verifyDailySourceCoverage(
 ) {
   const item = "dispatch://owner-proxy/daily-learning";
   const read = "events.dispatch_events_public";
-  const missing = new Map<string, number>();
+  const missing = new Map<string, number[]>();
   const unread = new Set<string>();
+  const skipped = new Set<number>();
   try {
     await readDailyFact(
       config,
@@ -35,7 +36,9 @@ export async function verifyDailySourceCoverage(
         assertDailySourceCoverage(rows, events, bounds, (event) => {
           const { project, id } = event;
           if (typeof project !== "string" || !PROJECT_KEY.test(project)) return false;
-          if (!missing.has(project)) missing.set(project, id);
+          const ids = missing.get(project);
+          if (ids) ids.push(id);
+          else missing.set(project, [id]);
           return true;
         });
       }
@@ -43,10 +46,11 @@ export async function verifyDailySourceCoverage(
   } catch (error) {
     if (!(error instanceof DailyReadFailure)) throw error;
     unavailable("", item, error);
-    unread.add("");
-    return unread;
+    if (!error.terminal) unread.add("");
+    return { unread, skipped: new Set(events.map(({ id }) => id)) };
   }
-  for (const [project, id] of missing) {
+  for (const [project, ids] of missing) {
+    const [id] = ids;
     const ref = `dispatch://${project}`;
     const path = `/api/v2/projects/${project}/access`;
     try {
@@ -67,8 +71,9 @@ export async function verifyDailySourceCoverage(
     } catch (error) {
       if (!(error instanceof DailyReadFailure)) throw error;
       unavailable(project, ref, error);
-      unread.add(project);
+      if (!error.terminal) unread.add(project);
+      for (const id of ids) skipped.add(id);
     }
   }
-  return unread;
+  return { unread, skipped };
 }

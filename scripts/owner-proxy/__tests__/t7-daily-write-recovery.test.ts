@@ -133,15 +133,20 @@ test("reads back a version before recording a retry precondition refusal as stal
     await fixture.update({ editFaults: ["in_flight", "commit then refuse"] });
     await fixture.run(undefined, "original-editor");
     expect((await fixture.read()).edits).toHaveLength(0);
-    const run = await fixture.run(undefined, "restarted-editor");
+    const run = await fixture.run(undefined, "restarted-editor", "2026-12-30T00:11:00.000Z");
     expect(run.exitCode, run.stderr).toBe(0);
     const recovered = await fixture.read();
     expect(recovered.calls.filter((call) => call === editPost)).toHaveLength(2);
     expect(recovered.edits).toHaveLength(1);
     expect(recovered.approvalRequests).toHaveLength(1);
     const rows = (await fixture.rows()).filter(({ type }) => type === "learning_edit");
-    expect(rows.at(-1)).toMatchObject({ state: "applied", version: 2 });
+    expect(rows).toContainEqual(expect.objectContaining({ state: "applied", version: 2 }));
     expect(rows.some(({ state }) => state === "stale")).toBe(false);
+    const restarted = await fixture.run(undefined, "third-editor", "2026-12-30T00:12:00.000Z");
+    expect(restarted.exitCode, restarted.stderr).toBe(0);
+    const replay = await fixture.read();
+    expect(replay.calls.filter((call) => call === editPost)).toHaveLength(2);
+    expect(replay.approvalRequests).toHaveLength(1);
   });
 });
 

@@ -70,6 +70,7 @@ type NativeAnswer = { user: string; text: string; selected: string[]; at: string
 type FixtureVersion = {
   number: number;
   markdown: string;
+  paragraphIds?: string[];
   summary?: string;
   created_at?: string;
   authors?: { kind: string; id: string; proven: boolean }[];
@@ -90,6 +91,7 @@ type State = {
   approvalFaults?: string[];
   noticeFaults?: string[];
   noticeIssue?: string;
+  noticeBlock?: string;
   notices?: { id: string; body: string }[];
   missingProposalCreator?: boolean;
   proposalSlugMoves?: boolean;
@@ -103,8 +105,10 @@ type State = {
   modelLinks?: string[][];
   searchResults?: { kind: string; id: string; author?: unknown; ask?: unknown }[];
   answers?: Record<string, { answer: NativeAnswer; fault?: string }>;
+  changeAskMetadataOnRead?: boolean;
   previousAnswers?: Record<string, NativeAnswer[]>;
   withdrawAfterFirstEdit?: string[];
+  insertParagraph?: string;
   commentReadStatus?: 404 | 503;
   laterOwnerText?: string;
   wrongHistoricalBlock?: boolean;
@@ -165,23 +169,25 @@ const actor = () => ({ kind: 'session', id: env.OMP_SESSION_ID, proven: true });
 const documentAt = '2026-12-29T21:00:00.000002Z';
 const versionAt = '2026-12-29T21:00:00.000001Z';
 const markdownNow = () => state.paragraphs.join('\n\n') + '\n';
+const paragraphIds = () => state.paragraphIds ?? state.paragraphs.map((_, i) => blockId(i));
 const versionPoint = ({ number, summary = null, authors = [], created_at }) => ({
   number, named: false, summary, authors, created_at,
 });
 const baseline = () => ({ number: 1, created_at: versionAt,
-  markdown: state.baselineMarkdown ?? markdownNow() });
+  markdown: state.baselineMarkdown ?? markdownNow(),
+  paragraphIds: state.baselineParagraphIds ?? paragraphIds() });
 const versions = () => {
   const points = state.versions ?? [];
   return (points.some(({ number }) => number === 1) ? points : [baseline(), ...points])
     .slice().sort((left, right) => left.number - right.number);
 };
-const blocksFor = (markdown, historical) => {
+const blocksFor = (markdown, historical, ids) => {
   let offset = 0;
   return markdown.trimEnd().split('\n\n').map((text, i) => {
     const from = offset;
     const to = offset + Buffer.byteLength(text);
     offset = to + 2;
-    const id = historical && state.wrongHistoricalBlock && i === 0 ? blockId(99) : blockId(i);
+    const id = historical && state.wrongHistoricalBlock && i === 0 ? blockId(99) : ids?.[i] ?? blockId(i);
     return { id, type: 'paragraph', ...(historical ? {} : { token: 'token-' + i + '-' + text }), from, to };
   });
 };
@@ -261,6 +267,8 @@ if (command === 'omp') {
       ? data.sources.find((source) => source.specEdit)
       : data.sources.find((source) => source.project === project);
     if (!source) return [];
+    if (state.insertParagraph)
+      return [{ artifact, block: null, source: source.link, text: state.insertParagraph }];
     return Object.keys(paragraphs).map((block, i) => ({ artifact, block, source: source.link, text: nextText(i) }));
   });
   if (state.modelFault === 'empty') respond([]);
@@ -452,10 +460,16 @@ if (method === 'POST') {
       created_by: actor(), versions: [version] };
     return commit({ artifact: created, version }, fault);
   } else if (specArtifact && route === root + '/edits') {
-    if (!Array.isArray(body.ops) || body.ops.length !== 1 ||
-        body.ops.some((op) => op?.op !== 'replace' || typeof op.find !== 'string' || typeof op.with !== 'string' ||
-          Object.keys(op).some((name) => !['op', 'find', 'with'].includes(name))))
-      return rejected('REPLACE_FIELDS');
+    if (!Array.isArray(body.ops) || body.ops.length !== 1) return rejected('INVALID_JSON');
+    const [operation] = body.ops;
+    const fields = {
+      replace: ['op', 'find', 'with'],
+      insert: ['op', 'after', 'markdown'],
+      delete: ['op', 'block'],
+    }[operation?.op];
+    if (!fields || Object.keys(operation).length !== fields.length ||
+        fields.some((field) => typeof operation[field] !== 'string'))
+      return rejected('INVALID_OP');
     const fault = state.editFaults?.shift();
     if (fault === 'refused' || body.precondition?.document !== 'revision-' + state.edits.length)
       return rejected('PRECONDITION_FAILED', 409);
@@ -476,18 +490,23 @@ if (method === 'POST') {
     assert(directDraft || [...Object.values(state.answers ?? {})].some(({ answer }) => answer.user === owner && !answer.act));
     assert.deepEqual(body.precondition, { document: 'revision-' + state.edits.length });
     assert.equal(body.delete_count, 0);
-    const [operation] = body.ops;
-    const index = state.paragraphs.indexOf(operation.find);
+    const ids = paragraphIds();
+    const index = operation.op === 'insert' ? ids.length :
+      operation.op === 'delete' ? ids.indexOf(operation.block) : state.paragraphs.indexOf(operation.find);
     assert(index >= 0);
-    assert.deepEqual(body.ops, [{ op: 'replace', find: state.paragraphs[index],
-      with: reversing || selectedRevert ? ${JSON.stringify(initial)}[index] : nextText(index) }]);
+    const old = operation.op === 'insert' ? null : state.paragraphs[index];
+    const text = operation.op === 'insert' ? operation.markdown :
+      operation.op === 'delete' ? '' : operation.with;
+    if (operation.op === 'replace')
+      assert.equal(text, reversing || selectedRevert ? ${JSON.stringify(initial)}[index] : nextText(index));
+    if (operation.op === 'insert') assert.equal(operation.after, 'end');
     const logical = directDraft || reversing ? body.summary : markedKey(body.summary);
     assert.match(logical, writeKey);
     if (!directDraft && !reversing) assert(state.asks.some((ask) => ask.options.some(({ label, description }) => {
       if (!state.answers?.[ask.id]?.answer.selected.includes(label) ||
           body.summary !== 'Learning edit: dispatch://' + ask.issue_key + '/ask/' + ask.id + ' ' + label + '\nWrite key: ' + logical)
         return false;
-      const change = 'Old: ' + JSON.stringify(operation.find) + '\nNew: ' + JSON.stringify(operation.with);
+      const change = 'Old: ' + JSON.stringify(old) + '\nNew: ' + JSON.stringify(text);
       if (description.includes(change)) return true;
       return (state.proposals ?? []).some(({ issue, id, slug, markdown }) =>
         (description.includes('/api/v1/artifacts/' + id + '/versions/1?download=true') ||
@@ -496,8 +515,19 @@ if (method === 'POST') {
     })));
     if (directDraft && state.approveOnEdit) state.racedApproval = true;
     state.baselineMarkdown ??= markdownNow();
+    state.baselineParagraphIds ??= [...ids];
     const previousNumber = versions().at(-1).number;
-    state.paragraphs[index] = operation.with;
+    if (operation.op === 'insert') {
+      state.nextBlock ??= ids.length;
+      ids.push(blockId(state.nextBlock++));
+      state.paragraphs.push(text);
+    } else if (operation.op === 'delete') {
+      ids.splice(index, 1);
+      state.paragraphs.splice(index, 1);
+    } else {
+      state.paragraphs[index] = text;
+    }
+    state.paragraphIds = ids;
     state.edits.push(operation);
     const approved = { number: previousNumber + 1, summary: body.summary,
       created_at: env.T7_DAILY_NOW?.startsWith('2027-01-01')
@@ -506,6 +536,7 @@ if (method === 'POST') {
       authors: [{ ...actor(), ...(fault === 'commit then refuse' && inFlight[body.summary] &&
         { id: inFlight[body.summary] }) }],
       markdown: markdownNow(),
+      paragraphIds: [...ids],
     };
     (state.versions ??= []).push(approved);
     if (state.edits.length === 1 && state.withdrawAfterFirstEdit) {
@@ -516,15 +547,15 @@ if (method === 'POST') {
       state.answers[ask.id] = { answer: { ...previous, selected: state.withdrawAfterFirstEdit,
         at: '2026-12-31T01:02:00.000001Z' } };
     }
-    if (state.laterOwnerText) {
+    if (state.laterOwnerText && operation.op === 'replace') {
       state.paragraphs[index] = state.laterOwnerText;
       state.versions.push({ number: approved.number + 1, created_at: '2026-12-31T01:02:00.000001Z',
-        authors: [user()], markdown: markdownNow() });
+        authors: [user()], markdown: markdownNow(), paragraphIds: [...ids] });
     }
     delete inFlight[body.summary];
     if (fault === 'commit then refuse') return rejected('PRECONDITION_FAILED', 409);
     return commit({ applied: 1, changed: true, lost_ops: [], unchanged_ops: [],
-      token: 'revision-' + state.edits.length, written: operation.with, version: versionPoint(approved) }, fault);
+      token: 'revision-' + state.edits.length, version: versionPoint(approved) }, fault);
   } else if (specArtifact && route === root + '/approval-requests') {
     if (typeof body.summary !== 'string') return rejected('INVALID_JSON');
     if (body.summary.length > 1000) return rejected('CAP_EXCEEDED');
@@ -658,26 +689,39 @@ if (method === 'POST') {
     return refuse(state.commentReadStatus, state.commentReadStatus === 404 ? 'COMMENT_NOT_FOUND' : 'INTERNAL');
   respond({ [kind]: post, replies: [] });
 } else if (route === '/api/v1/references') {
-  params('to from kind since limit offset dependency_kind');
+  params('to from kind since dependency_kind view');
   const to = query.get('to');
   const from = query.get('from');
   bad(Boolean(to) !== Boolean(from), 'INVALID_REFERENCE');
-  const match = /^dispatch:\/\/([A-Z][A-Z0-9]*)\/artifact\/spec-service-md#b-([\w-]+)$/.exec(to ?? from);
+  const match = /^dispatch:\/\/([A-Z][A-Z0-9]*)\/artifact\/spec-service-md#b-([\w-]+)(?:@v([1-9]\d*))?$/.exec(to ?? from);
   if (!match) return refuse(400, 'INVALID_REFERENCE');
-  const [, project, block] = match;
+  const [, project, block, pinned] = match;
   integer('since', 0, 0, Number.MAX_SAFE_INTEGER, 'INVALID_SINCE');
   bad(!query.has('dependency_kind') || ['build', 'runtime'].includes(query.get('dependency_kind')));
-  if (!['CASE', 'OTHER'].includes(project) || !state.paragraphs.some((_, i) => block === blockId(i)))
-    return refuse(404, 'NOT_FOUND');
-  const edges = to && state.noticeIssue ? [{ direction: 'in', kind: 'mentions', node: {
+  bad(!query.has('view') || query.get('view') === 'node');
+  if (!['CASE', 'OTHER'].includes(project)) return refuse(404, 'NOT_FOUND');
+  const live = paragraphIds().indexOf(block);
+  const point = pinned ? versions().find(({ number }) => number === Number(pinned)) : undefined;
+  const historical = point && blocksFor(point.markdown, false, point.paragraphIds)
+    .findIndex(({ id }) => id === block);
+  if (pinned ? !point || historical < 0 : live < 0) return refuse(404, 'NOT_FOUND');
+  const pinnedText = point && point.markdown.trimEnd().split('\n\n')[historical];
+  const document = 'dispatch://' + project + '/artifact/spec-service-md';
+  const pin = point && {
+    version: point.number, ref: document + '#b-' + block + '@v' + pinned, text: pinnedText,
+    state: live < 0 ? 'removed' : state.paragraphs[live] === pinnedText ? 'unchanged' : 'changed',
+    ...(live < 0 && { removed_version: versions().find(({ number, paragraphIds }) =>
+      number > point.number && paragraphIds && !paragraphIds.includes(block))?.number }),
+  };
+  const edges = to && live >= 0 && !query.has('view') && state.noticeIssue &&
+    (!state.noticeBlock || state.noticeBlock === block) ? [{ direction: 'in', kind: 'mentions', node: {
     kind: 'block', issue_key: state.noticeIssue, document: 'dispatch://' + state.noticeIssue + '/spec',
     parent: { kind: 'artifact', id: otherSpec },
   } }] : [];
-  const offset = integer('offset', 0, 0, Number.MAX_SAFE_INTEGER);
-  respond({ node: { kind: 'block', project, block_id: block,
-    document: 'dispatch://' + project + '/artifact/spec-service-md',
-    parent: { kind: 'artifact', id: project === 'OTHER' ? otherSpec : spec } },
-    edges: edges.slice(offset, offset + integer('limit', 50, 1, 200)) });
+  respond({ node: { kind: 'block', project, block_id: block, document,
+    state: live < 0 ? 'gone' : 'live', visibility: 'project',
+    parent: { kind: 'artifact', id: project === 'OTHER' ? otherSpec : spec }, ...(pin && { pin }) },
+    edges });
 } else if (/^\/api\/v1\/projects\/[^/]+\/artifacts$/.test(route)) {
   const cut = params('unlinked include_deleted as_of');
   const project = parts[4];
@@ -703,7 +747,7 @@ if (method === 'POST') {
   }
   respond({ markdown, token: 'revision-' + (cut ? Math.max(number - 1, 0) : state.edits.length),
     delete_count: 0, version: number, ...(query.get('blocks') === 'true' &&
-      { blocks: blocksFor(markdown, Boolean(cut)) }) });
+      { blocks: blocksFor(markdown, Boolean(cut), point?.paragraphIds ?? (cut ? undefined : paragraphIds())) }) });
 } else if (specArtifact && route === root + '/asks') {
   const cut = params('state as_of');
   const filter = query.get('state') ?? 'all';
@@ -843,7 +887,7 @@ if (method === 'POST') {
     if (!point) return refuse(404, 'VERSION_NOT_FOUND');
     if (query.get('download') === 'true') stdout = point.markdown;
     else respond({ ...versionPoint(point), markdown: point.markdown,
-      ...(query.get('blocks') === 'true' && { blocks: point.number === 1 ? [] : blocksFor(point.markdown, true) }) });
+      ...(query.get('blocks') === 'true' && { blocks: point.number === 1 ? [] : blocksFor(point.markdown, true, point.paragraphIds) }) });
   } else {
     const metadata = specArtifact ? document(artifactProject, artifact) : {
       id: issue && state.proposalSlugMoves ? '5a1dd790-448b-42b4-b63c-999999999999' : first.id,
@@ -863,7 +907,8 @@ if (method === 'POST') {
   const answers = [...(state.previousAnswers?.[opened.id] ?? []), state.answers?.[opened.id]?.answer]
     .filter((answer) => answer && (!cut || timestamp(answer.at) <= timestamp(cut)));
   const answer = answers.at(-1) ?? null;
-  respond({ ask: { ...opened, state: answer ? 'answered' : 'open', answer },
+  respond({ ask: { ...opened, state: answer ? 'answered' : 'open', answer,
+    ...(state.changeAskMetadataOnRead && { referenced_by_count: state.requests.length }) },
     replies: [], edits: [], answers, followers: [], claimant: null, route: null,
     route_status: null, route_holder: null, route_status_reason: null });
 } else if (issue && route === issueRoot) {
@@ -998,7 +1043,7 @@ export async function withDailyLearningFixture(
       options?.learningTo === undefined ? "dispatch://CASE-88" : options.learningTo;
     await writeFile(
       config,
-      `owner:\n  email: ${owner}\n  github: fixture-owner\nmodel: example/model\nledger: ${ledger}\nreport_to: ${options?.reportTo ?? "file"}\nreview_at: 00:00Z\nprojects:\n  CASE: {}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: off\n  deployments: off\n${mode ? `learning: ${mode}\n` : ""}${learningTo === null ? "" : `learning_to: ${learningTo}\n`}${legacy ? `principles:\n  path: ${principles}\ngithub:\n  orgs: [example]\n` : ""}`
+      `owner:\n  email: ${owner}\n  github: fixture-owner\nmodel: example/model\nledger: ${ledger}\nreport_to: ${options?.reportTo ?? `file:${reportPath}`}\nreview_at: 00:00Z\nprojects:\n  CASE: {}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: off\n  deployments: off\n${mode ? `learning: ${mode}\n` : ""}${learningTo === null ? "" : `learning_to: ${learningTo}\n`}${legacy ? `principles:\n  path: ${principles}\ngithub:\n  orgs: [example]\n` : ""}`
     );
     await save({ paragraphs: [...initial], asks: [], faults: [], posts: [], calls: [], edits: [] });
     await Promise.all([

@@ -1,6 +1,6 @@
 import type { ProxyEntry } from "./entry.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
-import { readNoticePlan } from "./learning-daily-followups-entries.ts";
+import { savedSpecNoticePlan } from "./learning-daily-followups-entries.ts";
 import { approvalFollowupKey, specApproval, specRef } from "./learning-daily-followups-native.ts";
 import {
   noticeFollowupKey,
@@ -34,13 +34,6 @@ function editsByDocument(edits: readonly AppliedSpecEdit[]) {
   return documents.values();
 }
 
-function savedPlan(records: readonly ProxyEntry[], edit: AppliedSpecEdit) {
-  const row = records.findLast(
-    (row) => row.type === "learning_spec_notice_plan" && row.edit_key === edit.editKey
-  );
-  return row && readNoticePlan(row);
-}
-
 function pendingCount(records: readonly ProxyEntry[], edits: readonly AppliedSpecEdit[]) {
   let pending = 0;
   for (const [latest] of editsByDocument(edits)) {
@@ -50,7 +43,7 @@ function pendingCount(records: readonly ProxyEntry[], edits: readonly AppliedSpe
     edits.filter(({ old }) => old !== null).map((edit) => [edit.editKey, edit])
   );
   for (const edit of existing.values()) {
-    const plan = savedPlan(records, edit);
+    const plan = savedSpecNoticePlan(records, edit.editKey);
     if (!plan?.complete) pending++;
     for (const target of plan?.targets ?? []) {
       if (!followupSettled(records, noticeFollowupKey(edit, target))) pending++;
@@ -88,10 +81,17 @@ export async function followUpDailySpecEdits(
 
   for (const edit of edits) {
     if (edit.old === null) continue;
-    let plan = savedPlan(records, edit);
+    let plan = savedSpecNoticePlan(records, edit.editKey);
     if (!plan?.complete) {
       try {
-        const resolved = await specNoticeTargets(edit, plan?.targets ?? [], failed);
+        const resolved = await specNoticeTargets(edit, {
+          known: plan?.targets,
+          failed,
+          pinned:
+            edit.text === ""
+              ? { config: journal.readConfig, version: edit.version - 1 }
+              : undefined,
+        });
         if (!plan || resolved.complete || plan.targets.length !== resolved.targets.length) {
           await beforeWrite();
           await append({ type: "learning_spec_notice_plan", edit_key: edit.editKey, ...resolved });

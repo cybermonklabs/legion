@@ -1,6 +1,8 @@
+import type { EventType } from "./dispatch-api-events";
+
 export type EventTextEffect = "changes_text" | "no_text";
 
-export const EVENT_TYPE_MEMBERS = {
+export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "access_group.changed": "no_text",
   "architecture.sync_failed": "no_text",
   "architecture.synced": "no_text",
@@ -95,4 +97,4 @@ export const EVENT_TYPE_MEMBERS = {
   "workflow.task.github_readiness.changed": "no_text",
   "workflow.wait.acknowledged": "no_text",
   "workflow.wait.declared": "no_text",
-} as const satisfies Record<string, EventTextEffect>;
+};
