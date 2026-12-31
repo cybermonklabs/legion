@@ -1581,7 +1581,7 @@ matching event is not confirmed, recovery changes nothing and tries again.
 An unanswered probe cannot establish that a quiet consumer reached a hold's target.
 
 The daemon does not ask for the stream's info: `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` is in the
-grant, and no part of the daemon uses it.
+grant, and no part of the daemon uses it. The login of a `daemon/-/-` entry does not hold it.
 
 Once its consumers are open, the daemon requests deletion of its project's retired
 `legion-go-<project>-dispatch-server` consumer.
