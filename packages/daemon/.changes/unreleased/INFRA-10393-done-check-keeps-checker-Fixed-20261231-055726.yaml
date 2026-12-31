@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A done issue's task reconcile keeps the task of an open production check's worker, and the process its launch runs, until the check closes, so the checker stays live and a message reaches it between looks; a stop still releases it.
+  The reconcile logs at info level which tasks of a done issue it released and which it kept, each with why.
+time: 2026-12-31T05:57:26Z
+custom:
+    Issue: INFRA-10393
