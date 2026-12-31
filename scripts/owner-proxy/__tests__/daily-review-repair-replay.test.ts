@@ -370,14 +370,13 @@ async function exercise({
     }
     await writeFile(
       join(dir, "agent-secrets"),
-      `#!${process.execPath}
-const args = process.argv.slice(2);
-if (args[0] !== '--grant' || args[1] !== 'fixture-grant') process.exit(74);
-const child = Bun.spawn(args.slice(args.indexOf('--') + 1), {
-  env: { ...process.env, OWNER_PROXY_ACT_CREDENTIAL: ${JSON.stringify(fixtureCredential)} },
-  stdin: new Blob([await Bun.stdin.text()]), stdout: 'inherit', stderr: 'inherit',
-});
-process.exit(await child.exited);
+      `#!/bin/sh
+[ "$1" = --grant ] && [ "$2" = fixture-grant ] || exit 74
+shift 2
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$#" -gt 1 ] || exit 74
+shift
+OWNER_PROXY_ACT_CREDENTIAL=${Bun.$.escape(fixtureCredential)} exec "$@"
 `,
       { mode: 0o700 }
     );
