@@ -85,19 +85,19 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 	vaultWaits, hubWaits := world.file(t, "VAULT", "Potoroo backlog", nil), world.file(t, "HUB", "Sorrel backlog", nil)
 
 	for _, pull := range []outsiderMerge{
-		{number: 9071, hoursAgo: 9, title: "feat: narwhal export", delivered: world.vault, head: world.vault, session: vaultSession},
-		{number: 9072, hoursAgo: 8, title: "feat: plum jam", delivered: world.plum, head: world.plum},
-		{number: 9073, hoursAgo: 7, title: "feat: wombat import", head: world.vault},
-		{number: 9074, hoursAgo: 6, title: "feat: tapir index", delivered: world.vault},
-		{number: 9075, hoursAgo: 5, title: "feat: fig repair", delivered: fig, head: fig},
-		{number: 9077, hoursAgo: 3, title: "chore: kiwi bump"},
-		{number: 9078, hoursAgo: 10, title: "feat: serval audit", delivered: world.vault, head: world.plum},
-		{number: 9079, hoursAgo: 11, title: "feat: dingo audit", delivered: world.plum, head: world.vault},
-		{number: 9080, hoursAgo: 12, title: "fix: the tayra wording of " + world.vault, delivered: world.plum, head: world.plum},
-		{number: 9081, hoursAgo: 13, title: "feat: fossa wording", branch: "legion/" + world.vault + "-wording"},
-		{number: 9082, hoursAgo: 200, title: "feat: potoroo", delivered: vaultWaits, head: vaultWaits},
-		{number: 9083, hoursAgo: 201, title: "feat: sorrel", delivered: hubWaits, head: hubWaits},
-		{number: outsiderLeavingPull, hoursAgo: 7*24 - 1, title: "feat: sloe wine", delivered: world.plum, head: world.plum},
+		{number: 9071, ago: 9 * time.Hour, title: "feat: narwhal export", delivered: world.vault, head: world.vault, session: vaultSession},
+		{number: 9072, ago: 8 * time.Hour, title: "feat: plum jam", delivered: world.plum, head: world.plum},
+		{number: 9073, ago: 7 * time.Hour, title: "feat: wombat import", head: world.vault},
+		{number: 9074, ago: 6 * time.Hour, title: "feat: tapir index", delivered: world.vault},
+		{number: 9075, ago: 5 * time.Hour, title: "feat: fig repair", delivered: fig, head: fig},
+		{number: 9077, ago: 3 * time.Hour, title: "chore: kiwi bump"},
+		{number: 9078, ago: 10 * time.Hour, title: "feat: serval audit", delivered: world.vault, head: world.plum},
+		{number: 9079, ago: 11 * time.Hour, title: "feat: dingo audit", delivered: world.plum, head: world.vault},
+		{number: 9080, ago: 12 * time.Hour, title: "fix: the tayra wording of " + world.vault, delivered: world.plum, head: world.plum},
+		{number: 9081, ago: 13 * time.Hour, title: "feat: fossa wording", branch: "legion/" + world.vault + "-wording"},
+		{number: 9082, ago: 200 * time.Hour, title: "feat: potoroo", delivered: vaultWaits, head: vaultWaits},
+		{number: 9083, ago: 201 * time.Hour, title: "feat: sorrel", delivered: hubWaits, head: hubWaits},
+		{number: outsiderLeavingPull, ago: 7*24*time.Hour - 10*time.Minute, title: "feat: sloe wine", delivered: world.plum, head: world.plum},
 	} {
 		world.merge(t, pull)
 	}
@@ -126,14 +126,15 @@ func (world *outsiderViewWorld) file(t *testing.T, project, title string, fields
 // outsiderMerge is a merged pull request: the issues that its delivery and its stored head give it,
 // its own title and branch, and the session that made it, HUB's where it names none.
 type outsiderMerge struct {
-	number, hoursAgo         int
+	number                   int
+	ago                      time.Duration
 	title, branch            string
 	delivered, head, session string
 }
 
 func (world *outsiderViewWorld) merge(t *testing.T, pull outsiderMerge) {
 	t.Helper()
-	pr := apitest.HubPR(pull.number, world.hub.Clock.Now().Add(-time.Duration(pull.hoursAgo)*time.Hour))
+	pr := apitest.HubPR(pull.number, world.hub.Clock.Now().Add(-pull.ago))
 	pr.Title, pr.Sessions = pull.title, []string{cmp.Or(pull.session, hubSession)}
 	if pull.delivered != "" {
 		pr.IssueKey = &pull.delivered
@@ -316,7 +317,7 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": the ibis session ended")
 	for !strings.Contains(string(listed.take(t, "the listed member's freshness with the next error").sent), "the ibis session ended") {
 	}
-	world.merge(t, outsiderMerge{number: 9076, hoursAgo: 4, title: "feat: ibex export", delivered: world.vault, head: world.vault, session: vaultSession})
+	world.merge(t, outsiderMerge{number: 9076, ago: 4 * time.Hour, title: "feat: ibex export", delivered: world.vault, head: world.vault, session: vaultSession})
 	world.file(t, "VAULT", "Ibex outage", map[string]any{"priority": 0})
 	world.hub.PassQuiet(t)
 	listed.takeUntilP0(t, "Ibex outage")
@@ -353,7 +354,7 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 		"only the clock moves on": {
 			drive: func(t *testing.T, world *outsiderViewWorld) {
 				world.hub.Settle(t)
-				world.hub.Clock.Advance(2 * time.Hour)
+				world.hub.Clock.Advance(11 * time.Minute)
 			},
 			reached: func(timeline, _ string) bool { return !strings.Contains(timeline, "sloe wine") },
 		},

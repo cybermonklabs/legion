@@ -28,13 +28,20 @@ import (
 const (
 	proxyListed  = "listed@d.example"
 	proxyOutside = "outside@d.example"
+	// proxyNoCommit is a commit that the GitHub of these tests does not have.
+	proxyNoCommit = "9999999999999999999999999999999999999999"
 )
 
 var proxyPullTitles = map[int]string{
-	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep", 807: "tapir report", 808: "tapir branch", 809: "quince report",
-	810: "serval audit", 811: "dingo audit",
-	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch",
+	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep",
+	807: "tapir report", 808: "tapir branch", 809: "quince report", 810: "serval audit", 811: "dingo audit",
+	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
+	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft",
+	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link",
 }
+
+// proxyPullBranches are the branches of pull requests that GitHub alone knows.
+var proxyPullBranches = map[int]string{818: "vault-1-gharial", 819: "hub-1-quince"}
 
 func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 	t.Helper()
@@ -47,13 +54,21 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		title, ok := proxyPullTitles[number]
 		if !ok {
+			documentation := "issues/issues#get-an-issue"
+			if strings.Contains(r.URL.Path, "/pulls/") {
+				documentation = "pulls/pulls#get-a-pull-request"
+			}
+			answer(w, http.StatusNotFound, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest/`+documentation+`","status":"404"}`)
+			return
+		}
+		answer(w, http.StatusOK, fmt.Sprintf(`{"number":%d,"state":"open","title":"GitHub's %s","head":{"ref":%q}}`, number, title, proxyPullBranches[number]))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("repo") == "none" {
 			answer(w, http.StatusNotFound, `{"message":"Not Found","status":"404"}`)
 			return
 		}
-		answer(w, http.StatusOK, fmt.Sprintf(`{"number":%d,"state":"open","title":"GitHub's %s"}`, number, title))
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, http.StatusOK, `{"id":77,"app_slug":"test-app","permissions":{"pull_requests":"read","checks":"read","actions":"read"}}`)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
@@ -63,9 +78,18 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", numbered)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}", numbered)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{commit}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		if commit := r.PathValue("commit"); strings.HasPrefix(commit, proxyNoCommit[:9]) {
+			answer(w, http.StatusUnprocessableEntity, `{"message":"No commit found for SHA: `+commit+
+				`","documentation_url":"https://docs.github.com/rest/checks/runs#list-check-runs-for-a-git-reference","status":"422"}`)
+			return
+		}
 		answer(w, http.StatusOK, fmt.Sprintf(`{"check_runs":[{"id":1,"name":"the check of %s","status":"completed","conclusion":"failure"}]}`, r.PathValue("commit")))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("head_sha") == proxyNoCommit {
+			answer(w, http.StatusOK, `{"total_count":0,"workflow_runs":[]}`)
+			return
+		}
 		answer(w, http.StatusOK, fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","path":"%s.yaml"}]}`, r.URL.Query().Get("head_sha")))
 	})
 	_, key := githubtest.Key(t)
@@ -232,8 +256,8 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	outside := answers(proxyOutside, hidden)
 	for _, read := range hidden {
 		answer := outside[read]
-		if !strings.HasPrefix(answer, "404 ") || slices.ContainsFunc([]string{"narwhal", "wombat", "ocelot", "serval", "dingo", "the check of", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
-			t.Errorf("the outsider's read of %s, VAULT's, answers %q, want a 404 without a word of it", read, answer)
+		if missing := answer[:4]; missing != "404 " && missing != "422 " || slices.ContainsFunc([]string{"narwhal", "wombat", "ocelot", "serval", "dingo", "the check of", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
+			t.Errorf("the outsider's read of %s, VAULT's, answers %q, want GitHub's 404 or 422 without a word of it", read, answer)
 		}
 	}
 

@@ -25,11 +25,12 @@ import (
 // alice, whom its list names, is answered on each route what she was answered before, byte for byte
 // but for the time of the read, and bob, whom it does not name, is answered no word of VAULT's: not
 // its key, nor the title of the issue or of the pull request. He still learns that there is an error.
-// The number and the commit may stay. An agent of alice's whose token names HUB alone is answered
-// bob's bytes. While VAULT is public all are answered the same bytes. Alice is shown VAULT's key in
-// the last error alone: on the other routes the test guards against a later field that holds one.
-// VAULT's exclusion roster answers the broker service configured for it with its members, and refuses
-// alice, her agent and bob alike, naming none.
+// The number and the commit may stay. An agent of alice's whose token from the broker names HUB alone
+// is answered bob's bytes. While VAULT is public all are answered the same bytes. Alice is shown
+// VAULT's key in the last error alone: on the other routes the test guards against a later field that
+// holds one. VAULT's exclusion roster answers the broker service configured for it with its members.
+// It refuses alice as no service, and to bob and to alice's agent VAULT is a project that does not
+// exist.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testing.T) {
 	t.Parallel()
 	const (
@@ -99,7 +100,16 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
 	}
 	markers := []string{"VAULT", "Quokka", "narwhal", "guest@example.org"}
-	alice, bob, agent := outsiderPerson(t, "alice"), outsiderPerson(t, "bob"), outsiderAgent(t, rig.Handler, "alice", "HUB")
+	const agentToken, serviceToken = "a-token-of-alices-agent", "a-token-of-the-roster-reader"
+	caller := testserver.NewBrokerCaller(t)
+	scoped := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	scoped.Projects = []string{"HUB"}
+	rig.Broker.Says(agentToken, scoped)
+	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
+	agent := func(target string) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, http.MethodGet, target, agentToken, nil)
+	}
 	read := func(request func(target string) *http.Request) map[string]string {
 		t.Helper()
 		answers := map[string]string{}
@@ -138,19 +148,29 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	}
 
 	const roster = "/api/v2/projects/VAULT/exclusion-roster"
-	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.ReadOnlyToken(caller.Jkt)
 	answer.Service, answer.Session = service, service
-	rig.Broker.Says("a-quiet-roster-token", answer)
-	if response := rig.Serve(caller.Presenting(t, http.MethodGet, roster, "a-quiet-roster-token", nil)); response.Code != http.StatusOK ||
+	rig.Broker.Says(serviceToken, answer)
+	if response := rig.Serve(caller.Presenting(t, http.MethodGet, roster, serviceToken, nil)); response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), "guest@example.org") {
 		t.Fatalf("GET %s as the service configured for VAULT = %d %s, want 200 with VAULT's guest", roster, response.Code, response.Body)
 	}
-	for who, request := range map[string]func(string) *http.Request{"alice": alice, "bob": bob, "alice's agent": agent} {
-		response := rig.Serve(request(roster))
+	refused := func(request func(string) *http.Request, target string) string {
+		t.Helper()
+		response := rig.Serve(request(target))
 		code, _ := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusForbidden || code != apicode.ServiceCallerRequired.Name() || strings.Contains(response.Body.String(), "guest@example.org") {
-			t.Errorf("GET %s as %s = %d %s, want 403 SERVICE_CALLER_REQUIRED naming no member", roster, who, response.Code, response.Body)
+		if strings.Contains(response.Body.String(), "guest@example.org") {
+			t.Errorf("GET %s names VAULT's guest: %s", target, response.Body)
+		}
+		return fmt.Sprintf("%d %s", response.Code, code)
+	}
+	if got, want := refused(alice, roster), fmt.Sprintf("%d %s", http.StatusForbidden, apicode.ServiceCallerRequired.Name()); got != want {
+		t.Errorf("GET %s as alice = %s, want %s", roster, got, want)
+	}
+	for who, request := range map[string]func(string) *http.Request{"bob": bob, "alice's agent": agent} {
+		got, want := refused(request, roster), refused(request, "/api/v2/projects/NONE/exclusion-roster")
+		if got != want || !strings.HasPrefix(want, "404 ") {
+			t.Errorf("GET %s as %s = %s, want a 404 as for a project that does not exist, which is %s", roster, who, got, want)
 		}
 	}
 

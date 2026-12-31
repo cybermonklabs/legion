@@ -79,7 +79,7 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 // in a slot and one that is not P0, and the P0 issue of each in every list that a block has. The owner of both gets both as they are
 // stored, and so does every member while both projects are public. A reader outside one gets the other's alone, without the hidden
 // issue in any list or reason, with one P0 holder among two, and without the time at which it was stored. An agent of the owner's whose
-// token names that other project alone gets the reader's bytes. A block's holds are answered to nobody.
+// token from the broker names that other project alone gets the reader's bytes. A block's holds are answered to nobody.
 func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -131,8 +131,11 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 		strings.Contains(outside.Body.String(), `"project":"`+apitest.PrivateTestProject+`"`) {
 		t.Errorf("admission blocks expose a hidden project or lose visible work: %s", outside.Body)
 	}
-	token := apitest.MintListingToken(t, rig.Handler, apitest.BrokerTestPerson, "an agent of the owner's", []string{apitest.BrokerTestProject})
-	agent := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, path, nil, "Bearer "+token, ""))
+	const agentToken = "a-token-of-the-owners-agent"
+	scoped := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	scoped.Projects = []string{apitest.BrokerTestProject}
+	rig.Broker.Says(agentToken, scoped)
+	agent := rig.Send(t, agentToken, http.MethodGet, path, nil)
 	apitest.RequireTaken(t, "an agent of the owner's reads the blocks", agent, http.StatusOK)
 	if agent.Body.String() != outside.Body.String() {
 		t.Errorf("an agent of the owner's whose token names %s alone gets %s, want the reader's %s", apitest.BrokerTestProject, agent.Body, outside.Body)
