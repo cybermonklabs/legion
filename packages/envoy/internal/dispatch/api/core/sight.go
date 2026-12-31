@@ -97,6 +97,14 @@ func ViewerHidesRows(ctx context.Context) bool {
 	return held && !access.SeesEveryRow(viewer)
 }
 
+func HeldStatement(ctx context.Context, every, held string, args ...any) (string, []any) {
+	viewer, named := ViewerFrom(ctx)
+	if !named || access.SeesEveryRow(viewer) {
+		return every, args
+	}
+	return held, append(args, access.VisibilityArgument(viewer))
+}
+
 func ProjectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {

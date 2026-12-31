@@ -24,23 +24,30 @@ export interface BarActionProps {
 export function PanelAction({
   action: { label, onPress, refusal },
   appearance,
+  children,
   panel,
   role,
-  shown,
   size,
 }: {
   readonly action: BarActionProps;
-  readonly appearance: PanelTriggerAppearance;
   readonly panel: ViewPanelProps["children"];
   readonly role?: ViewPanelProps["role"];
-  readonly shown: ReactNode;
   readonly size?: ControlSize;
-}): ReactNode {
+} & (
+  | {
+      readonly appearance: Extract<PanelTriggerAppearance, { readonly kind: "bar" }>;
+      readonly children?: never;
+    }
+  | {
+      readonly appearance: Extract<PanelTriggerAppearance, { readonly kind: "class" }>;
+      readonly children: ReactNode;
+    }
+)): ReactNode {
   const [open, setOpen] = useState(false);
   return (
     <ViewPanel
       align="right"
-      {...(appearance.kind === "bar" ? { appearance, label } : { appearance, label: shown })}
+      {...(appearance.kind === "bar" ? { appearance, label } : { appearance, label: children })}
       ariaDisabled={refusal !== undefined}
       describedBy={refusal?.id}
       onOpenChange={(next) => {
@@ -78,7 +85,6 @@ export function BarAction({
           look: { filled, icon: iconOnly ? icon : undefined, lead: icon },
         }}
         panel={panel}
-        shown={label}
         size={size}
       />
     );

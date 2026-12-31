@@ -5,16 +5,154 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo, pull = "acme/widgets", 73
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	for i, tc := range []struct {
+		name, role, inputRepo string
+		join, namedPull       bool
+		needJoin              bool
+		replay, delegated     bool
+		want                  int
+	}{
+		{name: "independent tester inputs", role: "tester", inputRepo: "ACME/Widgets", want: http.StatusBadRequest},
+		{name: "independent reviewer inputs", role: "reviewer", want: http.StatusBadRequest},
+		{name: "transitive join", role: "tester", join: true, want: http.StatusOK},
+		{name: "join is a normal dependency", role: "tester", join: true, needJoin: true, want: http.StatusOK},
+		{name: "independent repositories", role: "reviewer", inputRepo: "acme/other", replay: true, want: http.StatusOK},
+		{name: "assigned pull request", role: "tester", namedPull: true, want: http.StatusOK},
+		{name: "delegated input evidence", role: "reviewer", delegated: true, want: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := map[string]any{"id": "build-b", "role": "implementer"}
+			if tc.inputRepo != "" {
+				b["repository"] = tc.inputRepo
+			}
+			if tc.delegated {
+				b["child_issue"] = apitest.CreateAtCutIssue(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key),
+					"Deliver the second input in a child issue", map[string]any{"parent": rig.Issue.Key})
+			}
+			tasks := []map[string]any{{"id": "build-a", "role": "implementer"}, b}
+			attests := []string{"build-a", "build-b"}
+			if tc.join {
+				tasks = append(tasks,
+					map[string]any{"id": "bridge", "role": "implementer", "needs": []string{"build-b"}},
+					map[string]any{"id": "join", "role": "joiner", "needs": []string{"bridge", "build-a"}},
+				)
+				if !tc.needJoin {
+					attests = append(attests, "join")
+				}
+			}
+			check := map[string]any{"id": "check", "role": tc.role, "attests": attests}
+			if tc.needJoin {
+				check["needs"] = []string{"join"}
+			}
+			if tc.namedPull {
+				check["repository"], check["pull_request"] = repo, pull
+			}
+			id := uuid.NewString()
+			path := "/plans/" + id
+			body := map[string]any{"source": "default", "generation": i + 1, "tasks": append(tasks, check)}
+			response := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+			apitest.WantStatus(t, "register the attestation plan", response, tc.want)
+			if tc.want == http.StatusBadRequest {
+				code, diagnostic := testserver.RefusalOf(t, response)
+				if code != "PLAN_INPUT" || !strings.Contains(diagnostic, "task check") ||
+					!strings.Contains(diagnostic, "build-a") || !strings.Contains(diagnostic, "build-b") ||
+					!strings.Contains(diagnostic, "Add a join") {
+					t.Fatalf("refusal = %s %q, want PLAN_INPUT naming the tasks and asking for a join", code, diagnostic)
+				}
+				if plan, found, err := workflowstore.PlanOfIssue(t.Context(), rig.Database.Pool, rig.Issue.Key, id); err != nil || found {
+					t.Fatalf("refused plan was stored: found=%t plan=%+v err=%v", found, plan, err)
+				}
+			}
+			if tc.replay {
+				apitest.SeedExec(t, rig.Database, "move the issue to the second repository", `update issues set repo = $2 where key = $1`, rig.Issue.Key, tc.inputRepo)
+				apitest.WantStatus(t, "replay the registered plan after both inputs resolve to the same repository",
+					rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK)
+				apitest.SeedExec(t, rig.Database, "restore repository inheritance", `update issues set repo = null where key = $1`, rig.Issue.Key)
+			}
+		})
+	}
+}
+
+func TestTaskPlanAcceptsAJoinThroughAnotherIssue(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	source := testserver.NewDependencyPlanIssue(t, tour, "a", "join", "test")
+	bridge := testserver.NewDependencyPlanIssue(t, tour, "bridge")
+	const repo = "acme/widgets"
+	a := apitest.WithFields(apitest.GraphTask("a"), map[string]any{"repository": repo, "merges": false})
+	b := apitest.WithFields(apitest.GraphTask("bridge", source.Need("a")), map[string]any{"repository": repo, "merges": false})
+	apitest.WantStatus(t, "register the bridge needing A", tour.Serve(bridge.Selection(t, uuid.NewString(), 2, b)), http.StatusOK)
+	check := map[string]any{"id": "test", "role": "tester", "repository": repo, "attests": []string{"a", "join"}}
+	join := map[string]any{"id": "join", "role": "joiner", "repository": repo, "merges": false}
+	apitest.WantStatus(t, "refuse without any path from the join to A",
+		tour.Serve(source.Selection(t, uuid.NewString(), 2, a, join, check)), http.StatusBadRequest)
+	join["needs"] = []string{bridge.Need("bridge")}
+	apitest.WantStatus(t, "register the join through the other issue",
+		tour.Serve(source.Selection(t, uuid.NewString(), 2, a, join, check)), http.StatusOK)
+
+	team := uuid.NewString()
+	take := func(rig testserver.DependencyPlanIssue, task string) string {
+		t.Helper()
+		slot := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, rig.TaskWorkflowRig).TaskWorkflow, task)
+		body := apitest.TakeTaskBody(team, uuid.NewString(), slot.ReadinessRevision)
+		body["dependency_inputs"] = slot.DependencyInputs
+		path := "/tasks/" + testserver.SelectedDependencyTaskPath(t, rig, task) + "/take"
+		return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task,
+			rig.Call(t, http.MethodPost, path, rig.Daemon, body), http.StatusOK)).Attempt
+	}
+	publish := func(rig testserver.DependencyPlanIssue, task, commit string) string {
+		t.Helper()
+		attempt := take(rig, task)
+		worker := rig.Worker(t, "session-"+task)
+		binding := rig.Confirm(t, attempt, team, worker)
+		apitest.WantStatus(t, "record "+task, rig.Submit(t, attempt, binding, worker,
+			report.Facts{Summary: "Completed " + task, Commit: commit, Body: "{}"}), http.StatusOK)
+		return attempt
+	}
+	const headA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const headBridge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const headJoin = "cccccccccccccccccccccccccccccccccccccccc"
+	publish(source, "a", headA)
+	publish(bridge, "bridge", headBridge)
+	joined := publish(source, "join", headJoin)
+	attempt := take(source, "test")
+	snapshot := testserver.ReadDependencyWorkflow(t, source.TaskWorkflowRig)
+	if got := apitest.TaskAttemptIn(t, *snapshot.TaskWorkflow, attempt).JoinedInputAttempt; got != joined {
+		t.Fatalf("joined input attempt = %q, want %q", got, joined)
+	}
+	worker := source.Worker(t, "session-check")
+	binding := uuid.NewString()
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the launch requested by a daemon that uses A",
+		source.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, source.Daemon, report.Binding{
+			Session: worker.Token, TeamRun: team, BindingID: binding, ReadinessRevision: source.LaunchRevision(t, attempt),
+			Repository: repo, Revision: headA, AgentKey: "tester",
+		}), http.StatusOK))
+	if confirmed.Placement == nil || confirmed.Placement.PullRequest != 0 || confirmed.Placement.Revision != headJoin {
+		t.Fatalf("old daemon's requested placement = %+v, want bound to the reported join %s", confirmed.Placement, headJoin)
+	}
+	apitest.WantStatus(t, "refuse a report that used A instead of the confirmed join", source.Submit(t, attempt, binding, worker,
+		report.Facts{Summary: "Checked only A", Commit: headA, Verdict: "pass", Body: "{}"}), http.StatusConflict)
+}
 
 func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)

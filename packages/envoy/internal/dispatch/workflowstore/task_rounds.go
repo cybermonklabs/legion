@@ -66,17 +66,61 @@ type TestingResult struct {
 }
 
 // TestingFailureTargets names the attested inputs a failed test fails: those its report names, or
-// else those whose own pull requests hold the failed checks. A failure the checks cannot trace,
-// in a report that names no task, fails every attested input, so that the report is still decided.
+// else those whose own pull requests hold the failed checks. A failure the checks cannot trace, in
+// a report that names no task, fails the test's one target; with several attested inputs nothing
+// shows which of them failed, so it fails none and is not valid.
 func TestingFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string, tested TestingResult) ([]string, bool) {
 	if len(named) != 0 {
 		return TaskFailureTargets(w, a, named)
 	}
-	if tested.Traced && len(tested.Failed) != 0 {
+	if !tested.Traced {
+		targets, single := TaskFailureTargets(w, a, nil)
+		if !single {
+			return nil, false
+		}
+		return targets, true
+	}
+	if len(tested.Failed) != 0 {
 		return tested.Failed, true
 	}
 	targets, _ := TaskFailureTargets(w, a, nil)
 	return targets, true
+}
+
+// UntracedTestFailure is a current tester report whose failure returns no task: Checks failed at
+// Head, no attested input owns the failure, and the report names no failed task.
+type UntracedTestFailure struct {
+	Attempt *TaskAttempt
+	Head    string
+	Checks  []string
+}
+
+// UntracedTestFailures lists the current reports of tests that attest several tasks whose checks
+// failed where no attested input owns the failure, in a report that names no failed task. Such a
+// report returns no task: the task stays in testing until its checks change or a later report
+// names the tasks it failed.
+func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
+	if !w.Open {
+		return nil
+	}
+	var failures []UntracedTestFailure
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		latest := a.LatestLaunch()
+		if !a.Current || a.Report == nil || len(a.Report.FailedTasks) != 0 || !PlanTask(a.Definition).Testing() ||
+			latest == nil || latest.Placement == nil || latest.Retired || uint64(latest.Number) != a.Report.Launch ||
+			w.HeldRetro(a) || w.testingDecisionFinal(a) || !w.testingInputsMatchPlan(a) {
+			continue
+		}
+		if _, single := TaskFailureTargets(w, a, nil); single {
+			continue
+		}
+		decision, _, tested := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement), false)
+		if decision == report.TaskFail && !tested.Traced {
+			failures = append(failures, UntracedTestFailure{Attempt: a, Head: tested.Head, Checks: tested.NotPassed})
+		}
+	}
+	return failures
 }
 
 // reportFailureTargets names the attested inputs that a's failed report fails, as its decision chose them.

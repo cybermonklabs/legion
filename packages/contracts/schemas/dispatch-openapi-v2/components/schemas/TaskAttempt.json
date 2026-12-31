@@ -51,6 +51,9 @@
       },
       "type": "array"
     },
+    "joined_input_attempt": {
+      "type": "string"
+    },
     "launches": {
       "items": {
         "$ref": "#/components/schemas/AttemptLaunch"
