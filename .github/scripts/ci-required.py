@@ -72,21 +72,26 @@ OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
-PUBLISH_ORDER = {
-    'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
-    'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
+BROKER_REFERENCE_SOURCES = 'packages/envoy'
+BROKER_REFERENCE_PACKAGE = 'docs/site'
+GRANT = 'packages/envoy/natsgrant'
+RELATED_TESTS = {
+    'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
+                'check_biome_design_test', 'dispatch_broker_role_test'},
+    FENCE: {'formal_model_dispatch_fence'},
+    OUTBOX: {
+        'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
+        'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
+    },
+    'packages/daemon': {'worker_omp_pin_test'},
+    'packages/envoy/infra/core': {'core_test'},
+    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
 }
-# docs/site/cipher_reference.bzl reads the broker's Go sources, all under packages/envoy, and cipher-refgen stops on
-# one it cannot describe, such as a setting with no comment. A change there selects the small checks that run it.
-BROKER_TREE = 'packages/envoy'
-BROKER_PACKAGE = 'docs/site'
-BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
-# The selector names these for changes in other packages, so a change that removed or renamed one would drop that
-# coverage and still pass. check_demotions refuses that as it refuses a demotion.
-BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
+NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
-BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build', '//docs/site:build_keeps_no_remote_test'}
+BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
 KNOWN_FAILURES = {
 }
@@ -267,16 +272,16 @@ def related_targets(changed, definitions, script_tests):
     if script_tests:
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
-        targets[FENCE] = {'formal_model_dispatch_fence'}
+        targets[FENCE] = RELATED_TESTS[FENCE]
     if changed & {'', 'bazel/tools'}:
-        targets['packages/daemon'] = {'worker_omp_pin_test'}
-    if 'packages/envoy/natsgrant' in changed:
-        targets['packages/envoy/infra/core'] = {'core_test'}
-        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
+        targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
+    if GRANT in changed:
+        for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
+            targets[package] = RELATED_TESTS[package]
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
-        targets[OUTBOX] = PUBLISH_ORDER
-    if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
-        targets[BROKER_PACKAGE] = BROKER_CHECKS
+        targets[OUTBOX] = RELATED_TESTS[OUTBOX]
+    if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
+        targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -399,26 +404,27 @@ def base_tests(base, packages, related, extra_tests):
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
     labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
-    return labels.difference(KNOWN_FAILURES)
+    return labels.difference(KNOWN_FAILURES - NAMED_LABELS)
 
 
 def check_demotions(missing, packages):
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
-    for label in sorted(missing - present - BROKER_LABELS):
-        print(f'Removed or renamed required test: {label}', file=sys.stderr)
-    kept = missing & (present | BROKER_LABELS)
-    for label in sorted(kept & DEMOTION_EXCEPTIONS):
-        print(f'Approved change to required test: {label}', file=sys.stderr)
-    refused = kept - DEMOTION_EXCEPTIONS
+    refused = False
+    for label in sorted(missing):
+        if label not in present and label not in NAMED_LABELS:
+            message = 'Removed or renamed required test'
+        elif label in DEMOTION_EXCEPTIONS:
+            message = 'Approved change to required test'
+        else:
+            refused = True
+            message = ('Required test is no longer small and nonmanual' if label in present else
+                       'Removed or renamed a required test that the selector names')
+        print(f'{message}: {label}', file=sys.stderr)
     if refused:
-        for label in sorted(refused & present):
-            print(f'Required test is no longer small and nonmanual: {label}', file=sys.stderr)
-        for label in sorted(refused - present):
-            print(f'Removed or renamed a required test that the selector names: {label}', file=sys.stderr)
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
-                 'approved and merged separately on main, or for a label in BROKER_LABELS, merge a selector that '
-                 'no longer names it. Or keep a small nonmanual test at that label '
+                 'approved and merged separately on main, or for a label that RELATED_TESTS names, merge a selector '
+                 'that no longer names it. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
 
 

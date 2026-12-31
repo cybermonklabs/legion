@@ -33,12 +33,9 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 ## GitHub Actions
 
 On a pull request, the GitHub Actions workflow runs the small tests of each changed Bazel package on the head merged into its base branch; on a merge bot staging push, and in `Main cache` after a merge, the workflows build affected targets and run their small tests.
-When the step has the secret below and an OIDC token, on a pull request that is not a draft, the comparison base's `.github/scripts/ci-required.py` also selects `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
-Without the secret, as on a pull request from a fork or from Dependabot, it selects none of them, since the runner has no cache for the build's inputs, and the docs workflow on `main` builds the site after the merge; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them.
-Once the secret is set, a docs site build that fails on `main` fails the `ci` of every such pull request.
-To take the build out until its repair, open a change that only adds `//docs/site:build` to `KNOWN_FAILURES` in `.github/scripts/ci-required.py` and changes nothing else.
-For such a change, the selector also reads that list from the tested merge, so the change passes without the build, and each pull request after its merge omits the build.
-Remove the label with the repair.
+When the step has the secret below and an OIDC token, the comparison base's `.github/scripts/ci-required.py` also selects the docs site's checks on each pull request that is not a draft, as `CONTRIBUTING.md` says under "Pull requests and merging".
+Without the secret, as on a pull request from a fork or from Dependabot, it selects none of them, since the runner has no cache for the build's inputs.
+Once the secret is set, a docs site build that fails on `main` fails the `ci` of every such pull request until a change takes `//docs/site:build` out with `KNOWN_FAILURES`, as `CONTRIBUTING.md` says.
 With the repository secret `BUILD_SERVICE`, `.github/scripts/build-service.sh` signs in to the operator's build service with the job's GitHub OIDC token, and each build and test of the "Build and test" step runs its actions there, on instance `rocq/legion-ci`.
 The secret holds the identity provider, the service account, the project of the build service's caller values and the workers' image: names that no file of this public repository may hold. The instance name is not private, and the script holds it.
 The `ci`, `package-part` and `main-cache` jobs and the larger tests grant `id-token: write`. Without the secret (a fork's pull request), or in a job without that permission, the step says so and the actions run on GitHub's runner, with no remote cache. Once both are there, a sign-in that fails fails the step.
@@ -76,7 +73,7 @@ So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 Both tests in `//tools/testservices/sandboxcanary` use `no-remote` to check the runner's own sandbox and its mounted `/etc/hosts`. They must not use an executor's sandbox or a remote test result. Unlike `local`, `no-remote` keeps the sandbox enabled.
-`//docs/site:build` uses `no-remote` too, because no run has shown that its browser and PostgreSQL fit an executor; `test_tags` would drop a `no-remote-exec` it was given, and `//docs/site:build_keeps_no_remote_test` fails if the tag goes.
+`//docs/site:build` uses `no-remote` too, because no run has shown that its browser and PostgreSQL fit an executor; `test_tags` would drop a `no-remote-exec` it was given, and `docs/site/BUILD.bazel` stops loading if the tag goes.
 The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `test_tags` (`bazel/sh/deadline.bzl`, which `bazel/sh/defs.bzl` re-exports) adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.
 A test that traces a program, as strace does, is tagged `requires-ptrace`: no capability above promises `ptrace`, and an executor's seccomp filter can refuse it.
 `property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy`, `DispatchReleaseFetch`, `DispatchReleaseSource` and `ProofSdkOfflineFetch` carry `no-remote-exec` beside `requires-network`.
