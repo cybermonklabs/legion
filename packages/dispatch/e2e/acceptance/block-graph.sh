@@ -626,7 +626,7 @@ read_source_projects() {
   while :; do
     get "/api/v2/projects?limit=200&offset=${#projects[@]}"
     want_status 200 R12 "list the projects"
-    listing="$(jq -er '"\(.total) \([.items[].key] | join(" "))"' "$work/body")" ||
+    listing="$(jq -er '"\(.total | numbers) \([.items[].key] | join(" "))"' "$work/body")" ||
       fail R12 "list the projects" "$(body)"
     read -r total listing <<<"$listing"
     read -ra keys <<<"$listing"
@@ -637,7 +637,7 @@ read_source_projects() {
   for key in "${projects[@]}"; do
     get "/api/v2/projects/$key/architecture-sources?limit=1"
     want_status 200 R12 "list the architecture sources of $key"
-    sources="$(jq -er '.total' "$work/body")" ||
+    sources="$(jq -er '.total | numbers' "$work/body")" ||
       fail R12 "list the architecture sources of $key" "$(body)"
     ((sources == 0)) || source_projects+=("$key")
   done

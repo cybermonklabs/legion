@@ -900,6 +900,93 @@ test.each([
   }
 );
 
+test("the sources show although the project list, once read, could not be read again before them", async () => {
+  const server = sourceServer([architectureSource]);
+  const asked = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<void>();
+  const page = await sourcesOf(
+    async (project) => {
+      asked.resolve();
+      await read.promise;
+      return server.list(project);
+    },
+    server.put,
+    server.remove
+  );
+  try {
+    await act(() => asked.promise);
+    page.listProjects.mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "boom" }));
+    await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+    expect(page.queryClient.getQueryState(projectsQuery().queryKey)?.status).toBe("error");
+
+    read.resolve();
+    expect(await page.section.findByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
+    expect(page.section.getByRole("textbox", { name: "Source repository" })).toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("Retry of a failed first read says the sources are loading, not that there are none", async () => {
+  const user = userEvent.setup();
+  const server = sourceServer([]);
+  const retried = Promise.withResolvers<void>();
+  let failing = true;
+  const page = await sourcesOf(
+    async (project) => {
+      if (failing) throw new ApiError(500, { code: "INTERNAL", error: "boom" });
+      await retried.promise;
+      return server.list(project);
+    },
+    server.put,
+    server.remove
+  );
+  try {
+    await page.section.findByRole("alert");
+    failing = false;
+    await user.click(page.section.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(1));
+    expect(await page.section.findByText("Loading architecture sources…")).toBeInTheDocument();
+    expect(page.section.queryByText("No architecture sources yet.")).not.toBeInTheDocument();
+
+    retried.resolve();
+    expect(await page.section.findByText("No architecture sources yet.")).toBeInTheDocument();
+    expect(page.section.queryByText("Loading architecture sources…")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a new project whose first read is out says the sources are loading where no project has one", async () => {
+  const server = sourceServer([]);
+  const opsAsked = Promise.withResolvers<void>();
+  const opsRead = Promise.withResolvers<void>();
+  const page = await sourcesOf(
+    async (project) => {
+      if (project === "OPS") {
+        opsAsked.resolve();
+        await opsRead.promise;
+      }
+      return server.list(project);
+    },
+    server.put,
+    server.remove
+  );
+  try {
+    await page.section.findByText("No architecture sources yet.");
+    page.listProjects.mockResolvedValue([core, ops]);
+    await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+    await act(() => opsAsked.promise);
+    expect(page.section.getByText("Loading architecture sources…")).toBeInTheDocument();
+    expect(page.section.queryByText("No architecture sources yet.")).not.toBeInTheDocument();
+
+    opsRead.resolve();
+    expect(await page.section.findByText("No architecture sources yet.")).toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
 test("a refresh that Dispatch could not make shows the reason on the source's row", async () => {
   const server = sourceServer([architectureSource]);
   const reason = "the Dispatch GitHub App cannot read legion/arch";

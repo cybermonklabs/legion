@@ -85,7 +85,7 @@ export function ArchitectureSourcesSection(): ReactNode {
     queries: (projects.data ?? []).map(({ key }) => projectArchitectureSourcesQuery(key)),
   });
   const [opened, setOpened] = useState(false);
-  if (!opened && projects.isSuccess && !sources.isPending) setOpened(true);
+  if (!opened && projects.data !== undefined && !sources.isPending) setOpened(true);
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -190,7 +190,11 @@ export function ArchitectureSourcesSection(): ReactNode {
               </TableHead>
               <TableBody>
                 {sources.rows.length === 0 ? (
-                  <TableEmpty colSpan={5}>No architecture sources yet.</TableEmpty>
+                  <TableEmpty colSpan={5}>
+                    {sources.isPending
+                      ? "Loading architecture sources…"
+                      : "No architecture sources yet."}
+                  </TableEmpty>
                 ) : (
                   sources.rows.map((source) => {
                     const busy = formHeld || refreshing(source);
