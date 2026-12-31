@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -204,18 +203,9 @@ func outsideAMove(key string, record roles.Group) error {
 }
 
 func (w groupWriter) look(ctx context.Context, key string) (groupState, error) {
-	g := groups{seen: NewSeen(w.now)}
-	for i, name := range groupBuckets {
-		g.stores[i] = &groupStore{name: name, unfit: losesRecords, open: func(ctx context.Context) (*Bucket, error) {
-			bucket, err := openBucket(ctx, w.conn, name, nil, slog.New(slog.DiscardHandler))
-			if err == nil {
-				bucket.looks = true
-			}
-			return bucket, err
-		}}
-	}
+	g := looksAt(w.conn, NewSeen(w.now), losesRecords)
 	before := w.now()
-	read, joined := g.both(ctx)
+	read, joined := g.both(ctx, groupKeys)
 	after := w.now()
 	state := groupState{key: key, stores: g.stores, read: [len(groupBuckets)]storedGroup{read[0].records[key], read[1].records[key]}, counts: joined[key].Group}
 	for _, other := range groupKeys {
