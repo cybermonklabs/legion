@@ -129,7 +129,7 @@ var designDocumentRoutes = func() []string {
 		add(http.MethodGet, version+"/artifacts/{id}", "", "/blocks/{block_id}", "/changes", "/events", "/references", "/subscribers",
 			"/versions/{number}", "/comments", "/asks", "/reviews", "/spec-form")
 		add(http.MethodPatch, version+"/artifacts/{id}", "")
-		add(http.MethodDelete, version+"/artifacts/{id}", "", "/subscribers/{session_id}")
+		add(http.MethodDelete, version+"/artifacts/{id}", "")
 		add(http.MethodPost, version+"/artifacts/{id}", "/comments", "/asks", "/reviews", "/edits", "/approval-requests", "/plan-reviews")
 		add(http.MethodGet, version+"/issues/{key}/artifacts", "")
 		add(http.MethodPost, version+"/issues/{key}/artifacts", "")
@@ -141,6 +141,7 @@ var designDocumentRoutes = func() []string {
 	add(http.MethodGet, "/api/v2/artifacts/{id}", "/versions")
 	add(http.MethodPut, "/api/v2/artifacts/{id}", "/decisions/{block_id}/state")
 	add(http.MethodPost, "/api/v2/artifacts/{id}", "/versions", "/rebuilds", "/restores")
+	add(http.MethodDelete, "/api/v2/artifacts/{id}", "/subscribers/{session_id}")
 	add(http.MethodGet, "/api/v1/issues/{key}/artifacts", "/{slug}", "/{slug}/text", "/{slug}/blocks", "/{slug}/versions/{number}")
 	add(http.MethodPost, "/api/v1/issues/{key}/artifacts", "/{slug}/edits", "/{slug}/versions", "/{slug}/premortem-convert")
 	add(http.MethodGet, "/api/v1/projects/{key}/artifacts", "/{slug}", "/{slug}/text", "/{slug}/blocks", "/{slug}/summary", "/{slug}/versions/{number}")
