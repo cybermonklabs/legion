@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -198,7 +199,7 @@ func heldOwe(t *testing.T, run *heldRun) {
 type heldRun struct {
 	r       *approvalCommitRig
 	path    heldPath
-	settler *api.CheckStatesSettlerForTest
+	settler *delivery.CheckStatesSettlerForTest
 	github  *heldGitHub
 	worker  *heldWorker
 	mains   []string
@@ -247,7 +248,7 @@ func newHeldRun(t *testing.T, path heldPath) *heldRun {
 			path.whileHeld(t, run)
 		}
 	}
-	run.settler = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, hooks)
+	run.settler = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, hooks)
 
 	tree := r.git(t, "merge-tree", "--write-tree", run.mains[1], r.reported)
 	head := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", run.mains[1], "-m", "Merge a main newer than the recorded base")

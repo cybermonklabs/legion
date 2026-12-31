@@ -12,7 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type CheckStatesSchedule struct {
@@ -112,4 +115,9 @@ func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.Attribu
 		subjects = append(subjects, *subject)
 	}
 	return subjects, nil
+}
+
+func ReadReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
+	held, err := cievents.ReadEvidence(ctx, q, repo, head)
+	return workflowstore.ReviewCIEvidence(held), err
 }
