@@ -227,17 +227,27 @@ func (r *rig) dies() {
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
 		r.t.Fatal(err)
 	}
-	commands := filepath.Join(r.dir, "shell.jsonl")
-	ran, err := os.ReadFile(commands)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		r.t.Fatal(err)
+	files := map[string][]byte{"shell.jsonl": nil, "writers.jsonl": nil}
+	for name := range files {
+		data, err := os.ReadFile(filepath.Join(r.dir, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.t.Fatal(err)
+		}
+		files[name] = data
 	}
 	told := r.daemon.ends()
 	if err := r.end(); err != nil {
 		r.t.Fatal(err)
 	}
-	if ran != nil {
-		if err := os.WriteFile(commands, ran, 0o600); err != nil {
+	for name, data := range files {
+		file := filepath.Join(r.dir, name)
+		if err := os.RemoveAll(file); err != nil {
+			r.t.Fatal(err)
+		}
+		if data == nil {
+			continue
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
 			r.t.Fatal(err)
 		}
 	}
