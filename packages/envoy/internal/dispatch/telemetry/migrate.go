@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,80 +41,26 @@ const readRecordedStatement = "SELECT version, name, checksum, applied_checksum 
 // can hold it.
 type Lock func(ctx context.Context, fn func(ctx context.Context, held func(context.Context) error) error) error
 
+// EmbeddedSchema is the event store's migrations that this build holds, in version order.
+func EmbeddedSchema() ([]pgmigrate.Migration, error) {
+	migrations, err := embeddedSchema()
+	if err != nil {
+		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
+	}
+	return migrations, nil
+}
+
 func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
-	migrations, err := embeddedSchema()
+	migrations, err := EmbeddedSchema()
 	if err != nil {
-		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
+		return nil, err
 	}
-	return migrate(ctx, client, lock, migrations)
+	return MigrateWith(ctx, client, lock, migrations)
 }
 
-// Unlocked is a Lock that holds no key, for a store that has one runner.
-func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
-	return fn(ctx, func(context.Context) error { return nil })
-}
-
-// MigrateBefore applies the embedded migrations older than version, as the store of the release
-// before that migration holds them, with no key held: a test then stores rows as that release would
-// and applies the rest with Migrate (timeline_stored_test.go, repository_ci_test.go).
-func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, error) {
-	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
-}
-
-// baseLacks is how many of the newest migrations MigrateBase leaves out where the change adds none, so
-// that one pass of the runner over its store applies several: cmd/dispatch's boot test applies one.
-const baseLacks = 2
-
-// MigrateBase applies the embedded migrations whose versions the schema files named in base have, with
-// no key held: the store that the change's own migrations meet (telemetrytest/cmd/storestate). A file
-// renamed since then keeps its version, and a store that recorded the version skips it. Where the
-// change adds a file, the store holds every version of base, so that a file older than base's newest
-// runs after it, as a running store applies it. Where base has every version, or names no file, the
-// baseLacks newest stay out.
-func MigrateBase(ctx context.Context, client *Client, base []string) ([]int, error) {
-	migrations, err := embeddedSchema()
-	if err != nil {
-		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
-	}
-	held := make(map[int]bool, len(migrations))
-	added := false
-	for _, migration := range migrations {
-		held[migration.Version] = slices.ContainsFunc(base, func(name string) bool {
-			return strings.HasPrefix(name, strconv.Itoa(migration.Version)+"_")
-		})
-		added = added || !held[migration.Version]
-	}
-	if len(base) == 0 || !added {
-		for index, migration := range migrations {
-			held[migration.Version] = index < len(migrations)-baseLacks
-		}
-	}
-	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return held[migration.Version] })
-}
-
-func migrateRelease(ctx context.Context, client *Client, holds func(pgmigrate.Migration) bool) ([]int, error) {
-	migrations, err := embeddedSchema()
-	if err != nil {
-		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
-	}
-	release := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool { return !holds(migration) })
-	applied, err := migrate(ctx, client, Unlocked, release)
-	if err != nil {
-		return applied, err
-	}
-	recorded, err := readRecorded(ctx, client)
-	if err != nil {
-		return applied, err
-	}
-	for _, row := range recorded {
-		if !slices.ContainsFunc(release, func(migration pgmigrate.Migration) bool { return migration.Version == row.Version }) {
-			return applied, fmt.Errorf("the store records clickhouse migration %d, which the release asked for does not hold", row.Version)
-		}
-	}
-	return applied, nil
-}
-
-func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
+// MigrateWith applies those of migrations that the store does not record, in their order, while lock
+// holds the key.
+func MigrateWith(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
 	for _, migration := range migrations {
 		if migration.NonTransactional {
 			return nil, fmt.Errorf("clickhouse migration %s carries the Postgres runner's non-transactional marker, which this runner has no use for; none applied", migration.Name)

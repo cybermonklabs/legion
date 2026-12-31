@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useContext } from "react";
 
 import type { MyReplyRow } from "../../api/types";
+import { dsHeight } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
@@ -17,9 +18,11 @@ export interface RowDismiss {
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
 export function DismissControl({
-  shown = false,
+  inHead = false,
+  shown = inHead,
   thread,
 }: {
+  inHead?: boolean;
   shown?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
@@ -39,7 +42,7 @@ export function DismissControl({
         <button
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
-          className={`min-h-11 shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-8 ${linkText} ${linkHoverText} ${
+          className={`${inHead ? `ds-control ${dsHeight}` : "min-h-11 md:min-h-8"} shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText} ${
             shown
               ? ""
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
