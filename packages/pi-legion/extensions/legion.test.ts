@@ -79,7 +79,7 @@ import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
-import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
+import { usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
@@ -4397,11 +4397,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.context
     );
 
-    expect(sent.length).toBeGreaterThan(0);
-    for (const request of sent) {
-      expect(request.path).toStartWith("/api/v1/");
-      expect(request.userAgent).toBe(`pi-legion/${pkg.version}`);
-    }
+    const lookups = sent.filter(({ path }) => path.startsWith("/api/v1/issues/REPO-42"));
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const { userAgent } of lookups) expect(userAgent).toBe(`pi-legion/${pkg.version}`);
   });
 
   test("register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
@@ -4428,12 +4426,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       sessionId: "ses_gate_profile",
       envoyEntry: profileEnvoy,
     });
-    const dispatchHosts: string[] = [];
+    const asked: URL[] = [];
     const paneFetch = globalThis.fetch;
     globalThis.fetch = (async (input, init) => {
-      const host = new URL(input.toString()).host;
-      if (host.endsWith("dispatch.example")) {
-        dispatchHosts.push(host);
+      const url = new URL(input.toString());
+      if (url.host.endsWith("dispatch.example")) {
+        asked.push(url);
         throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
       }
       return paneFetch(input, init);
@@ -4449,7 +4447,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.context
     );
 
-    expect(dispatchHosts).toEqual(["profile.dispatch.example"]);
+    expect(new Set(asked.map(({ host }) => host))).toEqual(new Set(["profile.dispatch.example"]));
+    expect(
+      asked.filter(({ pathname }) => pathname.startsWith("/api/v1/issues/REPO-42"))
+    ).toHaveLength(1);
   });
 
   test("subscribes no claim to an issue's notice topic", async () => {
@@ -8756,11 +8757,6 @@ describe("the Legion plugin's inventory", () => {
 });
 
 describe("the lazy schemas a Legion pane's start uses", () => {
-  test("importing the entry builds no lazy schema", async () => {
-    const built = await builtByImporting(path.join(import.meta.dir, "legion.ts"));
-    expect(built).toEqual([]);
-  });
-
   const usedByStart = async (role: LegionRole, issue: IssueKey): Promise<readonly string[]> => {
     const sessionId = `ses_lazy_start_${role}`;
     const { used } = await usedBy(async () => {

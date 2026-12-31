@@ -235,6 +235,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
 			return false, ignoreUnclaimed(err)
 		}
+		if schemaMovedFrom(schema) != nil {
+			return false, nil
+		}
 		return false, tx.Commit(ctx)
 	}
 	if !open {
@@ -256,21 +259,14 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	if beforeFound && afterFound {
-		stateOnly := serverStateOnly(before, after)
-		if schemaMovedFrom(schema) != nil {
-			return false, nil
-		}
-		if stateOnly {
+		if serverStateOnly(before, after) {
 			return drop()
 		}
 		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
 	}
 	payload.ArtifactID = artifactID
 	payload.Name = owner.Name
-	event := model.Event{IssueKey: owner.IssueKey, Type: "artifact.human_edited", Actor: actor, Payload: payload}
-	if owner.IssueKey == nil {
-		event.ArtifactID = &artifactID
-	}
+	event := documentOwnerEvent(model.ArtifactHumanEdited, owner, artifactID, actor, payload)
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", claimEditNotice, artifactID).QueryRow(claimed)
@@ -280,6 +276,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return nil
 	}); err != nil {
 		return false, ignoreUnclaimed(err)
+	}
+	if schemaMovedFrom(schema) != nil {
+		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit edit notice: %w", err)

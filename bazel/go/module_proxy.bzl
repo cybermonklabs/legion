@@ -33,6 +33,40 @@ name the versions a move map's module_merge can read in its go mod tidy
 in that repository.
 When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
+The action keeps its scratch in a directory it makes below its own working directory (a sandbox's
+execution root, or the execution root itself when the action runs unsandboxed) and points TMPDIR
+there, so the copy of the srcs and what module-proxy.sh and go write are not in the TMPDIR Bazel
+passes on from the client, or /tmp where the client sets none. Every mode keeps its Go module cache
+there, and graph mode also its GOCACHE and the pristine and worker trees. When Bazel cancels a build,
+on SIGINT or SIGTERM to the client or on another action's failure without --keep_going, it ends
+the running action with SIGKILL, which no trap catches; processwrapper-sandbox gives an action the
+host's TMPDIR, so a scratch tree there would stay after each cancelled build. Bazel removes
+what stays below the working directory itself: in a sandbox, when an action of the same mnemonic
+reuses the stashed sandbox, or in the first build that sets up sandboxing after its server starts
+again, which can delete it in the background; unsandboxed, when the next build plants the execution
+root's symlink forest again. --sandbox_debug keeps it, as it keeps each sandbox. The EXIT trap
+removes the tree when the action ends of itself.
+module-proxy.sh leaves GOPATH empty, so go takes $HOME/go, in the scratch, as GOPATH and keeps its
+checksum-database state below it (pkg/sumdb); GOMODCACHE is set to the scratch as well. Where the
+user's output base holds a colon, GOPATH's list separator, so does the scratch path: go then drops
+the GOPATH it took from HOME, but keeps that state below the part of the path before the colon,
+outside the scratch. module_cache.bzl sets GOPATH below its own scratch, and go fails at once on
+a set GOPATH that a colon splits, so that action fails with such an output base.
+
+The go commands read proxy.golang.org and sum.golang.org, and go does not try a read again when the
+network breaks it off. module-proxy.sh runs each such command through fetch, which runs it again
+when its error output shows a network break and no failed verification: at most three tries in
+all, GO_MODULE_PROXY_RETRY_WAIT seconds apart (5 by default). Each try is a new go process over the
+same GOMODCACHE, so it reads what the try before did not finish, and go verifies each zip and go.mod
+against the same sums. Each try's error output is passed on, and only the last try's standard
+output. A break is matched at the end of go's line where its words also end a parse error:
+"unexpected EOF" ends a broken read, but a go.mod with an open quote reads "unexpected EOF in
+string". fetch never tries a checksum mismatch again. For each module version go refused with one,
+fetch names the sums line, as <file>:<line> below the tree, that pins it with the hash go refused:
+go prints that hash on the line after "verifying <module>@<version>: checksum mismatch" and
+"downloaded:", as "<sums file>: h1:...". Another sums line may pin the same version with the hash
+go downloaded, and is not named.
+
 graph: no proxy, but what Go's module commands make of the workspace files, for
 //bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download
 all` in the root workspace, in the worker image's (worker_drops), which holds the files of the
@@ -60,6 +94,9 @@ the main repository's, which bazel/sh/harness.sh copies whole into each harness'
 pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
+The downloader's TMPDIR there is the repository's own directory, and the downloader removes its
+scratch below it when it ends. Bazel deletes the directory, with the rest of the repository's,
+before it fetches the repository again, so scratch that a cancelled fetch leaves there goes then.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
@@ -73,8 +110,10 @@ pinned=$PWD/$3
 downloader=$PWD/$4
 mode=$5
 shift 5
-work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+work=$(mktemp -d "$PWD/go-module-proxy.XXXXXX")
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir "$work/tmp"
+export TMPDIR=$work/tmp
 for pair in "$@"; do
   src=${pair%%=*}
   dest=$work/src/${pair#*=}
@@ -273,7 +312,7 @@ def _pinned_go_module_proxy_impl(rctx):
             rctx.path("input"),
             rctx.path("files"),
             rctx.name,
-        ], environment = environment)
+        ], environment = dict(environment, TMPDIR = str(rctx.path("."))))
         if result.return_code:
             fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
         rctx.delete("input")

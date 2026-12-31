@@ -14,7 +14,7 @@ import {
 } from "@legion/pi-shared/test/host-registry";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { CHILD_STOPPED_UNANSWERED, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
+import { type ChildRefusal, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import type { EnvoyModule } from "../test/envoy-module";
 import type { WorkerTask } from "../test/envoy-session-worker";
 import {
@@ -158,7 +158,13 @@ function mailListener(window: number) {
     events,
     stored,
     registered: () => topics.has(TOPIC),
-    send: (sender: string, text: string, delivered = 0, eventId?: string): number => {
+    send: (
+      sender: string,
+      text: string,
+      delivered = 0,
+      eventId?: string,
+      changed: object = {}
+    ): number => {
       const seq = stored.length + 1;
       const line = text.split("\n")[0] ?? "";
       stored.push({
@@ -174,6 +180,7 @@ function mailListener(window: number) {
           payload_summary: line.length > 160 ? `${line.slice(0, 159)}…` : line,
           payload: text === line && line.length <= 160 ? "" : text,
           trace_id: `trace-${seq}`,
+          ...changed,
         }),
         storedAt: new Date().toISOString(),
         delivered,
@@ -476,9 +483,14 @@ async function startParent(
           discovery.close();
           link.close();
         },
-        end: (how: "parked" | "finished", refusal?: string) => {
-          if (refusal !== undefined) {
-            link.postMessage({ kind: "direct-written", requestID: writing, error: refusal });
+        end: (how: "parked" | "finished", childRefusal?: ChildRefusal) => {
+          if (childRefusal !== undefined) {
+            link.postMessage({
+              kind: "direct-written",
+              requestID: writing,
+              error: "the task subagent refused the message",
+              childRefusal,
+            });
           }
           const roster = testAgentRoster();
           const status = how === "parked" ? "parked" : "aborted";
@@ -888,6 +900,28 @@ describe("mail for a task subagent that has ended", () => {
       await clock.steps(120_000, 1_000);
       expect(parent.cards).toEqual([]);
       expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a message with no source that names a publisher as its session does not reach the subagent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      let woken: Awaited<ReturnType<typeof parent.startChild>> | undefined;
+      parent.state.wake = async () => {
+        woken ??= await parent.startChild();
+      };
+      listener.send("slack", "no source says who sent this", 0, undefined, {
+        source: undefined,
+      });
+      listener.send("ses_peer", "are you there?");
+
+      await clock.steps(8_000, 500);
+      await clock.wait("both messages' answers", () => settledSeqs(listener).length === 2);
+      expect(woken?.got).toHaveLength(1);
+      expect(woken?.got[0]).toContain("are you there?");
+      expect(parent.cards).toEqual([]);
     })
   );
 
@@ -1943,8 +1977,8 @@ describe("mail for a task subagent that has ended", () => {
   }
 
   for (const [seconds, refusal, says] of [
-    [2, CHILD_STOPPED_UNANSWERED, "refused"],
-    [8, CHILD_STOPPED_UNANSWERED, "refused"],
+    [2, "stopped-unanswered", "refused"],
+    [8, "stopped-unanswered", "refused"],
     [8, undefined, "said nothing of"],
   ] as const) {
     test(

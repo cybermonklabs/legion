@@ -70,7 +70,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		ran = append(ran, migration.DownName)
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := dbcompare.SchemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+		} else if diff := dbcompare.SchemaDiff(pgmigrate.WithoutComments(before), pgmigrate.WithoutComments(schemaDump(t, databaseURL))); diff != "" {
 			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
@@ -269,7 +269,7 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 	return results
 }
 
-const downFileRanges = 16
+const downFileRanges = 24
 
 var (
 	downFilePartIndex = flag.Int("down-file-part-index", 0, "zero-based part of the down-file walk")

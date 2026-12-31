@@ -107,10 +107,10 @@ func (projection DispatchEventProjection) Needed() bool { return projection != "
 // It may change the decoded fields, not stored, the JSON they were decoded from, whose member
 // order the replacement keeps. An event of any kind has its references_changed filtered, and the
 // member goes with its last entry: the event of a text that names no item has none. The members
-// that say that a list was cut go too, unless the reader sees every project.
+// that say that a list was cut go too, unless seesCutReferences answers that the reader sees every project.
 // RedactDispatchActors hides the session actors.
-func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource, seesUnplaced func() bool) (json.RawMessage, error) {
-	referencesHidden, err := redactEventReferences(payload, sees, seesUnknownReplySource, seesUnplaced)
+func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource, seesCutReferences, seesUnplaced func() bool) (json.RawMessage, error) {
+	referencesHidden, err := redactEventReferences(payload, sees, seesCutReferences, seesUnplaced)
 	if err != nil {
 		return nil, err
 	}
@@ -259,8 +259,11 @@ func decodeDispatchActor(raw json.RawMessage) (DispatchWorkflowActor, error) {
 
 func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) bool) bool {
 	var key string
-	if len(value) == 0 || json.Unmarshal(value, &key) != nil {
+	if len(value) == 0 {
 		return false
+	}
+	if json.Unmarshal(value, &key) != nil {
+		return true
 	}
 	project, ok := IssueProject(key)
 	return ok && !sees(project)
@@ -291,7 +294,9 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	}
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
-		if json.Unmarshal(raw, &cause) == nil && hidden(cause.Issue) {
+		err := json.Unmarshal(raw, &cause)
+		isWord := kind == DispatchIssueStopped && raw[0] == '"'
+		if (err != nil && !isWord) || hidden(cause.Issue) {
 			delete(payload, "cause")
 			delete(payload, "reason")
 			changed = true
@@ -313,7 +318,10 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	}
 	if raw := payload["forced"]; len(raw) != 0 {
 		var forced map[string]json.RawMessage
-		if json.Unmarshal(raw, &forced) == nil && redactIssueEventList(forced, "past", hiddenKey) {
+		if json.Unmarshal(raw, &forced) != nil {
+			delete(payload, "forced")
+			changed = true
+		} else if redactIssueEventList(forced, "past", hiddenKey) {
 			encoded, err := EncodeInStoredOrder(raw, forced)
 			if err != nil {
 				return false, err
@@ -325,10 +333,10 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	return changed, nil
 }
 
-func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesEverything, seesUnplaced func() bool) (bool, error) {
+func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesCutReferences, seesUnplaced func() bool) (bool, error) {
 	allowed := func(answer func() bool) bool { return answer != nil && answer() }
 	changed := false
-	if _, cut := payload[referencesChangedTruncated]; cut && !allowed(seesEverything) {
+	if _, cut := payload[referencesChangedTruncated]; cut && !allowed(seesCutReferences) {
 		delete(payload, referencesChangedTruncated)
 		delete(payload, referencesChangedTruncatedKinds)
 		changed = true
@@ -373,7 +381,11 @@ func redactIssueEventList(payload map[string]json.RawMessage, field string, hidd
 		return false
 	}
 	var values []json.RawMessage
-	if json.Unmarshal(raw, &values) != nil || len(values) == 0 {
+	if json.Unmarshal(raw, &values) != nil {
+		payload[field] = json.RawMessage(`[]`)
+		return true
+	}
+	if len(values) == 0 {
 		return false
 	}
 	kept := slices.DeleteFunc(values, hidden)

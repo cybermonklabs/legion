@@ -753,7 +753,7 @@ func (s *Server) relatedKeywordSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees)
+	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees, nil)
 }
 
 type relatedMatches struct {
@@ -812,6 +812,7 @@ func (s *Server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
+	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
 	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -833,13 +834,43 @@ func (s *Server) relatedMeaningSearch(
 	}
 	identity := s.Deps.Embedder.Identity()
 	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
-	response, err := s.RelatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, meaning...)
+	if fill != fillNotDone {
+		scope := SearchParameters{Project: project, Viewer: viewer, Clock: s.Clock()}.withStatementArms()
+		queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+		if err != nil {
+			return displaymodel.SearchResponse{}, model.Viewer{}, err
+		}
+		vectors := append(append(meaningVectorBindings(queue.reach()), true), queue.answers(searchMeaningVectorArms)...)
+		response, err := s.RelatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
+		return response, viewer, err
+	}
+	response, err := s.RelatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, nil, meaning...)
 	return response, viewer, err
+}
+
+func (s *Server) runRelatedMeaningQueue(
+	ctx context.Context, tx pgx.Tx, fill fillState, parameters SearchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
+) (*meaningQueue, error) {
+	bound, _ := s.SearchBounds(ctx)
+	clock := parameters.boundClock()
+	deadline := clock.Now().Add(bound)
+	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
+	queue.fillUnread = fill == fillUnread
+	if err := queue.join(ctx, tx, vector); err != nil {
+		return nil, err
+	}
+	if causes := queue.degraded(); len(causes) > 0 {
+		return nil, fmt.Errorf("the meaning half left slices out: %s", strings.Join(causes, ", "))
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
+		return nil, err
+	}
+	return queue, nil
 }
 
 func (s *Server) RelatedSearch(
 	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	matches relatedMatches, excluded []string, trees bool, meaning ...any,
+	matches relatedMatches, excluded []string, trees bool, vectors []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -857,17 +888,13 @@ func (s *Server) RelatedSearch(
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
+	args = append(args, vectors...)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	parameters := SearchParameters{
-		Text: relatedSearchQuery(picked.Terms), Limit: suggestionSearchDepth, Trees: trees,
-		Clock: s.Clock(), Deadline: s.Clock().Now().Add(s.relatedAllowance()),
-	}
-	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters,
-		searchSnippetQuery{term: snippetTerm, tsquery: &picked.TSQuery})
+	response, err := scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}

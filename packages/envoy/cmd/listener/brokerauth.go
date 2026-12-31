@@ -177,13 +177,14 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	}
 	proofs := newSpentProofs(kv)
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL:        b.config.BrokerURL,
-		Account:          b.config.account(),
-		Origins:          b.config.origins(),
-		Replay:           proofs,
-		ServesDelegation: true,
-		Address:          listenerSourceAddress,
-		Logger:           b.logger,
+		BrokerURL:           b.config.BrokerURL,
+		Account:             b.config.account(),
+		Origins:             b.config.origins(),
+		Replay:              proofs,
+		ServesDelegation:    true,
+		AsksCurrentProjects: true,
+		Address:             listenerSourceAddress,
+		Logger:              b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
@@ -456,10 +457,15 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
-func registryWriteRule(r *http.Request, logger *logging.Logger) (refusal, project string) {
+func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.Logger) (refusal, project string) {
 	caller, ok := brokerCaller(r)
 	if !ok {
-		return "", ""
+		if !decideLegionKey(policy, false).refuses() {
+			return "", ""
+		}
+		logger.Warn("listener: a caller without a broker token writes the Legion agent registry",
+			slog.String("path", r.URL.Path))
+		return legionRegistryRefusal, ""
 	}
 	if daemonCaller(r) {
 		if project := legionclaim.ProjectToken(caller.Projects[0]); project != "" {

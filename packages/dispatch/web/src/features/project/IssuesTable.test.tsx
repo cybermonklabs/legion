@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -444,7 +445,7 @@ test("Create anyway is held, not disabled, while another table action runs, and 
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
   await nameTheEpic(user, "Existing epic");
   const anyway = await screen.findByRole<HTMLButtonElement>("button", { name: "Create anyway" });
-  await user.click(screen.getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(screen.getByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: "Rename" }));
   await nameTheEpic(user, "Payments");
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
@@ -515,7 +516,7 @@ test("Merge… is refused and says why until an epic is picked, and then asks", 
   );
   const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
   if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
   const merge = screen.getByRole<HTMLButtonElement>("button", { name: "Merge…" });
   expect(heldNotDisabled(merge, "Merge…")).toBe(true);
   expect(merge).toHaveAccessibleDescription("Choose an epic first.");
@@ -792,7 +793,7 @@ test("an epic's Start all includes queued siblings hidden by a priority filter",
     "?group=epic&f.priority=0"
   );
   restores.push(() => send.mockRestore());
-  await user.click(await screen.findByRole("button", { name: "Epic actions ▾" }));
+  await user.click(await screen.findByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: "Start all its queued issues next" }));
   await waitFor(() => expect(new Set(written)).toEqual(new Set(["CORE-2", "CORE-3"])));
 });
@@ -860,6 +861,67 @@ test("a live unseen ancestor keeps the same scroll box and marks unknown ancestr
   expect(screen.getByTestId("issues-table-scroll")).toBe(box);
   expect(box.scrollLeft).toBe(300);
 });
+
+test.each([
+  ["a refresh of the issues", "with"],
+  ["a refresh of the issues", "without"],
+  ["the epics above them", "with"],
+  ["the epics above them", "without"],
+  ["the first read of the issues", "with"],
+  ["the first read of the issues", "without"],
+] as const)(
+  "Retry of %s that failed hands the focus on in the table, %s a connection",
+  async (failed, connection) => {
+    const parent = failed === "the epics above them" ? "CORE-9" : undefined;
+    const get = spyOn(api, "getIssue").mockRejectedValue(new Error("unreachable"));
+    restores.push(() => get.mockRestore());
+    const online = onlineManager.isOnline();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { client, listing } = table([issue("CORE-1")], "", {
+      inMain: true,
+      open:
+        failed === "the first read of the issues"
+          ? Promise.reject(new Error("unreachable"))
+          : undefined,
+    });
+    try {
+      if (failed === "a refresh of the issues") {
+        await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+        listing.mockRejectedValue(new Error("unreachable"));
+        await act(() => client.refetchQueries());
+      } else if (parent !== undefined) {
+        await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+        act(() => {
+          client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+            issue("CORE-1", { parent }),
+          ]);
+        });
+      }
+      const retry = await screen.findByRole("button", { name: /^Retry/ });
+      const answer = Promise.withResolvers<void>();
+      listing.mockImplementation(() => answer.promise.then(() => [issue("CORE-1")]));
+      get.mockImplementation((key) => answer.promise.then(() => savedIssue(key) as never));
+      act(() => {
+        retry.focus();
+        onlineManager.setOnline(connection === "with");
+      });
+      await userEvent.setup().keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(retry.isConnected).toBe(failed !== "the first read of the issues");
+      await act(async () => onlineManager.setOnline(true));
+      await act(async () => answer.resolve());
+      await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      stopFocusFixup();
+    }
+  }
+);
 
 test("a late Done listing applies the requested URL page instead of clamping it early", async () => {
   const done = Promise.withResolvers<IssueSummary[]>();
@@ -999,7 +1061,7 @@ test("a refused merge move leaves the source open and does not post the close re
   );
   const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
   if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
   await user.click(screen.getByRole("option", { name: "Target" }));
   await user.click(screen.getByRole("button", { name: "Merge…" }));
@@ -1099,7 +1161,7 @@ test("a merge with a stopped move says the move may have been made and the sourc
   );
   const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
   if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
   await user.click(screen.getByRole("option", { name: "Target" }));
   await user.click(screen.getByRole("button", { name: "Merge…" }));
@@ -1130,7 +1192,7 @@ test("a merge with a stopped move and one whose key ran out says each move's own
   );
   const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
   if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
   await user.click(screen.getByRole("option", { name: "Target" }));
   await user.click(screen.getByRole("button", { name: "Merge…" }));
@@ -1461,7 +1523,7 @@ test("Rename epic hands the focus on once its write lands", async () => {
     issue("CORE-2", { parent: "CORE-1" }),
   ];
   table(rows, "?group=epic", { inMain: true });
-  const actions = await screen.findByRole("button", { name: "Epic actions ▾" });
+  const actions = await screen.findByRole("button", { name: "Epic actions" });
   await user.click(actions);
   await user.click(screen.getByRole("button", { name: "Rename" }));
   const dialog = await screen.findByRole("dialog", { name: "Rename the epic" });
@@ -1486,7 +1548,7 @@ test("Rename epic hands the focus on once its write lands", async () => {
   }
   await afterFrameAndTasks();
   expect(actions).not.toBeInTheDocument();
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Epic actions ▾" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Epic actions" }));
 });
 
 test("Rename epic submitted in its dialog hands the focus on when its write lands past the press's bound", async () => {
@@ -1503,7 +1565,7 @@ test("Rename epic submitted in its dialog hands the focus on when its write land
     table(rows, "?group=epic", { inMain: true });
     const user = userOnFakeClock();
     await tick(100);
-    const actions = screen.getByRole("button", { name: "Epic actions ▾" });
+    const actions = screen.getByRole("button", { name: "Epic actions" });
     act(() => actions.focus());
     await user.keyboard("{Enter}");
     act(() => screen.getByRole("button", { name: "Rename" }).focus());
@@ -1524,7 +1586,7 @@ test("Rename epic submitted in its dialog hands the focus on when its write land
     expect(screen.getByRole("link", { name: "CORE-1 · Payments" })).toBeInTheDocument();
     expect(actions).not.toBeInTheDocument();
     expect(
-      document.activeElement === screen.getByRole("button", { name: "Epic actions ▾" }),
+      document.activeElement === screen.getByRole("button", { name: "Epic actions" }),
       `Focus was ${focusedName()}`
     ).toBe(true);
   } finally {
@@ -1624,7 +1686,9 @@ const stripLines = () =>
     .filter((line) => !line.classList.contains("invisible"))
     .map((line) =>
       [...line.classList]
-        .filter((name) => /^(?:[\w-]+:)*(?:h|mt|mb|leading|overflow)-/.test(name))
+        .filter((name) =>
+          /^(?:[\w-]+:)*(?:(?:h|mt|mb|leading|overflow)-|text-(?:xs|sm|lg|xl)$)/.test(name)
+        )
         .sort()
     );
 
@@ -1671,9 +1735,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
     const waiting = stripLines();
     expect(waiting).toEqual([
-      ["h-7", "leading-7", "mb-2"],
+      ["h-7", "mb-2"],
       ["h-11", "md:h-7", "touch-floor:h-11"],
-      ["leading-4", "mt-2"],
+      ["mt-2", "text-xs"],
     ]);
     const reserve = {
       cells: [
@@ -1686,7 +1750,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
       text: "",
     };
     expect(legendReserve()).toEqual(reserve);
-    expect(counts.className).toContain("truncate");
+    const countsLine = () => screen.getByTestId(STRIP_TEST_ID).firstElementChild?.firstElementChild;
+    expect(countsLine()).toBe(counts);
+    expect([...counts.classList].sort()).toEqual(["min-w-0", "text-sm", "truncate"]);
     expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
       "truncate"
     );
@@ -1698,7 +1764,7 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(legendNames(bar)?.className.split(" ")).toEqual(
       expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
     );
-    expect(screen.getByTestId(STRIP_TEST_ID).firstElementChild?.className).toContain("truncate");
+    expect(countsLine()?.className).toBe(counts.className);
   } finally {
     await act(async () => later.resolve());
   }
@@ -2131,7 +2197,7 @@ test("Start all its queued issues next moves the epic's queued children and repo
   );
   const heading = (await screen.findByRole("link", { name: "CORE-1 · Queue epic" })).closest("tr");
   if (!heading) throw new Error("The epic has no heading row");
-  await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: "Start all its queued issues next" }));
   await waitFor(() =>
     expect(
@@ -2173,7 +2239,7 @@ test("Finish retries a refused action's writes eight at a time", async () => {
     "tr"
   );
   if (!heading) throw new Error("The source epic has no heading row");
-  await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
   await user.click(screen.getByRole("option", { name: "Merge target" }));
   await user.click(screen.getByRole("button", { name: "Merge…" }));
@@ -2462,7 +2528,7 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   );
   const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
   if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
   await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
   await user.click(screen.getByRole("option", { name: "Target" }));
   await user.click(screen.getByRole("button", { name: "Merge…" }));
@@ -2524,7 +2590,7 @@ test("an arrow key on the move or merge list's trigger writes nothing", async ()
   );
   const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
   if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
   const merge = screen.getByRole("button", { name: pickNamed("Merge into another epic") });
   merge.focus();
   await user.keyboard("{ArrowDown}");
@@ -2586,7 +2652,7 @@ test("the List's Move to epic and Merge into another epic each hold a text box t
     [
       "Merge into another epic",
       async () => {
-        await user.click(within(source).getByRole("button", { name: "Epic actions ▾" }));
+        await user.click(within(source).getByRole("button", { name: "Epic actions" }));
       },
     ],
   ] as const) {
@@ -3717,7 +3783,7 @@ async function mergeInto(
   const link = await screen.findByRole("link", { name: new RegExp(`^${source} · `) });
   const heading = link.closest("tr");
   if (!heading) throw new Error(`The epic ${source} has no heading row`);
-  await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
   await pick(user, "Merge into another epic", target);
   await picked?.();
   await user.click(screen.getByRole("button", { name: "Merge…" }));
@@ -4218,7 +4284,7 @@ test.each([
       .getByRole("link", { name: new RegExp(`^${merge.source} · `) })
       .closest("tr");
     if (!source) throw new Error("The source epic has no heading row");
-    const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
+    const trigger = within(source).getByRole("button", { name: "Epic actions" });
     const toggles = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
     expect(toggles.at(-1)?.closest("tr") === source).toBe(merge.drawnLast);
     const landed: EventTarget[] = [];
@@ -4235,7 +4301,7 @@ test.each([
     const target = screen
       .getByRole("link", { name: new RegExp(`^${merge.target} · `) })
       .closest("tr");
-    await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
+    await waitFor(() => expect(focusedName()).toBe("Epic actions"));
     expect(target?.contains(document.activeElement)).toBe(true);
     await afterFrameAndTasks();
     expect(target?.contains(document.activeElement)).toBe(true);
@@ -4273,7 +4339,7 @@ async function mergeDrawnBeforeClose(
     screen.getByRole("link", { name: new RegExp(`^${key} · `) }).closest("tr");
   const source = lineOf(sourceKey);
   if (!source) throw new Error("The source epic has no heading row");
-  const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
+  const trigger = within(source).getByRole("button", { name: "Epic actions" });
   const landed: Element[] = [];
   const note = ({ target }: FocusEvent) => {
     if (target instanceof Element) landed.push(target);
@@ -4305,7 +4371,7 @@ test("an epic group's Merge whose moves the list draws before the source closes 
   const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user);
   await letClose();
   const target = lineOf("CORE-2");
-  await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
+  await waitFor(() => expect(focusedName()).toBe("Epic actions"));
   expect(target?.contains(document.activeElement)).toBe(true);
   await afterFrameAndTasks();
   expect(target?.contains(document.activeElement)).toBe(true);

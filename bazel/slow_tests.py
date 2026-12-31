@@ -30,6 +30,10 @@ An added part of a family with a whole-target row at the change base needs its o
 Case limits always name the whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
+
+targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
+whose label is no test target of the tree. A row for //pkg:name also stays while a target
+//pkg:name_shard_<n> exists; a row that names one part needs that part.
 """
 
 import argparse
@@ -661,6 +665,26 @@ def base_graph_at(base, scratch):
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], check=False, capture_output=True)
 
 
+def targetless_rows(graph, rows):
+    """A refusal for each row whose label is no test target of the tree. A row for //pkg:name also
+    stays while a target //pkg:name_shard_<n> exists, since it covers those parts; a row that names
+    one part needs that part. Labels are compared as Bazel writes them, so a target that moved to
+    another package leaves its old row refused. Such a row outlives the test it was written for: it
+    allows nothing, and it reads as an allowance that still holds."""
+    tests = set(graph.tests())
+    families = {unshard(label) for label in tests}
+    refused = []
+    for label, case in sorted(rows):
+        if label in tests:
+            continue
+        if re.search(SHARD_PART, label):
+            refused.append(f"{EXCEPTIONS}: {label} {case}: no test target is {label}; remove the row")
+        elif label not in families:
+            refused.append(f"{EXCEPTIONS}: {label} {case}: no test target is {label} or one of its "
+                           "_shard_<n> parts; remove the row")
+    return refused
+
+
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
@@ -713,10 +737,7 @@ def check(graph, base_graph, head=None, base=None):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    for label, count in sorted(shards.items()):
-        if count > old_shards.get(label, 1):
-            problems.append(f"{label}: shard_count rose from {old_shards.get(label, 1)} to {count}; each shard "
-                            "gets the whole limit, so use no more shards than the change base")
+    moved_from = {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, _) in sorted(rows.items()):
         if (label, case) in prohibited:
@@ -754,12 +775,21 @@ def check(graph, base_graph, head=None, base=None):
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
+            elif label in shards and label not in before and (
+                source[0] not in now or shards.get(source[0]) == 1
+            ):
+                moved_from[label] = source[0]
         elif source not in base_rows or (path_of(source[0]), source[1]) in {(path_of(l), c) for l, c in rows}:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}, which is no row of "
                             "the change base that this change removes")
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
+    for label, count in sorted(shards.items()):
+        old = old_shards.get(moved_from.get(label, label), 1)
+        if count > old:
+            problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
+                            "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
     freed = sum(above(budget) and not (label in now and above(now[label]))
                 for label, budget in before.items() if label != NATIVE_REFILL) - len(added)

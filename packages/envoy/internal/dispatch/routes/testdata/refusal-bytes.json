@@ -1,23 +1,4 @@
 {
-  "api-v1-ended": {
-    "status": 410,
-    "content_type": "application/json",
-    "headers": {
-      "Deprecation": [
-        "@1795824000"
-      ],
-      "Link": [
-        "\u003c/api/v2\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route\",\"hint\":\"GET /api/v2\"}\n"
-  },
-  "api-v1-ended-member": {
-    "status": 410,
-    "content_type": "",
-    "headers": {},
-    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route\",\"hint\":\"GET /api/v2\"}"
-  },
   "auth-callback-unconfigured": {
     "status": 503,
     "content_type": "application/json",
@@ -40,7 +21,7 @@
     "status": 400,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback access_denied: fixed issuer refusal\"}\n"
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback was refused by the sign-in issuer\"}\n"
   },
   "auth-params-missing-code": {
     "status": 400,
@@ -64,7 +45,7 @@
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: oidc: exchange code: oauth2: \\\"invalid_grant\\\"\"}\n"
+    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: the sign-in issuer's answer could not be used\"}\n"
   },
   "auth-signin-record-failed": {
     "status": 500,
@@ -314,6 +295,12 @@
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_ENDED\",\"error\":\"the GitHub link was ended while it completed; start again in Settings\"}\n"
   },
+  "github-link-complete-exchange-unanswered": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"GitHub could not exchange the code; start again in Settings\"}\n"
+  },
   "github-link-complete-form-too-large": {
     "status": 400,
     "content_type": "application/json",
@@ -356,11 +343,29 @@
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_PERSON_CHANGED\",\"error\":\"this GitHub link was started by another person or session; start again in Settings\"}\n"
   },
+  "github-link-complete-refused": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_REFUSED\",\"error\":\"GitHub refused to exchange the code; start again in Settings\"}\n"
+  },
   "github-link-complete-unconfigured": {
     "status": 503,
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server\"}\n"
+  },
+  "github-link-complete-user-refused": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_REFUSED\",\"error\":\"GitHub refused to read the account at /user; start again in Settings\"}\n"
+  },
+  "github-link-complete-user-unanswered": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"GitHub could not read the account at /user; start again in Settings\"}\n"
   },
   "github-link-start-machine-credential": {
     "status": 403,
@@ -379,6 +384,12 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)\"}\n"
+  },
+  "github-member-kind-unread": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"INTERNAL\",\"error\":\"the GitHub proxy could not read what kind of member its caller is\"}\n"
   },
   "github-method-not-allowed": {
     "status": 405,
@@ -471,7 +482,7 @@
     "body": "{\"code\":\"HOST_MISMATCH\",\"error\":\"request Host \\\"other.example.test\\\" is not the dashboard origin \\\"127.0.0.1:8777\\\"\"}\n"
   },
   "no-route/api/v1/x": {
-    "status": 404,
+    "status": 410,
     "content_type": "application/json",
     "headers": {
       "Deprecation": [
@@ -479,12 +490,9 @@
       ],
       "Link": [
         "\u003c/api/v2\u003e; rel=\"successor-version\""
-      ],
-      "Sunset": [
-        "Fri, 01 Jan 2027 00:00:00 GMT"
       ]
     },
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"Dispatch does not serve GET /api/v1/x. If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. For Codex: codex plugin add codex-envoy@legion-plugins.\",\"hint\":\"GET /api/v2\"}\n"
   },
   "no-route/api/v2/x": {
     "status": 404,
@@ -496,31 +504,31 @@
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/auth/start-former-host": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /auth/start\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /auth/start\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/healthz/x": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /healthz/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /healthz/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/v1/x": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /v1/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /v1/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/ws/x": {
     "status": 404,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /ws/x\",\"hint\":\"GET /api/v1 lists every route\"}\n"
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /ws/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "not-ready/api/v1/issues": {
     "status": 503,

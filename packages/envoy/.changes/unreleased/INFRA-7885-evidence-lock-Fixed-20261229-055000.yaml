@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's write of a pull request's head takes the delivery evidence lock before it claims
-  its webhook delivery, not after. A write that has a delivery id and holds no lease then waits
-  for a checked admission with no Postgres transaction id. The intake and the reconcile always
-  hold a lease, whose row gives their write its id first, so their writes wait as before.
-time: 2026-12-29T05:50:00Z
-custom:
-  Issue: INFRA-7885

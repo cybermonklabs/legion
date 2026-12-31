@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -40,6 +41,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
+import { useAddressActed, useAddressLanding } from "../address-landing";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
@@ -50,7 +52,7 @@ import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
 import type { OutlineReads } from "../outline-reads";
-import { authorText, pageChrome } from "../page-structure";
+import { authorText, pageChrome, pressLine } from "../page-structure";
 import {
   authorKind,
   type CheckState,
@@ -67,7 +69,6 @@ import {
 } from "../page-words";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type CheckReading,
@@ -481,7 +482,7 @@ const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
 
 const BODY =
-  "mx-auto mt-2.5 mb-[120px] flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-[22px] min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";
+  "mx-auto mt-2.5 mb-8 flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-[22px] min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";
 
 const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-[10px] min-[761px]:border min-[761px]:bg-page-paper`;
 
@@ -940,20 +941,28 @@ function Check({
           />
         )}
         {check.earlier.length === 0 ? null : (
-          <button
-            aria-expanded={earlierShown}
-            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
-            data-verification-earlier=""
-            onClick={() => setEarlierShown(!earlierShown)}
-            onMouseDown={(event) => event.preventDefault()}
-            type="button"
-            {...pageChrome}
-          >
-            <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
-            {check.earlier.length === 1
-              ? VERIFICATION_WORDS.earlier_one
-              : VERIFICATION_WORDS.earlier_many}
-          </button>
+          <div className={`mt-1 ${pressLine}`}>
+            <PaletteScope name="page">
+              <Button
+                aria-expanded={earlierShown}
+                count={{
+                  marks: authorText,
+                  place: "before",
+                  value: check.earlier.length.toLocaleString(),
+                }}
+                data-verification-earlier=""
+                onClick={() => setEarlierShown(!earlierShown)}
+                onMouseDown={(event) => event.preventDefault()}
+                variant="link"
+                wrap
+                {...pageChrome}
+              >
+                {check.earlier.length === 1
+                  ? VERIFICATION_WORDS.earlier_one
+                  : VERIFICATION_WORDS.earlier_many}
+              </Button>
+            </PaletteScope>
+          </div>
         )}
         {earlierDrawn?.map((result) => (
           <LatestResult
