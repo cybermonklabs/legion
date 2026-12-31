@@ -90,7 +90,7 @@ export function DocumentRefPicker({
   if (!enabled || caret === undefined || !picker.open) return null;
   return (
     <div
-      className="fixed z-50 w-80"
+      className="fixed z-(--layer-popup) w-80"
       style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
     >
       <RefPickerList
