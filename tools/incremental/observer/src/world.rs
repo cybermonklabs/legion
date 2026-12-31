@@ -20,7 +20,7 @@ use crate::filter::ARCH_X86_64;
 use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
-use crate::name::{Place, Turn};
+use crate::name::{Place, There, Turn};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
@@ -506,18 +506,25 @@ impl State {
         self.owned.owner(at, kind, target, &|by| self.spans.is_own(by, target))
     }
 
-    /// Where the path of an open version leads. Nobody of the work changed that since the version was opened.
-    fn leads(&mut self, known: Option<usize>, path: &[u8], kind: u8) -> Arc<Place> {
+    /// Where the path of an open version leads. Nobody of the work changed that since the version was opened. `there` gets what is at the
+    /// path itself, where that took a look.
+    fn leads(&mut self, known: Option<usize>, path: &[u8], kind: u8, there: &mut Option<There>) -> Arc<Place> {
         let follow = kind != LINK;
         let had = known.and_then(|place| self.answers[place].leads[usize::from(follow)].clone());
-        had.unwrap_or_else(|| Arc::new(self.owned.place(path, follow)))
+        had.unwrap_or_else(|| {
+            let (place, found) = self.owned.place_with(path, follow);
+            *there = found;
+            Arc::new(place)
+        })
     }
 
     /// Whether the path leads to another place now, or by another way, than as this version was asked.
-    fn leads_elsewhere(&mut self, place: usize, path: &[u8], kind: u8) -> bool {
+    fn leads_elsewhere(&mut self, place: usize, path: &[u8], kind: u8, there: &mut Option<There>) -> bool {
         let follow = kind != LINK;
-        let had = self.answers[place].leads[usize::from(follow)].clone();
-        had.is_some_and(|had| *had != self.owned.place(path, follow))
+        let Some(had) = self.answers[place].leads[usize::from(follow)].clone() else { return false };
+        let (now, found) = self.owned.place_with(path, follow);
+        *there = found;
+        *had != now
     }
 
     /// Notes where the path of a version leads.
@@ -677,31 +684,32 @@ impl World {
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
         let mut waited_for = None;
-        let (known, to) = loop {
+        let (known, to, there) = loop {
             let mut known = state.places.get(&*key(path, kind)).copied();
+            let mut there = None;
             // Somebody can have turned a link since another span asked. Then the path leads elsewhere, also where the same is there, such
             // as nothing. A turn while this span runs is a gap at the link itself.
             if let Some(place) = known
                 && state.answers[place].by != target
-                && state.leads_elsewhere(place, path, kind)
+                && state.leads_elsewhere(place, path, kind, &mut there)
             {
                 self.close_one(&mut state, place);
                 known = None;
             }
-            let to = state.leads(known, path, kind);
+            let to = state.leads(known, path, kind, &mut there);
             if let Some(place) = known
                 && state.spans.has_with(target, &Item::Path(place, kind), who.program)
                 // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
-                && !(state.spans.is_given(target) && self.is_another_now(&mut state, place))
+                && !(state.spans.is_given(target) && self.is_another_now(&mut state, place, there))
             {
                 return false;
             }
-            let Some((turn, call)) = state.missed(&to.name, target) else { break (known, to) };
+            let Some((turn, call)) = state.missed(&to.name, target) else { break (known, to, there) };
             // Another thread of the unit can be at making it: the recorder hears of a call before the kernel makes it.
             let Some(call) = call.filter(|call| call.tid != tid && waited_for != Some(turn)) else {
                 let what = "the unit made it, and somebody else took it away while the work ran";
                 state.spans.gap(target, "moved", path, what.to_owned());
-                break (known, to);
+                break (known, to, there);
             };
             drop(state);
             mem::until_made(&call);
@@ -756,7 +764,7 @@ impl World {
             if state.answers[place].file == Some(Got::Unknown) {
                 self.close_one(&mut state, place);
             } else {
-                self.is_another_now(&mut state, place);
+                self.is_another_now(&mut state, place, there);
             }
         }
         self.first.fetch_add(1, Relaxed);
@@ -1047,8 +1055,9 @@ impl World {
         });
     }
 
-    /// Whether an answer about a path is another one now, though the work did not change it. Then these answers are closed.
-    fn is_another_now(&self, state: &mut State, place: usize) -> bool {
+    /// Whether an answer about a path is another one now, though the work did not change it. Then these answers are closed. `itself` is
+    /// what somebody has just found at the path itself.
+    fn is_another_now(&self, state: &mut State, place: usize, itself: Option<There>) -> bool {
         let had = &mut state.answers[place];
         if let (Some(right), Some(may)) = (right(had.right), &had.may) {
             had.moved |= *may != answer::may(&had.path, right);
@@ -1058,7 +1067,15 @@ impl World {
             }
             return is_another;
         }
-        let there = if had.has_end() { answer::stat(&had.path, true) } else { Err(ENOENT) };
+        // One look says both, unless a link is there.
+        let itself = || itself.unwrap_or_else(|| answer::stat(&had.path, false));
+        let itself = if had.has_end() || had.link.is_some() { itself() } else { Err(ENOENT) };
+        let is_link = itself.is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK);
+        let there = match (had.has_end(), is_link) {
+            (false, _) => Err(ENOENT),
+            (true, false) => itself,
+            (true, true) => answer::stat(&had.path, true),
+        };
         let is_same = match (&had.file, had.stamp) {
             (Some(got), _) => is_same_file(had, got, &there),
             // The unit that asked first still runs. Where the stamp does not stand for the content, only the content says it.
@@ -1068,7 +1085,7 @@ impl World {
             }
             (None, None) => true,
         };
-        let is_same_link = had.link.is_none() || is_same_link(had, &answer::stat(&had.path, false));
+        let is_same_link = had.link.is_none() || is_same_link(had, &itself);
         had.moved |= !is_same || !is_same_link;
         had.strayed = State::strayed(had, &there);
         let is_another = had.moved || !had.strayed.is_empty();
@@ -1254,7 +1271,7 @@ impl World {
     /// Closes a version. If what is there is another thing already, whoever got the answer can have seen that too: the recorder
     /// asks before the kernel makes the call, and a change that it knew of was still on its way then.
     fn end(&self, state: &mut State, place: usize) {
-        if !state.answers[place].closed && !self.is_another_now(state, place) {
+        if !state.answers[place].closed && !self.is_another_now(state, place, None) {
             self.close_one(state, place);
         }
     }
@@ -3563,9 +3580,6 @@ fn question(kind: u8) -> &'static str {
         _ => "may",
     }
 }
-
-/// What a look found, or its error.
-type There = Result<stat64, i32>;
 
 /// Whether a path is one of these files. The directory of one can have another name too, by a link.
 fn is_one_of(files: &[PathBuf]) -> impl Fn(&[u8]) -> bool {

@@ -17,7 +17,7 @@ use crate::Got;
 use crate::answer::{self, Stamp};
 use crate::doings::Doings;
 use crate::mem;
-use crate::name::{Names, Place, Swapped, Turn};
+use crate::name::{Names, Place, Swapped, There, Turn};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, SHARED, right};
 use crate::world::Call;
@@ -149,6 +149,11 @@ pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 impl Owned {
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
+        self.place_with(path, follow).0
+    }
+
+    /// The same, with what [`Names::place_with`] found at the path itself.
+    pub fn place_with(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
         self.names.at(self.races.now.load(Relaxed));
         let place = self.place_now(path, follow);
         self.note_strangers();
@@ -179,16 +184,16 @@ impl Owned {
         self.note_strangers();
     }
 
-    fn place_now(&mut self, path: &[u8], follow: bool) -> Place {
+    fn place_now(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
         // What the work made is no link unless it made one, so nobody has to look.
         // Where it was to be taken away, the kernel can have refused that.
         if follow && self.made.contains_key(path) && !self.links.contains(path) && !self.taken.contains_key(path) {
             let place = self.names.place(path, false);
             if place.name == path && place.by.is_empty() {
-                return place;
+                return (place, None);
             }
         }
-        self.names.place(path, follow)
+        self.names.place_with(path, follow)
     }
 
     /// The call can turn what is at this path ([`Names::turns`]).
@@ -365,6 +370,7 @@ impl Owned {
     pub fn write(&mut self, name: &[u8], by: Doer) {
         self.races.note(name, by.span, CONTENT);
         self.changed.insert(name.to_vec());
+        self.names.touches(name);
         let maker = self.made.get(name).map(|made| made.by);
         let mut keys = vec![name.to_vec()];
         // A file that had more names stays under its number: who wrote to it by another name did not see this.
@@ -395,6 +401,7 @@ impl Owned {
             self.races.note_number(&number(there), name, by, how);
         }
         self.changed.insert(rights_of(name).to_vec());
+        self.names.touches(name);
         self.rights.insert(name.to_vec(), (by, was));
     }
 
@@ -402,6 +409,7 @@ impl Owned {
     pub fn take(&mut self, name: &[u8], by: Doer) {
         self.races.note(name, by.span, ENTRY);
         self.changed.insert(name.to_vec());
+        self.names.touches(name);
         self.mix(name, by);
         // Another file can get its number.
         if self.has_numbers
@@ -422,6 +430,7 @@ impl Owned {
     pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
         self.races.note(name, by.span, ENTRY);
         self.changed.insert(name.to_vec());
+        self.names.touches(name);
         self.mix(name, by);
         self.forget(name);
         if is_link {
@@ -494,6 +503,9 @@ impl Owned {
             .collect();
         let taken: Vec<_> =
             self.taken.iter().filter(|(path, _)| is_below(path)).map(|(path, by)| (new(path), *by)).collect();
+        let names = links.iter().chain(&mixed).chain(made.iter().map(|(path, _)| path));
+        let names = names.chain(written.iter().map(|(path, _)| path)).chain(taken.iter().map(|(path, _)| path));
+        names.for_each(|name| self.names.touches(name));
         self.links.extend(links);
         self.mixed.extend(mixed);
         self.made.extend(made);
