@@ -86,8 +86,8 @@ export function sendStatusMarks(
   if (latest?.withdrawn_at != null) return {};
   if (state !== undefined) return { sendStatus: sendStateText(state) };
   if (latest === undefined) return {};
-  const seen = watched || rowsReachBack(rowsSince, source);
-  if (reportsSaved && seen && isUnsaved(source, latest, sessionId)) {
+  const reachBack = rowsReachBack(rowsSince, source);
+  if (reportsSaved && (watched || reachBack) && isUnsaved(source, latest, sessionId)) {
     return { sendStatus: "The agent has not read this yet. It waits until the agent can take it." };
   }
   if (latest.accepted_as !== "user_turn") {
@@ -99,6 +99,7 @@ export function sendStatusMarks(
   }
   const failure = acceptedAttemptFailure(latest);
   if (failure !== undefined) return { sendStatus: failure };
+  const seen = watched || (reachBack && !reportsSaved);
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;
