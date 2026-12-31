@@ -230,7 +230,7 @@ func eventKeyExceptions() []indexException {
 // policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
 // policies before these statements read as the owner. The change that moves one there takes it out of this list.
 var statementsBeforeTheOwnerReads = map[string][]string{
-	"internal/dispatch/api.(*server).readIssueParts":        {"artifacts", "projects", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues.(*Server).ReadIssueParts": {"artifacts", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/core.scanIssuePageV2":            {"workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/asks.(*Reads).SaidByUnchecked":       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                 {"artifacts", "events"},
