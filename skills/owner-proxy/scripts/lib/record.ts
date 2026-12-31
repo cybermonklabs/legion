@@ -10,6 +10,7 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
   }
   const matching = records.filter(
     (record) =>
+      record.type !== "sample_draw" &&
       record.item === entry.item &&
       record.kind === entry.kind &&
       isDeepStrictEqual(record.revision, entry.revision)
@@ -24,7 +25,14 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
     !entry.verdict_before ||
     entry.verdict_before_hash !== first.verdict_before_hash ||
     entry.verdict_before_at !== first.verdict_before_at ||
-    entry.instructions_revision !== first.instructions_revision ||
+    (entry.guidance_revision ?? entry.instructions_revision) !==
+      (first.guidance_revision ?? first.instructions_revision) ||
+    first.cited_decisions?.some(
+      (before) =>
+        !entry.cited_decisions?.some(
+          (decision) => before.source === decision.source && before.revision === decision.revision
+        )
+    ) ||
     !isDeepStrictEqual(entry.verdict_before, first.verdict_before)
   ) {
     throw new Error("The final verdict needs its persisted first verdict and hash");

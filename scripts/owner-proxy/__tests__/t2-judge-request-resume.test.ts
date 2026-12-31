@@ -2,34 +2,31 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import type { runResumeProbe } from "./fixtures/judge-request-resume.ts";
+import { runInPrivateJudgeWorker } from "./fixtures/private-judge-environment.ts";
 
-const runner = join(import.meta.dir, "fixtures", "judge-request-resume.ts");
+const runner = new URL("./fixtures/judge-request-resume.ts", import.meta.url).href;
 
 async function resume(kind: "questions" | "approvals", changed: boolean) {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-request-resume-"));
   try {
-    const child = Bun.spawn([process.execPath, runner, kind, changed ? "changed" : "same"], {
-      cwd: directory,
-      env: {
+    const result = await runInPrivateJudgeWorker<Awaited<ReturnType<typeof runResumeProbe>>>(
+      `import { runResumeProbe } from ${JSON.stringify(runner)};
+const spawn = Bun.spawn;
+const defaults = { cwd: workerData.directory, env: process.env };
+Bun.spawn = (command, options) =>
+  Array.isArray(command) ? spawn(command, { ...defaults, ...options }) : spawn({ ...defaults, ...command });
+parentPort.postMessage(await runResumeProbe(workerData.kind, workerData.scenario, workerData.directory));`,
+      {
         HOME: directory,
         PATH: process.env.PATH,
         TMPDIR: directory,
         XDG_STATE_HOME: directory,
         OWNER_PROXY_OMP: join(directory, "omp"),
       },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [status, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect(status, stderr).toBe(0);
-    const result: { entries: ProxyEntry[]; completion: { exitCode: number }; oldSession: string } =
-      JSON.parse(stdout);
-    expect(result.completion.exitCode, stderr).toBe(0);
+      { directory, kind, scenario: changed ? "changed" : "same" }
+    );
+    expect(result.completion?.exitCode).toBe(0);
     return result;
   } finally {
     await rm(directory, { recursive: true, force: true });

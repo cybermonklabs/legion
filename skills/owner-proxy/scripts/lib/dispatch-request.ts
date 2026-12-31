@@ -1,9 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { approvalArrival } from "./approval-arrival.ts";
 import type { Kind } from "./config.ts";
-import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
+import {
+  type DispatchAskTarget,
+  dispatchAskTarget,
+  dispatchGet,
+  readAsk,
+  UnreadableDispatchFact,
+} from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
-import { latestQuestionRequest } from "./judge-request.ts";
+import { projectedApprovalRequest } from "./judge-request.ts";
 import { formatTimestampMicros, timestampMicros } from "./timestamp.ts";
 
 export type Revision = string | number | null | Record<string, unknown>;
@@ -18,9 +24,14 @@ export interface DispatchItem extends DispatchAskTarget {
   documents: { artifact_id: string; name: string; version: number }[];
 }
 
-export function decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string {
-  const arrived = timestampMicros(item.arrived);
-  const evidence = timestampMicros(item.evidence_at ?? item.arrived);
+export function decisionEvidenceCut(item: {
+  arrived: string | null;
+  observed_at?: string;
+  evidence_at?: string;
+}): string {
+  const arrival = item.arrived ?? item.observed_at;
+  const arrived = timestampMicros(arrival);
+  const evidence = timestampMicros(item.evidence_at ?? arrival);
   if (arrived === undefined || evidence === undefined)
     throw new Error("The decision evidence cutoff is unreadable");
   const lastEligible = arrived - 1n;
@@ -49,7 +60,7 @@ function listedDocuments(approval: unknown, historical = false): DispatchItem["d
   const listed = field(approval, "documents");
   const documents = historical && listed == null ? [approval] : listed;
   if (!Array.isArray(documents) || documents.length === 0) {
-    throw new Error("The approval request names no documents");
+    throw new UnreadableDispatchFact("The approval request names no documents");
   }
   return documents.map((document) => {
     const artifact_id = stringField(document, "artifact_id");
@@ -62,7 +73,7 @@ function listedDocuments(approval: unknown, historical = false): DispatchItem["d
       !Number.isInteger(version) ||
       version < 1
     ) {
-      throw new Error("The approval request has an unreadable document binding");
+      throw new UnreadableDispatchFact("The approval request has an unreadable document binding");
     }
     return { artifact_id, name, version };
   });
@@ -78,22 +89,34 @@ function approvalRevision(documents: DispatchItem["documents"]) {
 
 function questionRevision(ask: Record<string, unknown>) {
   const revision = typeof ask.edited_at === "string" ? ask.edited_at : null;
-  const arrived = latestQuestionRequest(stringField(ask, "created_at"), revision, ask.asked_of_at);
+  let arrived = stringField(ask, "created_at");
+  let latest = timestampMicros(arrived);
+  if (latest === undefined) throw new UnreadableDispatchFact("The arrival time is unreadable");
+  for (const candidate of [revision, ask.asked_of_at]) {
+    if (typeof candidate !== "string") continue;
+    const at = timestampMicros(candidate);
+    if (at === undefined) throw new UnreadableDispatchFact("The arrival time is unreadable");
+    if (at >= latest) {
+      arrived = candidate;
+      latest = at;
+    }
+  }
   return { revision, arrived };
 }
 
 export async function describeDispatchItem(item: string, get = dispatchGet): Promise<DispatchItem> {
   const target = dispatchAskTarget(item);
-  const { ask, document, approvalRequest } = await readAsk(target, get);
-  const identity = document ? { ...target, artifact: stringField(document, "id") } : target;
+  const { ask, document, envelope } = await readAsk(target, get);
   if (ask.kind === "approval") {
     const documents = listedDocuments(ask.approval);
-    const scope = target.issue ? `/issues/${target.issue}` : `/artifacts/${identity.artifact}`;
+    const scope = target.issue
+      ? `/issues/${target.issue}`
+      : `/artifacts/${stringField(document, "id")}`;
     const { arrived, request_seq } =
-      approvalRequest ??
+      projectedApprovalRequest(envelope, ask.created_at) ??
       (await approvalArrival(`/api/v2${scope}/events`, target.id, documents, get));
     return {
-      ...identity,
+      ...target,
       item,
       kind: "approvals",
       arrived,
@@ -104,10 +127,10 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
     };
   }
   if (ask.kind !== "question")
-    throw new Error("Dispatch did not return a question or approval request");
+    throw new UnreadableDispatchFact("Dispatch did not return a question or approval request");
   const { arrived, revision } = questionRevision(ask);
   return {
-    ...identity,
+    ...target,
     item,
     kind: "questions",
     arrived,
@@ -117,27 +140,29 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
   };
 }
 
-export class UnreadableDispatchWording extends Error {}
+export class UnreadableDispatchWording extends UnreadableDispatchFact {}
 
 export async function readDispatchAskAtArrival(
   work: DispatchItem,
   get = dispatchGet
 ): Promise<Record<string, unknown>> {
   const documentCut = work.kind === "approvals" ? work.arrived : undefined;
-  const { ask, approvalRequest } = await readAsk(work, get, documentCut, work.arrived);
+  const { ask, envelope } = await readAsk(work, get, documentCut, work.arrived);
+  const request =
+    work.kind === "approvals" && ask.kind === "approval"
+      ? projectedApprovalRequest(envelope, ask.created_at)
+      : undefined;
   const matches =
     work.kind === "approvals"
       ? ask.kind === "approval" &&
         isDeepStrictEqual(work.revision, approvalRevision(listedDocuments(ask.approval, true))) &&
-        (!approvalRequest || sameDispatchRevision(work, { ...work, ...approvalRequest }))
+        (request === undefined || sameDispatchRevision(work, { ...work, ...request }))
       : ask.kind === "question" &&
         sameDispatchRevision(work, { ...work, ...questionRevision(ask) });
   if (!matches) throw new Error("The dated Dispatch ask does not bind to the judgement revision");
   if (!stringField(ask, "question").trim()) {
     const kind = work.kind === "approvals" ? "approval" : "question";
-    throw new UnreadableDispatchWording(
-      `The dated Dispatch ${kind} has no readable wording at ${work.arrived}`
-    );
+    throw new UnreadableDispatchWording(`The dated Dispatch ${kind} has no readable wording`);
   }
   return ask;
 }

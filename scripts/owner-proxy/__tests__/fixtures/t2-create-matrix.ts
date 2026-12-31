@@ -182,6 +182,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
   let visible = false;
   const comment = operation === "failure comment";
   const target = comment ? reportPath : artifactPath;
+  const dayVersionPath = "/api/v1/artifacts/0193a000-0000-7000-8000-000000000001/versions/1";
   const server = await matrixServer(async (request) => {
     const { pathname, search } = new URL(request.url ?? "", "http://127.0.0.1");
     const method = request.method;
@@ -249,6 +250,16 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     }
     if (!comment && method === "GET" && pathname === `${artifactPath}/${daySlug}` && !visible) {
       return { status: 404, body: `ARTIFACT_NOT_FOUND: document ${daySlug} not found by slug` };
+    }
+    if (!comment && method === "GET" && pathname === dayVersionPath && !search && visible) {
+      const original = commits[0]?.body;
+      return {
+        body: {
+          number: 1,
+          markdown: original?.content,
+          authors: [{ ...original?.actor, proven: true }],
+        },
+      };
     }
     if (!comment && method === "PUT" && pathname === "/fixture/document-edit") {
       edits++;
@@ -411,7 +422,6 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     expect(unexpected).toEqual([]);
     expect(server.errors).toEqual([]);
     const expectedOriginal = { id: fault === "503" ? "receipt-2" : "receipt-1", body: post?.body };
-    const visibleDay = !comment && fault === "at deadline";
     if (committedWithoutReceipt) {
       const [, notice] = posts;
       expect(posts).toHaveLength(2);
@@ -425,11 +435,11 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       expect(historyReads).toBe(2);
     } else {
       expect(commits).toEqual([expectedOriginal]);
-      expect(posts).toEqual(visibleDay ? [post] : [post, post]);
+      expect(posts).toEqual(fault === "at deadline" ? [post] : [post, post]);
     }
     if (comment) {
       if (!committedWithoutReceipt) {
-        expect(historyReads).toBe(fault === "at deadline" ? 0 : 1);
+        expect(historyReads).toBe(fault === "at deadline" ? 1 : 2);
         expect(resumed.journal).toEqual(stopped.journal);
         expect(resumed.result?.reports).toEqual([]);
       } else {

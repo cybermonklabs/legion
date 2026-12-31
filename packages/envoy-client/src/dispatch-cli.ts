@@ -12,7 +12,7 @@ import {
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
-import { sendApiCall } from "./dispatch-commands/api";
+import { API_RESPONSE_TIME, sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
@@ -497,7 +497,7 @@ export async function runDispatchCli(
       const client = new DispatchClient(url, credential, dispatchFetch(credential), {
         userAgent: io.userAgent,
       });
-      const result = await sendApiCall(args, client);
+      const result = await sendApiCall(args, client, env[API_RESPONSE_TIME] === "1");
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (keyedOutcome) for (const line of held.splice(0)) io.stderr(`${line}\n`);
       if (result.body === undefined) print(result.text);

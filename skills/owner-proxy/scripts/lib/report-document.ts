@@ -8,6 +8,8 @@ import { assertFailureReportDestination, REPORT_ISSUE } from "./report-destinati
 import { queueFailureForWake } from "./report-wake-queue.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
+export const REPORT_DOCUMENT_VERSION = 1;
+
 export interface ReportDocumentPart {
   key: string;
   slug: string;
@@ -44,9 +46,10 @@ export async function hasStartedReportDocument(destination: string, document: Re
   return (await savedFailurePost(destination, first.key, "artifacts")) !== undefined;
 }
 
-async function readDocument(path: string): Promise<unknown> {
+async function readDocument(path: string, allowMissing = false): Promise<unknown> {
   const read = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs: 30_000 });
   const answer = dispatchApiAnswer(read.code, read.stdout, read.stderr);
+  if (allowMissing && answer.status === 404) return undefined;
   if (answer.status !== 200)
     throw new Error(`The full-list document read returned HTTP ${answer.status}`);
   return answer.body;
@@ -61,13 +64,9 @@ async function ensureReportDocument(
   if (!issue) throw new Error("A full-list document requires a Dispatch issue");
   const { key, name, slug, content } = document;
   const path = `/api/v1/issues/${issue}/artifacts`;
-  await withDispatchCreateLock(path, key, async () => {
-    const { attempt, outcome } = await postFailure(path, key, { name, content }, () => "");
-    if (attempt.confirmed) return;
-    if (outcome?.status === "in_flight")
-      throw new Error("Dispatch is still creating the full-list document");
-    if (!(await attempt.hasPost())) throw new Error("The full-list document create did not start");
-    const artifact = await readDocument(`${path}/${encodeURIComponent(slug)}`);
+  async function readReceipt(_saved: Record<string, unknown>, session: string) {
+    const artifact = await readDocument(`${path}/${encodeURIComponent(slug)}`, true);
+    if (artifact === undefined) return "";
     const id = stringField(artifact, "id");
     if (
       !id ||
@@ -80,16 +79,37 @@ async function ensureReportDocument(
         `Dispatch has no matching full-list document at ${destination}/artifact/${slug}`
       );
     }
-    const version = await readDocument(`/api/v1/artifacts/${encodeURIComponent(id)}/versions/1`);
+    const version = await readDocument(
+      `/api/v1/artifacts/${encodeURIComponent(id)}/versions/${REPORT_DOCUMENT_VERSION}`
+    );
     const authors = listField(version, "authors");
     if (
-      field(version, "number") !== 1 ||
+      field(version, "number") !== REPORT_DOCUMENT_VERSION ||
       field(version, "markdown") !== content ||
       authors.length !== 1 ||
-      !matchesDispatchCreateActor(authors[0], attempt.actor.id)
+      !matchesDispatchCreateActor(authors[0], session)
     ) {
       throw new Error(`Dispatch has no matching first version of the full-list document ${id}`);
     }
+    return id;
+  }
+  await withDispatchCreateLock(path, key, async () => {
+    const { attempt, outcome, receipt } = await postFailure(
+      path,
+      key,
+      { name, content },
+      () => "",
+      readReceipt
+    );
+    if (receipt || attempt.confirmed) return;
+    if (outcome?.status === "in_flight")
+      throw new Error("Dispatch is still creating the full-list document");
+    if (!attempt.started && !(await attempt.hasPost()))
+      throw new Error("The full-list document create did not start");
+    if (!(await readReceipt(attempt.body, attempt.actor.id)))
+      throw new Error(
+        `Dispatch has no matching full-list document at ${destination}/artifact/${slug}`
+      );
     await attempt.recordConfirmed();
   });
 }

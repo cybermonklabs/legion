@@ -175,6 +175,16 @@ const read: DispatchRead = async (_config, path, cut) => {
         ...nativeRequest,
       };
     }
+    case "/api/v2/issues/EXAMPLE-1/events":
+      assert(isApproval);
+      assert.equal(searchParams.get("sort"), "-seq");
+      return {
+        total: 2,
+        items: [
+          { type: "ask.handed_back", seq: 42, created_at: revisionArrived, payload: ask },
+          { type: "ask.opened", seq: 41, created_at: arrived, payload: ask },
+        ],
+      };
     case issuePath:
       if (transient && cut === arrived) {
         failedReads.push(path);
@@ -279,6 +289,7 @@ async function boundPackets(packetDir: string) {
     entries: unreadable ? [] : [{ source: item, id, field: "question", text: wording }],
     omitted: 0,
     option_labels: [],
+    ...(!isApproval && { multiple: false }),
     allowedActions: isApproval ? ["approve", "request_changes"] : ["answer"],
   });
   return { facts, argument };

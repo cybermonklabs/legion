@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { RequiredReadFailed, trackPacketReads } from "./judge-dispatch-reads.ts";
 import { type PrepareJudgePackets, prepareJudgePacket, readJudgeFacts } from "./judge-files.ts";
 import {
   claimAndLaunchJudge,
@@ -11,6 +12,7 @@ import {
   type RunningJudge,
   storeJob,
 } from "./judge-process.ts";
+import { recordJudgeRetry } from "./judge-records.ts";
 import { compareDispatchRequests } from "./judge-request.ts";
 import { revisionArrival, savedDispatchRequestMatches } from "./judge-saved-facts.ts";
 import {
@@ -21,7 +23,8 @@ import {
   stopIsCurrent,
 } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
-import { requireCurrentLedger } from "./lifecycle-location.ts";
+import { requireCurrentLedger, withLedgerLocationLock } from "./lifecycle-location.ts";
+import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 function restoredJob(session: string, config: ProxyConfig, claim: ProxyEntry): JudgeJob {
   return {
@@ -76,6 +79,11 @@ export async function resumeJudge(
   const refreshDispatch = dispatch && preparePackets !== undefined;
   const expiredAfterFirstVerdict =
     latest.type === "verdict_before" && Date.parse(job.started) + JUDGE_TIMEOUT_MS <= Date.now();
+  const prepare = (target: JudgeJob, boundArrival = false) =>
+    prepareJudgePacket(target, current.owner.email, judgeDirectory(target.session), {
+      boundArrival,
+      ...trackPacketReads(current, target.work),
+    });
   if (
     (!expiredAfterFirstVerdict || refreshDispatch) &&
     !stopIsCurrent(records) &&
@@ -90,13 +98,28 @@ export async function resumeJudge(
       !(await Bun.file(join(path, "argument.json")).exists())
     ) {
       try {
-        refreshed = await preparePackets?.();
+        refreshed = await preparePackets?.().catch((error: unknown) => {
+          if (error instanceof WakeDeadlineExceeded) throw error;
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new RequiredReadFailed(`The judgement packet source read failed: ${detail}`, {
+            cause: error,
+          });
+        });
         if (refreshed || !expiredAfterFirstVerdict) {
           work.packetDir = refreshed;
-          if (!dispatch || !refreshed)
-            await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
+          if (!dispatch || !refreshed) await prepare(job);
         }
       } catch (error) {
+        if (error instanceof WakeDeadlineExceeded) throw error;
+        if (error instanceof RequiredReadFailed && !expiredAfterFirstVerdict) {
+          const failedJob = job;
+          await withLedgerLocationLock(current.path, false, () => {
+            if (requireCurrentLedger(loadConfig(current.path)) !== ref)
+              throw new LedgerConflictError("The ledger changed while preparing judgement packets");
+            return recordJudgeRetry(ledger, failedJob, latest, records, error);
+          });
+          throw error;
+        }
         if (latest.type !== "verdict_before" || (refreshDispatch && !expiredAfterFirstVerdict))
           throw error;
         delete work.packetDir;
@@ -116,17 +139,13 @@ export async function resumeJudge(
             ...job,
             work: { ...work, ...request, entry_id: latest.id },
             session: randomUUID(),
+            started: new Date().toISOString(),
           };
-          await prepareJudgePacket(renewed, current.owner.email, judgeDirectory(renewed.session), {
-            boundArrival: true,
-          });
+          await prepare(renewed, true);
           return claimAndLaunchJudge(renewed, ledger, latest.id);
         }
         Object.assign(work, request);
-        if (refreshed)
-          await prepareJudgePacket(job, current.owner.email, judgeDirectory(session), {
-            boundArrival: true,
-          });
+        if (refreshed) await prepare(job, true);
       }
     }
   }

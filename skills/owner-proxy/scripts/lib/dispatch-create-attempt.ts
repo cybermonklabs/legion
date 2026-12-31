@@ -131,6 +131,7 @@ export async function dispatchCreateAttempt(path: string, key: string, proposed:
     key,
     body: saved.body,
     actor: { kind: "session" as const, id: saved.session },
+    started: saved.firstPostAt !== undefined,
     replayable: isDispatchCreateReplayable(saved.firstPostAt),
     refusal: saved.refusal,
     committed: saved.committed,

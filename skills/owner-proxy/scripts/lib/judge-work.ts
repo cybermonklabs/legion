@@ -4,6 +4,7 @@ import { type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
 import { requestMicros } from "./judge-request.ts";
+import type { JudgeReplayGuidance } from "./judge-spec-guidance.ts";
 
 export { stopIsCurrent } from "./ledger.ts";
 
@@ -37,6 +38,7 @@ export interface JudgeJob {
   started: string;
   standalone: boolean;
   standaloneLedgerBase?: string;
+  replayGuidance?: JudgeReplayGuidance;
 }
 
 export function readWork(value: unknown): JudgeWork {
@@ -122,6 +124,7 @@ export function readWork(value: unknown): JudgeWork {
 
 export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
   return (
+    entry.type !== "sample_draw" &&
     entry.kind === work.kind &&
     entry.item === work.item &&
     isDeepStrictEqual(entry.revision, work.revision)

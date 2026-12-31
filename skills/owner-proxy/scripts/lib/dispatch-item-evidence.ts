@@ -1,10 +1,22 @@
 import { withoutAskBlocks } from "./decision-read-evidence.ts";
-import { dispatchItemRoot } from "./dispatch-ask.ts";
+import type { DispatchAskTarget } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 
 type Read = (path: string, cut?: string) => Promise<unknown>;
+
+export function dispatchItemRoot(item: Pick<DispatchAskTarget, "issue" | "project" | "artifact">): {
+  link: string;
+  path: string;
+} {
+  return item.issue
+    ? { link: `dispatch://${item.issue}`, path: `/api/v1/issues/${item.issue}` }
+    : {
+        link: `dispatch://${item.project}/artifact/${item.artifact}`,
+        path: `/api/v1/artifacts/${item.artifact}`,
+      };
+}
 
 async function readDocument(
   document: DispatchItem["documents"][number],

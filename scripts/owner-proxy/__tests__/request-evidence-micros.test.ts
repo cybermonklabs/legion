@@ -150,17 +150,24 @@ test("standalone judge packet preparation gets its own twenty-minute scope", asy
     );
     const config = loadConfig(path);
     let budget = 0;
+    const started = new Date(Date.now() - 5 * 60_000).toISOString();
     await withWakeDeadline({ deadlineMs: 100_000 }, async () => {
       await expect(
-        startJudge({ ...work, entry_id: null }, config, async () => {
-          budget = remainingWakeMs();
-          throw new Error("fixture packet read failed");
-        })
+        startJudge(
+          { ...work, entry_id: null },
+          config,
+          async () => {
+            budget = remainingWakeMs();
+            throw new Error("fixture packet read failed");
+          },
+          undefined,
+          started
+        )
       ).rejects.toThrow("fixture packet read failed");
       expect(remainingWakeMs()).toBeLessThanOrEqual(100_000);
     });
-    expect(budget).toBeGreaterThan(1_100_000);
-    expect(budget).toBeLessThanOrEqual(1_200_000);
+    expect(budget).toBeGreaterThan(800_000);
+    expect(budget).toBeLessThanOrEqual(900_000);
     expect(await Bun.file(config.ledger).exists()).toBe(false);
   } finally {
     await rm(directory, { recursive: true, force: true });

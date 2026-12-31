@@ -130,6 +130,7 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   let cursor = typeof priorCursor === "number" ? priorCursor : null;
   let sources: WakeResult["sources"] = {};
   let fullSources: string[] = [];
+  let askRefs: readonly string[] = [];
   if (delivery) {
     const observed = await review;
     if (source && observed && "error" in observed) {
@@ -155,10 +156,10 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
     await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
     await discoverObservations(state, collected.observations);
     checkWakeDeadline();
-    await runtime.beforeWork?.(state);
+    askRefs = (await runtime.beforeWork?.(state)) ?? [];
     await reportJudgmentFailures(state);
   }
-  const remainsWithOwner = administrativeAskFilter(state.records);
+  const remainsWithOwner = administrativeAskFilter(state.records, askRefs);
   await applyOwnerHolds(state, remainsWithOwner);
   checkWakeDeadline();
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);

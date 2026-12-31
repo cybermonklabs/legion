@@ -181,6 +181,10 @@ export class WakeState {
     const first = this.firstSourceObservation?.(scope.kind, item, observedAt);
     const { path, at } = first ?? { path: foundBy, at: observedAt };
     const prior = alreadyFound ? existing : undefined;
+    const sourceObservedAt =
+      typeof prior?.source_observed_at === "string"
+        ? prior.source_observed_at
+        : item.source_observed_at;
     const hadObservation =
       typeof prior?.found_at === "string" && typeof prior.found_by === "string";
     const noticeKey = JSON.stringify([
@@ -210,6 +214,7 @@ export class WakeState {
         item.revision_arrived ?? (alreadyFound ? existing?.revision_arrived : undefined),
       request_seq: item.request_seq ?? (alreadyFound ? existing?.request_seq : undefined),
       observed_at,
+      ...(sourceObservedAt !== undefined && { source_observed_at: sourceObservedAt }),
       observation_source,
       free_at: null,
       found_at: hadObservation ? prior.found_at : at,

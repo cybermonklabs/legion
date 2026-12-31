@@ -79,7 +79,8 @@ export async function postFailure(
   path: string,
   key: string,
   body: CreateBody,
-  directReceipt: (row: unknown, saved: Record<string, unknown>, session: string) => string
+  directReceipt: (row: unknown, saved: Record<string, unknown>, session: string) => string,
+  readBack: (saved: Record<string, unknown>, session: string) => Promise<string | null>
 ) {
   const attempt = await dispatchCreateAttempt(path, key, body);
   if (
@@ -90,6 +91,22 @@ export async function postFailure(
   }
   if (attempt.refusal) throw new DispatchCreateRefused(attempt.refusal);
   if (attempt.committed || attempt.confirmed || !attempt.replayable) return { attempt };
+  if (attempt.started) {
+    const receipt = await readBack(attempt.body, attempt.actor.id);
+    if (receipt) {
+      await attempt.recordConfirmed();
+      return { attempt, receipt };
+    }
+    if (receipt === null) {
+      return {
+        attempt,
+        outcome: {
+          status: "uncertain" as const,
+          detail: "The saved report receipt could not be read",
+        },
+      };
+    }
+  }
   const result = await captureKeyedDispatchCreate(
     path,
     attempt.key,
@@ -151,9 +168,24 @@ export async function sendFailure(delivery: ReportDelivery): Promise<string> {
       ? id
       : "";
   }
+  async function readReceipt(saved: Record<string, unknown>, session: string) {
+    const read = await captureCommand(["dispatch", "api", "--path", path], {
+      timeoutMs: 30_000,
+    });
+    const history = dispatchApiAnswer(read.code, read.stdout, read.stderr);
+    if (history.status !== 200 || !Array.isArray(history.body)) return null;
+    const matches = history.body
+      .map((row) => matchedReceipt(row, saved, session, true))
+      .filter(Boolean);
+    return matches.length > 1 ? null : (matches[0] ?? "");
+  }
   const posted = await withDispatchCreateLock(path, key, () =>
-    postFailure(path, key, request, (row, saved, session) =>
-      matchedReceipt(row, saved, session, false)
+    postFailure(
+      path,
+      key,
+      request,
+      (row, saved, session) => matchedReceipt(row, saved, session, false),
+      readReceipt
     )
   );
   const { attempt, outcome, receipt } = posted;
@@ -169,19 +201,10 @@ export async function sendFailure(delivery: ReportDelivery): Promise<string> {
   } else if (outcome?.status === "uncertain") {
     detail = outcome.detail;
   }
-  const read = await captureCommand(["dispatch", "api", "--path", path], {
-    timeoutMs: 30_000,
-  });
-  const history = dispatchApiAnswer(read.code, read.stdout, read.stderr);
-  if (history.status === 200 && Array.isArray(history.body)) {
-    const matches = history.body
-      .map((row) => matchedReceipt(row, attempt.body, attempt.actor.id, true))
-      .filter(Boolean);
-    const id = matches[0];
-    if (matches.length === 1 && id) {
-      await attempt.recordConfirmed();
-      return id;
-    }
+  const confirmed = await readReceipt(attempt.body, attempt.actor.id);
+  if (confirmed) {
+    await attempt.recordConfirmed();
+    return confirmed;
   }
   const error = `Dispatch failure report has no confirmed receipt${detail ? `: ${detail}` : ""}`;
   const current = attempt.replayable ? await dispatchCreateAttempt(path, key, request) : attempt;

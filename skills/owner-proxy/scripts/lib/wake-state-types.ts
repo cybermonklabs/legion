@@ -23,6 +23,7 @@ export interface WakeEntry extends WakeFields {
   arrived?: unknown;
   revision_arrived?: unknown;
   request_seq?: unknown;
+  source_observed_at?: unknown;
 }
 
 export interface WakeScope {
@@ -53,12 +54,12 @@ export interface WakeRuntime {
   append(fields: WakeFields): Promise<WakeEntry>;
   config?: ProxyConfig;
   githubDelivery?: GitHubReviewDelivery;
-  beforeWork?(state: WakeState): Promise<void>;
+  beforeWork?(state: WakeState): Promise<void> | Promise<readonly string[]>;
   overdueWork?(state: WakeState): Promise<ReadonlySet<string>>;
   reportActiveGrants?(state: WakeState): Promise<void>;
   session?: string;
   report(failure: ProxyFailure, previous?: ReportProgress): Promise<ReportAttempt>;
   alwaysAsk: readonly string[];
-  judgeRunning?(session: string): boolean;
+  judgeRunning?(session: string): boolean | Promise<boolean>;
   reconcile?: boolean;
 }

@@ -6,7 +6,11 @@ import type { ProxyFailure, ReportConfig } from "./failure-report.ts";
 import { planDelivery } from "./failure-report-plan.ts";
 import { asObject } from "./json.ts";
 import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
-import { isReportDocument, type ReportDocument } from "./report-document.ts";
+import {
+  isReportDocument,
+  REPORT_DOCUMENT_VERSION,
+  type ReportDocument,
+} from "./report-document.ts";
 import {
   documentItemStarts,
   type NoticeSection,
@@ -219,7 +223,7 @@ export function planNotice(
       documentItemStarts(failure, sections),
       documentItemLimits.getStore() ?? config.report_part_items
     );
-    link = `${destination}/artifact/${fullList.slug}@v1`;
+    link = `${destination}/artifact/${fullList.slug}@v${REPORT_DOCUMENT_VERSION}`;
   }
 
   const preview = { ...failure, item: undefined, message: `${count}\n\nFull list: ${link}` };

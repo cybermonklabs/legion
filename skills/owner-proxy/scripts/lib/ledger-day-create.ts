@@ -138,6 +138,25 @@ export async function createProjectDay(
     };
     const saved = terminal(attempt);
     if (saved) return saved;
+    if (attempt.started) {
+      const document = await readRecordDocument(
+        dispatchLedgerGet,
+        project,
+        recordSlug(day),
+        `ledger day ${project}/${day}`
+      );
+      if (document) {
+        if (await hasProjectDayCreateReceipt(dispatchLedgerGet, document, day, attempt.actor.id)) {
+          await attempt.recordConfirmed();
+          return { status: "confirmed", ...proof };
+        }
+        return {
+          status: "uncertain",
+          detail: "The existing ledger day has no matching first-version receipt",
+          ...proof,
+        };
+      }
+    }
     const result = await captureDispatchLedgerCreate(
       project,
       name,

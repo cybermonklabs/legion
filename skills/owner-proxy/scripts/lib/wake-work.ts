@@ -59,7 +59,8 @@ export async function listWork(
   if (state.runtime.judgeRunning) {
     for (const [session, judge] of judges) {
       checkWakeDeadline();
-      if (judge.ended === undefined && !state.runtime.judgeRunning(session)) judge.ended = now;
+      if (judge.ended === undefined && !(await state.runtime.judgeRunning(session)))
+        judge.ended = now;
     }
   }
   const recordedSlots = new Map<string, string>();
@@ -136,6 +137,8 @@ export async function listWork(
     const freeAt =
       recordedSlots.get(keyForRevision(found)) ??
       (typeof found.free_at === "string" ? found.free_at : null);
+    const revisionArrived = entry.revision_arrived ?? found.revision_arrived;
+    const requestSequence = entry.request_seq ?? found.request_seq;
     const item: WorkItem = {
       kind: entry.kind,
       item: entry.item,
@@ -143,11 +146,12 @@ export async function listWork(
       revision: entry.revision as JsonValue,
       mode,
       arrived,
-      ...(typeof found.revision_arrived === "string" && {
-        revision_arrived: found.revision_arrived,
-      }),
-      ...(typeof found.request_seq === "number" && { request_seq: found.request_seq }),
+      ...(typeof revisionArrived === "string" && { revision_arrived: revisionArrived }),
+      ...(typeof requestSequence === "number" && { request_seq: requestSequence }),
       ...(observedAt && { observed_at: observedAt }),
+      ...(typeof found.source_observed_at === "string" && {
+        source_observed_at: found.source_observed_at,
+      }),
       ...(typeof found.observation_source === "string" && {
         observation_source: found.observation_source,
       }),

@@ -2,7 +2,8 @@ import { tmpdir } from "node:os";
 import { type DispatchRead, readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
-import { dispatchAskTarget, dispatchItemRoot } from "./dispatch-ask.ts";
+import { dispatchAskTarget } from "./dispatch-ask.ts";
+import { dispatchItemRoot } from "./dispatch-item-evidence.ts";
 import { writeDispatchPackets } from "./dispatch-packets.ts";
 import {
   type DispatchItem,
@@ -84,7 +85,7 @@ export async function prepareDispatchPackets(
       facts = await dispatchFacts(sealed, config.owner.email, { read, ask });
     } catch (error) {
       if (!(error instanceof UnreadableDispatchWording)) throw error;
-      facts = unreadableFacts(sealed, error.message);
+      facts = unreadableFacts(sealed, `${error.message} at ${item.arrived}`);
     }
     const comments = facts.cannotRead ? [] : await read(`${dispatchItemRoot(item).path}/comments`);
     if (!Array.isArray(comments))

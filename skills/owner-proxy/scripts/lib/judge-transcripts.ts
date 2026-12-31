@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -8,7 +9,6 @@ const NIL_SESSION = "00000000-0000-0000-0000-000000000000";
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const JUDGE_DIRECTORY = new RegExp(`^${UUID}$`);
 const OMP_TRANSCRIPT = new RegExp(`^\\d{4}-\\d{2}-\\d{2}T(?:\\d{2}-){3}\\d{3}Z_${UUID}\\.jsonl$`);
-const LOCK_BUSY = 42;
 
 function ignoreMissing(error: NodeJS.ErrnoException): undefined {
   if (error.code !== "ENOENT") throw error;
@@ -58,14 +58,7 @@ export async function pruneJudgeTranscripts(now: number, signal?: AbortSignal): 
     try {
       if (!(await lock.stat()).isFile()) continue;
       if (signal?.aborted) return;
-      const flock = Bun.spawn(["flock", "-n", "-E", String(LOCK_BUSY), "0"], {
-        stdin: lock.fd,
-        stdout: "ignore",
-        stderr: "pipe",
-      });
-      const [exit, error] = await Promise.all([flock.exited, new Response(flock.stderr).text()]);
-      if (exit === LOCK_BUSY) continue;
-      if (exit !== 0) throw new Error(`Could not lock judge ${entry.name}: ${error.trim()}`);
+      if (!(await acquireExclusiveFlock(lock.fd, 0))) continue;
       for (const path of paths) {
         if (signal?.aborted) return;
         if ((await expired(path, cutoff)) && !signal?.aborted) {

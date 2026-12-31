@@ -37,6 +37,7 @@ function sourceItem(
     revision,
     arrived,
     observed_at,
+    source_observed_at,
     observation_source,
     keys,
     ownerWait,
@@ -80,6 +81,8 @@ function sourceItem(
     ...(ownerWait !== undefined && { ownerWait }),
     ...(revision_arrived !== undefined && { revision_arrived }),
     ...(request_seq !== undefined && { request_seq }),
+    ...(typeof source_observed_at === "string" &&
+      sourceTime(source_observed_at) && { source_observed_at }),
   };
   if (sourceTime(arrived)) return { ...fields, arrived };
   if (

@@ -2,23 +2,32 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { attestDispatchFixture } from "./dispatch-attestation.ts";
 
-const [judgeSource, coverSource, actSource] = Bun.argv.slice(2);
+const [judgeSource, coverSource, actSource, switchReceipt] = Bun.argv.slice(2);
 const judgeOnly = coverSource === "--judge-only";
+const receiptPath = judgeOnly ? actSource : switchReceipt;
 assert(
   judgeSource && (judgeOnly || (coverSource && actSource)),
   "Pass the judge skill directory with --judge-only, or pass the judge skill directory, cover.sh, and act skill directory"
 );
 const judgeSkill = resolve(judgeSource);
 const routes = judgeOnly ? (["judge"] as const) : (["judge", "recovery", "cover"] as const);
-const flock = Bun.which("flock");
-const shell = Bun.which("sh");
-const cat = Bun.which("cat");
-assert(flock && shell && cat);
-const history = await Bun.file(new URL("./cold-process-ledger.md", import.meta.url)).text();
+const programs = ["flock", "sh", "cat"].map((name) => {
+  const path = Bun.which(name);
+  assert(path, `The cold-process fixture needs ${name}`);
+  return { name, path };
+});
+const handwritten = await Bun.file(new URL("./cold-process-ledger.md", import.meta.url)).text();
+assert.equal(handwritten.split("\n").filter((line) => line.startsWith("{")).length, 13);
+let history = handwritten;
+if (receiptPath) {
+  const row = (await Bun.file(receiptPath).text()).trim();
+  const entry = JSON.parse(row);
+  assert.equal(entry.type, "ledger_switch");
+  assert.equal(entry.kind, "proxy");
+  history += `\n# ${entry.at.slice(0, 10)}\n\n## proxy\n\n**proxy** \`ledger_switch\` · ledger_switch\n\n\`\`\`json\n${row}\n\`\`\`\n`;
+}
 const originalRows = history.split("\n").filter((line) => line.startsWith("{"));
-assert.equal(originalRows.length, 13);
 const run = await mkdtemp(join(tmpdir(), "owner-proxy-cold-processes-"));
 const judgeSession = "77792ab5-31e7-4756-b431-083bd4530020";
 const judgeItem = "dispatch://EXAMPLE-3/ask/54e1acf7-2641-4276-9310-f04f2b0e59ca";
@@ -71,9 +80,7 @@ for (const route of routes) {
     const state = join(dir, "state");
     await mkdir(bin, { recursive: true });
     await symlink(process.execPath, join(bin, "bun"));
-    await symlink(flock, join(bin, "flock"));
-    await symlink(shell, join(bin, "sh"));
-    await symlink(cat, join(bin, "cat"));
+    await Promise.all(programs.map(({ name, path }) => symlink(path, join(bin, name))));
     await writeFile(
       join(bin, "dispatch"),
       `#!/bin/sh\n[ "$1" = comment ] && [ "$3" = dispatch://EXAMPLE-2 ] || exit 77\nprintf '%s\\n' "$@" >> "$RECOVERY_REPORT_LOG"\n`,
@@ -87,8 +94,6 @@ for (const route of routes) {
     const env = {
       PATH: bin,
       XDG_STATE_HOME: state,
-      XDG_CONFIG_HOME: join(dir, "config"),
-      ...attestDispatchFixture(dir, "http://127.0.0.1:32683"),
       OMP_SESSION_ID: "fixture-recovery",
       OWNER_PROXY_CONFIG: config,
       OWNER_PROXY_SKILL_DIR: judgeSkill,

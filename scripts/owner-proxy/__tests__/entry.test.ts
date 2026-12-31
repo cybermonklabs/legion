@@ -31,7 +31,14 @@ const basis = {
 };
 
 for (const [type, details] of Object.entries({
-  found: { arrived: "2026-12-10T23:59:00.000Z", free_at: null, found_by: "event", event_id: 19 },
+  found: {
+    arrived: "2026-12-10T23:59:00.000Z",
+    source_observed_at: "2026-12-11T00:00:59.123456Z",
+    free_at: null,
+    found_by: "event",
+    event_id: 19,
+  },
+  sample_draw: { rate: 0.25, sampled: false },
   judging: { judge_session: "judge-1", started: common.at, slot: 2, event_ids: [19] },
   verdict_before: basis,
   verdict: {
@@ -119,6 +126,29 @@ test("a Dispatch arrival keeps the source's microsecond precision in the ledger"
     parseEntry
   );
   expect(result.entries[0]?.arrived).toBe(arrived);
+  expect(result.entries[0]).not.toHaveProperty("source_observed_at");
+});
+
+test("rejects an invalid optional source observation time on a found entry", () => {
+  const found = { ...common, ...item, type: "found" };
+  expect(() => parseEntry({ ...found, source_observed_at: "2026-02-30T00:01:00Z" })).toThrow(
+    /source_observed_at/
+  );
+});
+
+test("sample_draw requires a finite rate from zero to one and a boolean outcome", () => {
+  const draw = { ...common, ...item, type: "sample_draw", rate: 0.25, sampled: false };
+  for (const rate of [0, 1]) expect(parseEntry({ ...draw, rate }).rate).toBe(rate);
+  for (const rate of [-0.01, 1.01, "0.25", null]) {
+    expect(() => parseEntry({ ...draw, rate })).toThrow(/rate/);
+  }
+  for (const rate of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(() => parseEntry({ ...draw, rate })).toThrow(/JSON/);
+  }
+  const { rate, sampled, ...withoutDraw } = draw;
+  expect(() => parseEntry({ ...withoutDraw, sampled })).toThrow(/rate/);
+  expect(() => parseEntry({ ...withoutDraw, rate })).toThrow(/sampled/);
+  expect(() => parseEntry({ ...draw, sampled: "false" })).toThrow(/sampled/);
 });
 
 test("rejects non-JSON data, invalid dates and verdict receipts missing their hash", () => {

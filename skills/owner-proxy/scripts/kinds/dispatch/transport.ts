@@ -2,7 +2,12 @@ import { captureCommand, dispatchApiAnswer } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
 import { requireDispatchReadAnswer } from "../../lib/judge-read-failures.ts";
 
-export type DispatchRead = (config: ProxyConfig, path: string, asOf?: string) => Promise<unknown>;
+export type DispatchRead = (
+  config: ProxyConfig,
+  path: string,
+  asOf?: string,
+  onObservedAt?: (time: string) => void
+) => Promise<unknown>;
 
 export const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -22,7 +27,7 @@ export function precedingDispatchCut(value: string): string {
   return `${new Date(milliseconds).toISOString().slice(0, -1)}${fraction}Z`;
 }
 
-export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
+export const readAsDispatchOwner: DispatchRead = async (config, path, asOf, onObservedAt) => {
   const secret = credentialFor(config, "dispatch", "read");
   if (!secret) throw new Error("The proxy config has no Dispatch read credential");
   const url = process.env.DISPATCH_URL?.trim();
@@ -37,6 +42,7 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
   delete env.DISPATCH_TOKEN_FILE;
   delete env.DISPATCH_BROKER_TOKEN_FILE;
   delete env.DISPATCH_BROKER_DPOP_KEY_FILE;
+  if (onObservedAt) env.DISPATCH_API_RESPONSE_TIME = "1";
 
   const result = await captureCommand(
     [
@@ -75,13 +81,17 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
       `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
     );
   }
-  if (asOf) {
-    const cut = /^Left out at (\S+): /m.exec(result.stderr)?.[1];
-    if (!cut || !Number.isFinite(Date.parse(cut)) || cutKey(cut) !== cutKey(asOf)) return undefined;
+  const cut = /^Left out at (\S+): /m.exec(result.stderr)?.[1];
+  if (asOf && (!cut || !Number.isFinite(Date.parse(cut)) || cutKey(cut) !== cutKey(asOf))) {
+    return undefined;
   }
+  let body: unknown;
   try {
-    return JSON.parse(result.stdout) as unknown;
+    body = JSON.parse(result.stdout);
   } catch {
     throw new Error("Dispatch owner read did not return JSON");
   }
+  const receipt = /^Dispatch response time: (\S+)\r?$/m.exec(result.stderr)?.[1] ?? cut;
+  if (onObservedAt && receipt && Number.isFinite(Date.parse(receipt))) onObservedAt(receipt);
+  return body;
 };

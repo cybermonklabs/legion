@@ -7,7 +7,7 @@ import {
   JUDGE_PROFILE,
   JUDGE_SETTINGS,
   JudgeBinaryError,
-  judgeCommand,
+  type judgeCommand,
   judgeIsolation,
   prepareJudgeHome,
   resolveJudgeOmp,
@@ -18,6 +18,7 @@ import {
   isolationFault,
   readJudgeStream,
 } from "../../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
+import { runInPrivateJudgeWorker } from "./fixtures/private-judge-environment.ts";
 
 const dir = temporaryDirectory("graph-judge");
 const NO_TOOLS = readFileSync(join(import.meta.dir, "fixtures", "omp-json-no-tools.jsonl"), "utf8");
@@ -29,48 +30,49 @@ function executable(path: string, text: string | Buffer): string {
   return path;
 }
 
-test("the judge runs with no tools, in its own home, profile and settings, and no other service's credential", () => {
-  const saved = { DISPATCH_TOKEN: process.env.DISPATCH_TOKEN, GH_TOKEN: process.env.GH_TOKEN };
-  process.env.DISPATCH_TOKEN = "dispatch-secret";
-  process.env.GH_TOKEN = "gh-secret";
-  try {
-    const c = judgeCommand({
-      omp: "/bin/omp",
-      dir: "/packet",
-      home: "/judge-home",
-      settings: "/judge-home/judge-settings.yml",
-      model: "acme/model",
-    });
-    const flags = c.cmd.join(" ");
-    expect(c.cmd[0]).toBe("/bin/omp");
-    expect(flags).toContain(`--profile ${JUDGE_PROFILE} --config /judge-home/judge-settings.yml`);
-    expect(flags).toContain("--no-tools");
-    expect(flags).not.toContain("--tools ");
-    for (const flag of [
-      "--no-extensions",
-      "--no-skills",
-      "--no-rules",
-      "--no-context-files",
-      "--no-session",
-      "--mode json",
-      "-p",
-    ]) {
-      expect(flags).toContain(flag);
-    }
-    expect(c.env.HOME).toBe("/judge-home");
-    expect(
-      Object.keys(c.env).every((k) =>
-        ["HOME", "PATH", "TMPDIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"].includes(k)
-      )
-    ).toBe(true);
-    expect(Object.values(c.env)).not.toContain("dispatch-secret");
-    expect(Object.values(c.env)).not.toContain("gh-secret");
-  } finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
+function mockOmp(name: string, script: string): string {
+  const folder = join(dir, name);
+  mkdirSync(folder);
+  return executable(join(folder, "omp"), script);
+}
+
+test("the judge runs with no tools, in its own home, profile and settings, and no other service's credential", async () => {
+  const module = new URL("../../../skills/owner-proxy/scripts/lib/graph-judge.ts", import.meta.url);
+  const c = await runInPrivateJudgeWorker<ReturnType<typeof judgeCommand>>(
+    `import { judgeCommand } from ${JSON.stringify(module.href)};
+parentPort.postMessage(judgeCommand({
+  omp: "/bin/omp",
+  dir: "/packet",
+  home: "/judge-home",
+  settings: "/judge-home/judge-settings.yml",
+  model: "acme/model",
+}));`,
+    { DISPATCH_TOKEN: "dispatch-secret", GH_TOKEN: "gh-secret" }
+  );
+  const flags = c.cmd.join(" ");
+  expect(c.cmd[0]).toBe("/bin/omp");
+  expect(flags).toContain(`--profile ${JUDGE_PROFILE} --config /judge-home/judge-settings.yml`);
+  expect(flags).toContain("--no-tools");
+  expect(flags).not.toContain("--tools ");
+  for (const flag of [
+    "--no-extensions",
+    "--no-skills",
+    "--no-rules",
+    "--no-context-files",
+    "--no-session",
+    "--mode json",
+    "-p",
+  ]) {
+    expect(flags).toContain(flag);
   }
+  expect(c.env.HOME).toBe("/judge-home");
+  expect(
+    Object.keys(c.env).every((k) =>
+      ["HOME", "PATH", "TMPDIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"].includes(k)
+    )
+  ).toBe(true);
+  expect(Object.values(c.env)).not.toContain("dispatch-secret");
+  expect(Object.values(c.env)).not.toContain("gh-secret");
 });
 
 test("the judge's home holds the models file, the no-shared-setup marker and settings with the advisor and memory off", async () => {
@@ -152,17 +154,12 @@ test("a version manager's shim named omp, a link to the manager's own binary, is
   expect(() => resolveJudgeOmp(join(shimDir, "omp"), "")).toThrow("is a launcher or a shim");
 });
 
-function ompPath(name: string): string {
-  mkdirSync(join(dir, name));
-  return join(dir, name, "omp");
-}
-
 function fakeOmp(name: string, advisor: string, declared: string, memory = "off"): string {
   const stream = NO_TOOLS.replace('"declared":[]', `"declared":${declared}`)
     .trim()
     .replaceAll("'", "'\\''");
-  return executable(
-    ompPath(name),
+  return mockOmp(
+    name,
     `#!/bin/sh
 for a in "$@"; do case "$a" in config) mode=config;; esac; done
 if [ "$mode" = config ]; then
@@ -202,8 +199,8 @@ test("the isolation probe reads the judge's effective settings and offered tools
 });
 
 test("the settings check runs in the directory it is given, where the judges run", async () => {
-  const omp = executable(
-    ompPath("project-tool"),
+  const omp = mockOmp(
+    "project-omp",
     `#!/bin/sh
 on=false
 [ -f .omp-advisor-on ] && on=true
@@ -222,7 +219,7 @@ for a in "$@"; do case "$a" in advisor.enabled) printf '{"value":%s}' "$on";; me
 });
 
 test("a blocked judge reports its timeout rather than a verdict", async () => {
-  const bin = executable(ompPath("hanging-tool"), "#!/bin/sh\nexec sleep 60\n");
+  const bin = mockOmp("hanging-judge", "#!/bin/sh\nexec sleep 60\n");
   const result = await runJudge(
     { omp: bin, dir, home: join(dir, "home"), settings: join(dir, "s.yml"), model: "unused" },
     "Judge the record.",
@@ -233,8 +230,8 @@ test("a blocked judge reports its timeout rather than a verdict", async () => {
 });
 
 test("a killed judge is a failure even if it printed a verdict before its process died", async () => {
-  const bin = executable(
-    ompPath("killed-tool"),
+  const bin = mockOmp(
+    "killed-judge",
     `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({
       type: "message_end",
       message: { role: "assistant", content: [{ type: "text", text: '{"verdict":"close"}' }] },

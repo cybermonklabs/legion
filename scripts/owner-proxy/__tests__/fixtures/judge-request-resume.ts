@@ -25,7 +25,11 @@ const renewed = "2026-01-02T00:00:00.000001Z";
 const oldVerdict = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
 const priorArgument = "The previous request's withheld argument.";
 
-async function main(kind: "questions" | "approvals", scenario: string) {
+export async function runResumeProbe(
+  kind: "questions" | "approvals",
+  scenario: string,
+  workingDirectory: string
+) {
   const approval = kind === "approvals";
   const session = crypto.randomUUID();
   const directory = judgeDirectory(session);
@@ -34,15 +38,15 @@ async function main(kind: "questions" | "approvals", scenario: string) {
     type: "message",
     message: { role: "user", content: priorArgument },
   })}\n`;
-  const observedModel = join(process.cwd(), "model-session.json");
-  const ledger = openLedger(join(process.cwd(), "ledger.md"));
-  const configPath = join(process.cwd(), "config.json");
+  const observedModel = join(workingDirectory, "model-session.json");
+  const ledger = openLedger(join(workingDirectory, "ledger.md"));
+  const configPath = join(workingDirectory, "config.json");
   await writeFile(
     configPath,
     JSON.stringify({
       owner: { email: owner, github: "example-owner" },
       model: "fixture/model",
-      ledger: join(process.cwd(), "ledger.md"),
+      ledger: join(workingDirectory, "ledger.md"),
       report_to: `dispatch://${issue}`,
       kinds: {
         approvals: "shadow",
@@ -76,6 +80,7 @@ async function main(kind: "questions" | "approvals", scenario: string) {
     ...(approval && { approval: { documents: [document] } }),
   };
   let newRequest = false;
+  let readFails = false;
   const transport: DispatchRead = async (readConfig, path, cut) => {
     const url = new URL(path, "http://fixture.invalid");
     if (
@@ -86,6 +91,7 @@ async function main(kind: "questions" | "approvals", scenario: string) {
     const initial = { type: "ask.opened", seq: 41, created_at: created, payload: row };
     switch (url.pathname) {
       case `/api/v1/asks/${askId}`:
+        if (readFails) throw new Error("Dispatch answered 503 for the ask");
         return { ask: { ...row, asked_of_at: !approval && newRequest ? renewed : null } };
       case `/api/v2/issues/${issue}/events`:
         if (url.searchParams.get("sort") !== "-seq") throw new Error("Events must be newest first");
@@ -102,12 +108,21 @@ async function main(kind: "questions" | "approvals", scenario: string) {
         throw new Error(`Unexpected Dispatch fixture route ${path}`);
     }
   };
-  const oldPacketDir = await prepareDispatchPackets(work, config, transport);
+  const oldPacketDir = await prepareDispatchPackets({ ...work, ...oldRequest }, config, transport);
   const oldPacket = await Bun.file(join(oldPacketDir, "facts.json")).json();
   const initialReads = JSON.stringify({
     name: "owner_proxy_facts",
     value: { ...oldPacket.facts, as_of: oldPacket.item.evidence_at, ...oldRequest },
   });
+  const sealedVerdict =
+    scenario === "same-act"
+      ? {
+          verdict: "act",
+          action: "answer",
+          act_text: "Keep the existing plan.",
+          evidence: [{ link: `dispatch://${issue}`, quote: "An existing plan" }],
+        }
+      : oldVerdict;
   const started = new Date(Date.now() - (scenario === "expired" ? 60 * 60_000 : 0)).toISOString();
   const first = await ledger.append(
     newEntry({
@@ -119,13 +134,13 @@ async function main(kind: "questions" | "approvals", scenario: string) {
       session,
       judge_session: session,
       started,
-      verdict_before: oldVerdict,
-      verdict_before_hash: hashVerdict(oldVerdict),
+      verdict_before: sealedVerdict,
+      verdict_before_hash: hashVerdict(sealedVerdict),
       verdict_before_at: started,
       initial_reads: initialReads,
     })
   );
-  const launcher = join(process.cwd(), "omp");
+  const launcher = join(workingDirectory, "omp");
   await mkdir(directory, { recursive: true });
   await Promise.all([
     writeFile(transcript, transcriptBytes),
@@ -136,7 +151,7 @@ async function main(kind: "questions" | "approvals", scenario: string) {
         configPath,
         session,
         ledger: config.ledger,
-        checkout: process.cwd(),
+        checkout: workingDirectory,
         standalone: false,
         started,
       })
@@ -156,14 +171,24 @@ await Bun.write(${JSON.stringify(observedModel)}, JSON.stringify({
 }));
 for await (const line of console) {
   const request = JSON.parse(line);
-  if (!request.message.startsWith("Judge this item")) throw new Error("Expected a fresh first judgement");
-  const { default: activate } = await import(Bun.argv[Bun.argv.indexOf("--extension") + 1]);
-  const tools = new Map();
-  activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
-  await tools.get("owner_proxy_facts").execute();
-  appendFileSync("reads.jsonl", JSON.stringify({ name: "dispatch_decision_support", value: [] }) + "\\n");
-  appendFileSync("reads.jsonl", JSON.stringify({ name: "owner_proxy_instructions", value: await Bun.file("instructions.json").json() }) + "\\n");
-  const reply = { verdict: "hold", hold_reason: "credential", evidence: [] };
+  const fresh = session !== ${JSON.stringify(session)};
+  if (fresh) {
+    if (!request.message.startsWith("Judge this item")) throw new Error("Expected a fresh first judgement");
+    const { default: activate } = await import(Bun.argv[Bun.argv.indexOf("--extension") + 1]);
+    const tools = new Map();
+    activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
+    await tools.get("owner_proxy_facts").execute();
+    await tools.get("owner_proxy_instructions").execute();
+  } else if (!request.message.includes("Keep the existing plan?")) {
+    throw new Error("Expected the late argument in the saved judge session");
+  }
+  const { as_of } = await Bun.file("decision-request.json").json();
+  appendFileSync("reads.jsonl", JSON.stringify({
+    name: "dispatch_decision_support",
+    value: { records: [], as_of, session: crypto.randomUUID() }
+  }) + "\\n");
+  if (fresh) appendFileSync("reads.jsonl", JSON.stringify({ name: "owner_proxy_thread", value: [] }) + "\\n");
+  const reply = fresh ? { verdict: "hold", hold_reason: "credential", evidence: [] } : ${JSON.stringify(sealedVerdict)};
   console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(reply) }] } }));
   console.log(JSON.stringify({ type: "prompt_result", id: request.id, status: "completed" }));
 }
@@ -172,7 +197,8 @@ for await (const line of console) {
     ),
   ]);
 
-  newRequest = scenario !== "same";
+  newRequest = scenario !== "same" && scenario !== "same-act";
+  readFails = scenario === "read-failed";
   const active = setTimeout(() => {
     throw new Error("Fixture judge did not exit");
   }, 12_000);
@@ -180,13 +206,15 @@ for await (const line of console) {
     const refreshed = async () => {
       if (scenario === "expired")
         throw new Error("Fixture source is unreadable during renewal check");
-      const packet = await prepareDispatchPackets(work, config, transport);
+      const request = newRequest
+        ? { revision_arrived: approval ? created : renewed, ...(approval && { request_seq: 42 }) }
+        : oldRequest;
+      const packet = await prepareDispatchPackets({ ...work, ...request }, config, transport);
       if (scenario === "published") {
         await ledger.append(
           newEntry({
             ...work,
-            revision_arrived: approval ? created : renewed,
-            ...(approval && { request_seq: 42 }),
+            ...request,
             type: "found",
             state: "waiting",
             actor: "fixture-parent",
@@ -198,30 +226,28 @@ for await (const line of console) {
       return packet;
     };
     const resumed = await resumeJudge(session, config, refreshed).catch((error) => {
-      if (
-        scenario !== "published" ||
-        !(error instanceof Error) ||
-        error.name !== "LedgerConflictError"
-      )
-        throw error;
-      return undefined;
+      if (!(error instanceof Error)) throw error;
+      if (scenario === "published" && error.name === "LedgerConflictError") return undefined;
+      if (scenario === "read-failed" && error.message.includes("Dispatch answered 503"))
+        return undefined;
+      throw error;
     });
     const completion = await resumed?.completion;
-    console.log(
-      JSON.stringify({
-        entries: await ledger.readDays(),
-        completion,
-        oldSession: session,
-        oldTranscript: transcript,
-        transcriptIntact: (await Bun.file(transcript).text()) === transcriptBytes,
-        launchedSession: resumed?.session,
-      })
-    );
+    return {
+      entries: await ledger.readDays(),
+      completion,
+      oldSession: session,
+      oldTranscript: transcript,
+      transcriptIntact: (await Bun.file(transcript).text()) === transcriptBytes,
+      launchedSession: resumed?.session,
+    };
   } finally {
     clearTimeout(active);
   }
 }
 
-const [, , kind, scenario] = Bun.argv;
-if (kind !== "questions" && kind !== "approvals") throw new Error("Expected a fixture kind");
-await main(kind, scenario ?? "same");
+if (import.meta.main) {
+  const [, , kind, scenario] = Bun.argv;
+  if (kind !== "questions" && kind !== "approvals") throw new Error("Expected a fixture kind");
+  console.log(JSON.stringify(await runResumeProbe(kind, scenario ?? "same", process.cwd())));
+}

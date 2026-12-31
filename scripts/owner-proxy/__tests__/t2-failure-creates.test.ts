@@ -41,7 +41,10 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
   const stored = rows.find((row) => row.method === "POST" && row.path === artifacts);
   if (path === comments) {
     const planted = join(dir, "planted.json");
-    const history = rows.filter((row) => row.method === "POST" && row.path === comments &&
+    const posted = rows.filter((row) => row.method === "POST" && row.path === comments);
+    const hidden = scenario === "in-flight" ||
+      (posted.length === 1 && ["comment-replay", "committed", "crlf-older"].includes(scenario));
+    const history = (hidden ? [] : posted).filter((row) =>
         !row.replay && !row.beforeAdmission && !(spareSlot && original(row.body))).map(({ id, body }) => ({
       id, issue_key: phase === "wrong-target" ? "OTHER-9" : "FIXTURE-9",
       artifact_id: null, body: canonical(body.body), author: {
@@ -50,17 +53,26 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
         proven: true,
       },
     }));
-    if (["committed-cold", "committed-overlap"].includes(scenario) && phase === "first") {
+    if ((["committed-cold", "committed-overlap"].includes(scenario) && phase === "first") ||
+        (scenario === "comment-unreadable" && phase === "later")) {
       console.error("UNAVAILABLE: first receipt read failed");
       process.exitCode = 1;
     } else {
       reply(visible || (typedCommit && path === comments) ? [...history, ...(existsSync(planted) ? [JSON.parse(readFileSync(planted, "utf8"))] : [])] : []);
     }
   } else if (path.startsWith(artifacts + "/owner-proxy-record-")) {
-    if (visible && stored) reply({ id: stored.id, kind: "doc", name: stored.body.name });
+    const awaitsReplay = scenario === "artifact" && phase === "later" &&
+      rows.filter((row) => row.method === "POST" && row.path === artifacts).length === 1;
+    if (visible && stored && !awaitsReplay) reply({ id: stored.id, kind: "doc", name: stored.body.name });
     else { console.error("ARTIFACT_NOT_FOUND: fixture does not expose the document yet"); process.exitCode = 1; }
   } else if (path === "/api/v1/artifacts/" + stored?.id + "/text?blocks=true") {
     reply({ markdown: stored.body.content, token: "fixture-v1", blocks: [] });
+  } else if (path === "/api/v1/artifacts/" + stored?.id + "/versions/1") {
+    reply({ number: 1, markdown: stored.body.content, authors: [{
+      ...stored.body.actor,
+      ...(scenario === "artifact-wrong-author" && { id: ${JSON.stringify(second)} }),
+      proven: true,
+    }] });
   } else {
     throw Error("Unexpected GET " + path);
   }
@@ -90,7 +102,7 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
     ...(uncertaintyBudget && { ordinaryWriteObserved: !!marker && existsSync(marker) }),
   }) + "\\n");
   if (prior && JSON.stringify(prior.body) !== JSON.stringify(body)) throw Error("The key was reused with a different request body");
-  const loseFirst = scenario === "zero-notice-cut" || (
+  const loseFirst = ["zero-notice-cut", "crlf-older"].includes(scenario) || (
     !/^(zero-|crlf-|legacy-|uncertainty-budget-)/.test(scenario) && scenario !== "overlap"
   );
   const uncertaintyNotice = path === comments && body.body?.startsWith("Dispatch committed the create for ");
@@ -330,6 +342,7 @@ if (scenario.startsWith("uncertainty-budget-")) {
   const captured = async () => sendFailure(delivery).catch((error) => ({ name: error.name, message: error.message }));
   const before = await captured();
   process.env.OMP_SESSION_ID = ${JSON.stringify(second)};
+  process.env.FIXTURE_PHASE = "later";
   const after = await captured();
   now += 23 * 60 * 60_000;
   process.env.FIXTURE_PHASE = "wrong-target";
@@ -358,7 +371,7 @@ if (scenario.startsWith("uncertainty-budget-")) {
   const delivery = { channel: "comment", issue: config.report_to, key: "fixture-other-key", body: failure.message };
   const before = await sendFailure(delivery).catch((error) => ({ message: error.message }));
   console.log(JSON.stringify({ before }));
-} else if (scenario === "artifact") {
+} else if (scenario.startsWith("artifact")) {
   const backend = dispatchBackend("dispatch://FIXTURE");
   const day = at.slice(0, 10);
   const snapshot = await backend.read(day);
@@ -366,9 +379,13 @@ if (scenario.startsWith("uncertainty-budget-")) {
   process.env.OMP_SESSION_ID = ${JSON.stringify(second)};
   process.env.FIXTURE_PHASE = "later";
   const after = await backend.insert(snapshot, day, "proxy", "fixture row");
+  const createJournal = (await Bun.file(runReportPath() + ".dispatch-creates.jsonl").text())
+    .trimEnd().split("\\n").map(JSON.parse);
   now += 23 * 60 * 60_000;
-  const expired = await backend.insert(snapshot, day, "proxy", "fixture row");
-  console.log(JSON.stringify({ day, before, after, expired }));
+  const expired = scenario === "artifact-wrong-author"
+    ? undefined
+    : await backend.insert(snapshot, day, "proxy", "fixture row");
+  console.log(JSON.stringify({ day, before, after, expired, createJournal }));
 } else if (scenario === "batch-seed") {
   const rows = [];
   for (const index of [1, 2, 3, 4]) {
@@ -379,7 +396,11 @@ if (scenario.startsWith("uncertainty-budget-")) {
   console.log(JSON.stringify(rows));
 } else if (scenario === "overlap") {
   const receipt = await reportUsingLedger(config, failure, undefined, ledger);
-  now = Date.parse((await ledger.readDays()).at(-1).at);
+  const delivered = (await ledger.readDays()).find((row) =>
+    row.delivery_key === receipt.deliveryKey && row.owner_receipt === "receipt-1"
+  );
+  if (!delivered) throw new Error("Expected a confirmed report before appending the omission");
+  now = Math.max(now, Date.parse(delivered.at));
   await append({ ...historicalOmission(failure), delivery_key: receipt.deliveryKey });
   const records = await ledger.readDays();
   await wakeReports(true);
@@ -470,7 +491,7 @@ if (scenario.startsWith("uncertainty-budget-")) {
   process.env.OMP_SESSION_ID = ${JSON.stringify(second)};
   process.env.FIXTURE_PHASE = "later";
   if (scenario.startsWith("expired")) now += 23 * 60 * 60_000;
-  if (scenario === "comment") {
+  if (scenario.startsWith("comment")) {
     saved.failure.message = "A later wake rendered a different description.";
     config.report_to = "dispatch://OTHER-9";
     config.owner.email = "replacement@example.com";
@@ -575,12 +596,36 @@ function expectSingleCreateAcrossRetry(posts: DispatchRequest[]) {
   expect(posts[0]?.body?.actor).toEqual({ kind: "session", id: first });
 }
 
-test("a new session replays a lost failure-comment response using the original request", () => {
-  const { before, after, requests } = run("comment");
-  expect(before).toMatchObject({ ownerDelivered: false, pending: ["owner"] });
-  expectSingleCreateAcrossRetry(requests.filter(({ method }) => method === "POST"));
-  expect(after).toMatchObject({ ownerDelivered: true, ownerReceipt: "receipt-1", pending: [] });
-});
+test.each(["comment", "comment-replay", "comment-unreadable"] as const)(
+  "a new session handles the receipt read before replaying the saved failure comment (%s)",
+  (scenario) => {
+    const { before, after, requests } = run(scenario);
+    expect(before).toMatchObject({ ownerDelivered: false, pending: ["owner"] });
+    expect(requests.every(({ path }) => path === comments)).toBe(true);
+    expect(requests[0]).toMatchObject({
+      method: "POST",
+      key: expect.stringMatching(/^owner-proxy:[a-f0-9]{64}$/),
+      id: "receipt-1",
+      body: {
+        actor: { kind: "session", id: first },
+        body: expect.stringContaining("The fixture item missed its event."),
+      },
+    });
+    const posts = requests.filter(({ method }) => method === "POST");
+    if (scenario === "comment-replay") {
+      expect(requests.map(({ method }) => method)).toEqual(["POST", "GET", "GET", "POST"]);
+      expectSingleCreateAcrossRetry(posts);
+    } else {
+      expect(posts).toHaveLength(1);
+      expect(requests.slice(1).every(({ method }) => method === "GET")).toBe(true);
+    }
+    expect(after).toMatchObject(
+      scenario === "comment-unreadable"
+        ? { ownerDelivered: false, pending: ["owner"] }
+        : { ownerDelivered: true, ownerReceipt: "receipt-1", pending: [] }
+    );
+  }
+);
 
 test.each(["created", "replayed"] as const)(
   "a typed %s with the wrong author records the commit before read-back",
@@ -631,15 +676,47 @@ test.each(["created", "replayed"] as const)(
 
 test("a project-day create replays its pinned request and stops posting at expiry", () => {
   const { day, before, after, expired, requests } = run("artifact");
+  const read = `/api/v1/projects/FIXTURE/artifacts/owner-proxy-record-${day}-md`;
   expect(before).toMatchObject({ status: "ambiguous" });
   expect(after).toEqual({ status: "stale" });
   expectSingleCreateAcrossRetry(requests.filter(({ method }) => method === "POST"));
+  const replay = requests.findIndex(({ replay }) => replay);
+  expect(requests[replay - 1]).toEqual({ method: "GET", path: read });
   expect(requests.find(({ method }) => method === "POST")?.body).toMatchObject({
     name: `owner-proxy-record-${day}.md`,
     content: `# Owner proxy record ${day}\n`,
   });
   expect(expired).toEqual({ status: "stale" });
 });
+
+test.each(["confirmed", "wrong-author"] as const)(
+  "a project-day restart checks the first version before confirming the create (%s)",
+  (scenario) => {
+    const { day, before, after, requests, createJournal } = run(`artifact-${scenario}`);
+    expect(before).toMatchObject({ status: "ambiguous" });
+    expect(after).toEqual({ status: "stale" });
+    const posts = requests.filter(({ method }) => method === "POST");
+    expect(posts).toMatchObject([
+      {
+        path: artifacts,
+        key: expect.stringMatching(/^owner-proxy:[a-f0-9]{64}$/),
+        id: "receipt-1",
+        body: {
+          name: `owner-proxy-record-${day}.md`,
+          content: `# Owner proxy record ${day}\n`,
+          actor: { kind: "session", id: first },
+        },
+      },
+    ]);
+    expect(requests).toContainEqual({
+      method: "GET",
+      path: "/api/v1/artifacts/receipt-1/versions/1",
+    });
+    expect(createJournal?.filter(({ type }) => type === "dispatch_create_confirmed")).toEqual(
+      scenario === "confirmed" ? [expect.objectContaining({ key: posts[0]?.key })] : []
+    );
+  }
+);
 
 test.each(["expired-present", "expired-missing"])(
   "an expired failure comment uses only read-back for the original (%s)",
@@ -940,7 +1017,8 @@ test("the final planned notice covers four historical omissions and survives a l
       },
     });
     expect(resumed.exitCode, resumed.stderr.toString()).toBe(0);
-    expectSingleCreateAcrossRetry(requests().filter(({ method }) => method === "POST"));
+    expect(requests().filter(({ method }) => method === "POST")).toEqual(sent);
+    expect(requests().at(-1)).toEqual({ method: "GET", path: comments });
     const { pending, records } = JSON.parse(resumed.stdout.toString());
     expect(pending).toEqual([]);
     expect(records.at(-1)).toMatchObject({
@@ -989,7 +1067,7 @@ test("an ordinary failure survives a lost result before the ledger can record it
       env: { ...nextEnv, FIXTURE_CASE: "ordinary-resume" },
     });
     expect(resumed.exitCode, resumed.stderr.toString()).toBe(0);
-    expectSingleCreateAcrossRetry(requests().filter(({ method }) => method === "POST"));
+    expect(requests()).toEqual([...original, { method: "GET", path: comments }]);
     expect(JSON.parse(resumed.stdout.toString()).records).toMatchObject([
       {
         failure_item: item,
@@ -1116,10 +1194,10 @@ test("older carriage returns replay unchanged and use normalized scoped receipts
   expect(posts[0]?.body?.body).toBe(
     `${carriageReturnText}\n\n<!-- owner-proxy-report:fixture-old-carriage-return -->`
   );
-  expect(before).toBe("receipt-1");
+  expect(before).toMatchObject({ message: expect.stringContaining("no confirmed receipt") });
   expect(after).toBe("receipt-1");
   expect(expired).toBe("receipt-1");
-  expect(wrongTarget).toMatchObject({ name: "DispatchCreateUnknown" });
+  expect(wrongTarget).toMatchObject({ name: "DispatchCreateCommittedUnattributed" });
 });
 
 test("a definitive native refusal persists without further POSTs, read-back, or an unknown notice", () => {

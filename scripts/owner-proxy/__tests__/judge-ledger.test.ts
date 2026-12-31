@@ -117,3 +117,137 @@ test("an explicitly configured standalone ledger remains the worker's destinatio
   expect(result.exitCode, result.stderr).toBe(0);
   expect(result.persisted).toContain('"type":"cancelled"');
 });
+
+test.each([
+  {
+    name: "a newer same-version approval has one claim and refuses old request sequences",
+    draw: false,
+  },
+  { name: "an approval claims its found row across an intervening sample draw", draw: true },
+])("$name", async ({ draw }) => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-approval-claim-"));
+  try {
+    const configPath = join(directory, "owner-proxy.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: "owner@example.test", github: "fixture" },
+        model: "fixture",
+        ledger: join(directory, "ledger.md"),
+        report_to: `file:${join(directory, "reports.jsonl")}`,
+        kinds: {
+          approvals: "shadow",
+          questions: "off",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
+    await writeFile(
+      join(directory, "flock"),
+      `#!/bin/sh
+[ "$1" != -n ] || [ "$2" != -F ] || exit 0
+exec /usr/bin/flock "$@"
+`,
+      { mode: 0o700 }
+    );
+    const lib = new URL("./", runner);
+    const script = `
+import { loadConfig } from ${JSON.stringify(new URL("config.ts", lib).href)};
+import { writeDispatchPackets } from ${JSON.stringify(new URL("dispatch-packets.ts", lib).href)};
+import { newEntry } from ${JSON.stringify(new URL("entry.ts", lib).href)};
+import { startJudge } from ${JSON.stringify(new URL("judge-runtime.ts", lib).href)};
+import { openLedger } from ${JSON.stringify(new URL("ledger.ts", lib).href)};
+const config = loadConfig(${JSON.stringify(configPath)});
+const ledger = openLedger(config.ledger);
+const id = "a7d0960f-f18b-4124-b16d-be7b886dd402";
+const issue = "EXAMPLE-43";
+const project = "EXAMPLE";
+const revision = { documents: [{ artifact_id: "01222222-1111-4222-8333-aaaaaaaaaaaa", version: 2 }] };
+const work = {
+  kind: "approvals", item: "dispatch://" + issue + "/ask/" + id, project, revision,
+  arrived: "2026-01-02T00:00:00.000Z", entry_id: null, free_at: null, mode: "shadow",
+};
+const session = crypto.randomUUID();
+const withDraw = ${JSON.stringify(draw)};
+const previous = await ledger.append(newEntry({
+  ...work, session, actor: session, at: work.arrived,
+  ...(withDraw
+    ? { type: "found", state: "waiting", request_seq: 3 }
+    : {
+        type: "verdict", state: "final", verdict: "hold", hold_reason: "outside-account",
+        evidence: [], judge_session: session, request_seq: 2,
+      }),
+}));
+const refused = [];
+if (withDraw) {
+  await ledger.append(newEntry({
+    kind: work.kind, item: work.item, revision: work.revision, mode: work.mode,
+    type: "sample_draw", rate: 0.1, sampled: true, session, actor: session,
+    at: "2026-01-02T00:00:01.000Z",
+  }));
+} else {
+  for (const request_seq of [2, 1]) {
+    try { await startJudge({ ...work, request_seq }, config); }
+    catch (error) { refused.push({ name: error.constructor.name, message: error.message }); }
+  }
+}
+const next = {
+  ...work,
+  arrived: withDraw ? work.arrived : "2026-01-02T00:00:00.000001Z",
+  entry_id: withDraw ? previous.id : null,
+  request_seq: 3,
+};
+const item = { ...next, id, issue, documents: revision.documents };
+const packet = await writeDispatchPackets(
+  ${JSON.stringify(directory)}, item, { subject: "Assess the approval.", evidence: [] }, {}, []
+);
+const barrier = Promise.withResolvers();
+let readers = 0;
+const prepare = async () => {
+  if (++readers === 2) barrier.resolve();
+  await barrier.promise;
+  return packet;
+};
+const outcomes = await Promise.allSettled([startJudge(next, config, prepare), startJudge(next, config, prepare)]);
+for (const outcome of outcomes) if (outcome.status === "fulfilled") await outcome.value.completion;
+console.log(JSON.stringify({
+  previous: previous.id, refused, readers,
+  outcomes: outcomes.map((row) => row.status === "fulfilled" ? row.status : {
+    name: row.reason.constructor.name, message: row.reason.message,
+  }),
+  records: (await ledger.readDays()).map(({ type, id, request_seq }) => ({ type, id, request_seq })),
+}));
+`;
+    const child = Bun.spawnSync([process.execPath, "--eval", script], {
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, XDG_STATE_HOME: directory },
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const { previous, refused, readers, outcomes, records } = JSON.parse(child.stdout.toString());
+    expect(refused).toEqual(
+      draw
+        ? []
+        : Array.from({ length: 2 }, () => ({
+            name: "LedgerConflictError",
+            message: expect.stringContaining("already has a judge or verdict"),
+          }))
+    );
+    expect(readers).toBe(2);
+    expect(outcomes).toContain("fulfilled");
+    expect(outcomes).toContainEqual({
+      name: "LedgerConflictError",
+      message: expect.stringContaining("Ledger claim conflict"),
+    });
+    expect(records).toEqual([
+      ...(draw
+        ? [
+            { type: "found", id: previous, request_seq: 3 },
+            { type: "sample_draw", id: expect.any(String) },
+          ]
+        : [{ type: "verdict", id: previous, request_seq: 2 }]),
+      { type: "judging", id: expect.any(String), request_seq: 3 },
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

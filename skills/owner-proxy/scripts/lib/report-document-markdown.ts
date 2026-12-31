@@ -2,7 +2,11 @@ import { dispatchCreateKey } from "./commands.ts";
 import { normalizeDispatchCommentBody } from "./failure-delivery.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { failureReportHeading } from "./failure-report-plan.ts";
-import type { ReportDocument, ReportDocumentPart } from "./report-document.ts";
+import {
+  REPORT_DOCUMENT_VERSION,
+  type ReportDocument,
+  type ReportDocumentPart,
+} from "./report-document.ts";
 
 export interface NoticeSection {
   text: string;
@@ -128,7 +132,7 @@ export function planReportDocument(
     if (Buffer.byteLength(content, "utf8") <= byteLimit) return { ...entry, content };
   }
 
-  const partURL = (slug: string) => `${destination}/artifact/${slug}@v1`;
+  const partURL = (slug: string) => `${destination}/artifact/${slug}@v${REPORT_DOCUMENT_VERSION}`;
   const links: string[] = [];
   const parts: ReportDocumentPart[] = [];
   let start = 0;

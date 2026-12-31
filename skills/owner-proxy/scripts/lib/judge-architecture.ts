@@ -1,5 +1,8 @@
 import { captureCommand } from "./commands.ts";
-import { readGitHubArchitecture } from "./judge-architecture-github.ts";
+import {
+  type ArchitecturePullRequest,
+  readGitHubArchitecture,
+} from "./judge-architecture-github.ts";
 import {
   type ArchitectureFile,
   architectureFile,
@@ -8,89 +11,65 @@ import {
   trackedBlob,
 } from "./judge-architecture-source.ts";
 
-export interface RepositoryPrinciplesScope {
+export interface JudgeArchitectureSource {
+  repo: string;
   checkout: string;
-  repository: string;
-}
-
-export interface RepositoryPrinciples {
-  repository: string;
-  files: ArchitectureFile[];
-  root_missing: boolean;
+  cutoff: string;
+  revision?: string;
+  pullRequest?: ArchitecturePullRequest;
 }
 
 const repositoryPattern = /^[a-z\d][a-z\d-]*\/(?!\.{1,2}$)[a-z\d_.-]+$/i;
 const githubOrigin =
   /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#]+\/[^/?#]+)\/?$/i;
 
-function repositoryPrinciples(repository: string, files: ArchitectureFile[]): RepositoryPrinciples {
-  files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
-  return {
-    repository,
-    files,
-    root_missing: !files.some(({ path }) => path === "ARCHITECTURE.md"),
-  };
+export function githubRepositoryFromOrigin(origin: string): string | undefined {
+  return githubOrigin
+    .exec(origin.trim())?.[1]
+    ?.replace(/\.git$/i, "")
+    .toLowerCase();
 }
 
-export async function readRepositoryPrinciples(
-  scope: RepositoryPrinciplesScope,
-  cut?: string
-): Promise<RepositoryPrinciples> {
-  const repository = scope.repository.toLowerCase();
-  if (!repositoryPattern.test(repository)) {
-    throw new Error(
-      `Cannot establish the repository for architecture principles: ${scope.repository}`
-    );
-  }
-  const git = (...args: string[]) =>
-    captureCommand(["git", "-C", scope.checkout, ...args], {
+export async function readRepositoryArchitecture(
+  { repo, checkout, cutoff, revision: pinned, pullRequest }: JudgeArchitectureSource,
+  git = async (args: string[]) => {
+    const result = await captureCommand(["git", "-C", checkout, ...args], {
       timeoutMs: 10_000,
       env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
     });
-  const remote = await git("remote", "get-url", "origin");
-  const origin =
-    remote.code === 0
-      ? githubOrigin
-          .exec(remote.stdout.trim())?.[1]
-          ?.replace(/\.git$/i, "")
-          .toLowerCase()
-      : undefined;
-  if (origin !== repository) {
-    try {
-      return repositoryPrinciples(repository, await readGitHubArchitecture(repository, cut));
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `The checkout does not identify the expected repository ${repository}. ${reason}`
-      );
-    }
-  }
-  const gitRead = async (source: string, ...args: string[]) => {
-    const result = await git(...args);
-    if (result.code !== 0) throw new Error(`Cannot read ${source} in ${repository}`);
+    if (result.code !== 0) throw new Error(`Git could not read ${args.join(" ")} in ${repo}`);
     return result.stdout;
-  };
-  const snapshot = (
-    await gitRead(
-      "the architecture revision",
-      "log",
-      "-1",
-      "--no-show-signature",
-      "--format=%H",
-      ...(cut === undefined ? [] : [`--before=${cut}`]),
-      "HEAD"
-    )
-  ).trim();
-  if (!gitObject.test(snapshot))
-    throw new Error(`No readable architecture revision in ${repository}`);
+  }
+): Promise<ArchitectureFile[]> {
+  const repository = repo.toLowerCase();
+  if (!repositoryPattern.test(repository))
+    throw new Error(`Cannot establish the repository for architecture guidance: ${repo}`);
+  if (!Number.isFinite(Date.parse(cutoff)) || (pinned !== undefined && !gitObject.test(pinned)))
+    throw new Error(`No readable architecture revision for ${repo}`);
+  if (pullRequest) {
+    const files = await readGitHubArchitecture(repository, cutoff, undefined, pullRequest);
+    return files.sort(comparePaths);
+  }
 
-  const entries = await gitRead(
-    "the architecture tree",
-    "ls-tree",
-    "-rtz",
-    "--full-tree",
-    snapshot
-  );
+  const remote = await git(["remote", "get-url", "origin"]).catch(() => "");
+  if (githubRepositoryFromOrigin(remote) !== repository) {
+    const files = await readGitHubArchitecture(repository, cutoff, pinned);
+    return files.sort(comparePaths);
+  }
+
+  const snapshot =
+    pinned ??
+    (
+      await git(["rev-list", "-1", `--before=${cutoff}`, "refs/remotes/origin/HEAD"]).catch(
+        () => ""
+      )
+    ).trim();
+  if (!snapshot) {
+    const files = await readGitHubArchitecture(repository, cutoff);
+    return files.sort(comparePaths);
+  }
+  if (!gitObject.test(snapshot)) throw new Error(`No readable architecture revision for ${repo}`);
+  const entries = await git(["ls-tree", "-rtz", "--full-tree", snapshot]);
   const files: ArchitectureFile[] = [];
   for (const entry of entries.split("\0")) {
     const separator = entry.indexOf("\t");
@@ -99,8 +78,7 @@ export async function readRepositoryPrinciples(
     const [mode, type, sha] = entry.slice(0, separator).split(" ");
     const blob = trackedBlob(repository, path, mode, type, sha);
     const [revision, date] = (
-      await gitRead(
-        path,
+      await git([
         "--literal-pathspecs",
         "log",
         "-1",
@@ -108,19 +86,17 @@ export async function readRepositoryPrinciples(
         "--format=%H %cI",
         snapshot,
         "--",
-        path
-      )
+        path,
+      ])
     )
       .trim()
       .split(" ");
-    const text = await gitRead(path, "cat-file", "blob", blob);
-    files.push(
-      architectureFile(
-        repository,
-        { path, revision: revision ?? "", date: date ?? "", blob, text },
-        cut
-      )
-    );
+    const text = await git(["cat-file", "blob", blob]);
+    files.push(architectureFile(repository, { path, revision, date, blob, text }, cutoff));
   }
-  return repositoryPrinciples(repository, files);
+  return files.sort(comparePaths);
+}
+
+function comparePaths(left: ArchitectureFile, right: ArchitectureFile): number {
+  return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
 }

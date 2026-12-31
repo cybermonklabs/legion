@@ -51,6 +51,7 @@ function fixture(
     otherSources?: WakeScope[];
     sendReport?: WakeRuntime["report"];
     reportActiveGrants?: WakeRuntime["reportActiveGrants"];
+    beforeWork?: WakeRuntime["beforeWork"];
     githubDelivery?: WakeRuntime["githubDelivery"];
     overdueWork?: WakeRuntime["overdueWork"];
   } = {}
@@ -115,6 +116,7 @@ function fixture(
         );
       },
       alwaysAsk: options.alwaysAsk ?? [],
+      beforeWork: options.beforeWork,
       reportActiveGrants: options.reportActiveGrants,
       judgeRunning: options.judgeRunning,
       githubDelivery: options.githubDelivery,
@@ -154,6 +156,19 @@ test.each([
     item: first.item,
     event_id: 11,
   });
+});
+
+test("a beforeWork receipt excludes only its exact question reference", async () => {
+  const sameIdElsewhere = { ...first, item: "dispatch://SAMPLE-2/ask/first" };
+  const run = fixture({
+    waiting: [{ ok: true, count: 2, items: [first, sameIdElsewhere] }],
+    beforeWork: async ({ records }) => {
+      const found = records.filter(({ type }) => type === "found").map(({ item }) => item);
+      expect(found).toEqual([first.item, sameIdElsewhere.item]);
+      return [first.item];
+    },
+  });
+  expect((await run.execute()).work.map(({ item }) => item)).toEqual([sameIdElsewhere.item]);
 });
 
 describe("one owner-proxy wake", () => {
@@ -435,6 +450,29 @@ describe("one owner-proxy wake", () => {
         arrived: first.arrived,
         revision: first.revision,
       });
+    }
+  );
+
+  test.each(["questions", "approvals"] as const)(
+    "queues the retained request binding when a $kind retry follows a legacy found row",
+    async (kind) => {
+      const request = {
+        revision_arrived: "2026-12-29T09:59:00.000001Z",
+        ...(kind === "approvals" && { request_seq: 42 }),
+      };
+      const run = fixture({
+        records: [
+          ...fakeRecords,
+          { ...first, type: "found", kind, id: "found-legacy", at },
+          { ...first, ...request, type: "retry", kind, id: "retry-bound", at },
+        ],
+        source: { kind },
+        waiting: [{ ok: true, count: 1, items: [{ ...first, ...request }] }],
+      });
+      expect((await run.execute()).work).toMatchObject([
+        { ...request, kind, item: first.item, arrived: first.arrived, reason: "resume" },
+      ]);
+      expect(run.records.filter(({ type }) => type === "found")).toHaveLength(1);
     }
   );
 

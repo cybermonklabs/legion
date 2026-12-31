@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { KINDS, PROJECT_KEY } from "./config.ts";
 import { markedEntry } from "./entry-format.ts";
+import type { InstructionSeal } from "./instruction-seal.ts";
 import { asObject } from "./json.ts";
 
 type Revision = string | number | null | Record<string, unknown>;
@@ -10,7 +11,7 @@ export function hashVerdict(verdict: object): string {
   return createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
 }
 
-export interface ProxyEntry extends Record<string, unknown> {
+export interface ProxyEntry extends Record<string, unknown>, InstructionSeal {
   type: string;
   kind: string;
   id: string;
@@ -23,13 +24,14 @@ export interface ProxyEntry extends Record<string, unknown> {
   mode?: "off" | "shadow" | "decide";
   state?: string;
   arrived?: string | null;
-  instructions_revision?: string;
   observed_at?: string;
+  source_observed_at?: string;
   observation_source?: string;
 }
 
 const itemTypes = [
   "found",
+  "sample_draw",
   "slot_free",
   "judging",
   "verdict_before",
@@ -185,6 +187,13 @@ export function parseEntry(value: unknown): ProxyEntry {
     }
     if (raw.mode !== "shadow" && raw.mode !== "decide")
       throw new Error("Item entry.mode needs shadow or decide");
+  }
+  if (raw.source_observed_at !== undefined) utcTime(raw.source_observed_at, "source_observed_at");
+  if (type === "sample_draw") {
+    const { rate, sampled } = raw;
+    if (typeof rate !== "number" || !(rate >= 0 && rate <= 1))
+      throw new Error("entry.rate must be in [0, 1]");
+    if (typeof sampled !== "boolean") throw new Error("entry.sampled needs a boolean");
   }
   if (type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) {
     const verdict = asObject(raw.verdict_before);

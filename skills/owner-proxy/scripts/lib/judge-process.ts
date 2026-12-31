@@ -55,7 +55,6 @@ export function launchJudge(session: string, background = true): RunningJudge {
 }
 
 export async function claimAndLaunchJudge(job: JudgeJob, ledger: Ledger, previous: string | null) {
-  job.started = new Date().toISOString();
   await storeJob(job);
   const claim = await ledger.append(
     newEntry({
@@ -74,6 +73,7 @@ export async function claimAndLaunchJudge(job: JudgeJob, ledger: Ledger, previou
         ...judgeFields(job),
         type: "retry",
         state: "retry",
+        ...(job.standalone && { standalone: true }),
         finished: new Date().toISOString(),
         reason: "The judgement process could not start",
         error: error instanceof Error ? error.message : String(error),

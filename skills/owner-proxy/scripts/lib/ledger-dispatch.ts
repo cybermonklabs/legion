@@ -179,20 +179,19 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
       if (!problem || error instanceof WakeDeadlineExceeded) throw error;
       return null;
     });
-    if (canonical && problem && "writingSession" in created) {
-      const confirmed = await hasProjectDayCreateReceipt(
-        deps.get,
-        canonical,
-        day,
-        created.writingSession
-      ).catch((error: unknown) => {
-        if (error instanceof WakeDeadlineExceeded) throw error;
-        return false;
-      });
-      if (!confirmed) throw problem;
+    if (canonical && "confirm" in created) {
+      const confirmed =
+        created.status === "confirmed" ||
+        (await hasProjectDayCreateReceipt(deps.get, canonical, day, created.writingSession).catch(
+          (error: unknown) => {
+            if (error instanceof WakeDeadlineExceeded) throw error;
+            return false;
+          }
+        ));
+      if (confirmed) await created.confirm();
+      else if (problem) throw problem;
     }
     if (canonical) {
-      if ("confirm" in created) await created.confirm();
       return { status: "stale" };
     }
     if (problem) throw problem;

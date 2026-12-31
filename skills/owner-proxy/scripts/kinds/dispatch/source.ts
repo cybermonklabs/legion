@@ -1,4 +1,3 @@
-import { isApprovalRequestEvent } from "../../lib/approval-arrival.ts";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { checkWakeDeadline } from "../../lib/wake-deadline.ts";
 import type { EventIndexRow, Source, SourceEvent, SourceScope } from "../registry.ts";
@@ -23,6 +22,15 @@ import { type DispatchRead, readAsDispatchOwner } from "./transport.ts";
 export const EVENT_PAGE_SIZE = 1000;
 
 export type DispatchEventIndexRow = EventIndexRow & { decodeError?: string };
+
+function isApprovalRequestEvent(type: unknown): boolean {
+  return (
+    type === "ask.opened" ||
+    type === "ask.handed_back" ||
+    type === "ask.edited" ||
+    type === "ask.asked_of"
+  );
+}
 
 function eventId(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -54,8 +62,18 @@ export async function readDispatchEventIndex(
   const query = `after=${prior}&limit=${EVENT_PAGE_SIZE}`;
   const route = `/api/v1/events/log?view=ids&${query}`;
   checkWakeDeadline();
+  let sourceObservedAt: string | undefined;
+  const readWithTime: DispatchRead = (config, path, cut) =>
+    read(config, path, cut, (at) => {
+      sourceObservedAt = at;
+    });
   const rows = fallback
-    ? await fallback.request(read, config, route, ["owner", "human turn", "kind", "project"])
+    ? await fallback.request(readWithTime, config, route, [
+        "owner",
+        "human turn",
+        "kind",
+        "project",
+      ])
     : await read(config, route);
   checkWakeDeadline();
   if (!Array.isArray(rows) || rows.length > EVENT_PAGE_SIZE) {
@@ -92,7 +110,15 @@ export async function readDispatchEventIndex(
     }
     return {
       ...eligibility,
-      ...(legacy && kind && row && { shadowDetail: { row, pageUrl: legacy.receiptUrl(route) } }),
+      ...(legacy &&
+        kind &&
+        row && {
+          shadowDetail: {
+            row,
+            pageUrl: legacy.receiptUrl(route),
+            ...(sourceObservedAt !== undefined && { sourceObservedAt }),
+          },
+        }),
     };
   });
 }
@@ -113,11 +139,19 @@ async function readEvent(
   }
   const id = eventId(event.id, "event ID");
   const fallback = event.shadowDetail && scope.dispatchFallback;
+  let sourceObservedAt = fallback ? event.shadowDetail?.sourceObservedAt : undefined;
   checkWakeDeadline();
   const shadow = fallback && (await shadowEventDetail(read, fallback, scope, event, kind));
   const value = fallback
     ? shadow?.row
-    : await read(scope.config, `/api/v2/events/${id}?${scopedAskQuery(scope, kind)}`);
+    : await read(
+        scope.config,
+        `/api/v2/events/${id}?${scopedAskQuery(scope, kind)}`,
+        undefined,
+        (at) => {
+          sourceObservedAt = at;
+        }
+      );
   checkWakeDeadline();
   if (value === undefined) return null;
   const detail = object(value);
@@ -156,6 +190,7 @@ async function readEvent(
     },
     kind
   );
+  if (sourceObservedAt !== undefined) item.source_observed_at = sourceObservedAt;
   if (kind === "question" && (await scope.claimedGraphAsks?.())?.has(text(ask.id) ?? ""))
     return null;
   const at = timestamp(detail.created_at, "event time");

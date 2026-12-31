@@ -12,7 +12,13 @@ import { datedDays, datedSection, markdownLines, readMarkedEntries } from "./ent
 import { DispatchLedgerCreateUnknown } from "./ledger-day-create.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
-import { latestForItem, matchesBoundContinuation, ordered, sameItem } from "./ledger-order.ts";
+import {
+  latestForItem,
+  matchesBoundContinuation,
+  matchesLifecycleItem,
+  ordered,
+  sameItemRevision,
+} from "./ledger-order.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export type { DispatchLedgerDeps };
@@ -56,6 +62,14 @@ export interface Ledger {
 
 export class LedgerConflictError extends Error {
   override name = "LedgerConflictError";
+}
+
+function checkSampleDraw(entry: ProxyEntry, records: readonly ProxyEntry[]) {
+  if (records.some((row) => row.type === "sample_draw" && sameItemRevision(row, entry))) {
+    throw new LedgerConflictError(
+      `A sample draw already exists for ${entry.item} at this revision`
+    );
+  }
 }
 
 export function normalizeLedgerRef(ref: string): string {
@@ -105,14 +119,61 @@ export function createLedger(backend: LedgerBackend): Ledger {
     );
   }
 
+  async function projectSampleDay(entry: ProxyEntry): Promise<string> {
+    const hint = entry.arrived?.slice(0, 10);
+    const hintedFound =
+      hint !== undefined &&
+      entriesOf(backend, await backend.read(hint), hint).some(
+        (row) => row.type === "found" && sameItemRevision(row, entry)
+      );
+    async function locateSample() {
+      const days = new Set(await backend.days());
+      if (hint !== undefined && hintedFound) days.add(hint);
+      const matches = await Promise.all(
+        [...days].map(async (day) => {
+          const rows = entriesOf(backend, await backend.read(day), day).filter((row) =>
+            sameItemRevision(row, entry)
+          );
+          return {
+            day,
+            draw: rows.some((row) => row.type === "sample_draw"),
+            found: rows.some((row) => row.type === "found"),
+          };
+        })
+      );
+      const draws = matches.filter(({ draw }) => draw);
+      if (draws.length > 1) {
+        throw new LedgerConflictError(`Multiple documents hold a sample draw for ${entry.item}`);
+      }
+      if (draws[0]) return { day: draws[0].day, sampled: true };
+      const found = matches.filter((match) => match.found);
+      if (found.length > 1) {
+        throw new LedgerConflictError(`Multiple ledger days hold found rows for ${entry.item}`);
+      }
+      if (found[0]) return { day: found[0].day, sampled: false };
+      throw new LedgerConflictError(
+        `No persisted found row identifies a ledger day for ${entry.item}`
+      );
+    }
+
+    const first = await locateSample();
+    if (first.sampled || (hintedFound && first.day === hint)) return first.day;
+    const afterFindingAnchor = await locateSample();
+    if (afterFindingAnchor.sampled || afterFindingAnchor.day === first.day)
+      return afterFindingAnchor.day;
+    throw new LedgerConflictError(`The ledger day of the found row changed for ${entry.item}`);
+  }
+
   async function projectBatchDay(entries: readonly ProxyEntry[]): Promise<string> {
     const staged: { entry: ProxyEntry; day: string }[] = [];
     const snapshots = new Map<string, ProxyEntry[]>();
     let history: ProxyEntry[] | undefined;
     for (const entry of entries) {
       let day = (entry.arrived ?? entry.at).slice(0, 10);
-      if (entry.item && (entry.type !== "found" || entry.arrived == null)) {
-        const earlier = staged.find((record) => sameItem(record.entry, entry));
+      if (entry.type === "sample_draw") {
+        day = await projectSampleDay(entry);
+      } else if (entry.item && (entry.type !== "found" || entry.arrived == null)) {
+        const earlier = staged.find((record) => matchesLifecycleItem(record.entry, entry));
         let sameDay = earlier?.day === day;
         if (!sameDay && entry.arrived != null) {
           let rows = snapshots.get(day);
@@ -120,11 +181,11 @@ export function createLedger(backend: LedgerBackend): Ledger {
             rows = entriesOf(backend, await backend.read(day), day);
             snapshots.set(day, rows);
           }
-          sameDay = rows.some((record) => sameItem(record, entry));
+          sameDay = rows.some((record) => matchesLifecycleItem(record, entry));
         }
         if (!sameDay) {
           history ??= await readDays();
-          const first = history.find((record) => sameItem(record, entry));
+          const first = history.find((record) => matchesLifecycleItem(record, entry));
           day = (first?.arrived ?? first?.at)?.slice(0, 10) ?? earlier?.day ?? day;
         }
       }
@@ -138,25 +199,34 @@ export function createLedger(backend: LedgerBackend): Ledger {
     readDays,
     async append(input, options) {
       const entry = parseEntry(input);
-      let day = (entry.arrived ?? entry.at).slice(0, 10);
+      const sampleDraw = entry.type === "sample_draw";
+      const projectDraw = sampleDraw && !backend.dated;
+      let day = projectDraw
+        ? await projectSampleDay(entry)
+        : (entry.arrived ?? entry.at).slice(0, 10);
       const prior = verifiedWrite;
       verifiedWrite = undefined;
-      const findOriginalDay = entry.item && (entry.type !== "found" || entry.arrived == null);
+      const findOriginalDay =
+        !projectDraw && entry.item && (entry.type !== "found" || entry.arrived == null);
       // A stale token forces a fresh read. Claims and duplicate receipts always read fresh.
       const canReuse =
         prior?.day === day &&
+        !projectDraw &&
         !options &&
         !prior.entries.some((record) => record.id === entry.id) &&
         (!findOriginalDay ||
-          (entry.arrived != null && prior.entries.some((record) => sameItem(record, entry))));
+          (entry.arrived != null &&
+            prior.entries.some((record) => matchesLifecycleItem(record, entry))));
       let firstSnapshot = canReuse ? prior.snapshot : undefined;
       if (findOriginalDay && !firstSnapshot) {
         if (entry.arrived != null) firstSnapshot = await backend.read(day);
         if (
           !firstSnapshot ||
-          !entriesOf(backend, firstSnapshot, day).some((record) => sameItem(record, entry))
+          !entriesOf(backend, firstSnapshot, day).some((record) =>
+            matchesLifecycleItem(record, entry)
+          )
         ) {
-          const first = (await readDays()).find((record) => sameItem(record, entry));
+          const first = (await readDays()).find((record) => matchesLifecycleItem(record, entry));
           const originalDay = (first?.arrived ?? first?.at)?.slice(0, 10);
           if (originalDay && originalDay !== day) {
             day = originalDay;
@@ -171,12 +241,19 @@ export function createLedger(backend: LedgerBackend): Ledger {
           throw new LedgerConflictError("The proxy stopped before recording the judgement");
         }
         const records = entriesOf(backend, snapshot, day);
-        const existing = records.find((record) => record.id === entry.id);
+        const compared =
+          sampleDraw && backend.dated
+            ? datedDays(snapshot.markdown).flatMap((date) =>
+                date === day ? records : entriesOf(backend, snapshot, date)
+              )
+            : records;
+        const existing = compared.find((record) => record.id === entry.id);
         if (existing) {
           if (!isDeepStrictEqual(entry, existing))
             throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
           return existing;
         }
+        if (sampleDraw) checkSampleDraw(entry, compared);
         if (options?.ifLatest !== undefined) {
           const latest = latestForItem(records, entry);
           if (
@@ -246,9 +323,17 @@ export function createLedger(backend: LedgerBackend): Ledger {
               throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
             continue;
           }
+          if (entry.type === "sample_draw") {
+            checkSampleDraw(
+              entry,
+              [...existing.values()].map(({ entry: row }) => row)
+            );
+          }
           let day = backend.dated ? (entry.arrived ?? entry.at).slice(0, 10) : firstDay;
           if (backend.dated && entry.item && (entry.type !== "found" || entry.arrived == null)) {
-            const matches = [...existing.values()].filter(({ entry: row }) => sameItem(row, entry));
+            const matches = [...existing.values()].filter(({ entry: row }) =>
+              matchesLifecycleItem(row, entry)
+            );
             if (entry.arrived == null || !matches.some((row) => row.day === day)) {
               const first = ordered(matches.map(({ entry }) => entry))[0];
               if (first) day = (first.arrived ?? first.at).slice(0, 10);
@@ -296,8 +381,8 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const cutoff = new Date(now).valueOf();
       const latest: ProxyEntry[] = [];
       for (const entry of await readDays(undefined, new Date(cutoff).toISOString().slice(0, 10))) {
-        if (!entry.item || Date.parse(entry.at) > cutoff) continue;
-        const index = latest.findIndex((older) => sameItem(older, entry));
+        if (entry.type === "sample_draw" || !entry.item || Date.parse(entry.at) > cutoff) continue;
+        const index = latest.findIndex((older) => matchesLifecycleItem(older, entry));
         if (index < 0) latest.push(entry);
         else latest[index] = entry;
       }

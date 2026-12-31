@@ -1,57 +1,53 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { exactDecisions } from "./decision-read-evidence.ts";
-import { dispatchGet, readAsk } from "./dispatch-ask.ts";
-import { utcTime } from "./entry.ts";
-import { stringField } from "./json.ts";
-import { type RepositoryPrinciples, readRepositoryPrinciples } from "./judge-architecture.ts";
+import { decisionReadAnswer } from "./decision-read-answer.ts";
+import { dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
 import { type DispatchItem, decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
-import { type DecisionEvidence, evidenceList } from "./judge-reader-tools.ts";
+import {
+  DECISION_READ_FAILURE_FILE,
+  type DecisionEvidence,
+  evidenceList,
+} from "./judge-reader-tools.ts";
+import { RequiredReadFailed } from "./judge-runtime.ts";
+
+export { DECISION_READ_FAILURE_FILE } from "./judge-reader-tools.ts";
 
 interface ReaderOptions {
   directory: string;
   model: string;
   timeoutMs: number;
+  asOf?: string;
+  readDispatch?: typeof dispatchGet;
+  jobSession?: string;
 }
 
-const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and repository principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
-
-function architecture(snapshot: RepositoryPrinciples): DecisionEvidence[] {
-  const records: DecisionEvidence[] = [];
-  for (const file of snapshot.files) {
-    let inPrinciples = false;
-    for (const [line, text] of file.text.split("\n").entries()) {
-      if (text.startsWith("## ")) inPrinciples = text === "## Design principles";
-      if (inPrinciples && text.startsWith("- ")) {
-        records.push({
-          kind: "principle",
-          link: `${file.path}#L${line + 1}`,
-          date: file.date,
-          quotes: [text.slice(2)],
-          context: `Repository ${snapshot.repository} at ${file.revision}`,
-          same_question: false,
-        });
-      }
-    }
-  }
-  return records;
+export interface DecisionContext {
+  session: string;
+  as_of: string;
+  records: DecisionEvidence[];
 }
 
-async function questionLookup(work: DispatchItem, cut: string) {
+const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and dated principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. An owner decision comes from the owner's direct answer or comment. Omit delegated acts, including acts whose owner login matches. A comment qualifies when it states or changes a decision. Omit open thoughts and requests for facts. Note when a later decision explicitly replaces an earlier decision. Return only the validated JSON list.`;
+
+async function questionLookup(work: DispatchItem, cut: string, get = dispatchGet) {
   if (work.issue) {
-    const issue = await dispatchGet(`/api/v1/issues/${work.issue}`, cut).catch(() => null);
-    return { question: stringField(issue, "title").trim() || work.issue, issue: work.issue };
+    const path = `/api/v1/issues/${work.issue}`;
+    const issue = decisionReadAnswer(path, await get(path, cut));
+    const question = stringField(issue, "title").trim();
+    return { question, issue: work.issue };
   }
-  const document = (await readAsk(work, dispatchGet, cut, work.arrived).catch(() => null))
-    ?.document;
-  return {
-    question: stringField(document, "name").trim() || work.project,
-    project: work.project,
-    artifact: stringField(document, "id") || undefined,
-  };
+  const { document } = await readAsk(work, get, cut, work.arrived);
+  const artifact = stringField(document, "id");
+  const question = stringField(document, "name").trim();
+  if (!question)
+    throw new UnreadableDispatchFact(
+      `Dispatch returned no readable name at /api/v1/artifacts/${artifact}`
+    );
+  return { question, project: work.project, artifact };
 }
 
 export async function decisionContext(
@@ -60,35 +56,36 @@ export async function decisionContext(
   owner: string,
   checkout: string,
   options: ReaderOptions
-) {
+): Promise<DecisionContext> {
   const session = randomUUID();
   const directory = join(options.directory, "decision-support", session);
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const evidenceAt =
-    work.arrived ?? utcTime("observed_at" in work ? work.observed_at : undefined, "observed_at");
-  const cut = decisionEvidenceCut({ arrived: evidenceAt, evidence_at: work.evidence_at });
-  const instructionsPath = join(options.directory, "instructions.json");
-  const instructions = (await Bun.file(instructionsPath).exists()) ? instructionsPath : undefined;
-  const stored: { repository_principles?: RepositoryPrinciples } | undefined = instructions
-    ? await Bun.file(instructions).json()
-    : undefined;
-  const repository =
-    stored?.repository_principles?.repository ??
-    ("repository" in work ? work.repository : undefined);
+  const caseCut = decisionEvidenceCut(work);
+  const cut = options.asOf ?? caseCut;
   const request =
     work.kind === "questions"
-      ? {
-          ...(await questionLookup(work, cut)),
-          ...(!work.issue && repository ? { repository } : {}),
-        }
+      ? await questionLookup(work, caseCut, options.readDispatch)
       : work.issue
         ? { question: facts.subject, issue: work.issue }
         : {
             question: facts.subject,
             project: work.project,
             item: work.item,
-            repository,
+            repository: "repository" in work ? work.repository : undefined,
           };
+  const required = new Set<string>();
+  if (work.issue) required.add(`/api/v1/issues/${work.issue}`);
+  if ("id" in work) {
+    required.add(`/api/v1/asks/${work.id}`);
+    for (const document of work.documents)
+      required.add(`/api/v1/artifacts/${document.artifact_id}`);
+  }
+  if ("artifact" in request && request.artifact)
+    required.add(`/api/v1/artifacts/${request.artifact}`);
+  for (const { link } of facts.evidence) {
+    const comment = /\/comment\/([0-9a-f-]{36})$/.exec(link)?.[1];
+    if (comment) required.add(`/api/v1/comments/${comment}`);
+  }
   const reader = judgeModel({
     ...options,
     directory,
@@ -100,56 +97,34 @@ export async function decisionContext(
         OWNER_PROXY_READER_CHECKOUT: checkout,
         OWNER_PROXY_READER_OWNER: owner,
         OWNER_PROXY_READER_ASK: "id" in work ? work.id : "",
-        OWNER_PROXY_READER_INSTRUCTIONS: instructions ?? "",
+        OWNER_PROXY_READER_JOB_SESSION: options.jobSession ?? "",
+        OWNER_PROXY_READER_REQUIRED: JSON.stringify([...required]),
       },
     },
   });
-  const limits: string[] = [];
-  let records: DecisionEvidence[];
-  try {
-    records = evidenceList(await reader.prompt(JSON.stringify(request)));
-    const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line) as { skill: string; path: string });
-    if (
-      !["dispatch-decision-support", "using-dispatch"].every((name) =>
-        skills.some(({ skill, path }) => skill === name && path === "SKILL.md")
-      )
-    ) {
-      throw new Error("The decision reader omitted a required installed skill");
-    }
-  } finally {
+  const reply = await reader.prompt(JSON.stringify(request)).finally(async () => {
     await reader.close();
-  }
-  if (records.length > 0) return { session, records, limits };
-
-  const historical = { ...work, evidence_at: cut };
-  try {
-    if (stored) {
-      if (stored.repository_principles) records.push(...architecture(stored.repository_principles));
-    } else {
-      const issue = facts.evidence.find((item) => item.link === `dispatch://${work.issue}`);
-      const repository =
-        "repository" in work
-          ? work.repository
-          : issue
-            ? stringField(JSON.parse(issue.text), "resolved_repo")
-            : "";
-      if (repository) {
-        records.push(
-          ...architecture(await readRepositoryPrinciples({ repository, checkout }, cut))
-        );
+    if (options.jobSession) {
+      const failure = Bun.file(join(options.directory, DECISION_READ_FAILURE_FILE));
+      if (await failure.exists()) {
+        const receipt: unknown = await failure.json();
+        const reason = stringField(receipt, "reason");
+        if (field(receipt, "unreadable") === true) throw new UnreadableDispatchFact(reason);
+        throw new RequiredReadFailed(reason);
       }
     }
-  } catch (error) {
-    limits.push(`Architecture could not be read: ${String(error)}`);
+  });
+  const records = evidenceList(reply);
+  const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { skill: string; path: string });
+  if (
+    !["dispatch-decision-support", "using-dispatch"].every((name) =>
+      skills.some(({ skill, path }) => skill === name && path === "SKILL.md")
+    )
+  ) {
+    throw new Error("The decision reader omitted a required installed skill");
   }
-  try {
-    records.push(...(await exactDecisions(historical, request.question, owner)));
-  } catch (error) {
-    limits.push(`Decision search could not be read: ${String(error)}`);
-  }
-  records.sort((left, right) => Date.parse(right.date) - Date.parse(left.date));
-  return { session, records, limits };
+  return { session, as_of: cut, records };
 }

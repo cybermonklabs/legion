@@ -649,7 +649,7 @@ test("R13 links a complete bounded Dispatch list from its one comment", async ()
   );
 }, 45_000);
 
-test("R13 replays a begun part before its entry on the original issue after cutover", async () => {
+test("R13 recovers a begun part before its entry on the original issue after cutover", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
@@ -698,9 +698,13 @@ test("R13 replays a begun part before its entry on the original issue after cuto
       await rig.wake([next], 10);
       const replay = rig.calls.slice(2);
       const posts = replay.filter(({ method }) => method === "POST");
-      expect(posts[0]).toEqual(begun);
+      expect(replay.slice(0, 2)).toMatchObject([
+        { method: "GET", path: `${artifactPath}/${saved.fullList.parts[0].slug}` },
+        { method: "GET", path: "/api/v1/artifacts/full-list/versions/1" },
+      ]);
+      expect(posts.some(({ key }) => key === begun?.key)).toBe(false);
       expect(posts.slice(0, -1)).toMatchObject(
-        [...saved.fullList.parts, saved.fullList].map(({ key, name, content }) => ({
+        [...saved.fullList.parts.slice(1), saved.fullList].map(({ key, name, content }) => ({
           key,
           path: artifactPath,
           body: { name, content },
@@ -866,11 +870,22 @@ test("R13 records a refused full list and sends one bounded explanation on the n
   );
 }, 90_000);
 
+function sourceIncidents(count: number, start = 0): Failure[] {
+  return incidents(count, false, start).map(({ kind, item, key, message }) => ({
+    type: "source_unreadable",
+    sourceFailure,
+    kind,
+    item,
+    key,
+    message,
+  }));
+}
+
 test("R13 groups 18 reports of one source and failure class under a ceiling of 19", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
-      const batch = incidents(18, false);
+      const batch = sourceIncidents(18);
       await rig.wake(batch);
       expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
       for (const { item } of batch) expect(rig.calls[0]?.body.body).toContain(item);
@@ -915,23 +930,28 @@ test("R13 varies only the ceiling and includes every overflow cause before desti
 
 test("R13 records continuing failure details, keeps an open cause over an incomplete wake, then reopens after clear", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
-    await rig.wake(incidents(1, false));
-    await rig.wake(incidents(1, false, 1), 5);
+    await rig.wake(sourceIncidents(1));
+    await rig.wake(sourceIncidents(1, 1), 5);
     expect(await rig.wake([], 10, true)).toHaveProperty("deadline_exceeded", true);
-    await rig.wake(incidents(1, false, 2), 15);
+    await rig.wake(sourceIncidents(1, 2), 15);
     expect(rig.calls).toHaveLength(1);
     expect(JSON.stringify(await rig.ledger.readDays())).toContain("Diagnostic for item 2.");
-    await rig.wake([], 20);
-    await rig.wake(incidents(1, false, 3), 25);
+    expect(await rig.wake([], 20)).toMatchObject({ sources: { questions: { ok: true } } });
+    expect(rig.calls).toHaveLength(2);
+    expect(rig.calls[1]?.method).toBe("POST");
+    expect(rig.calls[1]?.path).toBe(commentPath);
+    expect(rig.calls[1]?.body.body).toContain("The source recovered and found no missed events.");
+    await rig.wake(sourceIncidents(1, 3), 25);
     const observed = (await rig.ledger.readDays()).filter(({ state }) => state === "observed");
     expect(observed.map(({ report_cause }) => report_cause)).toEqual(
-      Array(4).fill(JSON.stringify(["missed_event", sourceFailure]))
+      Array(4).fill(JSON.stringify(["source_unreadable", "source", "questions"]))
     );
     expect(rig.calls.map(({ body }) => body.body)).toEqual([
       expect.stringContaining("Diagnostic for item 0."),
+      expect.stringContaining("The source recovered and found no missed events."),
       expect.stringContaining("Diagnostic for item 3."),
     ]);
-    expect(rig.calls[1]?.key).not.toBe(rig.calls[0]?.key);
+    expect(new Set(rig.calls.map(({ key }) => key)).size).toBe(3);
   });
 }, 60_000);
 
@@ -941,6 +961,7 @@ test("R13 records recovered items under the open source cause and clears it on t
     async (rig) => {
       const outage = {
         type: "source_unreadable",
+        kind: "questions",
         sourceFailure,
         key: "source-outage",
         message: "The source credential was refused.",
@@ -967,7 +988,7 @@ test("R13 records recovered items under the open source cause and clears it on t
       ).toEqual(
         missed.map(({ item }) => ({
           item,
-          cause: JSON.stringify(["source_unreadable", sourceFailure]),
+          cause: JSON.stringify(["source_unreadable", "source", "questions"]),
           notice: original?.key,
         }))
       );
@@ -1057,7 +1078,7 @@ test("R13 keeps different items and expiring grants in separate causes", async (
 
 test("R13 recovers grouped failures saved before a wake expires without posting", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
-    const batch = incidents(2, false);
+    const batch = sourceIncidents(2);
     expect(await rig.wake(batch, 0, true)).toHaveProperty("deadline_exceeded", true);
     expect(rig.calls).toEqual([]);
     await rig.wake([], 5);
@@ -1214,6 +1235,7 @@ test("R13 resumes an already started uncertainty notice under its saved key", as
       await rig.wake([], 1);
       expect(rig.calls).toEqual([
         saved,
+        { method: "GET", path: commentPath, key: null, body: {} },
         { method: "GET", path: commentPath, key: null, body: {} },
         saved,
       ]);

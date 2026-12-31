@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, parseEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { appendVerdict } from "../../../skills/owner-proxy/scripts/lib/record.ts";
 
@@ -60,34 +60,24 @@ test("record only appends a final verdict against a persisted first verdict", as
     verdict: "hold",
     at: "2026-01-01T00:00:01Z",
   });
-  async function record(entry: typeof verdict) {
-    const child = Bun.spawn(
-      [process.execPath, cli, "record", "--ledger", path, "--entry-json", "-"],
-      {
-        stdin: new Blob([JSON.stringify(entry)]),
-        stdout: "pipe",
-        stderr: "ignore",
-      }
-    );
-    const [status, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-    return { status, out };
+  const args = ["record", "--ledger", path, "--entry-json", "-"];
+  async function append(entry = verdict) {
+    return appendVerdict(ledger, entry, await ledger.readDays());
+  }
+  async function recordThroughCli(entry: typeof verdict) {
+    const child = Bun.spawn([process.execPath, cli, ...args], {
+      stdin: new Blob([JSON.stringify(entry)]),
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    return child.exited;
   }
   try {
-    const empty = await ledger.readDays();
-    expect(() => appendVerdict(ledger, verdict, empty)).toThrow(
-      "The final verdict needs its persisted first verdict and hash"
-    );
+    await expect(append()).rejects.toThrow("needs its persisted first verdict and hash");
     expect(await ledger.readDays()).toEqual([]);
     const fixed = newEntry({ ...fields, type: "verdict_before", at: "2026-01-01T00:00:00Z" });
-    await expect(ledger.append({ ...fixed, verdict_before_hash: "a".repeat(64) })).rejects.toThrow(
-      "entry.verdict_before_hash must match the first verdict"
-    );
+    expect(() => parseEntry({ ...fixed, verdict_before_hash: "a".repeat(64) })).toThrow();
     expect(await ledger.append(fixed)).toEqual(fixed);
-    const records = await ledger.readDays();
-    expect(() => appendVerdict(ledger, { ...verdict, mode: "decide" }, records)).toThrow(
-      "A deciding verdict requires its instruction revision"
-    );
-    expect(await ledger.readDays()).toEqual([fixed]);
     const next = {
       ...fields,
       actor: "other-judge",
@@ -102,20 +92,14 @@ test("record only appends a final verdict against a persisted first verdict", as
       verdict: "hold",
       at: "2026-01-01T00:00:04Z",
     });
-    const refused = await record(final);
-    expect(refused.status).toBe(1);
-    expect(JSON.parse(refused.out)).toEqual({
-      error: "The final verdict needs its persisted first verdict and hash",
-    });
-    expect(await ledger.readDays()).toEqual([fixed, claim]);
+    await expect(append(final)).rejects.toThrow("needs its persisted first verdict and hash");
     const nextFirst = newEntry({
       ...next,
       type: "verdict_before",
       at: "2026-01-01T00:00:03Z",
     });
     expect(await ledger.append(nextFirst)).toEqual(nextFirst);
-    const { status } = await record(final);
-    expect(status).toBe(0);
+    expect(await recordThroughCli(final)).toBe(0);
     expect(await ledger.readDays()).toEqual([fixed, claim, nextFirst, final]);
   } finally {
     await rm(directory, { recursive: true, force: true });

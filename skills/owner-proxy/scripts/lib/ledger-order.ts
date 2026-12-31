@@ -3,8 +3,14 @@ import type { ProxyEntry } from "./entry.ts";
 import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { sameRequestInstance } from "./request-binding.ts";
 
-function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
-  return a.item === b.item && a.kind === b.kind && isDeepStrictEqual(a.revision, b.revision);
+export function sameItemRevision(a: ProxyEntry, b: ProxyEntry): boolean {
+  return a.item === b.item && isDeepStrictEqual(a.revision, b.revision);
+}
+
+export function matchesLifecycleItem(record: ProxyEntry, entry: ProxyEntry): boolean {
+  return (
+    record.type !== "sample_draw" && record.kind === entry.kind && sameItemRevision(record, entry)
+  );
 }
 
 function requestSequence(entry: ProxyEntry): number {
@@ -33,7 +39,7 @@ function ordered(entries: ProxyEntry[]): ProxyEntry[] {
 
 function latestForItem(records: readonly ProxyEntry[], entry: ProxyEntry): ProxyEntry | undefined {
   let latest: ProxyEntry | undefined;
-  for (const row of ordered(records.filter((record) => sameItem(record, entry)))) {
+  for (const row of ordered(records.filter((record) => matchesLifecycleItem(record, entry)))) {
     if (!latest || compareDispatchRequests(row, latest) >= 0) latest = row;
   }
   return latest;
@@ -45,4 +51,4 @@ export function matchesBoundContinuation(latest: ProxyEntry, entry: ProxyEntry):
   return !bound || !continuing || sameRequestInstance(latest, entry);
 }
 
-export { latestForItem, ordered, sameItem };
+export { latestForItem, ordered };

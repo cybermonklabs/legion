@@ -4,6 +4,7 @@ import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProxyConfig } from "./config.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import type { RequestBinding } from "./request-binding.ts";
 import { timestampMicros } from "./timestamp.ts";
 
@@ -149,12 +150,8 @@ async function withReadHistory<T>(path: string, run: () => Promise<T>): Promise<
     const stat = await lock.stat();
     if (!stat.isFile() || stat.uid !== parent.uid || stat.nlink !== 1 || stat.mode & 0o077)
       throw new Error(`Unsafe owner proxy judge read lock: ${path}`);
-    const acquired = await Bun.spawn(["flock", "--exclusive", "--wait", "5", "0"], {
-      stdin: lock.fd,
-      stdout: "ignore",
-      stderr: "ignore",
-    }).exited;
-    if (acquired !== 0) throw new Error(`Cannot lock owner proxy judge read history: ${path}`);
+    if (!(await acquireExclusiveFlock(lock.fd, 5_000)))
+      throw new Error(`Cannot lock owner proxy judge read history: ${path}`);
     return await run();
   } finally {
     await lock.close();

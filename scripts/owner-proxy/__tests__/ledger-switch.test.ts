@@ -13,6 +13,7 @@ import {
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
 import { readCauseHistory } from "../../../skills/owner-proxy/scripts/lib/report-cause-history.ts";
+import { approvedSpecFixture } from "./fixtures/approved-spec.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
@@ -21,7 +22,7 @@ const owner = { email: "owner@example.com", github: "example-owner" };
 const reportTo = "dispatch://EXAMPLE-1";
 const origin = "http://127.0.0.1:1";
 
-async function fixture(mode: "shadow" | "decide" = "shadow") {
+async function fixture(mode: "shadow" | "decide" = "shadow", approvedSpec = false) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-ledger-switch-"));
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
@@ -42,6 +43,7 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
           deployments: "off",
         },
         credentials: { dispatch: "TEST_READER" },
+        ...(approvedSpec && { specs: { EXAMPLE: ["dispatch://EXAMPLE/artifact/spec-md"] } }),
       })
     );
   const source = openLedger(from);
@@ -580,17 +582,17 @@ test("refuses an unchecked report destination and preserves a conflicting target
   }
 }, 30_000);
 
-test.each(["current", "retired", "historical"] as const)(
+test.each(["current", "newly approved", "changed fallback"] as const)(
   "a saved judge resumes after cutover (%s)",
   async (principles) => {
-    const rig = await fixture("decide");
+    const rig = await fixture("decide", principles !== "changed fallback");
     try {
       const judge = randomUUID();
       const directory = join(rig.dir, "legion", "owner-proxy", "judges", judge);
       const packetDir = join(directory, "packet");
       mkdirSync(packetDir, { recursive: true });
       const at = new Date().toISOString();
-      const beforeRequestMs = principles === "historical" ? 60_000 : 1;
+      const beforeRequestMs = principles === "changed fallback" ? 60_000 : 1;
       const cutoff = new Date(Date.parse(at) - beforeRequestMs).toISOString();
       const work = {
         kind: "questions",
@@ -616,20 +618,53 @@ test.each(["current", "retired", "historical"] as const)(
         evidence: [{ link: work.item, quote: "The restore is scoped to the test queue." }],
       };
       const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
-      const line = await rig.source.append(
-        newEntry({
-          type: "principle_line",
-          kind: "proxy",
-          at,
-          project: work.project,
-          session,
-          actor: session,
-          line: "Check the restore checksum.",
-        })
-      );
-      const instructionsRevision = (
-        await readJudgeInstructions(loadConfig(rig.path), work.project, await rig.source.readDays())
-      ).revision;
+      const fallback = join(rig.dir, "principles.md");
+      if (principles === "changed fallback") {
+        const config = JSON.parse(readFileSync(rig.path, "utf8"));
+        writeFileSync(fallback, "Check the restore checksum.");
+        writeFileSync(rig.path, JSON.stringify({ ...config, principles: { path: fallback } }));
+      }
+      const spec =
+        principles === "changed fallback"
+          ? undefined
+          : approvedSpecFixture(rig.dir, work.project, owner.email, at);
+      const fixtureEnv = {
+        ...process.env,
+        PATH: `${rig.dir}:${process.env.PATH}`,
+        XDG_STATE_HOME: rig.dir,
+      };
+      let instructionsRevision: string;
+      if (spec) {
+        const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url).href;
+        const primer = Bun.spawn(
+          [
+            process.execPath,
+            "-e",
+            `
+            import { loadConfig } from ${JSON.stringify(`${lib}config.ts`)};
+            import { readJudgeInstructions } from ${JSON.stringify(`${lib}judge-instructions.ts`)};
+            const { revision } = await readJudgeInstructions(loadConfig(${JSON.stringify(rig.path)}), "${work.project}", []);
+            console.log(revision);
+          `,
+          ],
+          { env: fixtureEnv, stdout: "pipe", stderr: "pipe" }
+        );
+        const [exit, revision, stderr] = await Promise.all([
+          primer.exited,
+          new Response(primer.stdout).text(),
+          new Response(primer.stderr).text(),
+        ]);
+        expect(exit, stderr).toBe(0);
+        instructionsRevision = revision.trim();
+      } else {
+        instructionsRevision = (
+          await readJudgeInstructions(
+            loadConfig(rig.path),
+            work.project,
+            await rig.source.readDays()
+          )
+        ).revision;
+      }
       const claim = await rig.source.append(
         newEntry({
           ...work,
@@ -671,7 +706,20 @@ test.each(["current", "retired", "historical"] as const)(
         })
       );
       const argument = "The restore also touches the production queue.";
-      writeFileSync(join(packetDir, "argument.json"), JSON.stringify({ argument, entries: [] }));
+      writeFileSync(
+        join(packetDir, "argument.json"),
+        JSON.stringify({
+          binding: {
+            kind: work.kind,
+            item: work.item,
+            project: work.project,
+            revision: work.revision,
+            arrived: work.arrived,
+          },
+          argument,
+          entries: [],
+        })
+      );
       const model = join(rig.dir, "model");
       const revised = {
         verdict: "act",
@@ -684,10 +732,19 @@ test.each(["current", "retired", "historical"] as const)(
       writeFileSync(
         model,
         `#!${process.execPath}
+import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
   const { id } = JSON.parse(line);
-  const text = process.argv.includes("--no-tools")
+  const verifying = process.argv.includes("--no-tools");
+  if (!verifying) {
+    const { as_of } = await Bun.file("decision-request.json").json();
+    appendFileSync("reads.jsonl", JSON.stringify({
+      name: "dispatch_decision_support",
+      value: { records: [], as_of, session: crypto.randomUUID() }
+    }) + "\\n");
+  }
+  const text = verifying
     ? ${JSON.stringify(JSON.stringify({ span: argument, supported: true, novel: true, explains_revision: true }))}
     : ${JSON.stringify(JSON.stringify(revised))};
   console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }));
@@ -696,18 +753,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         { mode: 0o700 }
       );
       expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
-      if (principles !== "current")
-        await rig.target.append(
-          newEntry({
-            type: "principle_retired",
-            kind: "proxy",
-            project: work.project,
-            session,
-            actor: session,
-            principle_id: line.id,
-            reason: "owner_rejected",
-          })
-        );
+      if (principles === "newly approved") spec?.activate(2);
+      if (principles === "changed fallback")
+        writeFileSync(fallback, "Check the checksum and isolate the restore.");
       const { changed_at } = loadConfig(rig.path);
       const configuredAt = Date.parse(changed_at);
       await rig.target.append(
@@ -773,13 +821,18 @@ for await (const line of createInterface({ input: process.stdin })) {
        process.exitCode = result.exitCode;`,
         ],
         {
-          env: { ...process.env, XDG_STATE_HOME: rig.dir, OWNER_PROXY_OMP: model },
+          env: { ...fixtureEnv, OWNER_PROXY_OMP: model },
           stderr: "pipe",
           stdout: "ignore",
         }
       );
       const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
       expect(exit, stderr).toBe(0);
+      if (principles === "newly approved" && spec) {
+        const paths = await Bun.file(spec.reads).text();
+        expect(paths).toContain(`/artifacts/${spec.artifact}/versions/1?`);
+        expect(paths).toContain(`/artifacts/${spec.artifact}/versions/2?`);
+      }
       expect(
         (await rig.source.readDays()).filter(({ judge_session }) => judge_session === judge)
       ).toEqual([claim]);
@@ -792,7 +845,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           ...(principles === "current"
             ? {
                 ...revised,
-                act_text: `${revised.act_text}\n\nThe owner's proxy wrote this.`,
+                act_text: `${revised.act_text}\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
                 new_fact_link: work.item,
               }
             : {

@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { configuredShadowDispatchFallback } from "../kinds/dispatch/shadow-compat.ts";
 import { dispatchReplaySource } from "../kinds/dispatch/source.ts";
@@ -7,6 +8,7 @@ import type { ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { sendFailure } from "./failure-delivery.ts";
 import { deliverFailure } from "./failure-report.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { pruneJudgeTranscripts } from "./judge-transcripts.ts";
 import { openLedger } from "./ledger.ts";
@@ -21,15 +23,21 @@ import { graphClaims } from "./wake-graph-claims.ts";
 import { registeredOverdueWork, wakeHooks } from "./wake-hooks.ts";
 import { prepareWakeReports } from "./wake-reports.ts";
 
-function judgeRunning(session: string): boolean {
+async function judgeRunning(session: string): Promise<boolean> {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session)) return false;
-  const lock = join(judgeDirectory(session), "process.lock");
-  if (!existsSync(lock)) return false;
   checkWakeDeadline();
-  return (
-    Bun.spawnSync(["flock", "-n", "-E", "42", lock, "true"], { stdout: "ignore", stderr: "ignore" })
-      .exitCode === 42
-  );
+  const lock = await open(
+    join(judgeDirectory(session), "process.lock"),
+    constants.O_RDONLY | constants.O_NONBLOCK
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!lock) return false;
+  try {
+    return !(await acquireExclusiveFlock(lock.fd, 0));
+  } finally {
+    await lock.close();
+  }
 }
 
 export async function runWakeCommand(
@@ -117,13 +125,16 @@ export async function runWakeCommand(
     beforeWork:
       active && wakeHooks.some(({ beforeWork }) => beforeWork)
         ? async (state) => {
+            const askRefs: string[] = [];
             for (const hook of wakeHooks) {
               checkWakeDeadline();
-              await hook.beforeWork?.(active);
+              const refs = await hook.beforeWork?.(active);
+              if (refs) askRefs.push(...refs);
             }
             checkWakeDeadline();
             records = await ledger.readDays();
             state.refresh(records);
+            return askRefs;
           }
         : undefined,
     records,

@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { dispatchItemRoot } from "./dispatch-ask.ts";
+import { dispatchItemRoot } from "./dispatch-item-evidence.ts";
 import { JUDGE_ACTIONS, type JudgeArgumentChoices } from "./judge-actions.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
 import { requestBinding } from "./request-binding.ts";

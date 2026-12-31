@@ -650,6 +650,10 @@ export interface DocumentRead extends AsOfRead {
 
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
+interface RouteRead extends CutlessRead {
+  responseTime?(time: string): void;
+}
+
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
 }
@@ -2052,7 +2056,7 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "limits"]);
   }
 
-  async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
+  async readRoute(path: string, read: RouteRead = {}): Promise<RouteAnswer> {
     return this.#route("GET", path, undefined, read);
   }
 
@@ -3713,7 +3717,7 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {},
+    read: RouteRead = {},
     key?: string
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
@@ -3766,6 +3770,12 @@ export class DispatchClient {
     }
     const answer = await this.#routeAnswer(method, url, response, presentations, writes);
     this.#answeredAtCut(url, response, read);
+    if (read.responseTime) {
+      const cut = response.headers.get(DISPATCH_AS_OF_HEADER);
+      const date = Date.parse(response.headers.get("Date") ?? "");
+      if (cut !== null) read.responseTime(cut);
+      else if (Number.isFinite(date)) read.responseTime(new Date(date).toISOString());
+    }
     return answer;
   }
 

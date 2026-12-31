@@ -112,6 +112,39 @@ for (const mode of ["project", "document"] as const) {
   });
 }
 
+test.each(["project", "document"] as const)(
+  "%s keeps an atomic batch within one physical ledger document",
+  async (mode) => {
+    const { docs, deps, ref, slug } = fixture(mode);
+    const observation = newEntry({
+      type: "wake",
+      kind: "proxy",
+      at: `${next}T00:03:00Z`,
+      session: "parent-1",
+      actor: "proxy-writer",
+    });
+    let edits = 0;
+    deps.insertBatch = (edit) => {
+      edits++;
+      return docs.docEditBatch({ ...edit, project: edit.key });
+    };
+    const ledger = openLedger(ref, { dispatch: deps });
+    if (mode === "project") {
+      await expect(ledger.appendBatch([found, observation])).rejects.toThrow("one daily document");
+      expect(edits).toBe(0);
+      expect(docs.version("REC", slug)).toBe(1);
+      expect(docs.calls).toEqual([]);
+      expect(await ledger.readDays()).toEqual([]);
+    } else {
+      expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+      expect(edits).toBe(1);
+      expect(docs.version("REC", slug)).toBe(2);
+      expect(await ledger.readDays(day, day)).toEqual([found]);
+      expect(await ledger.readDays(next, next)).toEqual([observation]);
+    }
+  }
+);
+
 test("a known arrival selects the document without listing the ledger's other days", async () => {
   const { ledger, deps } = fixture("project");
   const calls: string[] = [];
