@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -58,6 +59,8 @@ type pullRequestComments struct {
 	loseNext bool
 	dropNext bool
 	unlisted int
+	refuse   func(number int) error
+	refused  map[int]int
 }
 
 type postedComment struct {
@@ -95,6 +98,15 @@ func (c *pullRequestComments) Comment(_ context.Context, _ string, number int, b
 		c.dropNext = false
 		return githubapp.IssueComment{}, errors.New("GitHub took no comment")
 	}
+	if c.refuse != nil {
+		if err := c.refuse(number); err != nil {
+			if c.refused == nil {
+				c.refused = map[int]int{}
+			}
+			c.refused[number]++
+			return githubapp.IssueComment{}, err
+		}
+	}
 	comment := githubapp.IssueComment{ID: int64(len(c.posted) + 1), Body: body, UserLogin: tellAppSlug + "[bot]"}
 	c.posted = append(c.posted, postedComment{number: number, comment: comment})
 	if c.loseNext {
@@ -122,6 +134,12 @@ func (c *pullRequestComments) bodies(number int) []string {
 		}
 	}
 	return bodies
+}
+
+func (c *pullRequestComments) refusedWrites(number int) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refused[number]
 }
 
 func startIssueTeller(t *testing.T, r *stagingRig) *pullRequestComments {
@@ -722,5 +740,76 @@ func TestMergeBotTellsTheIssueRollsBackTheRowWhenTheCommentFails(t *testing.T) {
 	left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100)
 	if err != nil || len(left) != 1 || left[0].IssueKey != "TEST-999" {
 		t.Fatalf("untold = %+v: %v", left, err)
+	}
+}
+
+func TestMergeBotTellsANewDepartureAfterAHundredItCannotTell(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"refused", &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}, true},
+		{"failing", &githubapp.StatusError{Status: http.StatusBadGateway, Body: `{"message":"Server Error"}`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := issueTellingRig(t, "")
+			comments := startIssueTeller(t, r)
+			teller := r.b.Teller
+			r.b.Teller = nil
+			r.step(t)
+			r.b.Teller = teller
+			older := uuid.MustParse("00000000-0000-7000-8000-000000000001")
+			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,started_at,ended_at)
+				values($1,$2,$3,'base','[]','[]','leaves',now()-interval '1 day',now()-interval '1 day')`, stagingRepo, older, r.group.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
+				select $1,$2,n,repeat('c',40),'','own_failure',1,'//pkg:x_test' from generate_series(1001,1101) n`, stagingRepo, older); err != nil {
+				t.Fatal(err)
+			}
+			comments.refuse = func(number int) error {
+				if number > 1000 {
+					return tc.err
+				}
+				return nil
+			}
+			r.step(t)
+			r.step(t)
+			if posts := comments.bodies(2); len(posts) != 1 || !strings.HasPrefix(posts[0], "#2 at bbbbbbbbbbbb left merge bot staging ") {
+				t.Fatalf("#2's pull request comments behind 101 departures GitHub answers %v = %q; want its departure once", tc.err, posts)
+			}
+			var commentID string
+			if err := r.p.QueryRow(t.Context(), `select coalesce(comment_id,'') from merge_bot_tells where repo=$1 and number=2`, stagingRepo).Scan(&commentID); err != nil || !strings.HasPrefix(commentID, "github:") {
+				t.Fatalf("#2's tell row holds comment %q (%v); want the pull request comment", commentID, err)
+			}
+			r.step(t)
+			left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending := 0
+			for _, l := range left {
+				if l.Number > 1000 {
+					pending++
+				}
+			}
+			if !tc.refused {
+				if pending != 101 {
+					t.Fatalf("%d of the 101 departures whose writes failed are still to tell; want each, to try again", pending)
+				}
+				return
+			}
+			if pending != 0 {
+				t.Fatalf("%d of the departures GitHub refused are still to tell; want none", pending)
+			}
+			for number := 1001; number <= 1101; number++ {
+				if writes := comments.refusedWrites(number); writes != 1 {
+					t.Fatalf("#%d's comment was written %d times; want one write, which GitHub refused", number, writes)
+				}
+			}
+		})
 	}
 }

@@ -4,6 +4,10 @@ package delivery_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -322,5 +327,104 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	plain.Log = ""
 	if body, err := delivery.MergeBotTellBodyForTest(plain, mergebot.ModeLand); err != nil || strings.Contains(body, "Log line") {
 		t.Fatalf("a departure with no log line: %q, %v", body, err)
+	}
+}
+
+type failingComments struct {
+	err    error
+	writes int
+}
+
+func (c *failingComments) AppIdentity(context.Context) (int64, string, error) {
+	return 7341, "dispatch-merge-bot", nil
+}
+
+func (c *failingComments) Comments(context.Context, string, int) ([]githubapp.IssueComment, error) {
+	return nil, nil
+}
+
+func (c *failingComments) Comment(context.Context, string, int, string) (githubapp.IssueComment, error) {
+	c.writes++
+	return githubapp.IssueComment{}, c.err
+}
+
+func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"no_pull_requests_write", fmt.Errorf("mint: %w", &githubapp.PullRequestsGrantError{InstallationID: 1}), true},
+		{"forbidden", fmt.Errorf("POST comments: %w", &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}), true},
+		{"not_found", &githubapp.StatusError{Status: http.StatusNotFound, Body: `{"message":"Not Found"}`}, true},
+		{"gone", &githubapp.StatusError{Status: http.StatusGone, Body: `{"message":"Issues are disabled for this repo"}`}, true},
+		{"unprocessable", &githubapp.StatusError{Status: http.StatusUnprocessableEntity, Body: `{"message":"Validation Failed"}`}, true},
+		{"server_error", &githubapp.StatusError{Status: http.StatusBadGateway}, false},
+		{"unauthorized", &githubapp.StatusError{Status: http.StatusUnauthorized, Body: `{"message":"Bad credentials"}`}, false},
+		{"rate_limited", &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: time.Minute}, false},
+		{"proxy_did_not_forward", &githubapp.StatusError{Status: http.StatusForbidden, ProxyNotForwarded: true}, false},
+		{"no_answer", errors.New("connection reset by peer"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+			comments := &failingComments{err: tc.err}
+			teller.WithPullRequestComments(comments)
+			if told, err := teller.Tell(t.Context(), left); told || !errors.Is(err, tc.err) {
+				t.Fatalf("Tell over the answer %v = %t, %v; want that answer's error", tc.err, told, err)
+			}
+			if comments.writes != 1 {
+				t.Fatalf("Tell wrote the comment %d times; want one write", comments.writes)
+			}
+			untold, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pending := len(untold) == 1 && untold[0].Number == left.Number; pending == tc.refused {
+				t.Fatalf("departures to tell after the answer %v = %+v; want the departure still to tell: %t", tc.err, untold, !tc.refused)
+			}
+		})
+	}
+}
+
+func TestMergeBotTellerReadsANewUnitNoticePastAHundredGitHubRefused(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+	comments := &failingComments{err: &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}}
+	teller.WithPullRequestComments(comments)
+	unit := func(n int) string { return fmt.Sprintf("00000000-0000-7000-8000-%012d", n) }
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
+		select s.repo,('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,s.group_id,'base',
+			jsonb_build_array(jsonb_build_object('number',2000+n,'head','unit-'||n)),'[]','unknown','unreadable',now()
+		from merge_bot_stagings s cross join generate_series(1,101) n where s.repo=$1 and s.id=$2`, left.Repo, left.Staging); err != nil {
+		t.Fatal(err)
+	}
+	untold, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
+	if err != nil || len(untold) != 100 {
+		t.Fatalf("first read of the notices to tell = %d, %v; want 100", len(untold), err)
+	}
+	for _, l := range untold {
+		if told, err := teller.Tell(t.Context(), l); told || err == nil {
+			t.Fatalf("Tell #%d in %s = %t, %v; want GitHub's refusal", l.Number, l.Staging, told, err)
+		}
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
+		select repo,$3::uuid,group_id,'base','[{"number":3999,"head":"unit-new"}]','[]','unknown','unreadable',now()
+		from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging, unit(9999)); err != nil {
+		t.Fatal(err)
+	}
+	untold, err = mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var numbers []int
+	for _, l := range untold {
+		numbers = append(numbers, l.Number)
+	}
+	if !slices.Contains(numbers, 3999) || slices.ContainsFunc(numbers, func(n int) bool { return n > 2000 && n <= 2100 }) {
+		t.Fatalf("notices to tell after GitHub refused 100 = %v; want the new unit's #3999, and none of the refused", numbers)
 	}
 }
