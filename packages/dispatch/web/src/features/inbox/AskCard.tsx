@@ -39,7 +39,7 @@ import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { PANE_SCROLLER_SELECTOR } from "./pane-selectors";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 import { useAskSnoozeState } from "./useAskSnooze";

@@ -34,7 +34,7 @@ import { ROW_SELECTOR } from "./inbox-row";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { InboxListRow } from "./list-row";
 import type { PaneSelection } from "./pane-selection";
-import { PANE_CONTENT_SELECTOR } from "./ReadingView";
+import { PANE_CONTENT_SELECTOR } from "./pane-selectors";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";

@@ -36,12 +36,13 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { DismissControl, RowDismissContext } from "./DismissControl";
+import { DismissControl, HeadDismissControl } from "./DismissControl";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { inPhoneLayoutByDefault, selectionActions } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
+import { RowDismissContext } from "./row-dismiss";
 import {
   dismissesThread,
   dismissRefusalText,
@@ -173,6 +174,7 @@ test.each([
       <RowDismissContext
         value={{
           dismiss: (row) => dismiss.submit({ restore, rows: [row] }),
+          HeadControl: HeadDismissControl,
           pending: dismiss.pending,
           show: restore ? "done" : "inbox",
         }}

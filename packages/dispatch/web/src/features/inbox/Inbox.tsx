@@ -145,7 +145,7 @@ import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
-import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
+import { DismissControl, HeadDismissControl } from "./DismissControl";
 import {
   DONE_AGREE_SELECTOR,
   DONE_CHANGE_SELECTOR,
@@ -219,13 +219,13 @@ import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneReadingView } from "./PhoneReadingView";
 import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
+import { PANE_SCROLLER_SELECTOR } from "./pane-selectors";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
 import {
   INBOX_REPLY_BOX,
-  PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
   useAnswerFocusAcrossInboxSplit,
   useReadingViewLanding,
@@ -236,6 +236,7 @@ import {
   useRememberedView,
   withRemembered,
 } from "./remembered-view";
+import { type RowDismiss, RowDismissContext } from "./row-dismiss";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
 import {
@@ -2081,7 +2082,12 @@ function InboxBody({
     dismissDrawn.current = dismissThread;
   });
   const rowDismiss = useMemo<RowDismiss>(
-    () => ({ dismiss: (row) => dismissDrawn.current(row), pending: dismissWrite.pending, show }),
+    () => ({
+      dismiss: (row) => dismissDrawn.current(row),
+      HeadControl: HeadDismissControl,
+      pending: dismissWrite.pending,
+      show,
+    }),
     [dismissWrite.pending, show]
   );
   const step = (delta: 1 | -1, onFocus?: (id: string) => void) => {

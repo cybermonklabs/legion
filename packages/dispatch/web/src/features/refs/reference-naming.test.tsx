@@ -13,7 +13,8 @@ import type {
   IssueReferenceSummary,
   MyReplyRow,
 } from "../../api/types";
-import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
+import { DismissControl, HeadDismissControl } from "../inbox/DismissControl";
+import { RowDismissContext } from "../inbox/row-dismiss";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
@@ -947,7 +948,14 @@ test("a #id in an Inbox thread subject projects as its question where the row na
   answerTheAsk();
   const thread = { ...threadRow, subject: "Decide #q2 now" } as MyReplyRow;
   const view = draw(
-    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Set(), show: "inbox" }}>
+    <RowDismissContext.Provider
+      value={{
+        dismiss: () => {},
+        HeadControl: HeadDismissControl,
+        pending: new Set(),
+        show: "inbox",
+      }}
+    >
       <DismissControl shown thread={thread} />
       <Line markdown={thread.subject} />
     </RowDismissContext.Provider>

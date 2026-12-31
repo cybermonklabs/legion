@@ -1,21 +1,13 @@
-import { createContext, type ReactNode, useContext } from "react";
+import { type ReactNode, useContext } from "react";
 
 import type { MyReplyRow } from "../../api/types";
 import { dsHeight } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import type { InboxShow } from "../refs/routes";
+import { RowDismissContext } from "./row-dismiss";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadLine } from "./ThreadTitle";
-import { dismissThreadRow, type InboxDismissRow } from "./useInboxDismiss";
-
-export interface RowDismiss {
-  dismiss: (row: InboxDismissRow) => void;
-  pending: ReadonlySet<string>;
-  show: InboxShow;
-}
-
-export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
+import { dismissThreadRow } from "./useInboxDismiss";
 
 export function DismissControl({
   inHead = false,
@@ -58,4 +50,8 @@ export function DismissControl({
       )}
     </ThreadLine>
   );
+}
+
+export function HeadDismissControl({ thread }: { thread: MyReplyRow }): ReactNode {
+  return <DismissControl inHead thread={thread} />;
 }

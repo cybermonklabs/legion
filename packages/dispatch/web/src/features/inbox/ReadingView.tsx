@@ -6,11 +6,8 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
 import { askOptionForKey } from "./option-digits";
+import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./pane-selectors";
 import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
-
-export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
-
-export const PANE_CONTENT_SELECTOR = "[data-inbox-pane-content]";
 
 export type ReadingViewTarget =
   | { readonly kind: "answer" }

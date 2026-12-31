@@ -105,8 +105,8 @@ import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-o
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
 import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { PANE_SCROLLER_SELECTOR } from "./pane-selectors";
 import { ApprovalLines } from "./ReadingPaneHead";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";

@@ -17,8 +17,8 @@ import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
 import { takeSectionPlacement } from "./pane-placement";
+import { PANE_SCROLLER_SELECTOR } from "./pane-selectors";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 
 interface ReadingViewSteps {

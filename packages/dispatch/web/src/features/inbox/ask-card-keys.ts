@@ -2,7 +2,7 @@ import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shel
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
 import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { PANE_SCROLLER_SELECTOR } from "./pane-selectors";
 
 export interface AskCardActions {
   rewrite?: () => void;

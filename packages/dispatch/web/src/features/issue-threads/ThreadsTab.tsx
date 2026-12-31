@@ -40,7 +40,7 @@ import { InboxAskWrites } from "../inbox/Inbox";
 import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
-import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
+import { PANE_SCROLLER_SELECTOR } from "../inbox/pane-selectors";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
