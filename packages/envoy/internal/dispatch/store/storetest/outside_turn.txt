@@ -8,7 +8,6 @@ internal/dispatch/api.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api.(*GateReader).recordTaskCarry
 internal/dispatch/api.(*GateReader).returnTaskHead
 internal/dispatch/api.(*GateReader).settleMergedJoinedInputs
-internal/dispatch/api.(*MergeBotTeller).Tell
 internal/dispatch/api.(*checkStatesSettler).publish
 internal/dispatch/api.(*issueStateRun).attempt
 internal/dispatch/api.(*server).addLensFinding
@@ -70,7 +69,6 @@ internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/core.(*Server).writeIssueAttempt
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
-internal/dispatch/delivery.(*Attributor).AttributePullRequests
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
 internal/dispatch/delivery.(*Reconcile).moveParentRow
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
@@ -79,10 +77,7 @@ internal/dispatch/delivery.(*WindowReconcile).writeMergeableTarget
 internal/dispatch/delivery.RecordDeploy
 internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.applyWindowSourceTx
-internal/dispatch/delivery.fanOutBatch
-internal/dispatch/delivery.recordDeployedEvent
 internal/dispatch/delivery.recordWindowObservation
-internal/dispatch/delivery.upsertPullRequestHead
 internal/dispatch/delivery.writeRepositoryBranch
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
@@ -111,8 +106,6 @@ internal/dispatch/mergebot/mergebotstore.(*Store).RecordGroup
 internal/dispatch/mergebot/mergebotstore.(*Store).transition
 internal/dispatch/mergewindow.publicationJournal.reserveCheckWrite
 internal/dispatch/mergewindow.storeStackLending
-internal/dispatch/outbox.inHolderTransaction
-internal/dispatch/prclose.(*Closer).recordClose
 internal/dispatch/privateprojects.(*Writer).repairOne
 internal/dispatch/refs.IndexOwedItemBlocks
 internal/dispatch/refs.ReindexOwed
