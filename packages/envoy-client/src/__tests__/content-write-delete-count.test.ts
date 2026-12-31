@@ -95,7 +95,8 @@ function dispatch(
     const target = new URL(String(url));
     const request = `${init.method ?? "GET"} ${target.pathname}`;
     sent.push({ request, init });
-    if (TEXT_READS[request] === true) {
+    const include = target.searchParams.get("include")?.split(",") ?? [];
+    if (TEXT_READS[request] === true && include.includes("text")) {
       return (
         text(request) ??
         json({
@@ -103,7 +104,7 @@ function dispatch(
           version: 1,
           token: "sha256:live",
           ...(count === undefined ? {} : { delete_count: count }),
-          ...(target.searchParams.get("include") === "text,blocks" ? { blocks: [] } : {}),
+          ...(include.includes("blocks") ? { blocks: [] } : {}),
         })
       );
     }
