@@ -133,10 +133,14 @@ test.each([...QUOTING_VERSIONS])(
   },
 )
 
-test("a card that Claude Code holds back until the next request gives no row", () => {
+test("a card that Claude Code holds back until the next request is read as held", () => {
   const line = stored("2.1.358", "held", marked)
   expect(JSON.stringify(line)).toContain(MARK)
-  expect(parseClaudeRecordRow(line, binding.sessionId)).toBeUndefined()
+  expect(parseClaudeRecordRow(line, binding.sessionId)).toMatchObject({
+    uuid: "row",
+    marks: [MARK],
+    isHeld: true,
+  })
 })
 
 test("completed queued command uses rendered words and source UUID", () => {

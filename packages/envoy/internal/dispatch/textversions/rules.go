@@ -314,7 +314,7 @@ func askVersion(e event, latest latestVersion) (version, bool, error) {
 		return version{}, false, missing("question")
 	}
 	if e.AskBody == nil {
-		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (askBodySQL): a bug of the fill, not of the payload", ask.ID)
+		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (AskBodySQL): a bug of the fill, not of the payload", ask.ID)
 	}
 	if prior := latest(kindAsk, ask.ID); prior != nil && prior.Body == *e.AskBody {
 		return version{}, false, nil

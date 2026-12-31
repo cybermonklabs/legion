@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -24,7 +24,7 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 	)
 	registry := metrics.New()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Metrics: registry, Settle: apitest.PastTheRun})
-	fileSample := apitest.CounterSampleLine(t, registry, api.UnguardedFileReplacementsMetricForTest)
+	fileSample := apitest.CounterSampleLine(t, registry, documents.UnguardedFileReplacementsMetricForTest)
 	counted := func(after string, wantReplacements, wantRepairs int) {
 		t.Helper()
 		for _, counter := range []struct {
@@ -35,7 +35,7 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 				t.Errorf("after %s the sample line of %s reads %q, want %q", after, counter.name, sample, want)
 			}
 		}
-		if sample := apitest.CounterSampleLine(t, registry, api.UnguardedFileReplacementsMetricForTest); sample != fileSample {
+		if sample := apitest.CounterSampleLine(t, registry, documents.UnguardedFileReplacementsMetricForTest); sample != fileSample {
 			t.Errorf("after %s the file counter reads %q, want %q as before any write", after, sample, fileSample)
 		}
 	}
