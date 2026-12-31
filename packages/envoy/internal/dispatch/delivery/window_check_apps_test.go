@@ -6,9 +6,11 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -247,5 +249,70 @@ func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T
 	})))
 	if runs, want := windowAppsCheckRuns(t, ctx, pool, "h1"), []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(runs, want) {
 		t.Fatalf("the window's facts of #7 hold the check runs %+v, want Actions' run 200 as the newer copy says it, passed: %+v", runs, want)
+	}
+}
+
+func TestEachWindowCheckReadTimesTheConfiguredOwnCIJob(t *testing.T) {
+	t.Parallel()
+	const repo = "cybermonklabs/legion"
+	verify := cievents.Head{Known: true, Generation: 1, Runs: []cievidence.CheckRun{
+		{ID: 700, Name: "verify", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart}}}
+	reads := map[string]func(t *testing.T, ctx context.Context, pool *store.Pool, job, head string){
+		"the CI intake": func(t *testing.T, ctx context.Context, pool *store.Pool, job, head string) {
+			cieventstest.ServeForTest(t, pool)
+			ci := &windowTestCI{}
+			ci.set(verify, true, nil)
+			if err := (CIWindow{Repos: []string{repo}, OwnCIJob: job}).RecordHead(ctx, pool, ci, repo, head); err != nil {
+				t.Fatalf("record the window's view of #7 at %s: %v", head, err)
+			}
+		},
+		"the delivery intake": func(t *testing.T, ctx context.Context, pool *store.Pool, job, head string) {
+			listener, records := openJournalCIStore(t, ctx)
+			if _, err := listener.Record(ctx, contracts.CIObservation{Owner: "cybermonklabs", Repo: "legion", Number: "7", SHA: head, CheckName: "verify",
+				CheckRunID: 700, AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-01-01T00:17:00Z"}); err != nil {
+				t.Fatal(err)
+			}
+			state, found, err := records.Head(ctx, "cybermonklabs", "legion", "7", head)
+			if err != nil || !found {
+				t.Fatalf("read the settlement's records: found=%t, err=%v", found, err)
+			}
+			raw, err := json.Marshal(map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cirecord.SummaryOf(state).CheckRuns})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := &Intake{pool: pool, attributor: NewAttributor().WithOwnCIJob(job), windowRepos: []string{repo}, windowCI: records, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if _, err := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "verify-700", Payload: string(raw)}); err != nil {
+				t.Fatalf("the settlement answered %v", err)
+			}
+		},
+		"the reconcile": func(t *testing.T, ctx context.Context, pool *store.Pool, job, head string) {
+			cieventstest.ServeForTest(t, pool)
+			ci := &windowTestCI{}
+			ci.set(verify, true, nil)
+			r := NewWindowReconcile(pool, nil, ci, []string{repo}, nil)
+			r.attributor.WithOwnCIJob(job)
+			if err := r.readChecks(ctx, windowRepo{repo, "cybermonklabs", "legion"}, 7, head, &windowPassCost{}); err != nil {
+				t.Fatalf("the reconcile's read of #7 at %s: %v", head, err)
+			}
+		},
+	}
+	for name, read := range reads {
+		for label, job := range map[string]string{"own CI job verify": "verify", "no own CI job": ""} {
+			t.Run(name+", "+label, func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				head := sha("7")
+				seedWindowLanePull(t, ctx, pool, []string{repo}, repo, 7, head, "title")
+				read(t, ctx, pool, job, head)
+				var started *time.Time
+				if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+					where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&started); err != nil {
+					t.Fatalf("read the first check read of #7: %v", err)
+				}
+				if want := job != ""; (started != nil) != want {
+					t.Fatalf("with own CI job %q, the window timed the required checks of #7 from %v, want a time: %t", job, started, want)
+				}
+			})
+		}
 	}
 }
