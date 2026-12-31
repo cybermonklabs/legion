@@ -295,7 +295,7 @@ test("tree-line-refused-edit: an edit of a saved row that the server refuses is 
     .toBe(true);
   await page.keyboard.type(", then changed");
   await page.clock.runFor(POST_PAUSE_MS);
-  await expect(treeOf(page)).toContainText("This row takes no edit.");
+  await expect(treeOf(page)).toContainText("This row takes no edit; yours stay here, not saved.");
   await page.clock.runFor(1_000);
   expect(edits).toBe(1);
 });
