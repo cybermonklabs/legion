@@ -103,11 +103,11 @@ func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 
 func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.RequireCommentV2(w, r, id) {
 		return
 	}
 	var answer commentBodyV2
-	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		var err error
 		answer, err = readCommentBody(r.Context(), tx, id)
 		return err
@@ -116,7 +116,7 @@ func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.AnswerNotModified(w, r, answer.etag()) {
+	if core.AnswerTagNotModified(w, r, answer.etag()) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

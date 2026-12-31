@@ -135,6 +135,10 @@ type taskPullState struct {
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
+	// unprovedReceipts, for a merged pull request only, are the carried receipts whose counting carry
+	// proves no joined input: the gate recorded it with no joined approval at its base, as while a
+	// check waits, and no post-merge proof at the merge commit or landed approval stands beside it.
+	unprovedReceipts []string
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
 }
@@ -159,7 +163,11 @@ type TaskWorkflow struct {
 	verificationVersion   int
 	cancelledClose        bool
 	nextChangeHeld        bool
+	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
+	// forwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS as the context of the read
+	// holds it (WithForwardMergeManualResults); forwardMergeAwaitsDecisions applies it.
+	forwardMergeManualResults bool
 }
 
 // FixesDefect is the receipt of the defect report the slot's task fixes, as the newest plan
@@ -181,16 +189,29 @@ func (w *TaskWorkflow) DeliveryMerge(pull *TaskPull) string {
 	return w.pullFacts(pull).joinedMerge
 }
 
+// AttemptDeliveryMerge returns the merge commit that delivered a delivered attempt's work into its
+// repository's default branch, or "" when the workflow knows none. A review that merged an existing
+// pull request without naming its identity uses the checked pull it reviewed.
+func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
+	if attempt == nil || !attempt.Delivered {
+		return ""
+	}
+	if pull := w.DeliveryPull(attempt); pull != nil {
+		return w.DeliveryMerge(pull)
+	}
+	if len(w.checkedPullDeliveryBasis(attempt)) != 0 {
+		return w.ReportedPull(attempt).Merge
+	}
+	return ""
+}
+
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
-		if attempt != nil && attempt.Delivered && len(w.checkedPullDeliveryBasis(attempt)) != 0 {
-			return w.ReportedPull(attempt).Merge
-		}
-		return ""
+		return w.AttemptDeliveryMerge(attempt)
 	}
 	if pull.Protected || w.pullFacts(pull).unownedJoin {
 		if attempt.Delivered {
@@ -277,6 +298,7 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
 			return nil, err
 		}
+		w.applyNextChangeHold()
 	}
 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
 		held.Current = w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled
@@ -292,6 +314,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 			FailureRounds: []TaskFailureRound{}, Checks: []TaskCheckSet{}, PullRequests: []TaskPull{},
 			Defects: []TaskDefect{}, CIFailures: []TaskCIFailure{}},
 		byAttempt: map[string]taskAttemptState{}, byTaskKey: map[string]taskSlotState{}, bySlug: map[string]int{},
+		forwardMergeManualResults: forwardMergeManualResultsOf(ctx),
 	}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
@@ -1647,11 +1670,11 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
 }
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
-// report of each joined input: the gate's joined carry before the merge, or the post-merge proof
-// (UnheldJoinedInputs), shows that the joined head or the protected merge commit holds that input's
-// passed commit. A joined delivery delivers its inputs' work too, and unknown evidence is not
-// delivery (R51). Each set of inputs is read before any delivery changes, so the order of the
-// attempts changes nothing.
+// report of each joined input (pullHoldsJoinedInput): the gate's joined carry before the merge, or
+// the post-merge proof (UnheldJoinedInputs), shows that the joined head or the protected merge
+// commit holds that input's passed commit. A joined delivery delivers its inputs' work too, and
+// unknown evidence is not delivery (R51). Each set of inputs is read before any delivery changes, so
+// the order of the attempts changes nothing.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
 	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
 	for i := range w.Attempts {
@@ -1662,12 +1685,22 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 	for a, contributors := range joined {
 		pull := w.DeliveryPull(a)
 		for _, input := range contributors {
-			if input != a && !w.pullHoldsReport(pull, input.Report) {
+			if input != a && !w.pullHoldsJoinedInput(pull, input.Report) {
 				a.Delivered = false
 				break
 			}
 		}
 	}
+}
+
+// pullHoldsJoinedInput reports whether pull holds the report of a joined input as proof of the
+// input's work. At a merged pull request, a carry that the gate recorded with no joined approval at
+// its base, as while a check waits for its decider (R41), proves no joined input: the gate read no
+// tree for the joined work there, and the work may not be in the merge. Such an input needs the
+// post-merge proof against the merge commit (UnheldJoinedInputs), or a joined approval that landed.
+func (w *TaskWorkflow) pullHoldsJoinedInput(pull *TaskPull, receipt *report.Receipt) bool {
+	return w.pullHoldsReport(pull, receipt) &&
+		(pull.Head == receipt.Commit || !slices.Contains(w.pullFacts(pull).unprovedReceipts, receipt.ID))
 }
 
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
@@ -1678,23 +1711,24 @@ type JoinedInputProof struct {
 }
 
 // UnheldJoinedInputs returns, sorted by receipt, the joined inputs of source that its protected
-// merged pull request does not hold yet. A post-merge read of each against the protected merge
-// commit, the tree that landed, lets the pull request hold them (R51: a verified merge can deliver
-// another task's work). It returns nil when no post-merge proof applies: pull is not source's
-// protected merge at the head source reported or at a merge inclusion proof of the commit source
-// reported (as deriveAttempts counts delivery), source is delivered already, or the gate's joined
-// carry owns that head (HasJoinedApproval, also when the gate withdrew it). It also returns nil
-// when an input has no standing pass, or no launch review base to read from: that input stays
-// unknown, so the delivery stays held.
+// merged pull request does not hold yet (pullHoldsJoinedInput). A post-merge read of each against
+// the protected merge commit, the tree that landed, lets the pull request hold them (R51: a verified
+// merge can deliver another task's work). It returns nil when no post-merge proof applies: pull does
+// not hold source's report and holds no merge inclusion proof of the commit source reported (as
+// deriveAttempts counts delivery), source is delivered already, or the gate's joined carry owns that
+// head (HasJoinedApproval, also when the gate withdrew it). A carry of source's receipt that the
+// gate recorded while a check waited holds source's report, as it does for a delivery of one task,
+// but not the inputs': the read here proves them. It also returns nil when an input has no standing
+// pass, or no launch review base to read from: that input stays unknown, so the delivery stays held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
 	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
-		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
+		w.DeliveryMerge(pull) == "" || !w.pullHoldsReport(pull, source.Report) && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
 		w.HasJoinedApproval(pull, source.Report.ID) {
 		return nil
 	}
 	var proofs []JoinedInputProof
 	for _, input := range w.MergeContributors(source) {
-		if input == source || w.pullHoldsReport(pull, input.Report) {
+		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
 			continue
 		}
 		launch := reportLaunch(input, pull.Repository)
@@ -1851,12 +1885,19 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 	return needs(task)
 }
 
-func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
-	repository := task.Repository
-	if repository == "" && w.Repository != nil {
-		repository = *w.Repository
+// TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
+func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
+	if task.Repository != "" {
+		return task.Repository
 	}
-	return strings.EqualFold(repository, repo)
+	if w.Repository != nil {
+		return *w.Repository
+	}
+	return ""
+}
+
+func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
+	return strings.EqualFold(w.TaskSourceRepository(task), repo)
 }
 
 func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {
@@ -1924,7 +1965,6 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
-	w.nextChangeHeld = w.currentChangeUnfinished()
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -1945,8 +1985,7 @@ func (w *TaskWorkflow) derive() {
 			if task.TaskKey() == slot.Key {
 				slot.Role = task.Role
 			}
-			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task) &&
-				(w.FixesDefect(slot) == "" || !w.nextChangeHeld)
+			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
 	}
 }
@@ -1957,14 +1996,55 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.ReleaseRequired = w.RevokedByFold(held)
 }
 
+// applyNextChangeHold holds the next change while a task of the current change is unfinished. It runs
+// after readSelectedDeliveryReadiness, since a task that merges on its own finishes at its delivery.
+func (w *TaskWorkflow) applyNextChangeHold() {
+	w.nextChangeHeld, w.nextChangeEarly = w.currentChangeUnfinished()
+	for i := range w.Tasks {
+		if slot := &w.Tasks[i]; w.heldForNextChange(slot) {
+			slot.Ready, slot.LaunchReady = false, false
+		}
+	}
+}
+
 // currentChangeUnfinished reports whether a task of the current change is unfinished (R22: the next
 // change does not start while any current task is unfinished, including a waiting task). The next
-// change is the tasks that fix a defect recorded after delivery; every other selected task is current.
+// change is the tasks that fix a defect recorded after delivery, and the tasks that attest or need an
+// unfinished one of them, since those finish only after the fix; every other selected task is current.
 // Closing a held task starts its release. The task still holds the next change until it has a result.
-func (w *TaskWorkflow) currentChangeUnfinished() bool {
+// A task that merges on its own finishes at its delivery, which DeliveryReady also gives work with no
+// changes, and a delegated task at its child's verified close (R10).
+// It also returns the next-change tasks that run while the change is held: the checks that an
+// undelivered current merge waits for, with their next-change inputs, since that merge cannot finish
+// before them.
+func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
+	next, open := make(map[string]bool), make(map[string]bool)
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
-		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || w.FixesDefect(slot) != "" {
+		if w.FixesDefect(slot) == "" {
+			continue
+		}
+		next[slot.Key] = true
+		if a := w.TaskResultAttempt(slot); !slot.Cancelled && (slot.ClosedAt == nil || slot.Attempt != "") && (a == nil || !a.PassStands && !a.Delivered) {
+			open[slot.Key] = true
+		}
+	}
+	for grew := len(open) > 0 && w.Plan != nil; grew; {
+		grew = false
+		for _, task := range w.Plan.Tasks {
+			if open[task.TaskKey()] {
+				continue
+			}
+			if slices.ContainsFunc(w.planTaskInputs(task), func(input PlanTask) bool { return open[input.TaskKey()] }) {
+				next[task.TaskKey()], open[task.TaskKey()], grew = true, true, true
+			}
+		}
+	}
+	held := false
+	var merging []PlanTask
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
 			continue
 		}
 		if _, generated := generatedTaskOf(slot.Key); generated {
@@ -1974,11 +2054,59 @@ func (w *TaskWorkflow) currentChangeUnfinished() bool {
 		if task == nil || task.TaskKey() != slot.Key || task.Role == "retro" {
 			continue
 		}
-		if a := w.TaskResultAttempt(slot); a == nil || !a.PassStands && !a.Delivered {
-			return true
+		if task.ChildIssue != "" {
+			held = held || w.dependencies[task.TaskKey()].delegated == nil
+			continue
+		}
+		a := w.TaskResultAttempt(slot)
+		switch {
+		case a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady):
+		case a == nil || !a.PassStands:
+			held = true
+		case w.SeparatelyMerges(*task):
+			held, merging = true, append(merging, *task)
 		}
 	}
-	return false
+	if !held {
+		return false, nil
+	}
+	early := make(map[string]bool)
+	var add func(PlanTask)
+	add = func(task PlanTask) {
+		if key := task.TaskKey(); next[key] && !early[key] {
+			early[key] = true
+			for _, input := range w.planTaskInputs(task) {
+				add(input)
+			}
+		}
+	}
+	for _, task := range merging {
+		for _, check := range w.MergePlanChecks(task) {
+			add(check)
+		}
+	}
+	return true, early
+}
+
+// planTaskInputs returns the tasks of this issue's plan that the task attests or needs.
+func (w *TaskWorkflow) planTaskInputs(task PlanTask) []PlanTask {
+	var inputs []PlanTask
+	for _, id := range append(slices.Clone(task.Attests), taskNeeds(task)...) {
+		if input := w.PlanTask(id); input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	for _, need := range task.QualifiedNeeds {
+		if input := w.Plan.TaskByKey(need.TaskKey); strings.EqualFold(need.Issue, w.Issue) && input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	return inputs
+}
+
+// heldForNextChange reports whether the next-change hold stops the slot.
+func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
+	return w.nextChangeHeld && w.FixesDefect(slot) != "" && !w.nextChangeEarly[slot.Key]
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {

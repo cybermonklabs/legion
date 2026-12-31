@@ -231,7 +231,7 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 		set joined_withdrawn = true, carry_kept = false, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
 		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
-		  and (not c.joined_withdrawn or c.carry_kept) and c.landed_sha is null
+		  and not c.joined_withdrawn and c.landed_sha is null
 		  and exists (select from workflow_task_carried_heads source
 		      where (source.issue_key, source.repository, source.pull_request, source.base_ref, source.head_sha, source.base_sha) =
 		            (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.base_sha)
@@ -249,7 +249,7 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_scopes = null, joined_withdrawn = c.joined_withdrawn and c.base_sha <> $5,
+		set joined_scopes = null, joined_withdrawn = c.base_sha <> $5,
 		    carry_kept = c.carry_kept or c.base_sha = $5,
 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4

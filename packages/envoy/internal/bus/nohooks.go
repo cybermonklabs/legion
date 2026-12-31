@@ -69,6 +69,10 @@ func (*Client) beforeFailedReleaseForTest() {}
 
 func (*Client) lifeEndGateForTest() {}
 
+func (*clientTestHooks) beforeCoreSubscriptionForTest() {}
+
+func (*clientTestHooks) afterCoreSubscriptionForTest(*nats.Subscription) {}
+
 type requeueHooks struct{}
 
 func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} }

@@ -36,7 +36,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 	if err != nil {
 		return answer, err
 	}
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
 		if err != nil {
 			return err
@@ -96,6 +96,8 @@ func TaskWriteError(err error) error {
 	switch {
 	case errors.Is(err, workflowstore.ErrTaskMissing):
 		return Errorf(apicode.RunReportMissing, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskIssueClosed):
+		return Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return Errorf(apicode.RunReportConflict, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
@@ -137,7 +139,7 @@ func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target RunReport
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && writer.CallerProject != attempt.TeamProject {
+	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
 		return ErrReportSession
 	}
 	if session == "" && team == "" && binding == "" {

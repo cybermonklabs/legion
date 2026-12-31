@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"time"
@@ -211,11 +212,43 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := point.Excluded
-	if excluded == nil {
-		excluded = []core.BroadcastExclusion{}
+	excluded, err := s.excludedNow(r, who, point.Excluded)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+}
+
+// excludedNow is what a broadcast left out, with an agent that the caller no longer sees as one that isn't there.
+func (s *Server) excludedNow(r *http.Request, caller model.Actor, stored []core.BroadcastExclusion) ([]core.BroadcastExclusion, error) {
+	excluded := append([]core.BroadcastExclusion{}, stored...)
+	if len(excluded) == 0 {
+		return excluded, nil
+	}
+	viewer, hides, err := s.ViewerHidingRows(r, caller)
+	if err != nil || !hides {
+		return excluded, err
+	}
+	ids := make([]string, len(excluded))
+	for at, exclusion := range excluded {
+		ids[at] = exclusion.SessionID
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select named.id from unnest($1::text[]) named (id)
+		where `+access.SessionClause("named.id", "$2"), ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	for at := range excluded {
+		if !slices.Contains(seen, excluded[at].SessionID) {
+			excluded[at].Title, excluded[at].Reason = "", contracts.NoLiveSession
+		}
+	}
+	return excluded, nil
 }
 
 func (s *Server) laterBuildBroadcast(ctx context.Context, id string) error {
@@ -404,13 +437,13 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, summaries)
 }
 
-func broadcastSummariesStatement(copies string) string {
+func broadcastSummariesStatement(copies, answered string) string {
 	return `
 		select b.id::text, b.author, b.body, b.delivery, b.created_at,
 		       count(distinct m.id),
 		       -- Recipients who answered, not answered attempts: one recipient that answered a
 		       -- retry as well as the original attempt is one answer, never two.
-		       count(distinct m.id) filter (where d.reply_id is not null)
+		       count(distinct m.id) filter (where ` + answered + `)
 		from broadcasts b
 		` + copies + `
 		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
@@ -421,9 +454,10 @@ func broadcastSummariesStatement(copies string) string {
 }
 
 var (
-	broadcastSummariesQuery     = broadcastSummariesStatement(`left join messages m on m.broadcast_id = b.id`)
-	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and ` + access.MessageClause("m", "$3"))
-	seenBroadcastCountQuery     = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and ` + access.MessageClause("m", "$1")
+	broadcastSummariesQuery     = broadcastSummariesStatement(`left join messages m on m.broadcast_id = b.id`, `d.reply_id is not null`)
+	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and `+access.MessageClause("m", "$3"),
+		`d.reply_id is not null and `+access.ConversationClause("m", "$3"))
+	seenBroadcastCountQuery = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and ` + access.MessageClause("m", "$1")
 )
 
 func (s *Server) countBroadcasts(ctx context.Context) (total int, err error) {
@@ -552,7 +586,7 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, scopes, err := s.LoadMessageReplyChains(ctx, s.Deps.Store.Pool, ids, scopeFor)
+	replies, scopes, err := s.LoadMessageReplyChains(ctx, s.Deps.Store.Pool, ids, who)
 	if err != nil {
 		return nil, err
 	}

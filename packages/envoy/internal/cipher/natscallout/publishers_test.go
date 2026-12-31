@@ -36,8 +36,7 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 		Session bool            `json:"session"`
 	}
 	want := classified{Kinds: map[string]bool{}, Session: mayPublishNotifications(sessionAnswer(t, newSession(t, "ses_a", time.Hour)))}
-	want.Kinds[string(config.NATSSessionMove)] = false
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		admitted := admittedServiceGrants(t, kind, operatorPhases)
 		require.NotEmpty(t, admitted, kind)
 		want.Kinds[string(kind)] = slices.ContainsFunc(admitted, mayPublishNotifications)

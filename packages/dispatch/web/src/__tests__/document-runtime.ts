@@ -68,6 +68,7 @@ interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
   outcome: SaveOutcome;
   readmitted: number;
+  reconnected: number;
   savedAsked: number;
 }
 
@@ -126,8 +127,12 @@ export function fakeDocumentRuntime(
       readmit() {
         connection.readmitted += 1;
       },
+      reconnect() {
+        connection.reconnected += 1;
+      },
       outcome: { unsaved: [] },
       readmitted: 0,
+      reconnected: 0,
       async saved() {
         connection.savedAsked += 1;
         return connection.outcome;

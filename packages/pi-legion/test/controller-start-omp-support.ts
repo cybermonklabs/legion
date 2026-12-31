@@ -15,6 +15,7 @@ import {
   deliveryFor,
   type Interactive,
   messageStream,
+  natsConnection,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -284,8 +285,10 @@ async function serveController(
     const answered = await hooks.listener?.(url, body);
     if (answered !== undefined) return answered;
     const otherHolder = hooks.roleHeldBy?.();
+    const claimsRole =
+      url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder";
     if (
-      url.pathname === "/v1/roles/set" &&
+      claimsRole &&
       body.role === registered.claimToken &&
       hooks.roleSetBusy?.()
     ) {
@@ -297,7 +300,7 @@ async function serveController(
         { status: 503, headers: { "Retry-After": "1" } }
       );
     }
-    if (url.pathname === "/v1/roles/set") {
+    if (claimsRole) {
       if (otherHolder !== undefined && body.role === registered.claimToken) {
         return Response.json(
           {
@@ -653,7 +656,7 @@ async function controllerInbound(
 ): Promise<ControllerInbound> {
   const { cleanup } = fixture;
   let noticeFault: Error | undefined;
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the controller's inbound frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();

@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -66,8 +67,12 @@ func (plan *Plan) generatedTasks() []generatedTask {
 	return generated
 }
 
+// generatedSource returns the plan task and the attempt that duty serves. Only the current
+// generation's duties have a source, except a retro or production check of an earlier generation
+// whose own slot holds a run taken for the delivered merge: that run keeps serving the merge after
+// a reopen, so it can launch again and report (mergeDutyElsewhere).
 func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAttempt) {
-	if w.Plan == nil || duty.generation != w.Plan.Generation {
+	if w.Plan == nil {
 		return nil, nil
 	}
 	slot := w.Slot(duty.serves)
@@ -75,8 +80,12 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 		return nil, nil
 	}
 	attempt := w.TaskResultAttempt(slot)
-	if duty.role != generatedMerger && attempt != nil && attempt.Delivered {
+	if duty.role != generatedMerger && attempt != nil && attempt.Delivered &&
+		(duty.generation == w.Plan.Generation || w.heldFor(duty, attempt.ID)) {
 		return (*PlanTask)(&attempt.Definition), attempt
+	}
+	if duty.generation != w.Plan.Generation {
+		return nil, nil
 	}
 	index, authored := w.bySlug[slot.ID]
 	if !authored || slot.Cancelled {
@@ -96,7 +105,7 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 		return nil
 	}
 	_, source := w.generatedSource(duty)
-	if source == nil {
+	if source == nil || duty.generation != w.Plan.Generation {
 		if attempt := w.Attempt(slot.Attempt); attempt != nil {
 			return (*PlanTask)(&attempt.Definition)
 		}
@@ -147,16 +156,80 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		return true
 	}
 	inputs, ready := w.generatedInputs(duty)
+	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
+		return true
+	}
 	slot.Ready = ready && w.readyForTaskInputs(slot, inputs)
 	return true
 }
 
+// mergeDutyElsewhere returns the attempt of another slot of key's retro or production check, of any
+// generation of the plan, that does that work for the merge of the source attempt: an attempt that
+// reported on that merge, else one whose slot still holds it. A reopen selects a plan of a new
+// generation, and a generated slot's key names its generation, so the new plan holds a second slot
+// for a merge whose retro or production check an earlier generation ran or still runs. That merge
+// has its one retro and its one production check (R13), and the reopen starts only the requested
+// work (R22), so the second slot is not offered.
+func (w *TaskWorkflow) mergeDutyElsewhere(key, source string) *TaskAttempt {
+	duty, generated := generatedTaskOf(key)
+	if !generated || duty.role == generatedMerger {
+		return nil
+	}
+	var held *TaskAttempt
+	for i := range w.Tasks {
+		other := &w.Tasks[i]
+		task, generated := generatedTaskOf(other.Key)
+		if !generated || other.Key == key || task.role != duty.role || task.serves != duty.serves {
+			continue
+		}
+		attempt := w.TaskResultAttempt(other)
+		switch {
+		case !takenFor(attempt, source):
+		case attempt.Report != nil:
+			return attempt
+		case other.Attempt == attempt.ID:
+			held = attempt
+		}
+	}
+	return held
+}
+
+// heldFor reports whether duty's own slot holds an attempt taken for the merge of the source attempt.
+func (w *TaskWorkflow) heldFor(duty generatedTask, source string) bool {
+	slot := w.Slot(duty.key())
+	return slot != nil && takenFor(w.Attempt(slot.Attempt), source)
+}
+
+func takenFor(attempt *TaskAttempt, source string) bool {
+	return attempt != nil && slices.ContainsFunc(attempt.Inputs, func(input AttemptInput) bool { return input.Attempt == source })
+}
+
+// MergeProductionCheck returns the attempt that checks merge, the delivered attempt of a task, for
+// the generated production check key: the slot's own result where it checks that merge, else the
+// check of the merge that another generation's slot ran or runs (mergeDutyElsewhere), else the
+// slot's own result.
+func (w *TaskWorkflow) MergeProductionCheck(key, merge string) *TaskAttempt {
+	own := w.TaskResultAttempt(w.Slot(key))
+	if takenFor(own, merge) {
+		return own
+	}
+	if other := w.mergeDutyElsewhere(key, merge); other != nil {
+		return other
+	}
+	return own
+}
+
 // VisibleTaskSlots includes closed generated work so its release can be opened explicitly.
-func (w *TaskWorkflow) VisibleTaskSlots() []TaskSlot {
+func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	slots := make([]TaskSlot, 0, len(w.Tasks))
 	for _, slot := range w.Tasks {
-		if _, generated := generatedTaskOf(slot.Key); generated && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
-			continue
+		if _, generated := generatedTaskOf(slot.Key); generated {
+			if slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
+				continue
+			}
+			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
+				slot.TakeRepository = w.TaskSourceRepository(*w.generatedPlanTask(slot.ID))
+			}
 		}
 		slots = append(slots, slot)
 	}
@@ -230,6 +303,20 @@ func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, boo
 		}
 	}
 	return nil, true
+}
+
+func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
+	latest := a.LatestLaunch()
+	if a.Definition.PullRequest == 0 || latest != nil && !latest.Retired {
+		return true
+	}
+	duty, _ := generatedTaskOf(a.TaskKey)
+	for _, edge := range a.Inputs {
+		if source := w.Attempt(edge.Attempt); source != nil && source.TaskKey == duty.serves {
+			return source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report)
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
@@ -329,10 +416,27 @@ func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull)
 		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
 }
 
+type forwardMergeManualResultsKey struct{}
+
+// WithForwardMergeManualResults is ctx with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on or off, as each
+// read of a task workflow from ctx applies it (forwardMergeAwaitsDecisions). The setting is the
+// server's, and every reader of the workflow that decides whether the merger may start must agree
+// on it: the routes, the check states settler, the merge bot gate and the notice passes each read
+// under a context that holds it (core.Deps.WorkflowContext). A context without it reads as off.
+func WithForwardMergeManualResults(ctx context.Context, on bool) context.Context {
+	return context.WithValue(ctx, forwardMergeManualResultsKey{}, on)
+}
+
+func forwardMergeManualResultsOf(ctx context.Context) bool {
+	on, _ := ctx.Value(forwardMergeManualResultsKey{}).(bool)
+	return on
+}
+
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
 	facts := w.pullFacts(pull)
+	kept := w.forwardMergeManualResults && source.Report != nil && slices.Contains(facts.keptReceipts, source.Report.ID)
 	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||
-		!w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(facts.keptReceipts, source.Report.ID) {
+		!w.HasJoinedApproval(pull, source.Report.ID) && !kept {
 		return false
 	}
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)

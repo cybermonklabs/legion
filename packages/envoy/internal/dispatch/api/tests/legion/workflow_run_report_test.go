@@ -69,6 +69,69 @@ func loseReportAnswer(t *testing.T, handler http.Handler, signed *http.Request, 
 	}
 }
 
+func TestNonProducingTaskReportMayNameAnUnobservedPullWithoutIDs(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.Github.RejectRequests(t)
+	rig.SetPlan(t,
+		map[string]any{"id": "by-name", "role": "tester"},
+		map[string]any{"id": "with-ids", "role": "tester"},
+		map[string]any{"id": "with-ids-after-name-reuse", "role": "tester"},
+		map[string]any{"id": "fixed-repository", "role": "tester"},
+	)
+	team := uuid.NewString()
+	worker := rig.Worker(t, "session-task-without-result")
+	const repo, number = "acme/unobserved", 42
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	for _, tc := range []struct {
+		task                  string
+		sendIDs, stale, fixed bool
+	}{
+		{task: "by-name"},
+		{task: "with-ids", sendIDs: true},
+		{task: "with-ids-after-name-reuse", sendIDs: true, stale: true},
+		{task: "fixed-repository", fixed: true},
+	} {
+		t.Run(tc.task, func(t *testing.T) {
+			run := rig.Take(t, tc.task, team)
+			binding := rig.Confirm(t, run, team, worker)
+			pull := report.ResultPullRequest{Repository: repo, Number: number}
+			if tc.sendIDs {
+				pull.RepositoryID, pull.PullID = repositoryID, pullID
+			}
+			if tc.stale {
+				apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", "")
+				apitest.SeedExec(t, rig.Database, "record a complete observation from a previous repository using the name",
+					`update pull_request_heads set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
+					repo, number, repositoryID+1, apitest.TestPullID(repositoryID+1, number))
+			}
+			facts := report.Facts{Summary: "The checks passed", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}", PullRequest: &pull}
+			if tc.fixed {
+				apitest.SeedExec(t, rig.Database, "fix the repository ID in the tester's launch", `update workflow_run_launches
+					set placement = placement || jsonb_build_object('repository', $3::text, 'repository_id', $4::bigint)
+					where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, run, repo, repositoryID)
+				conflicting := facts
+				conflicting.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID + 1, PullID: pullID}
+				apitest.RequireRefused(t, rig.Submit(t, run, binding, worker, conflicting), http.StatusConflict, "RUN_REPORT_CONFLICT")
+
+				apitest.WriteHead(t, rig.Database, repo, number+1, apitest.TaskWorkflowHead, "open", "")
+				conflicting.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number + 1, RepositoryID: repositoryID, PullID: pullID}
+				apitest.RequireRefused(t, rig.Submit(t, run, binding, worker, conflicting), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			}
+
+			answer := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record the tester's report",
+				rig.Submit(t, run, binding, worker, facts), http.StatusOK))
+			if answer.Status != report.Accepted || answer.PullRequest == nil || *answer.PullRequest != pull {
+				t.Fatalf("the tester's receipt = %+v, want an acceptance with %v", answer, pull)
+			}
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports
+				where id = $1 and pull_repository_id is null and pull_request_id is null`, answer.ID); got != 1 {
+				t.Fatalf("expected receipt %s with null confirmed pull IDs, found %d rows", answer.ID, got)
+			}
+		})
+	}
+}
+
 func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{TestHooks: true})
@@ -112,20 +175,20 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	started := apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.BrokerTestProject))
 	start(older, started)
 
-	legacy := apitest.WantStatus(t, "write an ordinary handoff on the old route",
-		rig.Serve(worker.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/implement", "reporting-worker",
-			map[string]any{"body": ordinaryBody})), http.StatusCreated)
-	ordinary := apitest.DecodeBody[model.HandoffSummary](t, legacy)
+	ordinaryAnswer := apitest.WantStatus(t, "write an ordinary handoff",
+		rig.Serve(worker.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs", "reporting-worker",
+			map[string]any{"phase": "implement", "body": ordinaryBody})), http.StatusCreated)
+	ordinary := apitest.DecodeBody[model.HandoffSummary](t, ordinaryAnswer)
 	readHandoff := func(id string) model.Handoff {
 		t.Helper()
 		return apitest.DecodeBody[model.Handoff](t, apitest.WantStatus(t, "read handoff "+id,
-			rig.AsPerson(t, http.MethodGet, "/api/v1/handoffs/"+id, nil), http.StatusOK))
+			rig.AsPerson(t, http.MethodGet, "/api/v2/handoffs/"+id, nil), http.StatusOK))
 	}
 	if ordinary.ID == "" || ordinary.Version != 1 || readHandoff(ordinary.ID).Body != ordinaryBody {
-		t.Fatalf("the old route did not store ordinary handoff text: %s", legacy.Body.String())
+		t.Fatalf("the handoff write did not store ordinary handoff text: %s", ordinaryAnswer.Body.String())
 	}
-	if fields := apitest.DecodeBody[map[string]json.RawMessage](t, legacy); fields["run"] != nil || fields["launch"] != nil || fields["receipt"] != nil {
-		t.Fatalf("the old route answered a report receipt: %s", legacy.Body.String())
+	if fields := apitest.DecodeBody[map[string]json.RawMessage](t, ordinaryAnswer); fields["run"] != nil || fields["launch"] != nil || fields["receipt"] != nil {
+		t.Fatalf("the handoff write answered a report receipt: %s", ordinaryAnswer.Body.String())
 	}
 	reportEvents := func() int64 {
 		t.Helper()

@@ -191,6 +191,7 @@ func issueOwners(keys []string) []store.Owner {
 // settleJoinedTaskMerges settles the joined merges of issue, again from a new snapshot when the
 // owners of a decision's evidence changed (restartOnNewOwners).
 func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) error {
+	ctx = g.S.Deps.WorkflowContext(ctx)
 	_, err := restartOnNewOwners(func() (struct{}, error) {
 		return struct{}{}, g.settleJoinedTaskMergesOnce(ctx, issue)
 	})
@@ -273,14 +274,17 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 }
 
 // settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
-// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
-// input's passed commit against the protected merge commit, the tree that landed, from the review
-// base of that input's launch, with the joined read the gate uses (joinedHeadContains), so it needs
-// no forward-merge read. The pull request's head is not enough: the landed tree can drop a file the
-// head still holds. Only when the merge commit preserves every one of them does it record their
-// carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
-// input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
-// held and records nothing.
+// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs): those of a join
+// the gate never approved, and those the gate carried only while a check waited for its decider
+// (awaitsManualResults), which proves no joined input. It reads each input's passed commit against
+// the protected merge commit, the tree that landed, from the review base of that input's launch,
+// with the joined read the gate uses (joinedHeadContains), so it needs no forward-merge read. The
+// pull request's head is not enough: the landed tree can drop a file the head still holds. Only
+// when the merge commit preserves every one of them does it record their carry at that merge
+// commit, under the locks of the decision's owners, and the delivery stands. An input the merge
+// commit lacks, or a merge commit that changed after the read, leaves the delivery held and records
+// nothing. The read needs the input's commit inside the merge commit's history, so a squash merge,
+// which holds none of the input commits, leaves the delivery held too.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)
@@ -378,6 +382,9 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			return err
 		}
 	}
+	// On the default branch the recorded base must still be the base the decision read. Dispatch
+	// records no tip of another base: the decision read it from its caller (the bot's judged head of
+	// that branch), so only the stored head, base branch and state are compared there.
 	var eligible, recorded int
 	err = tx.QueryRow(ctx, `
 		with eligible as (
@@ -388,14 +395,14 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
 			  and coalesce(s.attempt, s.result_attempt) = a.id
 			join pull_request_heads p on p.issue_key = a.issue_key and lower(p.repo) = lower($3) and p.number = $4
-			join merge_window_repositories b on b.repo = lower(p.repo) and b.default_branch = p.base_ref
+			join merge_window_repositories b on b.repo = lower(p.repo)
 			where r.issue_key = $1 and r.id = any($2::text[]::uuid[]) and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
 			  and not s.cancelled and p.attribution_complete and p.head_sha = $6
 			  and (s.closed_at is null or not exists (
 			      select from workflow_task_failure_rounds round
 			      where round.issue_key = s.issue_key and round.merged_into is null and a.id = any(round.failed)
 			  ))
-			  and p.state = 'open' and b.base_sha = $5 and p.base_ref = $7
+			  and p.state = 'open' and (b.default_branch <> p.base_ref or b.base_sha = $5) and p.base_ref = $7
 		), recorded as (
 			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_scopes)
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, $5, e.head_sha,

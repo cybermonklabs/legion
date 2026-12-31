@@ -50,10 +50,7 @@ export function followsAfter(state: LedgerState | undefined, change: FollowPaylo
   return stateOf(changed(setsOf(state), change));
 }
 
-export function withoutEmptyTopics<Saved extends object>(
-  saved: Saved,
-  leftOut: () => void
-): Saved {
+export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: () => void): Saved {
   let isLeftOut = false;
   const named: Saved = JSON.parse(JSON.stringify(saved), (key, value: unknown) => {
     const isTimeOfEmpty = key === "" && typeof value === "number";

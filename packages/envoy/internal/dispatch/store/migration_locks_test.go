@@ -110,7 +110,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261223223505_document_block_position": {
 			"document_blocks": {"AccessExclusiveLock"},
 		},
-		"20261116081010_block_pointer_targets_present": {},
+		"20261231101500_issues_search_spec_trigger_off": {},
+		"20261116081010_block_pointer_targets_present":  {},
 		"20261116172615_graph_nodes_proposed_index": {
 			"graph_nodes": {"ShareUpdateExclusiveLock"},
 		},
@@ -266,9 +267,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229070231_artifact_reviews_parent_owner": {
 			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
-		"20261229230807_workflow_step_aggregate_views": {},
+		"20261229101900_drop_issues_open_notify": {
+			"issues": {"AccessExclusiveLock"},
+		},
+		"20261229230807_workflow_step_aggregate_views":      {},
+		"20261230225200_embedding_window_membership_repair": {},
+		"20261230225300_embedding_queue_by_owner":           {},
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
+		},
+		"20261231110458_graph_tuples_person_nodes_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
 	}
 

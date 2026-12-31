@@ -15,6 +15,7 @@ import {
   putInbox,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { RUN_ID_MAX_MS } from "../src/codex/codex-run-claims"
 import { readCodexSessionRecord, sharedCodexRecordFile } from "../src/codex/codex-session-record"
 import { roleStateFile } from "../src/session-identity"
 import { blockedPaths } from "./blocked-paths"
@@ -32,6 +33,7 @@ import {
 } from "./codex-record-fixture"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+import { faultyDisk } from "./sync-faults"
 
 const open = codexConversations()
 const { startSharedAppServer } = sharedCodexFixture()
@@ -178,15 +180,16 @@ test("a /new goes on with the pod's session, and each message that waits or come
   })
   expect(waitingSent.flatMap((sent) => sent.answers())).not.toContain("done")
 
-  const looked: ReadonlyMap<string, ReturnType<Conversation["send"]>> = new Map([
-    ["waiting", run.send(frames.waiting)],
-    ["asked", run.send(frames.asked)],
-  ])
+  const looked = { waiting: run.send(frames.waiting), asked: run.send(frames.asked) }
   await span(LOOKS_MS, "a message that must stay in its queue leaves no later fact to wait for")
   expect(waiting.map((queued) => queued.waits())).toEqual([true, true])
+  for (const queued of waiting) first.append(...inputRows(queued.message, queued.clientId))
+  for (const [name, sent] of Object.entries(looked)) {
+    await run.until(`the answer of ${name}`, () => sent.answers().includes("done"))
+  }
 
-  for (const name of Object.keys(words) as (keyof typeof words)[]) {
-    const sent = looked.get(name) ?? run.send(frames[name])
+  for (const name of ["direct", "toRole", "toTopic"] as const) {
+    const sent = run.send(frames[name])
     let given: QueueRun | undefined
     await run.until(`${name} to be with a thread`, async () => {
       await takeRuns()
@@ -199,6 +202,11 @@ test("a /new goes on with the pod's session, and each message that waits or come
     await run.until(`the answer of ${name}`, () => sent.answers().includes("done"))
   }
   expect(waiting.map(({ thread }) => thread)).toEqual([FIRST, FIRST])
+  expect(waiting.map(({ message }) => message)).toEqual([
+    expect.stringContaining(words.waiting),
+    expect.stringContaining(words.asked),
+  ])
+  expect(taken.filter(({ message }) => message.includes(MAY_BE_A_REPEAT))).toEqual([])
   expect(await run.fates({ handled, ...frames })).toEqual({
     handled: "done",
     waiting: "done",
@@ -211,6 +219,88 @@ test("a /new goes on with the pod's session, and each message that waits or come
   expect(run.releases).toEqual([])
   expect(run.roleClaims.at(-1)).toMatchObject({ role: ROLE, session_id: POD_SESSION })
   expect(run.registrations.at(-1)?.topics).toContain(ISSUE_MESSAGE_TOPIC)
+})
+
+test("where a /new stops a hand-over during the save of its record, the new thread gets the message at once and as a new one", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  const disk = faultyDisk(run.root)
+  await run.start(first, { preload: disk.preload() })
+  const records = codexHostRecordsFile(run.state, POD_SESSION)
+  const frame = run.mail("evt-stopped", "to the session during the /new")
+
+  disk.breaks(records, "does not return", "evt-stopped")
+  run.send(frame)
+  await run.until("the save of the hand-over's record", disk.reached)
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await run.record(next)
+  await run.until("the first thread's session to stop", () => !run.subscribed())
+  disk.mends()
+  await run.until("the new thread's session to take mail", run.subscribed)
+
+  const message = await show(run, next, frame)
+  const savedAt = completeLines(readFileSync(records, "utf8"))
+    .map((line) => JSON.parse(line))
+    .flatMap(({ kind, recordedAt }) => (kind === "queued-input" ? [recordedAt] : []))
+  expect(savedAt).toHaveLength(2)
+  expect({
+    waitsForARun: savedAt[1] - savedAt[0] >= RUN_ID_MAX_MS,
+    saysRepeat: message.includes(MAY_BE_A_REPEAT),
+  }).toEqual({ waitsForARun: false, saysRepeat: false })
+  expect(run.queuedRuns()).toBe(1)
+})
+
+test("where a /new stops a hand-over whose codex queue run has started, the message shows once, in the older thread, and later mail passes it", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const words = {
+    started: "to the session before the /new",
+    later: "to the session after the /new",
+  }
+  const frame = run.mail("evt-started", words.started)
+  run.send(frame)
+  const started = await run.nextRun()
+  await moveTo(run, run.rollout({ thread: NEXT, made: 2 }))
+
+  const sent = run.send(frame)
+  run.send(run.mail("evt-later", words.later))
+  const runs = [started]
+  await run.until("the later message to be with the new thread", async () => {
+    while (run.queuedRuns() > runs.length) {
+      const queued = await run.nextRun()
+      queued.end()
+      runs.push(queued)
+    }
+    return runs.some(({ message }) => message.includes(words.later))
+  })
+  const copies = runs.filter(({ message }) => message.includes(words.started))
+  expect(copies.map(({ thread }) => thread)).toEqual([FIRST])
+  first.append(...inputRows(started.message, started.clientId))
+  started.end()
+  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  expect(runs.map(({ thread }) => thread)).toEqual([FIRST, NEXT])
+  expect(run.queuedRuns()).toBe(2)
+})
+
+test("where a /new comes after Codex took a message out of its queue and before it wrote a line of it, the message shows once, in the older thread", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const frame = run.mail("evt-taken", "to the session just before the /new")
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+  queued.take()
+  await moveTo(run, run.rollout({ thread: NEXT, made: 2 }))
+
+  const sent = run.send(frame)
+  await span(LOOKS_MS, "a second hand-over that must not come leaves no later fact to wait for")
+  expect(run.queuedRuns()).toBe(1)
+
+  first.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  expect(run.queuedRuns()).toBe(1)
 })
 
 async function moveTo(run: Conversation, next: Rollout): Promise<void> {
