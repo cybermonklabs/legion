@@ -76,7 +76,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			r.put(t, bucket, "filler", make([]byte, 10_000))
 		}
 		if stream == projectsStream {
-			r.put(t, bucket, bus.PrivateProjectsSyncedKey, nil)
+			r.put(t, bucket, bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
 		}
 		blocks = append(blocks, filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk"))
 	}
