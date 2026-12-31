@@ -5,7 +5,7 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
-import { jetstreamManager } from "@nats-io/jetstream";
+import { JetStreamApiError, jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import type {
@@ -31,6 +31,7 @@ export const LATER = rightsTo("ACME", "OPS");
 const STREAM = "ENVOY_MAILBOXES";
 const STREAM_LEADER = "server-1";
 const ANSWER_MS = 1_000;
+const NO_PEERS_TO_PLACE_ON = 10_005;
 const PAGE_LATE_MS = 300;
 const EVERYTHING = { publish: [">"], subscribe: [">"] };
 
@@ -111,7 +112,15 @@ export class SessionHub {
         .then((names) => names.includes(STREAM))
     )
       await manager.streams.delete(STREAM);
-    await manager.streams.add({ name: STREAM, num_replicas: 3, ...MAILBOX_STREAM });
+    await until("the leader to have heard from each server that a copy goes to", () =>
+      manager.streams
+        .add({ name: STREAM, num_replicas: 3, ...MAILBOX_STREAM })
+        .catch((error: unknown) => {
+          if (error instanceof JetStreamApiError && error.code === NO_PEERS_TO_PLACE_ON)
+            return undefined;
+          throw error;
+        })
+    );
     const whole = () =>
       until("the stream to have a leader and two copies", async () => {
         const info = await manager.streams.info(STREAM).catch(() => undefined);
