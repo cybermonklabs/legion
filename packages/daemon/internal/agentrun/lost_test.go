@@ -20,7 +20,9 @@ const (
 	ran     = "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n"
 	done    = "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n"
 	advice  = "\n\nLook at what each job did before you start it again."
-	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
+	goOn    = " Then go on with your work where it stopped."
+	rest    = "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs, and wait for the next message."
 	livesOn = "while the launcher and its adapter live on"
 	promise = "Your background job One ended. Its result is still to come."
 )
@@ -43,7 +45,7 @@ func afterDeath(death string) string {
 	if death == livesOn {
 		return advice
 	}
-	return advice + anew
+	return advice + anew + goOn
 }
 
 func wantTexts(t *testing.T, r *rig, want ...string) {
@@ -97,7 +99,7 @@ func TestASecondDeathBeforeTheAgentReadsOfTheFirstBringsTheSameMessage(t *testin
 		r.agent.Play = nil
 		r.dies()
 		pass(time.Hour)
-		message := began + ran + "\n- job One" + advice + anew
+		message := began + ran + "\n- job One" + advice + anew + goOn
 		if got := r.agent.Shown(r.opened); len(got) != 3 || got[0] != "Start them." || !strings.Contains(got[1], "was interrupted") || got[2] != message {
 			t.Fatalf("the conversation shows %q, want the message about the turn and then once %q", got, message)
 		}
@@ -120,9 +122,51 @@ func TestASecondDeathInTheTurnThatReadsOfTheFirstDoesNotTellItAgain(t *testing.T
 		r.agent.Play = nil
 		r.dies()
 		pass(time.Hour)
-		wantShown(t, r, began+ran+"\n- job One"+advice+anew, 1)
+		wantShown(t, r, began+ran+"\n- job One"+advice+anew+goOn, 1)
 		wantHeld(t, r)
 	})
+}
+
+// After a stop the agent hears of its jobs, and is not asked to go on with what was stopped. A message after the stop is
+// new work, which goes on.
+func TestADeathAfterAStopNamesTheJobsAndLeavesTheWorkStopped(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		ends, again bool
+		want        string
+	}{
+		"the stopped turn had ended":              {ends: true, want: anew + rest},
+		"the stopped turn was still open":         {want: anew + rest},
+		"a turn after the stop was still at work": {ends: true, again: true, want: anew + goOn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				r.launch()
+				r.starts("One")
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					outcome := turn.Hold()
+					if !test.ends {
+						time.Sleep(time.Minute)
+					}
+					return outcome
+				}
+				r.stopTurn(r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn)
+				pass(time.Second)
+				if test.again {
+					r.turn("m-2", "Do this.").next()
+					pass(time.Second)
+				}
+				r.agent.Play = nil
+				r.dies()
+				pass(time.Hour)
+				wantShown(t, r, began+ran+"\n- job One"+advice+test.want, 1)
+				wantHeld(t, r)
+			})
+		})
+	}
 }
 
 func TestTheNextDeathDoesNotNameTheJobsOfTheLastOne(t *testing.T) {

@@ -77,7 +77,10 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	return append(items, lostItem(lost, r.hasTask())...)
+	// A turn that was open at the death is the last one, and recover has not ended it yet.
+	open, found := r.journal.OpenTurn()
+	stopped := open.Stopped || open.Settled || !found && r.personStopped()
+	return append(items, lostItem(lost, r.hasTask(), stopped)...)
 }
 
 // cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
@@ -91,8 +94,9 @@ func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 }
 
 // lostItem gives one item for all these jobs, whose results are gone. A command can outlive the program that
-// started it. An agent whose launcher started again has no launch until it asks for its task again.
-func lostItem(jobs []journal.Held, taskAgain bool) []*item {
+// started it. An agent whose launcher started again has no launch until it asks for its task again. After a stop the agent
+// hears of its jobs too, and must not take that for a request to go on.
+func lostItem(jobs []journal.Held, taskAgain, stopped bool) []*item {
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -112,8 +116,14 @@ func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
 	text += "\n\nLook at what each job did before you start it again."
-	if taskAgain {
+	switch {
+	case taskAgain && !stopped:
 		text += goOn(true)
+	case taskAgain:
+		text += anew
+	}
+	if stopped {
+		text += "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs, and wait for the next message."
 	}
 	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }
@@ -198,7 +208,7 @@ func (r *runner) lose(items []*item) {
 		lost = append(lost, it.jobs...)
 		r.forget(it)
 	}
-	r.items = append(r.items, lostItem(lost, false)...)
+	r.items = append(r.items, lostItem(lost, false, r.personStopped())...)
 }
 
 // personStopped says whether a person stopped the turn that runs, or else the last one.

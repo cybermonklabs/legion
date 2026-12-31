@@ -77,9 +77,11 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
 
+const anew = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
+
 func goOn(taskAgain bool) string {
 	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+		return anew + " Then go on with your work where it stopped."
 	}
 	return "\n\nGo on with your work where it stopped."
 }

@@ -30,8 +30,9 @@ const Model = "claude-scripted-1"
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
 // into the conversation. Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
-// Aside takes the prompts in the agent's place, with their IDs, and answers when it likes. What Claude Code says of
-// such a prompt then comes from Agent.Raw.
+// Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
+// prompt with the reason of its end, a steered message with its outcome. What Claude Code says of them then comes from
+// Agent.Raw, and Agent.Write puts them into the conversation.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error. With Empty, a turn that
 // the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
@@ -42,7 +43,7 @@ type Agent struct {
 	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
-	Aside     func(id string, answer func(acp.StopReason))
+	Aside     func(id string, answer func(string))
 	Unchanged bool
 	Steering  bool
 	Steered   func(message string) (outcome string)
@@ -169,6 +170,17 @@ func (a *Agent) Raw(messages ...map[string]any) {
 	for _, message := range messages {
 		served.raw(message)
 	}
+}
+
+// Write puts a person's message into the conversation under this ID, outside the script of a turn.
+func (a *Agent) Write(id, text string) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.store.write(map[string]any{
+		"type": "user", "uuid": id, "origin": map[string]any{"kind": "human"},
+		"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock(text)})},
+	})
 }
 
 // Send sends this session/update of the conversation at once, outside the script of a turn.
@@ -411,7 +423,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			}
 		}
 		if l.agent.Aside != nil {
-			l.agent.Aside(l.name(asked.Meta), func(reason acp.StopReason) { l.reply(id, map[string]any{"stopReason": reason}) })
+			l.agent.Aside(l.name(asked.Meta), func(reason string) { l.reply(id, map[string]any{"stopReason": reason}) })
 			return
 		}
 		l.turns.Go(func() {
@@ -433,6 +445,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.turn.cancel()
 		}
 	case legionacp.MethodSteering:
+		if l.agent.Aside != nil {
+			l.agent.Aside(l.name(asked.Meta), func(outcome string) { l.reply(id, legionacp.SteeringResult{Outcome: outcome}) })
+			return
+		}
 		if !l.agent.Steering {
 			l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 			return
