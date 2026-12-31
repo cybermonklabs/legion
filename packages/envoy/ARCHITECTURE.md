@@ -753,7 +753,7 @@ The three share one module, which pins their dependency versions, and one image;
   So do two access clauses, `access.MessageClause` for a message and `access.ItemClause` for a comment or an ask of a references read: each reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
   `GET /handoffs/{id}` reads a handoff's project from `handoffs.issue_key` in the same way.
   A references read decides in the same way whether its reader may be told an issue's parent: it reads the parent's project from `parent_key`, also a foreign key to `issues`.
-  So do the lists of a person's own acts, the Inbox and `GET /api/v1/asks/open` for an issue that a row names above its own (`root`, `parent_issue_key`, `priority_from`) and for the issue that `root=` names: `access.ShowsIssueKey` and `refs.IssuesUnderSeen`.
+  So do the lists of a person's own acts, the Inbox and `GET /api/v1/asks/open` for an issue that a row names above its own (`root`, `parent_issue_key`, `priority_from`) and for the issue that `root=` names: `access.ShowsIssueKey`, `access.ProjectClause` with `access.KeyProjectSQL` in the statement of `GET /api/v1/asks/open`, and `refs.IssuesUnderSeen`.
   `GET /api/v1/me/state` reads the project of each issue that a person marked from its key too.
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
