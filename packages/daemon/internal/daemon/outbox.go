@@ -579,7 +579,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		case record.OutboxKindRoleMessage:
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
 		case record.OutboxKindAgentMessage:
-			follow = func(ctx context.Context, tx pgx.Tx) error { return r.lookAfterNews(ctx, tx, row, false) }
+			follow = func(ctx context.Context, tx pgx.Tx) error {
+				if judgeFault("no-look-after-a-refusal") {
+					return nil
+				}
+				return r.lookAfterNews(ctx, tx, row, false)
+			}
 		}
 		return r.endRefused(ctx, row, follow, told, false)
 	}
@@ -3350,7 +3355,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if stop != 0 {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
-			if payload.News && found && machine.TakesTasksByCommand() {
+			if payload.News && found && machine.TakesTasksByCommand() && !judgeFault("no-look-at-the-stop-fence") {
 				return r.newsLooksAgain(issue.Tree)
 			}
 			return r.owedRowDropped(ctx, issue.Key, payload)
@@ -3564,6 +3569,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if newsByCommand && errors.Is(err, supervise.ErrStopHolds) {
 			r.log.Info("outbox start of news met a stop of its claim; it starts nothing", "row", row.ID, "issue", issue.Key, "claim", token)
+			if judgeFault("no-look-at-the-machines-stop") {
+				return nil
+			}
 			return r.newsLooksAgain(issue.Tree)
 		}
 		if err != nil {
@@ -3657,7 +3665,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
-			if newsByCommand {
+			if newsByCommand && !judgeFault("no-look-after-a-launch-cut-short") {
 				return r.newsLooksAgain(issue.Tree)
 			}
 			return nil
