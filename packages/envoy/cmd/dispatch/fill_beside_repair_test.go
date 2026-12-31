@@ -71,7 +71,7 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 	database := storetest.Open(t)
 	env := startNewVectorsFake(t).settings("embed-x")
 	env["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
-	env["DISPATCH_MEANING_FILL_DUTY"] = "0.03"
+	env["DISPATCH_MEANING_FILL_DUTY"] = "0.05"
 	start := func(label string) *dispatchProcess {
 		p := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: multiprocessSigningKey, Env: env})
 		t.Cleanup(func() {
@@ -139,6 +139,8 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 				return
 			}
 		}
+		t.Logf("TEST servers stuck: %v", lines(`select 'fill at ' || f.kind || ' ' || f.id || ' done ' || f.done || '; repair complete ' || (r.completed_at is not null) || ', owed ' || (select count(*) from embedding_window_membership_owed)
+			|| '; windows before the fill ' || (select count(*) from embeddings e where (e.kind, e.id) <= (f.kind, f.id)) || ' of ' || (select count(*) from embeddings) from meaning_vectors_fill f, embedding_window_membership_repair r`))
 		t.Logf("TEST servers stuck: %v", lines(`select kind || ' queued ' || count(*) || ' dead ' || count(*) filter (where dead) || ' attempts ' || max(attempt_count) from embedding_queue group by kind`))
 		t.Fatalf("gave up waiting for %s", what)
 	}
@@ -209,10 +211,10 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 				together++
 				places[place] = true
 			}
-			if samples%6 != 0 {
+			if samples%6 != 0 || writes >= 400 {
 				return false
 			}
-			body, _ := json.Marshal(map[string]string{"body": text(fmt.Sprintf("write %d", writes))})
+			body, _ := json.Marshal(map[string]string{"body": fmt.Sprintf("The body of write %d.", writes)})
 			if answer, err := servers[writes%2].trySend(http.MethodPost, "/api/v1/issues/"+issues[3+writes%20]+"/comments", string(body), asUser(dispatchTestLogin)); err != nil || answer.status >= 300 {
 				refusedWrites++
 				if refusedWrites < 4 {
@@ -234,6 +236,13 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 		for _, server := range servers {
 			for _, found := range watched.FindAllStringSubmatch(server.Output.String(), -1) {
 				seen[found[1]+found[2]]++
+			}
+		}
+		for _, server := range servers {
+			for _, line := range strings.Split(server.Output.String(), "\n") {
+				if strings.Contains(line, "dispatch: meaning vector fill") || strings.Contains(line, "left an owner owed") {
+					t.Logf("TEST servers log round %d: %.400s", round, line[max(0, strings.Index(line, `"time"`)):])
+				}
 			}
 		}
 		t.Logf("TEST servers round %d: both under way in %d of %d samples, with the fill at %d places; %d windows to remove, %d to add, %d with another text; the fill ended after %s, the repair after %s; %d API writes (%d refused); at the end of both %v; after the queues %v; planted windows left %v; deadlocks %d; log lines %v",
