@@ -461,7 +461,7 @@ test("the Source project list holds a text box that narrows the projects, and a 
   }
 });
 
-test("Add source keeps the focus, and its form, through its own refresh that gets no answer its live event's read, and a refusal that takes the project's sources away", async () => {
+test("Add source keeps the focus, and its form, through its own refresh that gets no answer, its live event's read, and a refusal that takes the project's sources away", async () => {
   const user = userEvent.setup();
   const read = Promise.withResolvers<ArchitectureSource[]>();
   const eventRead = Promise.withResolvers<ArchitectureSource[]>();

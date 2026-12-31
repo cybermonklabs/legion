@@ -5,6 +5,7 @@
  */
 import {
   baseUrl,
+  createComment,
   createIssue,
   createNamedVersion,
   createProject,
@@ -184,7 +185,7 @@ test("the conversation tree stays drawn, under the issue's line, while its later
 test("the replies of a decision's thread stay, under a line with Retry, while their later read gets no answer, and give their place to an error with Retry when Dispatch refuses it", async ({
   browser,
 }) => {
-  const { answeredAskId, answeredThread } = await seedOpenPage();
+  const { answeredAskId, answeredThread, issueKey } = await seedOpenPage();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -204,9 +205,7 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
     await expect(reply).toBeVisible();
     await box.focus();
     answer = 503;
-    await page.evaluate(() =>
-      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
-    );
+    await createComment(issueKey, { ask_id: answeredAskId, body: "And opens it." }, session);
 
     const line = lineOf(page, "the replies");
     await expect(line).toBeVisible();
