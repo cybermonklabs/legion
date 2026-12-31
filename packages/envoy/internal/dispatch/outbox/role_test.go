@@ -97,7 +97,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	var clientOptions []envoybustest.ConnectOption
+	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly(""))}
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, envoybustest.WithPublishAcknowledgementClock(acknowledgement))
 	}
