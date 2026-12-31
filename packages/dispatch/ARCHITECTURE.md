@@ -114,6 +114,7 @@ Each concern goes through one module (paths under `web/src/`):
   It comes back only as what it was, else the line asks for a click: the text's own cursor in the text, that of a question's answer box in that box, and that of any other field nowhere, since the next key would replace words that the person had selected for something else.
   A hidden copy takes no cursor, and none comes back while a modal dialog is open, since the person may be writing in it: it comes back once the last one has closed and has given the focus back, which the page's own dialogs do up to a frame later (`features/doc/after-dialogs.ts`).
   A document that was opened by the link of a block goes to that block again when it is built again, but not where the cursor has come back or still waits, since the page would scroll away from the person who types.
+  A link that the person follows after that, while the text is still being drawn, leads to its block once the text is drawn to its end.
   A Control+M that the hold has heard still leads out where the cursor is back before the Tab, because the line asked for both keys.
   The page scrolls to the returned cursor only where the cursor was in view as it left, so that somebody who had scrolled away to read, then or since, stays at what they read.
   A reload that the page starts by itself, or that the line's own Reload starts, keeps the hold and the place in `sessionStorage` for the next load of the same address; that load takes them out, so no later one finds them.

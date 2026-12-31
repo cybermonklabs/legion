@@ -550,6 +550,30 @@ for (const { dialog, name } of [
   });
 }
 
+test("a link that the person follows after the cursor is back and before the text is drawn to its end leads to its block", async () => {
+  const opened = "0b6f3c1e-5a0d-4c57-9a56-3f8a5e1f7c11";
+  const followed = "7d2a9c44-1f3b-4e08-8c6d-52b0e9a4d713";
+  window.history.replaceState(null, "", `/#b-${opened}`);
+  onTestFinished(() => window.history.replaceState(null, "", "/"));
+  const drawn = await documentWithCursor();
+  const drawAll = drawn.fake.holdBuilds();
+  await act(async () => drawn.fake.refuse());
+  const { batch, editor } = await draws(drawn, 1, "back");
+  await batch();
+  expect(document.activeElement).toBe(editor.root);
+  const changed = new Promise((resolve) =>
+    window.addEventListener("hashchange", resolve, { once: true })
+  );
+  window.location.hash = `#b-${followed}`;
+  await act(() => changed);
+  await thePageRests();
+  expect(editor.focusedBlocks, "the text is still being drawn").toEqual([]);
+  await act(async () => drawAll());
+  await waitFor(() => expect(editor.revealed).toBe(true));
+  await thePageRests();
+  expect(new Set(editor.focusedBlocks)).toEqual(new Set([followed]));
+});
+
 test("the cursor comes back as a dialog of the browser closes, and not while another dialog is open", async () => {
   const picture = document.createElement("dialog");
   picture.setAttribute("open", "");

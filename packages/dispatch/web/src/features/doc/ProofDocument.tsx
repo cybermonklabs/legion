@@ -350,7 +350,6 @@ export function ProofDocument({
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
-  const cursorIsBackRef = useRef(false);
   const sessionRef = useRef<EditingSession | undefined>(undefined);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
   const [cursorGone, setCursorGone] = useState(false);
@@ -858,7 +857,7 @@ export function ProofDocument({
     const cursor = leftCursor(construction.view.dom);
     if (cursor === undefined || aDialogIsOpen()) return;
     const answer = returnToTheCursor(construction, cursor);
-    if (answer === "back") cursorIsBackRef.current = true;
+    if (answer === "back") followedHashRef.current = window.location.hash;
     setCursorGone(answer === "gone");
   }, []);
 
@@ -929,7 +928,7 @@ export function ProofDocument({
       }
       setEditorHandle((current) => (current === tornDown ? undefined : current));
       setCursorGone(false);
-      cursorIsBackRef.current = false;
+      followedHashRef.current = undefined;
       if (handedOver) onEditorHandleRef.current?.(undefined);
       handedOver = false;
       disposeEditorBindings = undefined;
@@ -941,10 +940,7 @@ export function ProofDocument({
       handle.setActiveMarks(activeMarkIdRef.current === undefined ? [] : [activeMarkIdRef.current]);
       handle.setBlockMarks(blockMarksRef.current);
       let bound = true;
-      if (page && !cursorIsBackRef.current && leftCursor(handle.view.dom) === undefined) {
-        followedHashRef.current = undefined;
-        followBlockHash(handle);
-      }
+      if (page && leftCursor(handle.view.dom) === undefined) followBlockHash(handle);
       if (page) {
         marginRef.current.registerDocument({
           artifactId: artifact.id,
