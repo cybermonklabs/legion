@@ -378,15 +378,12 @@ func TestTheOwableIndexesLeaveOutTheRetiredAlone(t *testing.T) {
 
 func TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
-	dropped := []string{"embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight", "delivery_run_jobs_failed"}
 	held := func(t *testing.T, store *Store) map[string]declaration {
 		t.Helper()
 		rows := map[string]declaration{}
 		for _, row := range declarations(t, store) {
 			rows[row.Index] = row
-		}
-		for _, index := range dropped {
-			if row, ok := rows[index]; ok {
+			if IndexRetired(row.Schema + "." + row.Index) {
 				t.Errorf("index_build_declarations holds %+v, whose index RetiredIndexes retires", row)
 			}
 		}
