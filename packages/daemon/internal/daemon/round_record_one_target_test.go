@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -75,7 +76,8 @@ func TestALaunchThatFailsBeforeSuspensionLetsTheRoundReplaceItsPod(t *testing.T)
 }
 
 // A launch into the pod of an update round leaves the pod in place while the launching claim's last run
-// owes the end of a turn there: its launcher keeps that turn's report on the pod's disk.
+// ended its process owing the end of a turn there: its launcher keeps that turn's report on the pod's
+// disk, and the claim's next run in that pod sends it.
 func TestALaunchKeepsThePodWhileItsOwnLastRunOwesTheEndOfATurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -89,11 +91,15 @@ func TestALaunchKeepsThePodWhileItsOwnLastRunOwesTheEndOfATurn(t *testing.T) {
 			rig.drifts(roundBreakingDrift)
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			launching := rig.claimOf(claim.RoleImplementer)
-			var owing []supervise.Claim
+			runs := unreadLauncherRuns(nil)
+			runs.runs.Ordered(launching.Token, taskway.Run{Generation: launching.Generation, PodUID: podUpdatePod})
 			if tc.owes {
-				owing = append(owing, launching)
+				runs.agents.Took(launching.Token, taskway.AgentState{Connection: 1, Generation: launching.Generation, Turn: "turn-1"})
 			}
-			rig.s.plan.agentRuns = launcherRuns([]supervise.Claim{launching}, owing...)
+			runs.agents.Took(launching.Token, taskway.AgentState{Connection: 1, Generation: launching.Generation})
+			// The run's process ended, and the claim goes on: its next launch is this one.
+			runs.Forgot(launching.Token, true)
+			rig.s.plan.agentRuns = runs
 			ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, launching.Token, podUpdatePod, roundTestRepository)
 			if err != nil || ends == tc.owes {
 				t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced: %t", ends, err, !tc.owes)

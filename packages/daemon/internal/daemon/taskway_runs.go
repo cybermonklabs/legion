@@ -52,6 +52,7 @@ type taskwayRuns struct {
 	shorten     func(claim.Token)
 	waiting     map[claim.Token]agentStateOfPod
 	started     map[claim.Token]startedTask
+	endsAtExit  map[claim.Token]string
 	refusals    *taskCustodyRefusals
 	diagnostics taskwayDiagnostics
 }
@@ -518,23 +519,56 @@ func (t *taskwayRuns) Ordered(ctx context.Context, token claim.Token, podUID str
 		return err
 	}
 	runs.Ordered(token, taskway.Run{Generation: generation, PodUID: podUID})
+	t.mu.Lock()
+	delete(t.endsAtExit, token)
+	t.mu.Unlock()
 	return nil
 }
 
-// Forgot drops a claim that no longer runs this way, so that its connection is its own again.
-func (t *taskwayRuns) Forgot(token claim.Token) {
+// Forgot drops a claim that no longer runs this way, so that its connection is its own again. A claim
+// whose process ended while its run owed the end of a turn, and that goes on, keeps the pod of that run
+// (endAtExit): its launcher keeps that turn's report on the pod's disk, and the claim's next run in that
+// pod sends it, and says so in its state. The claim's next run, its end and its failure drop that.
+func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.forget(token)
 	t.forgetStarted(token)
 	t.diagnostics.forgot(token)
 	agents, runs, _ := t.held()
+	pod := ""
+	if goesOn && runs != nil && agents != nil {
+		if run, ordered := runs.AgentRun(token); ordered && agents.OwesTurnEnd(token, run.Generation) {
+			pod = run.PodUID
+		}
+	}
+	t.mu.Lock()
+	if pod != "" {
+		if t.endsAtExit == nil {
+			t.endsAtExit = map[claim.Token]string{}
+		}
+		t.endsAtExit[token] = pod
+	} else if !goesOn {
+		delete(t.endsAtExit, token)
+	}
+	t.mu.Unlock()
 	if runs != nil {
 		runs.Forget(token)
 	}
 	if agents != nil {
 		agents.Forget(token)
 	}
+}
+
+// endAtExit says whether the claim's last run ended its process in that pod while it owed the end of
+// a turn there.
+func (t *taskwayRuns) endAtExit(token claim.Token, podUID string) bool {
+	if t == nil || podUID == "" {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.endsAtExit[token] == podUID
 }
 
 type taskwayRunReader interface {

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -91,6 +92,18 @@ func unreadLauncherRuns(ordered []supervise.Claim) *taskwayRuns {
 		registry.Ordered(c.Token, taskway.Run{Generation: c.Generation})
 	}
 	return &taskwayRuns{agents: agents, runs: registry}
+}
+
+// exitedOwing says that the launcher ran the claim, that the process of its run ended while the run
+// owed the end of a turn, and that the claim goes on.
+func exitedOwing(c supervise.Claim) *taskwayRuns {
+	runs := unreadLauncherRuns(nil)
+	runs.recorder, runs.now = recordsRuns{}, time.Now
+	runs.runs.Ordered(c.Token, taskway.Run{Generation: c.Generation, PodUID: podOf(c.Locator)})
+	runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, Turn: "turn-1"})
+	runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation})
+	runs.Forgot(c.Token, true)
+	return runs
 }
 
 func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
@@ -426,6 +439,53 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 				runs.agents.Ended(group[0].Token, group[0].Generation, "turn-before-the-restart")
 				said.EndsUnsent = false
 				runs.agents.Took(group[0].Token, said)
+				return runs
+			},
+			now:  later,
+			wait: replacementReady,
+		},
+		{
+			name: "an agent the launcher runs whose process ended while it owed the end of a turn holds the round while its claim goes on",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					stoppedProcess(reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{})),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs:  func(group []supervise.Claim) *taskwayRuns { return exitedOwing(group[0]) },
+			now:   later,
+			wait:  waitsForHolds,
+			holds: roundHolds{reports: []string{holdName(t, claim.RoleImplementer)}},
+		},
+		{
+			name: "the end of that claim ends that hold",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					stoppedProcess(reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{})),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := exitedOwing(group[0])
+				runs.Forgot(group[0].Token, false)
+				return runs
+			},
+			now:  later,
+			wait: replacementReady,
+		},
+		{
+			name: "the next run of that claim ends that hold, and its launcher's state says what it owes",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					stoppedProcess(reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{})),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := exitedOwing(group[0])
+				if err := runs.Ordered(context.Background(), group[0].Token, podUpdatePod, group[0].Generation+1, ""); err != nil {
+					panic(err)
+				}
 				return runs
 			},
 			now:  later,

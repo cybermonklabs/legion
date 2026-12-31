@@ -229,13 +229,15 @@ These hold the pod:
 
 - a role that the launcher runs (an agent program, or a task by command), also in a turn and until the launcher sends that turn's end, which the launcher holds back until Dispatch has answered each report the turn saved (`reportOwed`).
   Such a role sends no activity report, so it gets no hold for background work.
-  The daemon keeps that owed end in memory alone.
+  The daemon keeps that owed end in memory alone, and the launcher's state says whether the launcher holds the end of a turn that the daemon has not confirmed (`endsUnsent`).
   After a daemon restart, such a role holds the pod as a turn does until its launcher says its state, which says whether a turn runs (`turnUnread`).
-  A report that the launcher sends again and that gets no final answer holds the pod until the launcher sends the end of its turn (`reportOwed`), so a turn that ended before the restart still holds the pod while its report waits;
+  A state that says the launcher holds such an end holds the pod until a later state says it no more (`reportOwed`), so a turn that ended before the restart still holds the pod while its report waits; a report that the launcher sends again and that gets no final answer holds it the same way.
+  A run whose process ended while it owed such an end keeps the pod while its claim goes on, until the claim's next run is ordered, whose launcher's state then says what it owes, or the claim ends or fails (`endAtExit`); so a launch into the round's pod keeps the pod too;
 
 - the project's pause: while the project is paused no round opens over a pod and none replaces one, and a round already open waits for the resume, which starts again the roles the pause stopped (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
 
-A claim holds the pod by its task or its report only while it records a process in the round's pod and runs one, its state neither `failed` nor `queued`.
+A claim holds the pod by its task or its activity report only while it records a process in the round's pod and runs one, its state neither `failed` nor `queued`.
+The end of a turn that a launcher holds keeps the pod as above, also after the run's process ended, since the turn's report is on the pod's disk.
 A claim whose session the daemon ended, a project pause's stop and a project release's stop ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)) among them, runs no process and no turn in the pod, so the round passes it over: it holds nothing, whatever the workspace holds.
 A `failed` claim holds nothing the same way, and a retry brings it back into the round as any other claim.
 A claim whose launch waits on the round's pod runs no process there, so it holds nothing either ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), under the transition file).

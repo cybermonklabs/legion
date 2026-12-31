@@ -167,7 +167,7 @@ func TestARunOrderedWithAnAgentProgramIsHeldBeforeItStarts(t *testing.T) {
 	if run, held := registry.AgentRun(token); !held || run.Generation != 7 || run.PodUID != "pod-1" {
 		t.Fatalf("the registry holds %+v (%v), want run 7 in pod-1", run, held)
 	}
-	runs.Forgot(token)
+	runs.Forgot(token, false)
 	if _, held := registry.AgentRun(token); held {
 		t.Fatal("the registry holds the run of a claim that left this way")
 	}

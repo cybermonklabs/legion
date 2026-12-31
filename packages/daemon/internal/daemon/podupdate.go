@@ -482,6 +482,9 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 			}
 			continue
 		}
+		if clock.runs.endAtExit(c.Token, podOf(c.Locator)) {
+			holds.reports = append(holds.reports, name)
+		}
 		holds.background.weigh(c)
 	}
 	return holds
