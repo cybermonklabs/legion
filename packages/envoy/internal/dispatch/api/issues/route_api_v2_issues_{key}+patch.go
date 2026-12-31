@@ -126,7 +126,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				{Status: http.StatusForbidden, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusNotFound, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusUnprocessableEntity, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusRequestEntityTooLarge, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusTooManyRequests, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusInternalServerError, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusServiceUnavailable, Body: core.StatusChangeRefusal{}},
@@ -135,7 +134,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		KeyedFor: (&Server{Server: s}).patchIssueKeyedFor(),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
-			core.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, core.GraphMovedRefusal, core.IssueClosedRefusal, core.DocumentPastSizeBoundRefusal,
+			core.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, core.GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
