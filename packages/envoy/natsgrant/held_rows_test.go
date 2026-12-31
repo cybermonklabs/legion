@@ -297,12 +297,11 @@ func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants
 	return publishers
 }
 
-// Where no step is declared, one grant of the table publishes on catch-up's session subjects:
-// NativeSession, on exactly the subjects of its own session and context that the test names. A deny counts
-// only if it covers the whole meeting. The auth service puts an identity that a step does not place in
-// CLIENTS, so with a step each grant is judged as one of CLIENTS, and the function itself is refused. At
-// the first hold and at the containment cut the one exception is an identity that the step does not place
-// and that later steps place outside CLIENTS alone, as the fixture's native session.
+// Where no step is declared, NativeSession alone publishes on catch-up's session subjects. The auth
+// service puts an identity that a step does not place in CLIENTS, so with a step each grant is judged as
+// one of CLIENTS, NativeSession too. The one exception at the first hold and at the containment cut is an
+// identity that the step does not place and that later steps place outside CLIENTS alone, as the
+// fixture's native session. A deny counts only if it covers the whole meeting.
 func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "envoy.catchup.v1.*.session.>", bus.CatchupSessionSubjects)

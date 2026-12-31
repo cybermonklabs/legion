@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// A deployment copies its edge user's lists from the golden, so the golden writes a grant as Edge does.
 func TestTheEdgeGoldenIsTheEdgeGrant(t *testing.T) {
 	t.Parallel()
 	const path = "testdata/edge.golden.json"
@@ -30,6 +31,6 @@ func TestTheEdgeGoldenIsTheEdgeGrant(t *testing.T) {
 func TestTheTestListenersGrantIsTheListenerGrant(t *testing.T) {
 	t.Parallel()
 	const machine = "example-host-a"
-	require.Equal(t, streamNamesServerGrant(natsgrant.Listener(machine)), testnats.ListenerGrant(t, machine),
+	require.Equal(t, streamNamesServerGrant(natsgrant.Listener(machine, storeWords)), testnats.ListenerGrant(t, machine),
 		"internal/testnats/testdata/%s is not natsgrant.Listener", testnats.ListenerGrantFixture)
 }

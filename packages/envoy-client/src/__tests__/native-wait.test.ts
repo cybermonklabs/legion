@@ -19,19 +19,25 @@ function silence(count: number, random: () => number): number[] {
 }
 
 describe("a call without an answer", () => {
-  test("P5: goes again after 5, 10, 20 seconds and so on, 5 minutes at most", () => {
-    expect(silence(9, least)).toEqual([5, 10, 20, 40, 80, 160, 300, 300, 300]);
+  test("P5: goes again after 5, 10 and 20 seconds, and then after 24", () => {
+    expect(silence(7, least)).toEqual([5, 10, 20, 24, 24, 24, 24]);
   });
 
   test("P5: each wait is longer by up to a quarter", () => {
-    expect(silence(9, most)).toEqual([6.25, 12.5, 25, 50, 100, 200, 375, 375, 375]);
+    expect(silence(6, most)).toEqual([6.25, 12.5, 25, 30, 30, 30]);
   });
 
   test("P5: stays open until its repeat goes, and says since when", () => {
     const first = ask(1, 0, least);
     expect(isDue(first, 4_999)).toBe(false);
     expect(isDue(first, 5_000)).toBe(true);
-    expect(ask(2, 5_000, least, first)).toEqual({ call: 2, since: 0, tries: 2, until: 15_000 });
+    expect(ask(2, 5_000, least, first)).toEqual({
+      call: 2,
+      since: 0,
+      missingSince: 0,
+      tries: 2,
+      until: 15_000,
+    });
   });
 
   test("P3: goes again at once on a new connection, one time, and its waits begin anew", () => {
@@ -47,23 +53,23 @@ describe("a pause that the service named", () => {
     const asked = ask(1, 0, least);
     expect(pause(60 * SECOND, SECOND, least, asked)).toEqual({
       since: 0,
+      missingSince: 61 * SECOND,
       tries: 0,
       until: 61 * SECOND,
-      named: true,
     });
     expect(pause(60 * SECOND, SECOND, most, asked).until).toBe(76 * SECOND);
   });
 
-  test("is what is waited for until a later request has no answer", () => {
+  test("rule 13: is no missing answer, which counts from its end on", () => {
     const next = ask(2, 60 * SECOND, least, pause(60 * SECOND, 0, least, ask(1, 0, least)));
-    expect(recall(next, 61 * SECOND).named).toBe(true);
-    expect(ask(3, 65 * SECOND, least, next).named).toBeUndefined();
+    const later = ask(3, 65 * SECOND, least, next);
+    expect([later.since, later.missingSince]).toEqual([0, 60 * SECOND]);
   });
 
   test("is a second at least and a day at most", () => {
     const DAY = 24 * 60 * MINUTE;
     expect(pause(1, 0, least, ask(1, 0, least)).until).toBe(SECOND);
-    expect(pause(30 * DAY, 0, least, ask(1, 0, least)).until).toBe(DAY);
+    for (const random of [least, most]) expect(pause(30 * DAY, 0, random).until).toBe(DAY);
   });
 
   test("P4: is not shortened by a new connection", () => {

@@ -3,11 +3,12 @@
 # must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -24,6 +24,6 @@
+@@ -20,7 +20,7 @@
+ 	if err != nil {
+ 		return Permissions{}, err
  	}
- 	live := liveView(sessionID, bus.SessionReplies(sessionID))
- 	grant.Publish = append(append(grant.Publish, heartbeat), live.Publish...)
--	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), live.Subscribe...)
-+	grant.Subscribe = append(append(grant.Subscribe, answers+".>", bus.DeliverSubject(sessionID)), live.Subscribe...)
+-	view := viewers(sessionID)
++	view := session(sessionID, viewers(sessionID))
+ 	grant.Publish = append(append(grant.Publish, heartbeat), view.Publish...)
+ 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), view.Subscribe...)
  	return built(grant), nil
- }

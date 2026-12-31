@@ -80,6 +80,9 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 413, errorHas: "bytes, which reaches a session in a relay frame of"},
 	"500-claim-unreadable": {listener: capturedListener, reading: readRetried,
 		status: 500, errorHas: "malformed role claim"},
+	// The listener wrote no code for these two causes when the fixtures were captured. It now writes
+	// bus_unanswered and stored_copy_unread, so a recapture records those and these rows move with it.
+	// The reading is the same either way: the daemon reads the status, not the code.
 	"503-bus-unanswered": {listener: capturedListener, reading: readRetried,
 		status: 503, retryAfter: "1", fields: map[string]any{"code": nil}, errorHas: "envoy: the message bus did not answer"},
 	"503-maybe-stored-in-process": {listener: capturedListener, reading: readRetried,

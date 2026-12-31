@@ -30,10 +30,12 @@ NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets create --nats nats://<hub>:
 NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets check --nats nats://<hub>:4222 --host <machine>
 ```
 
+<a name="the-bucket-operators-grant"></a>
+
 The command reaches a hub on another machine: it sets `ENVOY_ALLOW_REMOTE_NATS=1` for its own
 connection, as `--nats` names the hub. It takes its replies under `--inbox-prefix`, by default
-`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and no other
-reply prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
+`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and not that
+prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
 clustered hub's `gke` user does, or with `create --break-glass`
 ([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
 what the command and the restore after `check` send, and nothing more (`buckets.Grant`):
@@ -199,15 +201,14 @@ Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
-`ENVOY_NATS_REPLICAS`.
+`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
+`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
 
-No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
-`envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A
-bucket deleted and created again while a listener runs loses every write the deleted bucket
-acknowledged, and the listener told its caller each of them landed. So the
-operator creates them with `envoy-infra buckets create`. A listener that finds one missing fails
-closed, except for `envoy_known_sessions`, which it serves without:
+A separate provisioning task creates the key-value buckets the listener copies: `envoy_interests`,
+`envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`.
+Deleting one of these buckets loses the writes it acknowledged.
+A listener that finds a required bucket missing fails closed.
+It can serve without `envoy_known_sessions`:
 
 - a start waits for each missing required bucket with every route answering 503.
   A read the grant refuses waits out the shared backoff before the listener asks again.
@@ -234,10 +235,15 @@ closed, except for `envoy_known_sessions`, which it serves without:
 
 ## First deployment, replacement and restore
 
-- **A first deployment:** once the NATS server is up, run `envoy-infra buckets create` at the
-  deployment's copies (`--replicas`, or `ENVOY_NATS_REPLICAS`). It needs no listener or
-  envoy-dispatch stopped, before or after they start: a listener that starts first waits for the
-  buckets and serves once they exist.
+- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` without `privateProjects`:** configure the
+  [bucket operator for the Pulumi update](../README.md#start-the-message-server-listener-and-dispatch-in-one-update).
+  The update runs `envoy-infra buckets create` and waits for it to succeed before starting the listener.
+- **A first deployment with `privateProjects`:** once NATS is ready, run `envoy-infra buckets create`
+  with an operator credential that the hub admits. Follow the [cutover procedure](#until-the-cutover-create---break-glass)
+  if the hub does not yet admit an operator identity. Start the listener after the buckets exist.
+- **Other first deployments:** run `envoy-infra buckets create` once the NATS server is up, with
+  `--replicas` or `ENVOY_NATS_REPLICAS` set to the deployment's count.
+  A listener that starts first waits for the buckets and serves once they exist.
 - **A bucket goes missing while listeners run:** see [the symptoms above](#missing-buckets-and-replica-counts).
   The listeners do not recreate the bucket on their own.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,

@@ -13,15 +13,17 @@ import type {
   ArtifactBlock,
   ArtifactReferences,
   ArtifactReview,
+  ArtifactReviewRead,
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
+  AskMentionResponse,
   AskRead,
   AskWithTrees,
   CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
-  CheckResultRetraction,
+  CheckResultRetracted,
   CheckResultRetractionInput,
   ClaimedIssue,
   Comment,
@@ -46,6 +48,7 @@ import type {
   DeliveryRankOrderUnread,
   DeliveryRankRequest,
   DeliveryRankUnread,
+  Deploy,
   DeployInput,
   DeployResponse,
   DeploysResponse,
@@ -166,7 +169,10 @@ import {
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
+  type NodeOperationsInput,
+  type NodeOperationsWritten,
   type PageOfArtifactV2,
+  type PageOfHandoffV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -181,9 +187,11 @@ import {
   outage,
   retryAfterMs,
 } from "@legion/contracts/http-status";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
+import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { z, type ZodType } from "zod";
+import { type ZodType, z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
@@ -194,21 +202,23 @@ import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
-const legacyWorkflowMerges = z.object({
-  issue: z.string(),
-  legacy_merged_pulls: z
-    .array(
-      z.object({
-        claim: z.string(),
-        launch: z.number().int().positive(),
-        repository: z.string(),
-        number: z.number().int().positive(),
-        branch: z.string(),
-        head: z.string(),
-      })
-    )
-    .optional(),
-});
+const legacyWorkflowMerges = /* @__PURE__ */ lazySchema("legacyWorkflowMerges", () =>
+  z.object({
+    issue: z.string(),
+    legacy_merged_pulls: z
+      .array(
+        z.object({
+          claim: z.string(),
+          launch: z.number().int().positive(),
+          repository: z.string(),
+          number: z.number().int().positive(),
+          branch: z.string(),
+          head: z.string(),
+        })
+      )
+      .optional(),
+  })
+);
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
@@ -227,10 +237,21 @@ function ownerAndName(repo: string): [string, string] {
   return [owner, name];
 }
 
+export interface UnsubscribeRequest {
+  readonly event_id: string;
+  readonly topics: readonly string[];
+  readonly requested_at: string;
+}
+
 export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
 }
+
+export type DispatchLimitSet = DispatchLimits & {
+  readonly file_bytes?: number;
+  readonly file_too_large?: string;
+};
 
 /** The members a caller reads of Dispatch's answer to `acceptCommentDelivery`. */
 export interface AcceptedCommentDelivery {
@@ -513,7 +534,7 @@ function isJson(response: Response): boolean {
   );
 }
 
-function jsonHoldsCredential(payload: unknown, credentials: ReadonlySet<string>): boolean {
+function jsonHoldsCredential(payload: unknown, credentials: Iterable<string>): boolean {
   const pending: unknown[] = [payload];
   while (pending.length > 0) {
     const value = pending.pop();
@@ -550,11 +571,15 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
+export function answeredByOlderBuild(error: unknown): boolean {
+  return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
 export function refusedForGood(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
+    !answeredByOlderBuild(error) &&
     error.status !== 401 &&
     !outage(error.status)
   );
@@ -581,6 +606,17 @@ export class DispatchUnreachableError extends Error {
     super(message);
     this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
   }
+}
+
+const LIST_PAGE = 200;
+
+const LIST_READINGS = 3;
+
+function listMoved(path: readonly string[]): Error {
+  return new Error(
+    `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
+      "so this command did not read all of it. Run the command again."
+  );
 }
 
 const PROJECT_DOCUMENT_PAGE = 200;
@@ -991,13 +1027,71 @@ interface WriteAnswer {
 
 type ParsedJson = { readonly value: unknown } | undefined;
 
-function parsedJson(response: Response, text: string): ParsedJson {
-  if (text === "" || !isJson(response)) return undefined;
+class DuplicateJsonKeyError extends Error {
+  override readonly name = "DuplicateJsonKeyError";
+}
+
+function firstDuplicateJsonKey(text: string): string | undefined {
+  const objects: Set<string>[] = [];
+  const member = /[ \t\r\n]*:/y;
+  for (let at = 0; at < text.length; at++) {
+    const token = text[at];
+    if (token === "{") {
+      objects.push(new Set());
+    } else if (token === "}") {
+      objects.pop();
+    } else if (token === '"') {
+      const start = at++;
+      while (at < text.length && text[at] !== '"') {
+        at += text[at] === "\\" ? 2 : 1;
+      }
+      const keys = objects.at(-1);
+      member.lastIndex = at + 1;
+      if (keys === undefined || !member.test(text)) continue;
+      const key: string = JSON.parse(text.slice(start, at + 1));
+      if (keys.has(key)) return key;
+      keys.add(key);
+    }
+  }
+  return undefined;
+}
+
+function parsedJson(
+  response: Response,
+  text: string,
+  credentials: Iterable<string>,
+  options: {
+    readonly unkeyedWrite?: boolean;
+    readonly checkCredentialEcho?: boolean;
+    readonly ignoreContentType?: boolean;
+  } = {}
+): ParsedJson {
+  if (text === "" || (!options.ignoreContentType && !isJson(response))) return undefined;
+  let value: unknown;
   try {
-    return { value: JSON.parse(text) };
+    value = JSON.parse(text);
   } catch {
     return undefined;
   }
+  if (
+    options.checkCredentialEcho &&
+    text.includes("\\") &&
+    jsonHoldsCredential(value, credentials)
+  ) {
+    throw new DispatchCredentialEchoError(response.status);
+  }
+  const duplicate = firstDuplicateJsonKey(text);
+  if (duplicate !== undefined) {
+    const key = excerpt(JSON.stringify(duplicate).replaceAll("<", "\\u003c"), [...credentials]);
+    const error = new DuplicateJsonKeyError(
+      `Dispatch answered HTTP ${response.status} with duplicate JSON key ${key}.`
+    );
+    if (options.unkeyedWrite && (response.ok || mayHaveReachedServer(response.status))) {
+      throw new DispatchWriteUnsettledError(error, 1, undefined);
+    }
+    throw error;
+  }
+  return { value };
 }
 
 interface DispatchRefusal extends RefusalMembers {
@@ -1054,7 +1148,9 @@ function waitsOut(method: string, status: number, code: string | undefined): boo
 
 async function refusalToWaitOut(
   method: string,
-  response: Response
+  response: Response,
+  unkeyedWrite: boolean,
+  credentials: Iterable<string>
 ): Promise<DispatchRefusal | undefined> {
   const { status } = response;
   if ((status !== 429 && status !== 503) || !isJson(response)) return undefined;
@@ -1062,7 +1158,7 @@ async function refusalToWaitOut(
     .clone()
     .text()
     .catch(() => "");
-  const refusal = refusalIn(parsedJson(response, text));
+  const refusal = refusalIn(parsedJson(response, text, credentials, { unkeyedWrite }));
   return refusal !== undefined && waitsOut(method, status, refusal.code) ? refusal : undefined;
 }
 
@@ -1086,7 +1182,11 @@ function canHoldBody(status: number): boolean {
   return status >= 200 && status <= 599 && !NULL_BODY_STATUSES.has(status);
 }
 
-async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAnswer> {
+async function writeAnswer(
+  response: Response,
+  echoed: boolean,
+  credentials: Iterable<string>
+): Promise<WriteAnswer> {
   if (NULL_BODY_STATUSES.has(response.status)) {
     return {
       response,
@@ -1103,7 +1203,7 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
   }
   const text = await response.text();
   const typed = isJson(response);
-  const json = parsedJson(response, text);
+  const json = parsedJson(response, text, credentials);
   const refusal = response.ok ? undefined : refusalIn(json);
   return {
     response,
@@ -1194,6 +1294,9 @@ function bodyInterruption(
 ): { readonly event: WriteEvent; readonly failure: unknown } {
   const stop = stoppedEvent(limit, true, error);
   if (stop !== undefined) return { event: stop, failure: error };
+  if (error instanceof DuplicateJsonKeyError) {
+    return { event: "body-malformed", failure: error };
+  }
   return {
     event: "body-broken",
     failure: new Error(`${request} lost the body of its ${status} answer (${errorClass(error)})`),
@@ -1204,11 +1307,16 @@ const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
 export async function tokenNotLive(response: Response): Promise<boolean> {
   if (response.status !== 401 || !isJson(response)) return false;
-  const body: unknown = await response
+  const text = await response
     .clone()
-    .json()
-    .catch(() => undefined);
-  return asErrorShape(body).code === BROKER_TOKEN_NOT_ACTIVE;
+    .text()
+    .catch(() => "");
+  try {
+    return asErrorShape(parsedJson(response, text, [])?.value).code === BROKER_TOKEN_NOT_ACTIVE;
+  } catch (error) {
+    if (error instanceof DuplicateJsonKeyError) return false;
+    throw error;
+  }
 }
 
 function whyNotAPage(answer: unknown): string | undefined {
@@ -1505,7 +1613,7 @@ export class DispatchClient {
     this.#fetch = Object.assign(
       async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
         try {
-          return await fetchImpl(input, { ...init, redirect: "manual" });
+          return await fetchImpl(input, { ...init, redirect: "manual", keepalive: false });
         } catch (error) {
           const tunnel = tunnelRefusal(error);
           if (tunnel !== undefined) throw tunnel;
@@ -1897,7 +2005,7 @@ export class DispatchClient {
   async ask(
     issue: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "asks"],
@@ -1965,8 +2073,8 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "whoami"]);
   }
 
-  async limits(): Promise<DispatchLimits> {
-    return this.#json("GET", ["api", "v1", "limits"]);
+  async limits(): Promise<DispatchLimitSet> {
+    return this.#json("GET", ["api", "v2", "limit-set"]);
   }
 
   async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
@@ -2147,14 +2255,14 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<CheckResultRecorded>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "results"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "results"],
       WRITE_ROWS.recordResult,
       input
     );
   }
 
   async dryRunResult(issue: string, input: RecordCheckResultInput): Promise<CheckResultDryRun> {
-    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "results", "dry-run"];
+    const path = ["api", "v2", "issues", await this.#resolveIssue(issue), "results", "dry-run"];
     try {
       return await this.#writingNothing<CheckResultDryRun>(path, WRITE_ROWS.dryRunResult, input);
     } catch (error) {
@@ -2168,14 +2276,14 @@ export class DispatchClient {
     issue: string,
     input: CarryCheckResultInput
   ): Promise<WithWriteRecipients<CheckResultRecorded>> {
-    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "result-carries"];
+    const path = ["api", "v2", "issues", await this.#resolveIssue(issue), "result-carries"];
     return this.#write("POST", path, WRITE_ROWS.carryResult, input);
   }
 
   async dryRunCarryResult(issue: string, input: CarryCheckResultInput): Promise<CheckResultDryRun> {
     const path = [
       "api",
-      "v1",
+      "v2",
       "issues",
       await this.#resolveIssue(issue),
       "result-carries",
@@ -2193,20 +2301,36 @@ export class DispatchClient {
   }
 
   async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
-    return this.#write("POST", ["api", "v1", "deploys"], WRITE_ROWS.recordDeploy, input);
+    const { write_recipients, ...deploy } = await this.#write<WithWriteRecipients<Deploy>>(
+      "POST",
+      ["api", "v2", "deploys"],
+      WRITE_ROWS.recordDeploy,
+      input
+    );
+    return write_recipients === undefined ? { deploy } : { deploy, write_recipients };
   }
 
   async deploys(repo: string): Promise<DeploysResponse> {
-    return this.#json("GET", ["api", "v1", "deploys"], undefined, { repo });
+    const deploys = await this.#everyRow<Deploy>(
+      ["api", "v2", "deploys"],
+      ({ program }) => program,
+      { repo }
+    );
+    const [owner = "", name = ""] = repo.split("/");
+    return { repo: canonicalRepo(owner, name), deploys };
   }
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
-  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+  async issueTreeViewPage(
+    key: string,
+    view: NonNullable<IssueTreeRead["view"]>,
+    cursor: string | undefined
+  ): Promise<IssueTreeRead> {
     return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
-      view: "plan",
+      view,
       ...(cursor === undefined ? {} : { cursor }),
     });
   }
@@ -2218,13 +2342,18 @@ export class DispatchClient {
   async retractResult(
     resultID: string,
     input: CheckResultRetractionInput
-  ): Promise<WithWriteRecipients<CheckResultRetraction>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "results", resultID, "retract"],
-      WRITE_ROWS.retractResult,
-      input
-    );
+  ): Promise<WithWriteRecipients<CheckResultRetracted & { readonly result_id: string }>> {
+    const { id, retracted, write_recipients } = await this.#write<
+      WithWriteRecipients<{ readonly id: string; readonly retracted: CheckResultRetracted }>
+    >("PUT", ["api", "v2", "results", resultID, "state"], WRITE_ROWS.retractResult, {
+      ...input,
+      state: "retracted",
+    });
+    return {
+      result_id: id,
+      ...retracted,
+      ...(write_recipients === undefined ? {} : { write_recipients }),
+    };
   }
 
   async editAsk(id: string, input: EditAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
@@ -2267,7 +2396,7 @@ export class DispatchClient {
   async artifactAsk(
     id: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "artifacts", id, "asks"],
@@ -2386,7 +2515,7 @@ export class DispatchClient {
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
     const route =
       resource === "message"
@@ -2395,6 +2524,7 @@ export class DispatchClient {
           ? ["comments", id, "direct-replies"]
           : ["comments", id, "reply"];
     await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      key: options.key,
       query: options.followUp === true ? { follow_up: "true" } : undefined,
     });
   }
@@ -2701,6 +2831,10 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id, "events"], { after, limit }, read);
   }
 
+  async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {
+    return this.#json("GET", ["api", "v1", "artifacts", id, "reviews"]);
+  }
+
   async getArtifactReferences(id: string): Promise<ArtifactReferences> {
     return this.#json("GET", ["api", "v1", "artifacts", id, "references"]);
   }
@@ -2892,6 +3026,25 @@ export class DispatchClient {
     return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
   }
 
+  async unsubscribeRequests(
+    sessionID: string,
+    page: { readonly limit: number; readonly offset: number }
+  ): Promise<readonly UnsubscribeRequest[]> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests"];
+    const { items } = await this.#json<{ readonly items: readonly UnsubscribeRequest[] | null }>(
+      "GET",
+      path,
+      undefined,
+      page
+    );
+    return items ?? [];
+  }
+
+  async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
+    await this.#json("PUT", path, { actor: { kind: "session", id: sessionID } });
+  }
+
   async writePersonWait(
     issue: string,
     id: string,
@@ -2961,9 +3114,17 @@ export class DispatchClient {
     try {
       answer =
         "requestKey" in request
-          ? await this.#json("PUT", path, input, undefined, signal, {}, {
-              [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
-            })
+          ? await this.#json(
+              "PUT",
+              path,
+              input,
+              undefined,
+              signal,
+              {},
+              {
+                [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
+              }
+            )
           : await this.#json(
               "GET",
               [...path, request.receiptId.toLowerCase()],
@@ -2972,16 +3133,7 @@ export class DispatchClient {
               signal
             );
     } catch (error) {
-      if (
-        receiptId === undefined &&
-        (error instanceof DispatchNoRouteError ||
-          isNoRoute(error) ||
-          (error instanceof DispatchServiceError &&
-            error.fromDispatch &&
-            error.status === 404 &&
-            error.code === "NO_ROUTE" &&
-            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
-      ) {
+      if (receiptId === undefined && answeredByOlderBuild(error)) {
         throw new Error(
           "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
         );
@@ -3032,30 +3184,36 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<HandoffSummary>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs", phase],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
       WRITE_ROWS.writeHandoff,
-      input
+      { ...input, phase }
     );
   }
 
   async listHandoffs(issue: string): Promise<HandoffSummary[]> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs"]);
+    return this.#everyRow<HandoffSummary>(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
+      ({ id }) => id
+    );
   }
 
-  async latestHandoff(issue: string, phase: string): Promise<Handoff> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "handoffs",
-      phase,
-      "latest",
-    ]);
+  async latestHandoff(issue: string, phase: string): Promise<Handoff | undefined> {
+    const page: PageOfHandoffV2 = await this.#json(
+      "GET",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
+      undefined,
+      { phase, sort: "-version", limit: 1, include: "body" }
+    );
+    const latest = page.items?.[0];
+    if (latest === undefined) return undefined;
+    if (latest.body === undefined) {
+      throw new Error(`Dispatch answered handoff ${latest.id} without its body.`);
+    }
+    return { ...latest, body: latest.body };
   }
 
   async handoff(id: string): Promise<Handoff> {
-    return this.#json("GET", ["api", "v1", "handoffs", id]);
+    return this.#json("GET", ["api", "v2", "handoffs", id]);
   }
 
   async invokeLens(
@@ -3100,6 +3258,18 @@ export class DispatchClient {
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
       WRITE_ROWS.writeConstraint,
+      input
+    );
+  }
+
+  async applyConversationNodes(
+    issue: string,
+    input: NodeOperationsInput
+  ): Promise<WithWriteRecipients<NodeOperationsWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
+      WRITE_ROWS.conversationNodes,
       input
     );
   }
@@ -3187,9 +3357,9 @@ export class DispatchClient {
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
-    return this.#json("GET", [
+    return this.#everySubscriber([
       "api",
-      "v1",
+      "v2",
       "issues",
       await this.#resolveIssue(issue),
       "subscribers",
@@ -3324,6 +3494,71 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<T> {
     return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
+  }
+
+  async #everyRow<T>(
+    path: readonly string[],
+    keyOf: (row: T) => string,
+    query: Readonly<Record<string, string>> = {}
+  ): Promise<T[]> {
+    for (let reading = 1; reading <= LIST_READINGS; reading++) {
+      const rows = await this.#readRows(path, keyOf, query);
+      if (rows !== undefined) return rows;
+    }
+    throw listMoved(path);
+  }
+
+  async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
+    const found = new Map<string, Subscriber>();
+    let listed: number | undefined;
+    for (let reading = 1; reading <= LIST_READINGS; reading++) {
+      for (let offset = 0; offset === 0 || offset < (listed ?? 0); offset += LIST_PAGE) {
+        const { items, total } = await this.#listPage<Subscriber>(path, {}, offset);
+        if (total !== listed || found.size > total) found.clear();
+        listed = total;
+        for (const row of items ?? []) found.set(row.session_id, row);
+        if (found.size === total) {
+          return [...found.values()].sort(
+            (left, right) =>
+              right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
+          );
+        }
+      }
+    }
+    throw listMoved(path);
+  }
+
+  #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
+    return this.#json<{ readonly items: readonly T[] | null; readonly total: number }>(
+      "GET",
+      path,
+      undefined,
+      { ...query, limit: LIST_PAGE, offset }
+    );
+  }
+
+  async #readRows<T>(
+    path: readonly string[],
+    keyOf: (row: T) => string,
+    query: Readonly<Record<string, string>>
+  ): Promise<T[] | undefined> {
+    const rows: T[] = [];
+    let listed: number | undefined;
+    for (;;) {
+      const last = rows.at(-1);
+      const offset = last === undefined ? 0 : rows.length - 1;
+      const { items, total } = await this.#listPage<T>(path, query, offset);
+      listed ??= total;
+      if (total !== listed) return undefined;
+      const page = items ?? [];
+      if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
+        return undefined;
+      }
+      rows.push(...(last === undefined ? page : page.slice(1)));
+      if (page.length < LIST_PAGE) {
+        return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
+      }
+    }
   }
 
   async specCheckResults(
@@ -3476,7 +3711,7 @@ export class DispatchClient {
     path: readonly string[],
     refuse: (route: string) => DispatchServiceError
   ): unknown {
-    if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) return error;
+    if (!answeredByOlderBuild(error)) return error;
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
@@ -3613,11 +3848,11 @@ export class DispatchClient {
     }
     if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
-      const json = parsedJson(response, text);
+      const json = parsedJson(response, text, credentials, {
+        unkeyedWrite: writes,
+        checkCredentialEcho: true,
+      });
       if (json !== undefined) {
-        if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
-          throw new DispatchCredentialEchoError(response.status);
-        }
         return {
           status: response.status,
           payload: this.#payloadOf(method, url, { response, text, json }, writes),
@@ -3654,7 +3889,7 @@ export class DispatchClient {
         sent = await once();
       }
       const { answer } = sent;
-      const refusal = await refusalToWaitOut(method, answer);
+      const refusal = await refusalToWaitOut(method, answer, writes, this.#sent.with(this.token));
       if (refusal === undefined) {
         current = { answer, presentations };
         break;
@@ -3822,7 +4057,6 @@ export class DispatchClient {
         headers: requestHeaders(requested, presented, this.#userAgent),
         signal: bound,
         ...(body === undefined ? {} : { body: body.content }),
-        keepalive: false,
       });
       moved();
       const { status, statusText, headers, body: stream } = answer;
@@ -3963,7 +4197,7 @@ export class DispatchClient {
       const heard = { retryAfterMs: retryAfterMs(response.headers) };
       let answer: WriteAnswer;
       try {
-        answer = await writeAnswer(response, echoed);
+        answer = await writeAnswer(response, echoed, this.#sent.with(this.token));
       } catch (error) {
         return {
           ...bodyInterruption(limit, error, write.request, response.status),
@@ -4238,8 +4472,10 @@ export class DispatchClient {
         await response.body?.cancel();
         return undefined;
       }
-      const answer = (await response.json()) as RequestKeyReceived;
-      return answer.received;
+      const receipt = parsedJson(response, await response.text(), [], {
+        ignoreContentType: true,
+      })?.value as RequestKeyReceived | undefined;
+      return receipt?.received;
     } catch {
       return undefined;
     }
@@ -4400,7 +4636,11 @@ export class DispatchClient {
     return this.#payloadOf<T>(
       method,
       url,
-      { response, text, json: parsedJson(response, text) },
+      {
+        response,
+        text,
+        json: parsedJson(response, text, this.#sent.with(this.token), { unkeyedWrite: writes }),
+      },
       writes
     );
   }

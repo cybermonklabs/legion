@@ -47,12 +47,10 @@ func (p pathSession) releasedProgram(t *testing.T, held *atomic.Pointer[string],
 		proof, err := cipherclient.ConnectionProof(p.proof, token(), string(nonce))
 		return []byte(proof), err
 	}
-	conn, err := nats.Connect(p.hub, append(options, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.TokenHandler(token),
-		nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second))...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Close)
+	options = append(options, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.TokenHandler(token),
+		nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second))
+	conn := p.letIn(t, func() (*nats.Conn, error) { return nats.Connect(p.hub, options...) })
+	p.presents(conn, func() (string, error) { return p.contextOf(token()) })
 	return conn
 }
 

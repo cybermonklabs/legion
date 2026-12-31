@@ -54,16 +54,23 @@ type pathStand struct {
 	cluster                  *oidctest.Issuer
 	key                      *oidctest.Key
 	brokers                  []*brokerProcess
-	contexts                 sync.Map
+	contexts, presented      sync.Map
 }
 
-func pathBuild(fromPathLasts string) cmdtest.Command {
+func pathBuild(fromPathLasts string) cmdtest.Command { return timedBuild("5s", "2s", fromPathLasts) }
+
+func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
 	return cmdtest.Command{
 		Name: "cipherd-test-native",
 		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags",
-			"-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+			"-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
+				" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
 				" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts},
 	}
+}
+
+func deployedTimesBuild() cmdtest.Command {
+	return cmdtest.Command{Name: "cipherd-test-time-unit", Flags: []string{"-tags", "cipher_test_time_unit"}}
 }
 
 func newPathStand(t *testing.T) *pathStand {
@@ -73,18 +80,25 @@ func newPathStand(t *testing.T) *pathStand {
 
 func newPathStandWithDeployedTimes(t *testing.T) *pathStand {
 	t.Helper()
-	return newPathStandOn(t, storetest.URL(t), cmdtest.Command{Name: "cipherd-test-time-unit", Flags: []string{"-tags", "cipher_test_time_unit"}})
+	return newPathStandOn(t, storetest.URL(t), deployedTimesBuild())
 }
 
 func newPathStandOn(t *testing.T, databaseURL string, build cmdtest.Command, observers ...testnats.StaticUser) *pathStand {
 	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
+	s := newPathStandAt(t, databaseURL, build, keys, hub)
+	s.server = server
+	return s
+}
+
+func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, keys testnats.CalloutKeys, hub string) *pathStand {
+	t.Helper()
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	key := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
-	keys := testnats.NewCalloutKeys(t)
-	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
 	s := &pathStand{
-		server: server, hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
+		hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
 		binary: cmdtest.BuildCommand(t, build),
 	}
 	s.env = append(append(exchangeEnv(t, s.databaseURL, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...),
@@ -124,6 +138,7 @@ type pathAsked struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Place    int    `json:"place,omitempty"`
+	After    string `json:"after,omitempty"`
 }
 
 func moveID(move int) string { return fmt.Sprintf("%032x", move) }
@@ -140,6 +155,7 @@ func (s *pathStand) askOf(t *testing.T, broker *brokerProcess, session string, a
 
 func (s *pathStand) askAs(t *testing.T, broker *brokerProcess, bearer, session string, asked pathAsked) (int, map[string]any) {
 	t.Helper()
+	asked = s.asRead(t, broker, session, asked)
 	body, err := json.Marshal(asked)
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +173,7 @@ const pathAskEvery = 250 * time.Millisecond
 
 func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (map[string]any, bool) {
 		status, answer := s.ask(t, session, asked)
 		if status != http.StatusOK || answer["path"] != asked.To {
@@ -173,6 +190,7 @@ func (s *pathStand) move(t *testing.T, session string, asked pathAsked) {
 
 func (s *pathStand) moveAs(t *testing.T, bearer, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the change of "+session+" to "+asked.To, func() (map[string]any, bool) {
 		status, answer := s.askAs(t, s.brokers[0], bearer, session, asked)
 		if status == http.StatusConflict && answer["error"] == "change_open" {
@@ -195,13 +213,13 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 	return path
 }
 
-type storedPathAnswer struct{ path, problem, install string }
+type storedPathAnswer struct{ path, problem, install, differs string }
 
-func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
+func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string, serves ...string) storedPathAnswer {
 	t.Helper()
 	live := newPlainBroker(broker.Addr)
 	status, answer := live.post(t, live.plain, "/v1/oauth/introspect",
-		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}}, accountToken(t, s.cluster, s.key, listenerAccount))
+		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}, oauthwire.FormServes: serves}, accountToken(t, s.cluster, s.key, listenerAccount))
 	if status != http.StatusOK || answer["active"] != true {
 		t.Fatalf("the listener's introspection = %d %v, want 200 with a live token", status, answer)
 	}
@@ -209,7 +227,7 @@ func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token stri
 		text, _ := answer[name].(string)
 		return text
 	}
-	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install")}
+	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install"), field("envoy_list_differs")}
 }
 
 type pathSession struct {
@@ -270,7 +288,13 @@ func (p pathSession) tokenFor(t *testing.T, broker *brokerProcess, form url.Valu
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("the token request of %s = %d with an access token %t, want 200 with one", p.name, status, token != "")
 	}
-	stated, err := json.Marshal(answer["authority"])
+	p.keepContext(t, token, answer)
+	return token, path, problem
+}
+
+func (p pathSession) keepContext(t *testing.T, token string, answer map[string]any) {
+	t.Helper()
+	stated, err := json.Marshal(answer[oauthwire.ExtraAuthority])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,32 +302,48 @@ func (p pathSession) tokenFor(t *testing.T, broker *brokerProcess, form url.Valu
 	if err := json.Unmarshal(stated, &authority); err != nil {
 		t.Fatalf("the token request of %s is answered an authority that cannot be read: %v", p.name, err)
 	}
-	p.keepContext(t, authority)
-	return token, path, problem
-}
-
-func (p pathSession) keepContext(t *testing.T, authority native.TokenAnswer) {
-	t.Helper()
 	contextID, err := authority.ContextID(p.name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.contexts.Store(p.name, contextID)
+	p.contexts.Store(token, contextID)
 }
 
-func (p pathSession) contextID() string {
-	contextID, _ := p.contexts.Load(p.name)
-	text, _ := contextID.(string)
-	return text
+func (p pathSession) contextOf(token string) (string, error) {
+	kept, _ := p.contexts.Load(token)
+	contextID, ok := kept.(string)
+	if !ok {
+		return "", fmt.Errorf("the test kept no context of the token that %s presents", p.name)
+	}
+	return contextID, nil
 }
 
-func (p pathSession) signIn(token string) (*nats.Conn, error) {
+func (p pathSession) presents(conn *nats.Conn, contextID func() (string, error)) {
+	p.presented.Store(conn, contextID)
+}
+
+func (p pathSession) contextAt(conn *nats.Conn) (string, error) {
+	presented, _ := p.presented.Load(conn)
+	contextID, ok := presented.(func() (string, error))
+	if !ok {
+		return "", fmt.Errorf("the test does not know what a connection of %s presents", p.name)
+	}
+	return contextID()
+}
+
+func (p pathSession) signIn(token string) (*nats.Conn, error) { return p.signInAt(p.hub, token) }
+
+func (p pathSession) signInAt(hub, token string) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(p.proof, token, string(nonce))
 		return []byte(proof), err
 	}
-	return nats.Connect(p.hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
+	conn, err := nats.Connect(hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
 		nats.Timeout(10*time.Second), nats.NoReconnect())
+	if err == nil {
+		p.presents(conn, func() (string, error) { return p.contextOf(token) })
+	}
+	return conn, err
 }
 
 type signedIn struct {
@@ -313,10 +353,14 @@ type signedIn struct {
 }
 
 func (p pathSession) signInMeanwhile(token string) <-chan signedIn {
+	return p.signInMeanwhileAt(p.hub, token)
+}
+
+func (p pathSession) signInMeanwhileAt(hub, token string) <-chan signedIn {
 	in := make(chan signedIn, 1)
 	go func() {
 		began := time.Now()
-		conn, err := p.signIn(token)
+		conn, err := p.signInAt(hub, token)
 		in <- signedIn{conn, err, time.Since(began)}
 	}()
 	return in
@@ -342,7 +386,11 @@ func (p pathSession) pathOf(conn *nats.Conn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	heartbeatAnswers, err := native.SessionServiceReplyPrefix(p.name, p.contextID())
+	contextID, err := p.contextAt(conn)
+	if err != nil {
+		return "", err
+	}
+	heartbeatAnswers, err := native.SessionServiceReplyPrefix(p.name, contextID)
 	if err != nil {
 		return "", err
 	}
@@ -382,26 +430,38 @@ func (s *pathStand) refusedUnread(t *testing.T, before float64) bool {
 	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadPaths(t) > before })
 }
 
-func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
+func (p pathSession) missedItsPath(t *testing.T, before float64, waited time.Duration) bool {
+	t.Helper()
+	missed := p.refusedUnread(t, before)
+	if missed && waited < hubPathLimit {
+		t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, waited)
+	}
+	return missed
+}
+
+func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nats.Conn {
 	t.Helper()
 	var conn *nats.Conn
 	testwait.WithinPolling(t, time.Minute, pathAskEvery, p.name+" to be admitted at the hub", func() bool {
 		unread, began := p.unreadPaths(t), time.Now()
 		var err error
-		if conn, err = p.signIn(token); err == nil {
+		if conn, err = signIn(); err == nil {
 			return true
 		}
 		took := time.Since(began)
-		if !p.refusedUnread(t, unread) {
+		if !p.missedItsPath(t, unread, took) {
 			t.Fatalf("%s was refused at the hub: %v", p.name, err)
-		}
-		if took < hubPathLimit {
-			t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, took)
 		}
 		t.Logf("%s signs in again: the auth service refused it path_try_again after %s", p.name, took)
 		return false
 	})
 	t.Cleanup(conn.Close)
+	return conn
+}
+
+func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
+	t.Helper()
+	conn := p.letIn(t, func() (*nats.Conn, error) { return p.signIn(token) })
 	if got, err := p.pathOf(conn); err != nil || got != want {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, want)
 	}
@@ -493,12 +553,17 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 
 func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.Client {
 	t.Helper()
+	return p.clientAt(t, "http://"+broker.Addr)
+}
+
+func (p pathSession) clientAt(t *testing.T, brokerURL string) *cipherclient.Client {
+	t.Helper()
 	identity := filepath.Join(t.TempDir(), "identity")
 	if err := os.WriteFile(identity, []byte(p.podToken(t)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New("http://" + broker.Addr), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
+		BrokerURL: cipheraddr.New(brokerURL), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
 		Session: p.name, Paths: []string{"legacy", "native"}, Now: p.now,
 	})
 	if err != nil {
@@ -509,23 +574,41 @@ func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.C
 
 func (p pathSession) program(t *testing.T, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
 	t.Helper()
+	return p.programAt(t, p.hub, client, options...)
+}
+
+func (p pathSession) programAt(t *testing.T, hub string, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
+	t.Helper()
 	option, keeper := natscred.Session(client)
-	conn, err := nats.Connect(p.hub, append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1),
-		nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), option)...)
-	if err != nil {
-		t.Fatal(err)
+	keptOnceIn := func(o *nats.Options) error {
+		connected := o.ConnectedCB
+		o.ConnectedCB = func(conn *nats.Conn) {
+			if connected != nil {
+				connected(conn)
+			}
+			go keeper.Keep(t.Context(), conn)
+		}
+		return nil
 	}
-	t.Cleanup(conn.Close)
-	token, err := client.Token(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	authority, err := token.Authority()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.keepContext(t, authority)
-	go keeper.Keep(t.Context(), conn)
+	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), keptOnceIn, option)
+	conn := p.letIn(t, func() (*nats.Conn, error) {
+		conn, err := nats.Connect(hub, options...)
+		if err != nil {
+			keeper.Failed(err)
+		}
+		return conn, err
+	})
+	p.presents(conn, func() (string, error) {
+		token, err := client.Token(t.Context())
+		if err != nil {
+			return "", err
+		}
+		authority, err := token.Authority()
+		if err != nil {
+			return "", err
+		}
+		return authority.ContextID(p.name)
+	})
 	return conn
 }
 

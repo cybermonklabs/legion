@@ -85,11 +85,11 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	reads.failWhile(func(time.Time) bool { return failing.Load() })
 	var attemptsMu sync.Mutex
 	var attempts []time.Time
-	standby.intake.attemptHook = func() {
+	setAttemptHook(t, standby.intake, func() {
 		attemptsMu.Lock()
 		defer attemptsMu.Unlock()
 		attempts = append(attempts, standbyTries.clock.Now())
-	}
+	})
 	started := standbyTries.clock.Now()
 	leftBefore := readHold(t, ctx, pool).left
 	startIntake(t, standby.intake)
@@ -622,6 +622,7 @@ func readHoldOwner(t *testing.T, ctx context.Context, pool *store.Pool) holdOwne
 	if err := pool.QueryRow(ctx, `select holder::text, token from duty_holds where name = $1`, intakeHold).Scan(&owner.holder, &owner.token); err != nil {
 		t.Fatalf("read who the hold's row names: %v", err)
 	}
+	owner.token = parseIntakeHoldToken(owner.token).subject
 	return owner
 }
 
@@ -644,7 +645,7 @@ func bindAsPreviousBuild(t *testing.T, client *envoybustest.Client) {
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
 		t.Fatalf("create the durable a process of the build before holds binds: %v", err)
 	}
-	bound, err := client.Subscribe(config.FilterSubject, func(*natsgo.Msg) {}, natsgo.Bind(testnatsstream.NotificationsStream, config.Durable), natsgo.ManualAck())
+	bound, err := client.JS().Subscribe(config.FilterSubject, func(*natsgo.Msg) {}, natsgo.Bind(testnatsstream.NotificationsStream, config.Durable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable as a process of the build before holds: %v", err)
 	}
@@ -661,11 +662,11 @@ type notedRun struct {
 func runNotingAttempts(t *testing.T, intake *Intake) *notedRun {
 	t.Helper()
 	noted := &notedRun{}
-	intake.attemptHook = func() {
+	setAttemptHook(t, intake, func() {
 		noted.mu.Lock()
 		noted.at = append(noted.at, time.Now())
 		noted.mu.Unlock()
-	}
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {

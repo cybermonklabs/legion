@@ -1963,6 +1963,426 @@ describe("executeDispatchTool", () => {
     expect(result.details).toMatchObject({ project: "CORE", comment: "comment-2" });
   });
 
+  const RUNBOOK = {
+    id: "doc-1",
+    issue_key: null,
+    project: "CORE",
+    slug: "runbook-md",
+    name: "runbook.md",
+    kind: "doc",
+    versions: [],
+  };
+  const TWIN_COMMENT = "6f1d2c3b-0000-4f60-8b7c-9d0e1f2a3b4c";
+  const OTHER_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const DOCUMENT_COMMENT = "6f1d2c3b-4a6f-4f60-8b7c-9d0e1f2a3b4c";
+  const DOCUMENT_TWIN = "6f1d2c3b-1111-4f60-8b7c-9d0e1f2a3b4c";
+  const SESSION_ISSUE_COMMENT = "6f1d2c3b-4a70-4f60-8b7c-9d0e1f2a3b4c";
+  const threadsOfBothOwners = () =>
+    recordingDispatch((method, path) => {
+      const listed = (
+        owner: { readonly issue_key?: string; readonly artifact_id?: string },
+        named: string,
+        twin: string
+      ) =>
+        response([
+          commentAt(OTHER_COMMENT, owner),
+          commentAt(named, owner),
+          commentAt(twin, owner, { body: "", deleted_at: "2026-12-21T01:00:00Z" }),
+        ]);
+      switch (`${method} ${path}`) {
+        case "GET /api/v1/issues/DSP-42/comments":
+          return listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT);
+        case "GET /api/v1/artifacts/doc-1/comments":
+          return listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
+        case "GET /api/v1/issues/LEGION-3/comments":
+          return response([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]);
+        case "POST /api/v1/issues/LEGION-3/comments":
+          return response({ id: "comment-2", issue_key: "LEGION-3", ask_id: null }, 201);
+        case "GET /api/v1/projects/CORE/artifacts/runbook.md":
+        case "GET /api/v1/projects/CORE/artifacts/runbook-md":
+          return response(RUNBOOK);
+        case "POST /api/v1/issues/DSP-42/comments":
+          return response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201);
+        case "POST /api/v1/artifacts/doc-1/comments":
+          return response({ id: "comment-2", issue_key: null, ask_id: null }, 201);
+      }
+      if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
+        return response({ items: [RUNBOOK], limit: 200, offset: 0, total: 1 });
+      }
+      throw new Error(`unexpected request: ${method} ${path}`);
+    });
+  const ON_ISSUE = { path: "/api/v1/issues/DSP-42/comments", id: NAMED_COMMENT };
+  const ON_DOCUMENT = { path: "/api/v1/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
+
+  test.each([
+    ["a unique start", { issue: "DSP-42", reply_to: "6f1d2c3b-4a" }, ON_ISSUE, undefined],
+    [
+      "a unique start in capitals",
+      { issue: "DSP-42", reply_to: "6F1D2C3B-4A" },
+      ON_ISSUE,
+      undefined,
+    ],
+    [
+      "a unique start on a project document",
+      { project: "CORE", artifact: "runbook-md", reply_to: "6f1d2c3b-4a" },
+      ON_DOCUMENT,
+      undefined,
+    ],
+    [
+      "a comment reference",
+      { reply_to: `dispatch://DSP-42/comment/${NAMED_COMMENT}` },
+      ON_ISSUE,
+      undefined,
+    ],
+    [
+      "a comment reference beside its issue",
+      { issue: "DSP-42", reply_to: `dispatch://DSP-42/comment/${NAMED_COMMENT}` },
+      ON_ISSUE,
+      undefined,
+    ],
+    [
+      "a comment reference with a unique start",
+      { reply_to: "dispatch://DSP-42/comment/6f1d2c3b-4a" },
+      ON_ISSUE,
+      undefined,
+    ],
+    [
+      "a project document's comment reference",
+      { reply_to: `dispatch://CORE/artifact/runbook-md/comment/${DOCUMENT_COMMENT}` },
+      ON_DOCUMENT,
+      undefined,
+    ],
+    [
+      "a comment reference by the document's name",
+      { reply_to: "dispatch://CORE/artifact/runbook.md/comment/6f1d2c3b-4a" },
+      ON_DOCUMENT,
+      undefined,
+    ],
+    [
+      "a block of a comment",
+      { reply_to: `dispatch://DSP-42/comment/${NAMED_COMMENT}#b-b2` },
+      ON_ISSUE,
+      "b2",
+    ],
+    [
+      "a block of a comment named by a unique start",
+      { reply_to: "dispatch://DSP-42/comment/6f1d2c3b-4a#b-b2" },
+      ON_ISSUE,
+      "b2",
+    ],
+    [
+      "a block of a project document's comment",
+      { reply_to: "dispatch://CORE/artifact/runbook-md/comment/6f1d2c3b-4a#b-b2" },
+      ON_DOCUMENT,
+      "b2",
+    ],
+  ])(
+    "--reply-to sends the whole id of %s, though LEGION_ISSUE names another issue",
+    async (_, args, { path, id }, block) => {
+      const dispatch = threadsOfBothOwners();
+
+      await sessionCall("dispatch_comment", { ...args, body: "Agreed." }, dispatch.fetchImpl);
+
+      expect(dispatch.calls.filter(({ method }) => method === "POST")).toEqual([
+        {
+          method: "POST",
+          path,
+          body: {
+            body: "Agreed.",
+            reply_to: id,
+            ...(block === undefined ? {} : { reply_to_block: block }),
+            actor: expect.anything(),
+          },
+        },
+      ]);
+    }
+  );
+
+  test("--reply-to looks up a start alone on LEGION_ISSUE", async () => {
+    const dispatch = threadsOfBothOwners();
+
+    await sessionCall(
+      "dispatch_comment",
+      { reply_to: "6f1d2c3b-4a", body: "Agreed." },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toEqual([
+      { method: "GET", path: "/api/v1/issues/LEGION-3/comments" },
+      {
+        method: "POST",
+        path: "/api/v1/issues/LEGION-3/comments",
+        body: { body: "Agreed.", reply_to: SESSION_ISSUE_COMMENT, actor: expect.anything() },
+      },
+    ]);
+  });
+
+  test.each([
+    [
+      "several comments of an issue",
+      { issue: "DSP-42", reply_to: "6f1d2c3b" },
+      `reply_to 6f1d2c3b names 2 comments on DSP-42: ${NAMED_COMMENT} (user sami: Is the dashboard still down?), ${TWIN_COMMENT} (user sami: deleted). Write more of the id.`,
+    ],
+    [
+      "several comments of a project document",
+      { reply_to: "dispatch://CORE/artifact/runbook.md/comment/6f1d2c3b" },
+      `reply_to 6f1d2c3b names 2 comments on CORE/runbook-md: ${DOCUMENT_COMMENT} (user sami: Is the dashboard still down?), ${DOCUMENT_TWIN} (user sami: deleted). Write more of the id.`,
+    ],
+    [
+      "no comment",
+      { issue: "DSP-42", reply_to: "deadbeef" },
+      "reply_to deadbeef names no comment on DSP-42. The start of an id is looked up there alone: name the comment's own issue or document, or give its whole id.",
+    ],
+    [
+      "too few characters",
+      { issue: "DSP-42", reply_to: "6f1d2c3" },
+      "comment id 6f1d2c3 must be a full uuid or a prefix of at least 8 hex characters",
+    ],
+  ])("--reply-to refuses a start that names %s, and posts nothing", async (_, args, problem) => {
+    const dispatch = threadsOfBothOwners();
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      { ...args, body: "Agreed." },
+      dispatch.fetchImpl
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(ToolInputError);
+    if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
+    expect(failure.problems).toEqual([problem]);
+    expect(dispatch.calls.filter(({ method }) => method === "POST")).toEqual([]);
+  });
+
+  test.each([
+    [
+      "an ask reference",
+      { issue: "DSP-42", reply_to: `dispatch://DSP-42/ask/${NAMED_COMMENT}` },
+      "reply_to must be a comment id",
+    ],
+    [
+      "an issue's comment named through a document",
+      { issue: "DSP-42", reply_to: `dispatch://DSP-42/artifact/spec/comment/${NAMED_COMMENT}` },
+      `name it dispatch://DSP-42/comment/${NAMED_COMMENT}`,
+    ],
+    [
+      "a comment of another issue than --issue",
+      { issue: "DSP-1", reply_to: `dispatch://DSP-42/comment/${NAMED_COMMENT}` },
+      `issue DSP-1 and reply_to dispatch://DSP-42/comment/${NAMED_COMMENT} name two owners; --reply-to dispatch://DSP-42/comment/${NAMED_COMMENT} alone writes on DSP-42`,
+    ],
+    [
+      "a comment of another issue than --ref",
+      { ref: "dispatch://DSP-1", reply_to: "dispatch://DSP-42/comment/6f1d2c3b-4a" },
+      "ref dispatch://DSP-1 and reply_to dispatch://DSP-42/comment/6f1d2c3b-4a name two owners; --reply-to dispatch://DSP-42/comment/6f1d2c3b-4a alone writes on DSP-42",
+    ],
+    [
+      "a start without its hyphen",
+      { issue: "DSP-42", reply_to: "6f1d2c3b4a" },
+      "comment id 6f1d2c3b4a must have the hyphens of a uuid in their places: write 6f1d2c3b-4a",
+    ],
+    [
+      "a reference with a start whose hyphen is out of place",
+      { reply_to: "dispatch://DSP-42/comment/6f1d-2c3b4a5e" },
+      "comment id 6f1d-2c3b4a5e must have the hyphens of a uuid in their places: write 6f1d2c3b-4a5e",
+    ],
+    [
+      "a project document's comment beside --issue",
+      { issue: "ALP-8", reply_to: "dispatch://CORE/artifact/runbook/comment/c0000000" },
+      "issue ALP-8 and reply_to dispatch://CORE/artifact/runbook/comment/c0000000 name two owners; --reply-to dispatch://CORE/artifact/runbook/comment/c0000000 alone writes on CORE/runbook",
+    ],
+    [
+      "an issue's comment beside a project document",
+      {
+        project: "CORE",
+        artifact: "other",
+        reply_to: "dispatch://DSP-42/comment/c0000000",
+      },
+      "project CORE, artifact other and reply_to dispatch://DSP-42/comment/c0000000 name two owners; --reply-to dispatch://DSP-42/comment/c0000000 alone writes on DSP-42",
+    ],
+    [
+      "a comment of another project's document",
+      {
+        project: "OPS",
+        artifact: "runbook",
+        reply_to: "dispatch://CORE/artifact/runbook/comment/c0000000",
+      },
+      "project OPS, artifact runbook and reply_to dispatch://CORE/artifact/runbook/comment/c0000000 name two owners",
+    ],
+    [
+      "an id that is no comment id",
+      { issue: "DSP-42", reply_to: "not-a-comment-id" },
+      "comment id not-a-comment-id must be a full uuid or a prefix of at least 8 hex characters",
+    ],
+  ])("--reply-to refuses %s before any call", async (_, args, problem) => {
+    const dispatch = threadsOfBothOwners();
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      { ...args, body: "Agreed." },
+      dispatch.fetchImpl
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(ToolInputError);
+    if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
+    expect(failure.problems).toEqual([expect.stringContaining(problem)]);
+    expect(dispatch.calls).toEqual([]);
+  });
+
+  const threadsThatStartAlike = () => {
+    const document = (id: string, slug: string) => ({
+      ...RUNBOOK,
+      id,
+      slug,
+      name: `${slug}.md`,
+    });
+    const runbook = document("doc-1", "runbook");
+    const other = document("doc-2", "other");
+    return recordingDispatch((method, path) => {
+      const posted = { id: "comment-2", issue_key: null, ask_id: null };
+      switch (`${method} ${path}`) {
+        case "GET /api/v1/issues/resolve?ref=owner%2Frepo%235":
+          return response({ key: "ALP-8" });
+        case "GET /api/v1/projects/CORE/artifacts/runbook":
+        case "GET /api/v1/projects/CORE/artifacts/runbook.md":
+          return response(runbook);
+        case "GET /api/v1/projects/CORE/artifacts/other":
+          return response(other);
+        case "GET /api/v1/issues/ALP-8/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000001", { issue_key: "ALP-8" }),
+          ]);
+        case "GET /api/v1/issues/DSP-42/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000002", { issue_key: "DSP-42" }),
+          ]);
+        case "GET /api/v1/artifacts/doc-1/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000003", { artifact_id: "doc-1" }),
+          ]);
+        case "GET /api/v1/artifacts/doc-2/comments":
+          return response([
+            commentAt("c0000000-0000-4000-8000-000000000004", { artifact_id: "doc-2" }),
+          ]);
+        case "POST /api/v1/issues/ALP-8/comments":
+          return response({ ...posted, issue_key: "ALP-8" }, 201);
+        case "POST /api/v1/artifacts/doc-1/comments":
+        case "POST /api/v1/artifacts/doc-2/comments":
+          return response(posted, 201);
+      }
+      if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
+        return response({ items: [runbook, other], limit: 200, offset: 0, total: 2 });
+      }
+      throw new Error(`unexpected request: ${method} ${path}`);
+    });
+  };
+
+  test.each([
+    [
+      "another document of the project",
+      { project: "CORE", artifact: "other" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "project CORE, artifact other",
+      "CORE/runbook",
+    ],
+    [
+      "another document than --artifact alone",
+      { artifact: "other" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "artifact other",
+      "CORE/runbook",
+    ],
+    [
+      "another document than the one a quote is in",
+      { artifact: "other", quote: "Restart the server." },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "artifact other",
+      "CORE/runbook",
+    ],
+    [
+      "another document than --ref",
+      { ref: "dispatch://CORE/artifact/other" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "ref dispatch://CORE/artifact/other",
+      "CORE/runbook",
+    ],
+    [
+      "another issue than an external one",
+      { issue: "owner/repo#5" },
+      "dispatch://DSP-42/comment/c0000000",
+      "issue owner/repo#5",
+      "DSP-42",
+    ],
+  ])(
+    "--reply-to refuses a comment of %s before it looks up the start of its id",
+    async (_, selectors, replyTo, named, owner) => {
+      const dispatch = threadsThatStartAlike();
+
+      const failure = await sessionCall(
+        "dispatch_comment",
+        { ...selectors, reply_to: replyTo, body: "Agreed." },
+        dispatch.fetchImpl
+      ).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+      expect(failure).toBeInstanceOf(ToolInputError);
+      if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
+      expect(failure.problems).toEqual([
+        `${named} and reply_to ${replyTo} name two owners; --reply-to ${replyTo} alone writes on ${owner}`,
+      ]);
+      expect(dispatch.calls.filter(({ path }) => path.endsWith("/comments"))).toEqual([]);
+    }
+  );
+
+  test.each([
+    [
+      "a document named another way",
+      { project: "CORE", artifact: "runbook.md" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "/api/v1/artifacts/doc-1/comments",
+      "c0000000-0000-4000-8000-000000000003",
+    ],
+    [
+      "the document that --artifact alone names",
+      { artifact: "runbook" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "/api/v1/artifacts/doc-1/comments",
+      "c0000000-0000-4000-8000-000000000003",
+    ],
+    [
+      "the document that --artifact alone names another way",
+      { artifact: "runbook.md" },
+      "dispatch://CORE/artifact/runbook/comment/c0000000",
+      "/api/v1/artifacts/doc-1/comments",
+      "c0000000-0000-4000-8000-000000000003",
+    ],
+    [
+      "an external issue named by its key",
+      { issue: "owner/repo#5" },
+      "dispatch://ALP-8/comment/c0000000",
+      "/api/v1/issues/ALP-8/comments",
+      "c0000000-0000-4000-8000-000000000001",
+    ],
+  ])("--reply-to takes a comment of %s", async (_, selectors, replyTo, path, id) => {
+    const dispatch = threadsThatStartAlike();
+
+    await sessionCall(
+      "dispatch_comment",
+      { ...selectors, reply_to: replyTo, body: "Agreed." },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls.filter(({ method }) => method === "POST")).toEqual([
+      { method: "POST", path, body: expect.objectContaining({ reply_to: id }) },
+    ]);
+  });
+
   test("--reply-to beside a quote comments on the passage of LEGION_ISSUE's document", async () => {
     const dispatch = recordingDispatch((method) =>
       method === "POST"
@@ -4799,26 +5219,26 @@ describe("executeDispatchTool", () => {
         href: "/issues/LEGION-12",
       },
     ];
-    const fetchImpl = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-      new Response(
-        JSON.stringify({
-          error: "possible duplicate of LEGION-12: Global search across issues and documents",
-          code: "POSSIBLE_DUPLICATE",
-          candidates,
-        }),
-        { status: 409, headers: { "Content-Type": "application/json" } }
-      );
+    const refusedWith = (error: string, named: readonly unknown[]) =>
+      executeDispatchTool({
+        tool: "dispatch_issue",
+        args: { project: "LEGION", title: "Global search across issues and documents" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async () =>
+          Response.json(
+            { error, code: "POSSIBLE_DUPLICATE", candidates: named },
+            { status: 409 }
+          )) as unknown as typeof fetch,
+      });
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_issue",
-      args: { project: "LEGION", title: "Global search across issues and documents" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+    const result = await refusedWith(
+      "possible duplicate of LEGION-12: Global search across issues and documents",
+      candidates
+    );
 
     expect(result).toEqual({
       text: [
@@ -4828,6 +5248,14 @@ describe("executeDispatchTool", () => {
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
+      refused: true,
+    });
+
+    const unreadable =
+      "possible duplicate of an issue the caller may no longer read: this request wrote nothing, so it may be sent again under a new Idempotency-Key";
+    expect(await refusedWith(unreadable, [])).toEqual({
+      text: unreadable,
+      details: { duplicates: [] },
       refused: true,
     });
   });
@@ -5467,7 +5895,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-      expect(requests).toEqual(["/api/v1/limits"]);
+      expect(requests).toEqual(["/api/v2/limit-set"]);
       expect(result.details).toEqual(bounds);
       expect(result.text.split("\n")).toEqual([
         "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
@@ -5593,6 +6021,8 @@ describe("executeDispatchTool", () => {
       author,
       created_at: `2026-10-26T00:00:0${version}Z`,
     });
+    const page = (...items: unknown[]) =>
+      response({ items, total: items.length, limit: 200, offset: 0 });
     const run = (tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch) =>
       executeDispatchTool({
         tool,
@@ -5621,9 +6051,14 @@ describe("executeDispatchTool", () => {
         { issue: "DSP-1", phase: "implement", body },
         serve(requests, () => response(summary(handoffId, 2), 201))
       );
-      expect(requests[0]).toBe("POST /api/v1/issues/DSP-1/handoffs/implement");
-      const sent = JSON.parse(requests[1] ?? "{}") as { actor: unknown; body: unknown };
+      expect(requests[0]).toBe("POST /api/v2/issues/DSP-1/handoffs");
+      const sent = JSON.parse(requests[1] ?? "{}") as {
+        actor: unknown;
+        body: unknown;
+        phase: unknown;
+      };
       expect(sent.body).toBe(body);
+      expect(sent.phase).toBe("implement");
       expect(sent.actor).toMatchObject({ kind: "session", id: "session-1" });
       expect(result.text).toBe(
         `Recorded the implement handoff of DSP-1, version 2 (id ${handoffId})`
@@ -5673,9 +6108,11 @@ describe("executeDispatchTool", () => {
       const result = await run(
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement" },
-        serve(requests, () => response({ ...summary(handoffId, 2), body }))
+        serve(requests, () =>
+          response({ items: [{ ...summary(handoffId, 2), body }], total: 2, limit: 1, offset: 0 })
+        )
       );
-      expect(requests).toEqual(["GET /api/v1/issues/DSP-1/handoffs/implement/latest"]);
+      expect(requests).toEqual(["GET /api/v2/issues/DSP-1/handoffs"]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 2 (id ${handoffId}), written by session session-1 at 2026-10-26T00:00:02Z\n${body}`
       );
@@ -5694,18 +6131,18 @@ describe("executeDispatchTool", () => {
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement", version: 1 },
         serve(requests, (_method, pathname) =>
-          pathname === "/api/v1/issues/DSP-1/handoffs"
-            ? response([
+          pathname === "/api/v2/issues/DSP-1/handoffs"
+            ? page(
                 summary(handoffId, 2),
                 { ...summary(handoffId, 1), id: "plan-id", phase: "plan" },
-                summary(firstId, 1),
-              ])
+                summary(firstId, 1)
+              )
             : response({ ...summary(firstId, 1), body })
         )
       );
       expect(requests).toEqual([
-        "GET /api/v1/issues/DSP-1/handoffs",
-        `GET /api/v1/handoffs/${firstId}`,
+        "GET /api/v2/issues/DSP-1/handoffs",
+        `GET /api/v2/handoffs/${firstId}`,
       ]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 1 (id ${firstId}), written by session session-1 at 2026-10-26T00:00:01Z\n${body}`
@@ -5715,7 +6152,7 @@ describe("executeDispatchTool", () => {
     // If this test fails because it is brittle, delete it.
     test("dispatch_handoff_read refuses a version or phase that has no record with HANDOFF_NOT_FOUND", async () => {
       const requests: string[] = [];
-      const listed = serve(requests, () => response([summary(handoffId, 2), summary(firstId, 1)]));
+      const listed = serve(requests, () => page(summary(handoffId, 2), summary(firstId, 1)));
       await expect(
         run("dispatch_handoff_read", { issue: "DSP-1", phase: "implement", version: 3 }, listed)
       ).rejects.toThrow(
@@ -5727,16 +6164,21 @@ describe("executeDispatchTool", () => {
         "HANDOFF_NOT_FOUND: issue DSP-1 has no test handoff version 1; it has no test handoff at all"
       );
       expect(requests).toEqual([
-        "GET /api/v1/issues/DSP-1/handoffs",
-        "GET /api/v1/issues/DSP-1/handoffs",
+        "GET /api/v2/issues/DSP-1/handoffs",
+        "GET /api/v2/issues/DSP-1/handoffs",
       ]);
       await expect(
         run(
           "dispatch_handoff_read",
+          { issue: "DSP-404", phase: "plan", version: 1 },
+          serve([], () => response({ code: "ISSUE_NOT_FOUND", error: "no issue DSP-404" }, 404))
+        )
+      ).rejects.toThrow("ISSUE_NOT_FOUND: no issue DSP-404");
+      await expect(
+        run(
+          "dispatch_handoff_read",
           { issue: "DSP-1", phase: "plan" },
-          serve([], () =>
-            response({ code: "HANDOFF_NOT_FOUND", error: "issue DSP-1 has no plan handoff" }, 404)
-          )
+          serve([], () => response({ items: [], total: 0, limit: 1, offset: 0 }))
         )
       ).rejects.toThrow("HANDOFF_NOT_FOUND: issue DSP-1 has no plan handoff");
     });
@@ -8852,6 +9294,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
         return response({ markdown: "Version three" });
       }
+      if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -8871,6 +9314,8 @@ describe("executeDispatchTool", () => {
       text: [
         "Version three",
         "",
+        "Approval: v3 was not approved",
+        "",
         "Open anchored threads:",
         "",
         "ask ask-1 · session session-1 · 2026-10-20T09:00:00Z",
@@ -8884,6 +9329,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
+      "/api/v1/artifacts/artifact-42/reviews",
     ]);
   });
 
@@ -9341,6 +9787,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/plan-9/versions/2") {
         return response({ markdown: "# Plan\n\nVersion two." });
       }
+      if (target.pathname === "/api/v1/artifacts/plan-9/reviews") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -9361,7 +9808,7 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(await read(2)).toEqual({
-      text: "# Plan\n\nVersion two.",
+      text: "# Plan\n\nVersion two.\n\nApproval: v2 was not approved",
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
@@ -9370,6 +9817,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
+      "/api/v1/artifacts/plan-9/reviews",
     ]);
   });
 
@@ -9714,6 +10162,7 @@ describe("executeDispatchTool", () => {
               ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-11-18T12:00:00Z" selected="[]" answer="Yes."}\nDrive?\n:::',
           });
         }
+        if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") return response([]);
         if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
         throw new Error(`unexpected request: ${target.pathname}`);
       };
@@ -10190,7 +10639,7 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       });
-      expect(asked).toContain("POST /api/v1/issues/DSP-42/results");
+      expect(asked).toContain("POST /api/v2/issues/DSP-42/results");
       return result.text;
     };
     const line = `\n\nResult line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.\n\nThe pull request body holds no result line: its one \`Checks:\` line names \`dispatch results --issue DSP-42\` and the head, and the role that owns the body writes it at its handoff.`;
@@ -10220,9 +10669,9 @@ describe("executeDispatchTool", () => {
       asked.push(`${init?.method ?? "GET"} ${pathname}`);
       return response(
         {
-          code: "NOT_FOUND",
+          code: "NO_ROUTE",
           error: `no route for ${init?.method ?? "GET"} ${pathname}`,
-          hint: "GET /api/v1 lists every route",
+          hint: "GET /api/v2 lists every route",
         },
         404
       );
@@ -10249,11 +10698,11 @@ describe("executeDispatchTool", () => {
         sleep: async () => {},
       })
     ).rejects.toThrow(
-      "answered no route for POST /api/v1/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the result line before the record. Nothing was recorded."
+      "answered no route for POST /api/v2/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the result line before the record. Nothing was recorded."
     );
     expect(asked.length).toBeGreaterThan(0);
     expect(
-      asked.filter((request) => request !== "POST /api/v1/issues/DSP-42/results/dry-run")
+      asked.filter((request) => request !== "POST /api/v2/issues/DSP-42/results/dry-run")
     ).toEqual([]);
   });
 
@@ -11146,20 +11595,20 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_result --retract records the retraction and prints what it holds", async () => {
-    const posts: Array<{ path: string; body: unknown }> = [];
+    const puts: Array<{ path: string; body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/results/res-2/retract") {
-        posts.push({ path: target.pathname, body: JSON.parse(String(init?.body)) });
+      if (init?.method === "PUT" && target.pathname === "/api/v2/results/res-2/state") {
+        puts.push({ path: target.pathname, body: JSON.parse(String(init.body)) });
         return response(
-          {
-            result_id: "res-2",
-            reason: "The reviewer read the tester's run, not their own.",
-            session: "session-1",
-            actor: { kind: "session", id: "session-1" },
-            created_at: "2026-11-10T12:00:00Z",
-          },
-          201
+          routeAnswer("PUT /api/v2/results/{id}/state", {
+            id: "res-2",
+            retracted: {
+              reason: "The reviewer read the tester's run, not their own.",
+              actor: { kind: "session", id: "session-1" },
+              created_at: "2026-11-10T12:00:00Z",
+            },
+          })
         );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -11177,9 +11626,10 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(posts).toHaveLength(1);
-    expect(posts[0]?.path).toBe("/api/v1/results/res-2/retract");
-    expect(posts[0]?.body).toMatchObject({
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.path).toBe("/api/v2/results/res-2/state");
+    expect(puts[0]?.body).toMatchObject({
+      state: "retracted",
       actor: { kind: "session", id: "session-1" },
       reason: "The reviewer read the tester's run, not their own.",
     });
@@ -12463,6 +12913,19 @@ describe("executeDispatchTool", () => {
           if (target.pathname === "/api/v1/artifacts/artifact-42/versions/3") {
             return response({ markdown: "# Spec", number: 3, sha256: hash });
           }
+          if (target.pathname === "/api/v1/artifacts/artifact-42/reviews") {
+            return response([
+              {
+                version: 3,
+                carries_version: null,
+                state: state === "stale" ? "approved" : state,
+                actor: { kind: "user", id: "alice" },
+                created_at: "2026-11-01T12:00:00Z",
+                content_sha256: source === undefined ? null : hash,
+                content_sha256_source: source ?? null,
+              },
+            ]);
+          }
           if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
           throw new Error(`unexpected request: ${target.pathname}`);
         };
@@ -12480,7 +12943,9 @@ describe("executeDispatchTool", () => {
         const line = result.text.split("\n").find((row) => row.startsWith("Approval:"));
         if (source === undefined) {
           expect(line).not.toContain("content sha256:");
-          if (state === "approved") expect(line).toBe("Approval: approved v3 by alice");
+          if (state === "approved") {
+            expect(line).toBe("Approval: approved v3 by alice at 2026-11-01T12:00:00Z");
+          }
         } else {
           expect(line).toEndWith(
             `, content sha256:${hash}${source === "backfill" ? " (hashed after approval)" : ""}`
@@ -12548,15 +13013,15 @@ describe("executeDispatchTool", () => {
             ],
           });
         }
-        if (target.pathname === `/api/v1/artifacts/artifact-43/versions/${approval.version}`) {
-          return response({ markdown: "# Plan", number: approval.version, sha256: hash });
+        if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+          return response({ markdown: "# Plan", version: approval.latest_version });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
         throw new Error(`unexpected request: ${target.pathname}`);
       };
       const result = await executeDispatchTool({
         tool: "dispatch_doc_read",
-        args: { issue: "DSP-42", artifact: "plan.md", version: approval.version },
+        args: { issue: "DSP-42", artifact: "plan.md" },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -12603,8 +13068,8 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-43/versions/4") {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+      if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v1/references") return response(emptyGraph("artifact"));
@@ -12624,7 +13089,7 @@ describe("executeDispatchTool", () => {
 
     for (const result of [
       await run("dispatch_read", { issue: "DSP-42", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
     ]) {
       const line = result.text.split("\n").find((row) => row.startsWith("Approval:")) ?? "";
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12694,10 +13159,10 @@ describe("executeDispatchTool", () => {
         return response(projectPlan);
       }
       if (
-        target.pathname === "/api/v1/artifacts/artifact-43/versions/4" ||
-        target.pathname === "/api/v1/artifacts/artifact-91/versions/4"
+        target.pathname === "/api/v1/artifacts/artifact-43/text" ||
+        target.pathname === "/api/v1/artifacts/artifact-91/text"
       ) {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v1/artifacts/artifact-91/comments") return response([]);
@@ -12721,7 +13186,7 @@ describe("executeDispatchTool", () => {
 
     for (const result of [
       await run("dispatch_read", { issue: "DSP-42", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
     ]) {
       const line = approvalOf(result.text);
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12730,7 +13195,7 @@ describe("executeDispatchTool", () => {
     }
     for (const result of [
       await run("dispatch_read", { project: "DSP", artifact: "plan.md" }),
-      await run("dispatch_doc_read", { project: "DSP", artifact: "plan.md", version: 4 }),
+      await run("dispatch_doc_read", { project: "DSP", artifact: "plan.md" }),
     ]) {
       const line = approvalOf(result.text);
       expect(line).toStartWith("Approval: approved v3 by alice, changed since (now v4) - ");
@@ -12801,8 +13266,8 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-43/versions/4") {
-        return response({ markdown: "# Plan\n\nFour.", number: 4, sha256: hash });
+      if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+        return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
@@ -12840,7 +13305,7 @@ describe("executeDispatchTool", () => {
         `Approval: approved v3 by plan review (${session}), changed since (now v4)`,
       ],
       [
-        await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md", version: 4 }),
+        await run("dispatch_doc_read", { issue: "DSP-42", artifact: "plan.md" }),
         `Approval: approved v3 by plan review (${session}), changed since (now v4)`,
       ],
       [
@@ -12954,6 +13419,309 @@ describe("executeDispatchTool", () => {
       );
     }
   });
+
+  test("doc-read reports approval for the selected version while the live document awaits review", async () => {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const { pathname } = new URL(String(url));
+      if (pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          primary_artifact_id: "artifact-42",
+          open_asks: [],
+          artifacts: [
+            {
+              id: "artifact-42",
+              slug: "spec",
+              name: "spec.md",
+              primary: true,
+              kind: "doc",
+              versions: [{ number: 10 }, { number: 11 }, { number: 12 }, { number: 13 }],
+              approval: {
+                state: "awaiting",
+                latest_version: 13,
+                version: 12,
+                by: { kind: "user", id: "alice" },
+                at: "2026-10-03T09:00:00Z",
+                ask_id: "ask-9",
+                requested_by: { kind: "session", id: "session-1" },
+                waiting_on: "human",
+              },
+            },
+          ],
+        });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/text") {
+        return response({ markdown: "# Current text", version: 13 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/10") {
+        return response({ markdown: "# Approved text", number: 10 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/11") {
+        return response({ markdown: "# Unreviewed text", number: 11 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/versions/12") {
+        return response({ markdown: "# Approval carried forward", number: 12 });
+      }
+      if (pathname === "/api/v1/artifacts/artifact-42/reviews") {
+        return response([
+          {
+            artifact_id: "artifact-42",
+            version: 12,
+            state: "approved",
+            kind: "person",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-10-03T09:00:00Z",
+            carries_version: 10,
+          },
+          {
+            artifact_id: "artifact-42",
+            version: 10,
+            state: "approved",
+            kind: "person",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-10-01T12:30:00Z",
+            carries_version: null,
+          },
+        ]);
+      }
+      if (pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      throw new Error(`unexpected request: ${pathname}`);
+    };
+    const read = (version?: number) =>
+      executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { issue: "DSP-42", ...(version === undefined ? {} : { version }) },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      }).then((result) => result.text);
+
+    expect(await read()).toBe(
+      "# Current text\n\nApproval: awaiting, waiting on human (requested by session-1, ask ask-9)"
+    );
+    expect(await read(10)).toBe(
+      "# Approved text\n\nApproval: approved v10 by alice at 2026-10-01T12:30:00Z"
+    );
+    expect(await read(11)).toBe("# Unreviewed text\n\nApproval: v11 was not approved");
+    expect(await read(12)).toBe(
+      "# Approval carried forward\n\nApproval: approved v12 by alice, carried from v10 at 2026-10-03T09:00:00Z"
+    );
+  });
+
+  const historicalCarryReason =
+    "Carried forward from the approval of version 3: the answer to a decision block was the whole change since it.";
+  const priorApproval = {
+    seq: 101,
+    type: "artifact.approved",
+    actor: { kind: "user", id: "alice" },
+    created_at: "2026-10-01T12:00:00Z",
+    payload: { artifact_id: "artifact-42", version: 3, kind: "person", carries_version: null },
+  };
+  const carryReviewedAt = "2026-10-03T09:00:00.123456Z";
+  const sourceChangesRequested = {
+    ...priorApproval,
+    type: "artifact.changes_requested",
+    created_at: carryReviewedAt,
+  };
+
+  const carryFixtures = [
+    {
+      name: "an earlier approval corroborates the recorded reason",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 5, seq: 103, carries_version: 2 },
+      otherEvents: [priorApproval],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "a recorded legacy reason has no earlier approval",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 5, seq: 103, carries_version: 2 },
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "free text names an approval that never existed",
+      payload: {
+        reason: "Carried forward from the approval of version 2: I reviewed version 4 directly.",
+      },
+      approval: undefined,
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a reason uses carry wording for prose about a direct approval",
+      payload: {
+        reason: "Carried forward from the approval of version 3: I reviewed version 4 directly.",
+      },
+      approval: undefined,
+      otherEvents: [priorApproval],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "the history has a different actor, a different artifact, or a request for changes",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 98, actor: { kind: "user", id: "bob" } },
+        { ...priorApproval, seq: 99, actor: { kind: "session", id: "alice" } },
+        {
+          ...priorApproval,
+          seq: 100,
+          payload: { ...priorApproval.payload, artifact_id: "artifact-43" },
+        },
+        { ...priorApproval, type: "artifact.changes_requested" },
+      ],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a request for changes supersedes the source approval before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 100, created_at: carryReviewedAt },
+        sourceChangesRequested,
+      ],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a request for changes supersedes the source approval after the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, created_at: carryReviewedAt },
+        { ...sourceChangesRequested, seq: 103 },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "the source is approved again before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...sourceChangesRequested, seq: 100 },
+        { ...priorApproval, created_at: carryReviewedAt },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "another actor requests changes on the source before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 100, created_at: carryReviewedAt },
+        { ...sourceChangesRequested, actor: { kind: "user", id: "bob" } },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "the matching approval was recorded after this review",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [{ ...priorApproval, seq: 103, created_at: "2026-10-03T09:00:00.123456Z" }],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "the cutoff snapshot names the same review’s carry",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 4, seq: 102, carries_version: 2 },
+      reviewCarry: 2,
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carried from v2 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "a snapshot for a different review does not settle the origin",
+      payload: { reason: "Reviewed." },
+      approval: { version: 4, seq: 101, carries_version: 2 },
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "an explicit direct approval overrides the reason",
+      payload: { carries_version: null, reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [priorApproval],
+      line: "Approval: approved v4 by alice at 2026-10-03T09:00:00.123456Z",
+    },
+  ];
+
+  test.each(
+    carryFixtures.flatMap((fixture) =>
+      (["current", "historical"] as const).map((mode) => ({ ...fixture, mode }))
+    )
+  )(
+    "doc-read preserves historical approval provenance on $mode reads when $name",
+    async ({ payload, approval, reviewCarry, otherEvents, line, mode }) => {
+      const cut = carryReviewedAt;
+      const answer = (body: unknown) =>
+        Response.json(body, { headers: { [DISPATCH_AS_OF_HEADER]: cut } });
+      const selectedEvent = {
+        seq: 102,
+        type: "artifact.approved",
+        actor: { kind: "user", id: "alice" },
+        created_at: cut,
+        payload: { artifact_id: "artifact-42", version: 4, kind: "person", ...payload },
+      };
+      const events = [...otherEvents, selectedEvent].sort((left, right) => left.seq - right.seq);
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const { pathname } = new URL(String(url));
+        if (pathname === "/api/v1/issues/DSP-42") {
+          return answer({
+            key: "DSP-42",
+            primary_artifact_id: "artifact-42",
+            open_asks: [],
+            artifacts: [
+              {
+                id: "artifact-42",
+                slug: "spec",
+                name: "spec.md",
+                primary: true,
+                kind: "doc",
+                versions: [{ number: 4 }],
+                approval,
+              },
+            ],
+          });
+        }
+        if (pathname === "/api/v1/artifacts/artifact-42/versions/4") {
+          return answer({ markdown: "# Spec", number: 4 });
+        }
+        if (pathname === "/api/v1/issues/DSP-42/events") return answer(events);
+        if (pathname === "/api/v1/artifacts/artifact-42/reviews") {
+          return answer(
+            [...events].reverse().map((event) => ({
+              ...event.payload,
+              actor: event.actor,
+              created_at: event.created_at,
+              seq: event.seq,
+              state: event.type === "artifact.approved" ? "approved" : "changes_requested",
+              ...(event === selectedEvent && reviewCarry !== undefined
+                ? { carries_version: reviewCarry }
+                : {}),
+            }))
+          );
+        }
+        if (pathname === "/api/v1/issues/DSP-42/comments") return answer([]);
+        throw new Error(`unexpected request: ${pathname}`);
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args:
+          mode === "historical"
+            ? { issue: "DSP-42", version: 4, as_of: cut }
+            : { issue: "DSP-42", version: 4 },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      expect(result.text.split("\n").find((row) => row.startsWith("Approval:"))).toBe(line);
+    }
+  );
 
   test("resolves a project artifact by its filename when the slug route 404s", async () => {
     const paths: string[] = [];
@@ -15705,6 +16473,9 @@ describe("executeDispatchTool", () => {
     expect(failure.problems).toEqual([
       'Dispatch stores this text under another spelling: line 3 reads the word "*" at character 1, where Dispatch stores the word "-".' +
         " Send the text Dispatch stores, which is between the two marker lines below." +
+        "\nEach line that differs, as given and as Dispatch stores it:" +
+        '\ngiven line 3: "* one"\nstored line 3: "- one"' +
+        '\ngiven line 4: "* two"\nstored line 4: "- two"' +
         "\n--- the text Dispatch stores ---\n# Notes\n\n- one\n- two\n" +
         "--- end of the text Dispatch stores ---",
     ]);
@@ -15743,6 +16514,8 @@ describe("executeDispatchTool", () => {
       'Dispatch stores this text under another spelling: line 1 reads the word "*" at character 1, where Dispatch stores the word "-".' +
         " Send the text Dispatch stores, which is between the two marker lines below." +
         ` To keep the text as you wrote it, send it as a file with ${PATH_KEEPS_BYTES}.` +
+        "\nEach line that differs, as given and as Dispatch stores it:" +
+        '\ngiven line 1: "* one"\nstored line 1: "- one"' +
         "\n--- the text Dispatch stores ---\n- one\n" +
         "--- end of the text Dispatch stores ---",
     ]);
@@ -15789,7 +16562,7 @@ describe("executeDispatchTool", () => {
     expect(stored.startsWith(printed)).toBe(true);
     expect(printed.endsWith("\n")).toBe(true);
     expect(problem).toContain(
-      ` The text below is cut after ${printed.length} of its ${stored.length} characters: change the line named above and send the text again.`
+      `\nThe text below is cut after ${printed.length} of its ${stored.length} characters: change the lines named above and send the text again.\n`
     );
   });
 
@@ -15852,6 +16625,28 @@ describe("executeDispatchTool", () => {
       }
       throw new Error(`unexpected request: ${pathname}`);
     };
+
+  async function uploadRefusal(content: string, stored: string): Promise<string> {
+    const posts: Array<Record<string, unknown>> = [];
+    const failure = await executeDispatchTool({
+      tool: "dispatch_artifact",
+      args: { issue: "DSP-42", name: "notes.md", content },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(ToolInputError);
+    if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
+    expect(posts).toEqual([]);
+    return failure.problems[0] ?? "";
+  }
 
   // If this test fails because it is brittle, delete it.
   test.each([
@@ -16076,10 +16871,232 @@ describe("executeDispatchTool", () => {
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
     const problem = failure.problems[0] ?? "";
     expect(problem).toStartWith(
-      `Dispatch stores this text under another spelling: the store drops line 3, ${JSON.stringify(" ".repeat(200))} (cut after 200 of its 5000 characters).`
+      'Dispatch stores this text under another spelling: the store drops line 2, "".'
+    );
+    expect(problem).toContain(
+      `given line 3: ${JSON.stringify(" ".repeat(200))} (cut after 200 of its 5000 characters)\nstored: no line\n`
     );
     expect(problem.length).toBeLessThan(line.length);
     expect(posts).toEqual([]);
+  });
+
+  test("names each line that differs in both forms, past a line the store adds or drops", async () => {
+    const content = "# Notes\nFirst.\n\n* one\n* two\n\nTitle\n=====\n\nLast.\n";
+    const stored = "# Notes\n\nFirst.\n\n- one\n- two\n\n# Title\n\nLast.\n";
+
+    const problem = await uploadRefusal(content, stored);
+
+    expect(problem).toStartWith(
+      'Dispatch stores this text under another spelling: the store writes a line 2, "".'
+    );
+    expect(problem).toContain(
+      [
+        "\nEach line that differs, as given and as Dispatch stores it:",
+        "given: no line",
+        'stored line 2: ""',
+        'given line 4: "* one"',
+        'stored line 5: "- one"',
+        'given line 5: "* two"',
+        'stored line 6: "- two"',
+        'given line 7: "Title"',
+        'stored line 8: "# Title"',
+        'given line 8: "====="',
+        "stored: no line",
+        "--- the text Dispatch stores ---\n",
+      ].join("\n")
+    );
+  });
+
+  test("keeps the lines of a long text paired past a line the store adds", async () => {
+    const given = Array.from({ length: 600 }, (_, n) => `* item ${n}`);
+    const stored = given.map((item) => item.replace("*", "-"));
+    stored.splice(20, 0, "");
+
+    const problem = await uploadRefusal(`${given.join("\n")}\n`, `${stored.join("\n")}\n`);
+
+    const lines = problem.split("\n");
+    const givenForms = given.map((item, n) => `given line ${n + 1}: "${item}"`);
+    givenForms.splice(20, 0, "given: no line");
+    expect(lines.filter((line) => line.startsWith("given"))).toEqual(givenForms);
+    expect(lines.filter((line) => line.startsWith("stored"))).toEqual(
+      stored.map((item, n) => `stored line ${n + 1}: "${item}"`)
+    );
+  });
+
+  const filler = "one two three ".repeat(40);
+  const partOf = (line: string, from: number, to: number) =>
+    `${JSON.stringify(line.slice(from, to))} (characters ${from + 1} to ${to} of ${line.length})`;
+
+  test("quotes both forms of a long line around each place where they part", async () => {
+    const url = `https://example.com/${"a".repeat(280)}`;
+    const line = (mark: string, link: string) =>
+      `${filler}${mark}bold${mark} ${filler.repeat(3)}${link} ${filler}end`;
+    const given = line("*", `<${url}>`);
+    const stored = line("_", `[${url}](${url})`);
+
+    const problem = await uploadRefusal(`# Notes\n\n${given}\n`, `# Notes\n\n${stored}\n`);
+
+    expect(problem).toContain(
+      [
+        "\nEach line that differs, as given and as Dispatch stores it:",
+        `given line 3: ${partOf(given, 460, 666)}`,
+        `stored line 3: ${partOf(stored, 460, 666)}`,
+        `given line 3: ${partOf(given, 2147, 2348)}`,
+        `stored line 3: ${partOf(stored, 2147, 2348)}`,
+        `given line 3: ${partOf(given, 2448, 2649)}`,
+        `stored line 3: ${partOf(stored, 2448, 2951)}`,
+        "The text below is cut after ",
+      ].join("\n")
+    );
+  });
+
+  test("quotes each given line of a long stored line where it parts", async () => {
+    const given = [`* ${filler}first`, `  ${filler}*last*`];
+    const stored = `- ${filler}first ${filler}_last_`;
+
+    const problem = await uploadRefusal(`${given.join("\n")}\n`, `${stored}\n`);
+
+    expect(problem).toContain(
+      [
+        "\nEach line that differs, as given and as Dispatch stores it:",
+        `given line 1: ${partOf(given[0] ?? "", 0, 101)}`,
+        `stored line 1: ${partOf(stored, 0, 101)}`,
+        `given line 1: ${partOf(given[0] ?? "", 467, 567)}`,
+        `given line 2: ${partOf(given[1] ?? "", 0, 101)}`,
+        `stored line 1: ${partOf(stored, 467, 667)}`,
+        `given line 2: ${partOf(given[1] ?? "", 462, 568)}`,
+        `stored line 1: ${partOf(stored, 1028, 1134)}`,
+        "--- the text Dispatch stores ---",
+      ].join("\n")
+    );
+  });
+
+  test("quotes the whole of a long line that the store writes", async () => {
+    const line = `[1]: ${filler}end`;
+
+    const problem = await uploadRefusal("# Notes\n", `# Notes\n${line}\n`);
+
+    expect(problem).toContain(`\ngiven: no line\nstored line 2: ${JSON.stringify(line)}\n`);
+  });
+
+  test.each([
+    [
+      "a wrapped list item with its one stored line",
+      "* Read the plan before you\n  start the work.\n* Run the tests.\n* Push the branch.\n",
+      "- Read the plan before you start the work.\n- Run the tests.\n- Push the branch.\n",
+      [
+        'given line 1: "* Read the plan before you"',
+        'given line 2: "  start the work."',
+        'stored line 1: "- Read the plan before you start the work."',
+        'given line 3: "* Run the tests."',
+        'stored line 2: "- Run the tests."',
+        'given line 4: "* Push the branch."',
+        'stored line 3: "- Push the branch."',
+      ],
+    ],
+    [
+      "a wrapped item whose first line is the shorter one",
+      "* a\n  long rest of the item\n* b\n",
+      "- a long rest of the item\n- b\n",
+      [
+        'given line 1: "* a"',
+        'given line 2: "  long rest of the item"',
+        'stored line 1: "- a long rest of the item"',
+        'given line 3: "* b"',
+        'stored line 2: "- b"',
+      ],
+    ],
+    [
+      "each underlined heading with its own stored heading",
+      "One\n===\nTwo\n===\nThree\n===\n",
+      "# One\n\n# Two\n\n# Three\n",
+      [
+        'given line 1: "One"',
+        'stored line 1: "# One"',
+        'given line 2: "==="',
+        "stored: no line",
+        "given: no line",
+        'stored line 2: ""',
+        'given line 3: "Two"',
+        'stored line 3: "# Two"',
+        'given line 4: "==="',
+        "stored: no line",
+        "given: no line",
+        'stored line 4: ""',
+        'given line 5: "Three"',
+        'stored line 5: "# Three"',
+        'given line 6: "==="',
+        "stored: no line",
+      ],
+    ],
+    [
+      "a heading's underline with no line, though the store keeps a rule that reads the same",
+      "Title\n---\n\n***\n",
+      "## Title\n\n---\n",
+      [
+        'given line 1: "Title"',
+        'stored line 1: "## Title"',
+        'given line 2: "---"',
+        "stored: no line",
+        'given line 4: "***"',
+        'stored line 3: "---"',
+      ],
+    ],
+    [
+      "a wrapped item with the stored line that adds words to it",
+      "* Mail <me@example.com>\n  or <you@example.com> now.\n* b\n",
+      "- Mail [me@example.com](mailto:me@example.com) or [you@example.com](mailto:you@example.com) now.\n- b\n",
+      [
+        'given line 1: "* Mail <me@example.com>"',
+        'given line 2: "  or <you@example.com> now."',
+        'stored line 1: "- Mail [me@example.com](mailto:me@example.com) or [you@example.com](mailto:you@example.com) now."',
+        'given line 3: "* b"',
+        'stored line 2: "- b"',
+      ],
+    ],
+    [
+      "each line that a lone carriage return ends with its own stored line",
+      "* one\r* two\r* three\n",
+      "- one\n- two\n- three\n",
+      [
+        'given line 1: "* one\\r"',
+        'stored line 1: "- one"',
+        'given line 2: "* two\\r"',
+        'stored line 2: "- two"',
+        'given line 3: "* three"',
+        'stored line 3: "- three"',
+      ],
+    ],
+    [
+      "a line of only punctuation with the one the store writes for it",
+      "Before.\n\n***\n* one\n",
+      "Before.\n\n---\n- one\n",
+      [
+        'given line 3: "***"',
+        'stored line 3: "---"',
+        'given line 4: "* one"',
+        'stored line 4: "- one"',
+      ],
+    ],
+  ])("pairs %s", async (_, content, stored, listed) => {
+    const problem = await uploadRefusal(content, stored);
+
+    expect(problem).toContain(
+      [
+        "\nEach line that differs, as given and as Dispatch stores it:",
+        ...listed,
+        "--- the text Dispatch stores ---\n",
+      ].join("\n")
+    );
+  });
+
+  test("lists no line when only the characters that end the lines differ", async () => {
+    const problem = await uploadRefusal("one\r\ntwo\n", "one\rtwo\n");
+
+    expect(problem).toStartWith(
+      "Dispatch stores this text under another spelling: each line reads the same, but the characters that end the lines differ. Send the text Dispatch stores"
+    );
+    expect(problem).not.toContain("Each line that differs");
   });
 
   test("names a long word by a window from the character where its spellings differ", async () => {
@@ -20949,6 +21966,19 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
+    const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+    const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const changedNode = (act: string, kind: string, address: string) => ({
+      address,
+      kind,
+      text: "Writes keep their order.",
+      text_cut: false,
+      under: "dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+      state_before: "proposed",
+      state_after: act === "rejected" ? "gone" : "settled",
+      act,
+      author: { kind: "session", id: "s1" },
+    });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -21046,6 +22076,25 @@ describe("executeDispatchTool", () => {
             created_at: "2026-09-09T00:11:00Z",
             payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
           },
+          {
+            seq: 12,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:12:00Z",
+            payload: { nodes: [changedNode("accepted", "requirement", requirementNode)] },
+          },
+          {
+            seq: 13,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:13:00Z",
+            payload: {
+              nodes: [
+                changedNode("rejected", "check", checkNode),
+                changedNode("edited", "requirement", requirementNode),
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -21076,6 +22125,8 @@ describe("executeDispatchTool", () => {
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
         "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
+        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
+        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
@@ -21356,6 +22407,66 @@ describe("executeDispatchTool", () => {
         `- #3 comment.created dispatch://DSP-42/comment/${commentId} · user alice · 2026-09-09T00:03:00Z · Fix this.`,
         `- #5 message.created dispatch://DSP-42/message/${editedMessageId} · user alice · 2026-09-09T00:05:00Z · Ship it on Monday. · edited 2026-09-10T00:00:00Z`,
         `- #4 ask.opened dispatch://DSP-42/ask/${askId} · session s1 · 2026-09-09T00:04:00Z · Which store?`,
+      ].join("\n")
+    );
+  });
+
+  test("names the node of the conversation tree an ask or a comment was written under on the log", async () => {
+    const commentId = "0f050a24-7f30-47f7-953c-8dd0597615c8";
+    const askId = "f44e6e26-794f-44db-a64f-2d1847da392f";
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "open",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          {
+            seq: 2,
+            type: "ask.opened",
+            issue_key: "DSP-42",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:02:00Z",
+            payload: { id: askId, question: "Which store?", under: "dispatch://DSP-42" },
+          },
+          {
+            seq: 3,
+            type: "comment.created",
+            issue_key: "DSP-42",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-09-09T00:03:00Z",
+            payload: { id: commentId, body: "Postgres.", under: "dispatch://DSP-42" },
+          },
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(result.text).toBe(
+      [
+        "Key: DSP-42",
+        "Events:",
+        `- #2 ask.opened dispatch://DSP-42/ask/${askId} under dispatch://DSP-42 · session s1 · 2026-09-09T00:02:00Z · Which store?`,
+        `- #3 comment.created dispatch://DSP-42/comment/${commentId} under dispatch://DSP-42 · user alice · 2026-09-09T00:03:00Z · Postgres.`,
       ].join("\n")
     );
   });
@@ -22334,7 +23445,7 @@ test("a path value that names nothing, as a tool call gives it, is refused befor
     ["dispatch_read", { issue: ".." }, '/api/v1/issues/{".."}'],
     ["dispatch_claim", { issue: "" }, "/api/v1/issues/{empty}/claim"],
     ["dispatch_read", { issue: "." }, '/api/v1/issues/{"."}'],
-    ["dispatch_result", { retract: " ", reason: "Wrong commit." }, '/api/v1/results/{" "}/retract'],
+    ["dispatch_result", { retract: " ", reason: "Wrong commit." }, '/api/v2/results/{" "}/state'],
   ] as const) {
     const refusal = await call(tool, args);
     expect(refusal, tool).toBeInstanceOf(DispatchEmptyPathError);
@@ -23322,6 +24433,72 @@ for (const [tool, args, kind, listed] of [
   });
 }
 
+for (const kind of ["ask", "comment"] as const) {
+  test(`dispatch_read asks the graph of a project document's ${kind} by the document's slug when the reference holds its name`, async () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    const bySlug = `dispatch://CORE/artifact/runbook-md/${kind}/${id}`;
+    const item =
+      kind === "comment"
+        ? { comment: commentRow({ id, issue_key: null, artifact_id: "artifact-1" }), replies: [] }
+        : {
+            ask: {
+              id,
+              issue_key: null,
+              artifact_id: "artifact-1",
+              author: sessionA,
+              question: "Which day is meant?",
+              options: [],
+              multiple: false,
+              urgency: "high",
+              state: "open",
+              answer: null,
+              created_at: "2026-11-11T08:00:00Z",
+            },
+            replies: [],
+            answers: [],
+          };
+    const read = async (document: string) => {
+      let documentReads = 0;
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const { pathname, searchParams } = new URL(String(url));
+        if (pathname === `/api/v1/projects/CORE/artifacts/${document}`) {
+          documentReads += 1;
+          return response({
+            id: "artifact-1",
+            project: "CORE",
+            name: "runbook.md",
+            slug: "runbook-md",
+          });
+        }
+        if (pathname === `/api/v1/${kind}s/${id}`) return response(item);
+        if (pathname === "/api/v1/references") {
+          return (searchParams.get("to") ?? searchParams.get("from")) === bySlug
+            ? response(emptyGraph(kind))
+            : response({ code: "INVALID_REFERENCE", error: "not a reference" }, 400);
+        }
+        throw new Error(`unexpected request: ${pathname}`);
+      };
+      const { text } = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: `dispatch://CORE/artifact/${document}/${kind}/${id}` },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      return { text, documentReads };
+    };
+
+    const byName = await read("runbook.md");
+
+    expect(byName.text).toEndWith("Referenced by:\n- none\nLinks:\n- none");
+    expect(byName).toEqual(await read("runbook-md"));
+    expect(byName.documentReads).toBe(1);
+  });
+}
+
 for (const [tool, kind] of [
   ["dispatch_edit_comment", "comment"],
   ["dispatch_delete_message", "message"],
@@ -23458,6 +24635,148 @@ for (const [name, args, issueStands, named] of [
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(named);
+  });
+}
+
+const missingId = "11111111-2222-4333-8444-555555555555";
+
+const refusedReads =
+  (codes: { readonly item: string; readonly issue?: string }) =>
+  async (url: RequestInfo | URL): Promise<Response> => {
+    const { pathname } = new URL(String(url));
+    const path = pathname.replace(/^\/api\/v\d+\//, "");
+    const refused = (code: string): Response =>
+      response(
+        { code, error: code === "NO_ROUTE" ? `no route for GET ${pathname}` : "refused" },
+        404
+      );
+    if (path === "projects/CORE/artifacts/runbook") {
+      return response({ id: "artifact-1", name: "Runbook", slug: "runbook" });
+    }
+    const ofIssue = /^issues\/[^/]+(\/asks)?$/.exec(path);
+    if (ofIssue === null) return refused(codes.item);
+    if (codes.issue !== undefined) return refused(codes.issue);
+    return response(
+      ofIssue[1] === undefined
+        ? { issue: { key: "CORE-1", title: "An issue", status: "todo" } }
+        : []
+    );
+  };
+
+const sentenceOf = (error: unknown): string => messageFor(error).replace(/^[A-Z_]+: /, "");
+
+for (const [kind, code] of [
+  ["ask", "ASK_NOT_FOUND"],
+  ["comment", "COMMENT_NOT_FOUND"],
+  ["message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `dispatch_read says that the issue holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        refusedReads({ item })
+      );
+
+      expect(sentenceOf(error)).toBe(`refused; CORE-1 holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    ["NOT_FOUND", "NOT_FOUND"],
+    [code, "ISSUE_NOT_FOUND"],
+  ])(`dispatch_read names the missing issue of the ${kind} on %s and %s`, async (item, issue) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://NOPE-9/${kind}/${missingId}` },
+      refusedReads({ item, issue })
+    );
+
+    expect(sentenceOf(error)).toBe("refused; this Dispatch holds no issue NOPE-9");
+  });
+
+  test.each(
+    ["PROJECT_NOT_FOUND", "ASK_NOT_FOUND", "COMMENT_NOT_FOUND", "MESSAGE_NOT_FOUND"].filter(
+      (other) => other !== code
+    )
+  )(`dispatch_read of the ${kind} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item })
+    );
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
+  });
+
+  test.each(["PROJECT_NOT_FOUND", code])(
+    `dispatch_read of the ${kind} does not call its issue missing on %s`,
+    async (issue) => {
+      const error = await runWithFixture(
+        "dispatch_read",
+        { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+        async (url) =>
+          refusedReads(
+            new URL(String(url)).pathname.endsWith("/asks") ? { item: code } : { item: code, issue }
+          )(url)
+      );
+
+      expect(messageFor(error)).toContain(
+        "the read of CORE-1 failed, so this does not say whether CORE-1 exists"
+      );
+      expect(messageFor(error)).not.toContain("holds no issue");
+    }
+  );
+
+  test(`dispatch_read does not take NO_ROUTE for a missing ${kind}`, async () => {
+    const error = await runWithFixture(
+      "dispatch_read",
+      { ref: `dispatch://CORE-1/${kind}/${missingId}` },
+      refusedReads({ item: "NO_ROUTE" })
+    );
+
+    expect(messageFor(error)).toContain("a new release of Dispatch is in progress");
+    expect(messageFor(error)).not.toContain("holds no");
+  });
+}
+
+test("dispatch_read of a comment on a project document keeps the server's own words on ISSUE_NOT_FOUND", async () => {
+  const error = await runWithFixture(
+    "dispatch_read",
+    { ref: `dispatch://CORE/artifact/runbook/comment/${missingId}` },
+    refusedReads({ item: "ISSUE_NOT_FOUND" })
+  );
+
+  expect(error).toMatchObject({ code: "ISSUE_NOT_FOUND" });
+  expect(sentenceOf(error)).toBe("refused");
+});
+
+for (const [tool, args, kind, code] of [
+  ["dispatch_read", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_edit_comment", { comment: missingId, body: "x" }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_resolve_comment", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
+  ["dispatch_delete_message", { message: missingId }, "message", "MESSAGE_NOT_FOUND"],
+] as const) {
+  test.each(["NOT_FOUND", code])(
+    `${tool} says that Dispatch holds no such ${kind} on %s`,
+    async (item) => {
+      const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+      expect(sentenceOf(error)).toBe(`refused; this Dispatch holds no ${kind} ${missingId}`);
+    }
+  );
+
+  test.each([
+    "PROJECT_NOT_FOUND",
+    "ISSUE_NOT_FOUND",
+    kind === "comment" ? "MESSAGE_NOT_FOUND" : "COMMENT_NOT_FOUND",
+  ])(`${tool} keeps the server's own words on %s`, async (item) => {
+    const error = await runWithFixture(tool, args, refusedReads({ item }));
+
+    expect(error).toMatchObject({ code: item });
+    expect(sentenceOf(error)).toBe("refused");
   });
 }
 

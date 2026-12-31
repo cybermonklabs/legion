@@ -103,6 +103,7 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
+	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
@@ -165,6 +166,9 @@ var whys = map[string]string{
 		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
+	MoveToolAccount: "The tool that moves a session between message paths alone, the only account the records of moves cross from: " +
+		"a record says which path serves its session, so no other identity writes one.",
+	BrokerWakeAccount:     "The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.",
 	MailboxesAccount:      "The session and role mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
@@ -234,7 +238,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.add(Account{Name: account, Why: why(step, account), JetStream: &JetStream{Streams: streams}})
 	}
-	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
+	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, BrokerWakeAccount, MoveToolAccount} {
 		b.add(Account{Name: account, Why: why(step, account)})
 	}
 	if step == StepContainment {
@@ -244,7 +248,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	info := jsAPI + "INFO"
-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
 		b.service(JetStreamAccount, account, info, readResponse)
 	}
 
@@ -279,6 +283,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
 		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
+		for _, read := range natsgrant.TransferReads() {
+			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
+		}
 	}
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
@@ -363,6 +370,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 	}
 
+	for _, call := range natsgrant.SessionMove().Publish {
+		stream, _ := jsNames(call)
+		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
+			stream = kvStream + strings.TrimSuffix(keys, ".>")
+		}
+		b.service(holder(stream), MoveToolAccount, call, Response{})
+	}
+
 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
 		consumer := durable.stream + "." + durable.name
 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
@@ -391,7 +406,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(stream), RoleAccount, entry, Response{})
 		}
 	}
-	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
+	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), natsgrant.PrivateRoleWakes} {
 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
 	}
 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
@@ -479,6 +494,9 @@ func clientsStreamCalls(st store) []call {
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
+	if stream == kvStream+bus.WaitingItemsBucket {
+		calls = append(calls, call{jsAPI + "STREAM.MSG.DELETE." + stream, Response{}})
+	}
 	return calls
 }
 
@@ -500,7 +518,7 @@ func clientsFamilies() []string {
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
 		case bus.KeptTopicPrefix + ">":
-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
 			families = append(families,
 				bus.LegionWakeTopic,
@@ -515,13 +533,14 @@ func clientsFamilies() []string {
 			families = append(families, subject)
 		}
 	}
-	return families
+	return append(families, native.NoticePrefix+">")
 }
 
 type writerFamily struct{ account, stream, subject string }
 
 func writerFamilies() []writerFamily {
 	return []writerFamily{
+		{BrokerWakeAccount, bus.Stream, native.BrokerWakePrefix + "*"},
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
@@ -534,7 +553,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 func flowControlPair(services []ContextService) []DisjointPair {
@@ -581,6 +600,8 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
+		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
+		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
 	)
@@ -588,6 +609,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
+		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,

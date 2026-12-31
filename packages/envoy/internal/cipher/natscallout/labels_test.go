@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func labelKey(first byte) []byte {
@@ -180,7 +182,7 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 	var entries []config.NATSService
 	callers := map[string]identity.Caller{}
 	var rights []labelledRight
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		entry := config.NATSService{
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
@@ -250,6 +252,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 		cid, err := nc.GetClientID()
 		require.NoError(t, err)
 		for _, record := range right.records {
+			require.True(t, IsLabelKind(record[0]), "a connection of %s carries a label of the kind %q, which IsLabelKind does not know", right.name, record[0])
 			want := label(record[0], record[1])
 			holders[want] = append(holders[want], cid)
 			carried[cid] = append(carried[cid], want)
@@ -267,7 +270,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 			continue
 		}
 		listed++
-		require.ElementsMatch(t, want, []string(connection.Tags), "the labels of %s", connection.AuthorizedUser)
+		require.ElementsMatch(t, append(want, natslevel.Tag(natslevel.Newest())), []string(connection.Tags), "the login level and the labels of %s", connection.AuthorizedUser)
 	}
 	require.Equal(t, len(rights), listed, "the hub does not list each connection")
 	require.Len(t, holders[label("person", "some.person@example.com")], 2, "one person's two connections do not share the person's label")
@@ -296,6 +299,9 @@ func TestAPersonHasAnotherLabelInAnotherDatabase(t *testing.T) {
 		require.Contains(t, tags[i], newLabel(t, labelKey(byte(i)))("person", person))
 	}
 	for _, tag := range tags[0] {
+		if tag == natslevel.Tag(natslevel.Newest()) {
+			continue
+		}
 		require.NotContains(t, tags[1], tag, "a label of one database is one of the other's too")
 	}
 }
@@ -322,7 +328,7 @@ func TestAPathsLabelIsNewAfterAMoveThereAndBack(t *testing.T) {
 	require.NotContains(t, after.Labels, label("path", linkOf("first")))
 }
 
-func TestAUserCarriesNoTagWithoutALabel(t *testing.T) {
+func TestAUserCarriesTheLoginLevelAloneWithoutALabel(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	s := signInOf(t, "ses_a", func(*oauthwire.Introspection) {})
@@ -330,7 +336,7 @@ func TestAUserCarriesNoTagWithoutALabel(t *testing.T) {
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, req)
 	require.NoError(t, err)
 	require.Nil(t, decision.Labels)
-	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, decision, nil)
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now, nil)
 	require.Nil(t, refused)
-	require.Empty(t, user.Tags)
+	require.Equal(t, jwt.TagList{natslevel.Tag(natslevel.Newest())}, user.Tags)
 }

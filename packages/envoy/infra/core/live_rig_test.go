@@ -232,6 +232,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
+	{natsgrant.KindBrokerWake, "broker-wake/-/*", natscred.ServiceUser, bus.BrokerWakeInbox},
 	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},
@@ -245,6 +246,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindAuditRead, "audit-read/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindAuditDrill, "audit-drill/-/*", natscred.AuditDrillUser, natsgrant.AuditDrillInbox},
 	{natsgrant.KindAuditDrillControl, "audit-drill-control/-/*", natscred.AuditDrillControlUser, natsgrant.AuditDrillControlInbox},
+	{natsgrant.KindConnectionCut, "connection-cut/-/*", natscred.ConnectionCutUser, natsgrant.ConnectionCutInbox},
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
@@ -253,10 +255,10 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
+	{natsgrant.KindSessionMove, "session-move/-/*", natscred.ServiceUser, natsgrant.SessionMoveInbox},
 }
 
-// Every kind the auth service admits at the hub has an entry in rigServices: each kind config
-// declares (config.NATSServiceKinds) but session-move, whose entry has no grant.
+// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -265,7 +267,7 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 			missing = append(missing, string(kind))
 		}
 	}
-	require.Equal(t, []string{natsgrant.KindSessionMove}, missing, "the kinds that rigServices holds no entry of, want the one the hub refuses")
+	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
 }
 
 func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }
@@ -293,12 +295,17 @@ type rigCallout struct {
 	sessions   *rigSessionsRoute
 }
 
-func (h *rigHub) startCallout(t *testing.T, urls []string, phase string) *rigCallout {
+func (h *rigHub) startCallout(t *testing.T, urls []string, phase string, services ...rigServiceEntry) *rigCallout {
 	t.Helper()
+	if len(services) == 0 {
+		services = rigServices
+	}
 	tokens := t.TempDir()
 	var entries []string
-	for _, s := range rigServices {
-		entries = append(entries, s.entry+"="+rigAccountOf(s.kind))
+	for _, s := range services {
+		if s.entry != "" {
+			entries = append(entries, s.entry+"="+rigAccountOf(s.kind))
+		}
 		require.NoError(t, os.WriteFile(filepath.Join(tokens, rigAccountOf(s.kind)), []byte(rigTokenOf(s.kind)+"\n"), 0o600))
 	}
 	clickHouse, err := nkeys.CreateAccount()

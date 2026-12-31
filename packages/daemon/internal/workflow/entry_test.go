@@ -166,7 +166,7 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	copyLine, task, _ := strings.Cut(start.Task, "\n")
 	preparation, resume, _ := strings.Cut(task, "\n")
 	if start.Entry != seededEntry+1 || copyLine+"\n"+resume != want || !start.ResumeTask ||
-		!strings.Contains(preparation, "legion working-copy --branch legion/LEGION-208 --from <revision>") {
+		!strings.Contains(preparation, "\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>") {
 		t.Fatalf("the promotion's start = %+v, want entry %d with branch preparation and %q, marked as the phase's resume task",
 			start, seededEntry+1, want)
 	}

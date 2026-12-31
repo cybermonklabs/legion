@@ -6,6 +6,7 @@ import { useState } from "react";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { Chip } from "./Chip";
 import { PanelTrigger } from "./PanelTrigger";
+
 test("a page's ordering choices expose the active one without a tooltip", () => {
   const view = render(
     <NoTooltips>

@@ -18,11 +18,15 @@ import type { UserTurnRefusal } from "./accept-user-turn";
 import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
+  isBeforeStop,
   OMP_STOP_NOT_KNOWN,
+  readAttempt,
   readStopOutcome,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
+  STOP_WITHDREW,
   type StopOutcome,
+  tellUnmarkedWithdrawn,
   untoldWithdrawals,
 } from "./stop-told";
 
@@ -41,21 +45,23 @@ interface ShownDelivery {
   readonly withdrawn_at?: string;
 }
 
-const thread = (delivery: ShownDelivery, body = "Ship it?") => ({
+const thread = (
+  delivery: ShownDelivery,
+  body = "Ship it?",
+  retries: readonly ShownDelivery[] = []
+) => ({
   message: {
     id: MESSAGE,
     body,
-    deliveries: [
-      {
-        attempt: 1,
-        session_id: SESSION,
-        state: "sent",
-        error: null,
-        accepted_at: null,
-        reply_id: null,
-        ...delivery,
-      },
-    ],
+    deliveries: [delivery, ...retries].map((sent, index) => ({
+      attempt: index + 1,
+      session_id: SESSION,
+      state: "sent",
+      error: null,
+      accepted_at: null,
+      reply_id: null,
+      ...sent,
+    })),
   },
   replies: null,
 });
@@ -94,6 +100,9 @@ const kindOf = async (delivery: ShownDelivery) =>
 test("reads a withdrawal, and an attempt that this session failed, as a Stop's", async () => {
   expect(await kindOf({ withdrawn_at: AT })).toBe("withdrawn");
   expect(await kindOf({ withdrawn_at: AT, state: "failed", accepted_at: AT })).toBe("withdrawn");
+  expect(await kindOf({ state: "failed", accepted_at: AT, error: STOP_WITHDREW })).toBe(
+    "withdrawn"
+  );
   expect(await kindOf({ state: "failed", accepted_at: AT, error: "any words" })).toBe(
     "stop-not-known"
   );
@@ -113,6 +122,24 @@ test("reads nothing of a Stop in another failure, another attempt or another ses
   expect(await kindOf({ state: "failed", error: "the listener did not answer" })).toBeUndefined();
   expect(await kindOf({ attempt: 2, withdrawn_at: AT })).toBeUndefined();
   expect(await kindOf({ session_id: "ses_other", withdrawn_at: AT })).toBeUndefined();
+});
+
+test("an attempt was accepted where Dispatch shows when, on a message and on a direct post", async () => {
+  const accepted = async (read: () => unknown, post: Parameters<typeof readAttempt>[2] = attempt) =>
+    (await readAttempt(service(read).dispatch, SESSION, post))?.accepted;
+  expect(await accepted(() => thread({ accepted_at: AT }))).toEqual([1]);
+  expect(await accepted(() => thread({}))).toEqual([]);
+  const post = (sent: object) => () => ({
+    comment: {
+      id: MESSAGE,
+      body: "Ship it?",
+      deliveries: [{ attempt: 1, session_id: SESSION, state: "sent", error: null, ...sent }],
+    },
+    replies: null,
+  });
+  const asComment = { ...attempt, resource: "comment" } as const;
+  expect(await accepted(post({ accepted_at: AT }), asComment)).toEqual([1]);
+  expect(await accepted(post({}), asComment)).toEqual([]);
 });
 
 test("a read that Dispatch refuses or does not answer is an error, which says which of the two it was", async () => {
@@ -161,21 +188,24 @@ test("an accept that hides a Stop is neither a turn nor a card where Dispatch re
   }, refusing("ACCEPT_FAILED"));
   const accepted = acceptUnlessStopped({
     rendered,
+    frame: undefined,
     actorId: SESSION,
     checkRecipient: () => undefined,
     dispatch,
     handled: () => false,
     handle: () => undefined,
+    stoppedAt: () => undefined,
     warn: ({ reason }) => refusals.push(reason),
   });
   await expect(accepted).rejects.toMatchObject({ name: "StopUnreadError", refused: true });
   expect(refusals).toEqual([]);
 });
 
+const MADE_AT = 1_760_000_000_000;
 const rendered = renderInbound(
   JSON.stringify({
     event_id: "evt-send",
-    issued_at: 1_760_000_000_000,
+    issued_at: MADE_AT,
     payload: JSON.stringify({
       delivery: { attempt: 1, mode: "steer" },
       event: {
@@ -208,26 +238,28 @@ const renderedPost = renderInbound(
   SESSION
 );
 
-const acceptOptions = (frame: typeof rendered, late: boolean | undefined) => ({
+const acceptOptions = (frame: typeof rendered, late: boolean | undefined, stoppedAt?: number) => ({
   rendered: frame,
   actorId: SESSION,
   checkRecipient: () => undefined,
   handled: () => false,
   handle: () => undefined,
-  ...(late === undefined ? {} : { frame: { storedAt: AT, receivedAtMonotonicMs: 0, late } }),
+  frame: late === undefined ? undefined : { storedAt: AT, receivedAtMonotonicMs: 0, late },
+  stoppedAt: () => stoppedAt,
 });
 
 async function accepting(
   accept: () => unknown,
   shown: ShownDelivery,
   frame = rendered,
-  late?: boolean
+  late?: boolean,
+  stoppedAt?: number
 ) {
   const read = frame === rendered ? thread : postThread;
   const { asked, dispatch } = service(() => read(shown), accept);
   const refusals: UserTurnRefusal["reason"][] = [];
   const accepted = await acceptUnlessStopped({
-    ...acceptOptions(frame, late),
+    ...acceptOptions(frame, late, stoppedAt),
     dispatch,
     warn: ({ reason }) => refusals.push(reason),
   });
@@ -310,6 +342,58 @@ const throwing = (error: Error) => () => {
   throw error;
 };
 
+const PRESSED = 1_000_000;
+
+test.each([
+  ["without a Stop", PRESSED, undefined, false],
+  ["without a send time or a Stop", undefined, undefined, false],
+  ["without a send time, after a Stop", undefined, PRESSED, true],
+  ["before the Stop", PRESSED - 1, PRESSED, true],
+  ["at the Stop", PRESSED, PRESSED, true],
+  ["at the clock margin", PRESSED + 2_000, PRESSED, true],
+  ["after the clock margin", PRESSED + 2_001, PRESSED, false],
+] as const)("a message made %s is compared with the Stop", (_, madeAt, stoppedAt, expected) => {
+  expect(isBeforeStop(madeAt, stoppedAt)).toBe(expected);
+});
+
+test("a correction of an attempt that the session took is read only where a Stop came after it, and the read decides", async () => {
+  const correction = async (issuedAt: number, shown: ShownDelivery, stoppedAt?: number) => {
+    const { asked, dispatch } = service(() => postThread(shown), refusing("ACCEPT_STALE"));
+    const refusals: UserTurnRefusal["reason"][] = [];
+    const { envelope } = renderedPost;
+    const accepted = await acceptUnlessStopped({
+      ...acceptOptions(
+        { ...renderedPost, envelope: envelope && { ...envelope, issued_at: issuedAt } },
+        false,
+        stoppedAt
+      ),
+      handled: () => true,
+      dispatch,
+      warn: ({ reason }) => refusals.push(reason),
+    });
+    return { accepted, asked, refusals };
+  };
+  const read = `read comment ${MESSAGE} as ${SESSION}`;
+
+  expect(await correction(PRESSED - 1_000, { withdrawn_at: AT }, PRESSED)).toMatchObject({
+    accepted: { stopped: { kind: "withdrawn" } },
+    asked: [read],
+    refusals: [],
+  });
+  expect(await correction(PRESSED - 1_000, { accepted_at: AT }, PRESSED)).toEqual({
+    accepted: undefined,
+    asked: [read],
+    refusals: ["handled"],
+  });
+  for (const stoppedAt of [PRESSED, undefined]) {
+    expect(await correction(PRESSED + 60_000, { withdrawn_at: AT }, stoppedAt)).toEqual({
+      accepted: undefined,
+      asked: [],
+      refusals: ["handled"],
+    });
+  }
+});
+
 test.each(NO_ANSWERS)(
   "a message that comes back and whose accept gets %s is read, and the read decides",
   async (_, error) => {
@@ -341,10 +425,91 @@ test.each(NO_ANSWERS)(
   }
 );
 
+test("a message that comes back stays open where the session loses its Dispatch settings after the failed accept", async () => {
+  const { asked, dispatch } = service(
+    () => thread(told),
+    throwing(new DispatchServiceError("UNAVAILABLE", 503, "later"))
+  );
+  const refusals: UserTurnRefusal["reason"][] = [];
+  const accepted = acceptUnlessStopped({
+    ...acceptOptions(rendered, true),
+    dispatch: async () => (asked.length === 0 ? await dispatch() : undefined),
+    warn: ({ reason }) => refusals.push(reason),
+  });
+  await expect(accepted).rejects.toMatchObject({ name: "StopUnreadError", refused: false });
+  expect(asked).toEqual([`accept ${MESSAGE}#1`]);
+  expect(refusals).toEqual([]);
+});
+
+test("a message that comes back to a session without Dispatch settings is a card", async () => {
+  const refusals: UserTurnRefusal["reason"][] = [];
+  const accepted = await acceptUnlessStopped({
+    ...acceptOptions(rendered, true),
+    dispatch: async () => undefined,
+    warn: ({ reason }) => refusals.push(reason),
+  });
+  expect(accepted).toBeUndefined();
+  expect(refusals).toEqual([]);
+});
+
 test.each(NO_ANSWERS)(
   "a first delivery whose accept gets %s is a card, and Dispatch is not read",
   async (_, error) => {
     const { accepted, asked, refusals } = await accepting(throwing(error), told, rendered, false);
+    expect(accepted).toBeUndefined();
+    expect(asked).toEqual([`accept ${MESSAGE}#1`]);
+    expect(refusals).toEqual(["failed"]);
+  }
+);
+
+test.each(NO_ANSWERS)(
+  "a first delivery whose accept gets %s is read where the session was stopped after Dispatch made the message, and the read decides",
+  async (_, error) => {
+    for (const stoppedAt of [MADE_AT - 1_000, MADE_AT, MADE_AT + 60_000]) {
+      for (const [shown, kind] of [
+        [told, "stop-not-known"],
+        [{ withdrawn_at: AT }, "withdrawn"],
+      ] as const) {
+        const stopped = await accepting(throwing(error), shown, rendered, false, stoppedAt);
+        expect(stopped.accepted).toMatchObject({ stopped: { kind } });
+        expect(stopped.asked).toEqual([`accept ${MESSAGE}#1`, `read ${MESSAGE} as ${SESSION}`]);
+        expect(stopped.refusals).toEqual([]);
+      }
+      const untold = await accepting(throwing(error), {}, rendered, false, stoppedAt);
+      expect(untold.accepted).toBeUndefined();
+      expect(untold.refusals).toEqual(["failed"]);
+    }
+  }
+);
+
+test("a Stop that comes while the first accept waits counts, and the message stays open while Dispatch is silent", async () => {
+  const silent = throwing(new DispatchServiceError("UNAVAILABLE", 503, "later"));
+  let stoppedAt: number | undefined;
+  const { dispatch } = service(silent, () => {
+    stoppedAt = MADE_AT + 1_000;
+    return silent();
+  });
+  const refusals: UserTurnRefusal["reason"][] = [];
+  const accepted = acceptUnlessStopped({
+    ...acceptOptions(rendered, false),
+    dispatch,
+    stoppedAt: () => stoppedAt,
+    warn: ({ reason }) => refusals.push(reason),
+  });
+  await expect(accepted).rejects.toMatchObject({ name: "StopUnreadError", refused: false });
+  expect(refusals).toEqual([]);
+});
+
+test.each(NO_ANSWERS)(
+  "a message that Dispatch made after the last Stop is a card where its first accept gets %s",
+  async (_, error) => {
+    const { accepted, asked, refusals } = await accepting(
+      throwing(error),
+      told,
+      rendered,
+      false,
+      MADE_AT - 3_000
+    );
     expect(accepted).toBeUndefined();
     expect(asked).toEqual([`accept ${MESSAGE}#1`]);
     expect(refusals).toEqual(["failed"]);
@@ -458,6 +623,66 @@ test("a person who heard of the withdrawal is told nothing more", async () => {
     expect(run.notices).toEqual([]);
     expect(run.saved).toEqual([...saves]);
   }
+});
+
+test("a withdrawn attempt that was sent again is told as withdrawn, whatever became of the Retry", async () => {
+  for (const [shown, retry, body] of [
+    [{}, { withdrawn_at: AT }, "Ship it?"],
+    [{ accepted_at: AT }, { state: "failed", error: OMP_STOP_NOT_KNOWN }, "/review"],
+    [{}, { reply_id: "reply" }, "Ship it?"],
+    [{}, { session_id: "ses_other" }, "Ship it?"],
+  ] as const) {
+    const run = start(completions({ outcome: withdrawn }), () => thread(shown, body, [retry]));
+    await run.settle();
+    expect(run.notices).toEqual([STOP_WITHDREW]);
+    expect(run.saved).toEqual([]);
+  }
+});
+
+test("a withdrawn attempt that was sent again and has ended at Dispatch is told nothing more", async () => {
+  for (const shown of [
+    { state: "failed", accepted_at: AT, error: STOP_WITHDREW },
+    { state: "failed", error: "another error" },
+    { reply_id: "reply" },
+  ]) {
+    const run = start(completions({ outcome: withdrawn }), () => thread(shown, "Ship it?", [{}]));
+    await run.settle();
+    expect(run.notices).toEqual([]);
+    expect(run.saved).toEqual([]);
+  }
+});
+
+test("a Stop tells each attempt that it withdrew and Dispatch does not mark, once, whatever Dispatch says of another", async () => {
+  const sent = (id: string, number: number): DispatchDelivery => ({
+    resource: "message",
+    id,
+    attempt: number,
+    mode: "steer",
+    body: "Ship it?",
+    issueKey: null,
+    replyFields: {},
+  });
+  const told: (readonly [string, number, string])[] = [];
+  const failures: string[] = [];
+  await tellUnmarkedWithdrawn(
+    {
+      tell: async ({ id, attempt: number }, notice) => {
+        told.push([id, number, notice]);
+        if (id === "a" && number === 1) {
+          throw new DispatchServiceError("DELIVERY_ENDED", 409, "it has ended");
+        }
+      },
+      failed: (id) => failures.push(id),
+    },
+    [sent("a", 1), sent("a", 3), sent("a", 2), sent("a", 2), sent("b", 1), sent("c", 1)],
+    ["a", "b"]
+  );
+  expect(told).toEqual([
+    ["a", 1, STOP_WITHDREW],
+    ["a", 2, STOP_WITHDREW],
+    ["c", 1, STOP_WITHDREW],
+  ]);
+  expect(failures).toEqual(["a"]);
 });
 
 test("only a withdrawal of the last 72 hours that nothing took the place of is read", async () => {

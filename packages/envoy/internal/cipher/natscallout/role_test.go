@@ -18,12 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -109,7 +111,11 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = roleServices(t)
-	startServiceWith(t, settings, Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken},
+	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken}
+	if slices.ContainsFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }) {
+		deps.Paths, deps.Lists, deps.NativeGrant = onPath(sessionpath.Native), listAnswer("a-list", nil, nil), natsgrant.NativeSession
+	}
+	startServiceWith(t, settings, deps,
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			decision, err := Decide(ctx, deps, services, req)
 			if err == nil {
@@ -195,12 +201,19 @@ func TestASessionPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	own, _ := roleSubjects(t, a)
 	others, _ := roleSubjects(t, b)
 	otherProjects, _ := roleSubjects(t, newJobSession(t, "ses_a", time.Hour, "named", "INFRA", "LEGION"))
-	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, a) }, own, []roleTarget{
+	targets := []roleTarget{
 		{"another-session", others},
 		{"dispatch", "envoy.roles.v1.send.dispatch.example-dispatch"},
 		{"daemon", "envoy.roles.v1.send.daemon.infra"},
 		{"its-own-with-other-projects", otherProjects},
 		{"below-its-own", own + ".extra"},
+	}
+	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, a) }, own, targets)
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		moved := *a
+		moved.answer.Path.Path = string(sessionpath.Native)
+		publishesItsOwnSendAlone(t, &moved, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, &moved) }, own, targets)
 	})
 }
 
@@ -297,7 +310,7 @@ func TestDispatchReceivesItsOwnRoleRepliesAlone(t *testing.T) {
 func TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant(t *testing.T) {
 	t.Parallel()
 	entry := config.NATSService{Kind: config.NATSDispatch, MachineID: "example.dispatch", AllProjects: true}
-	require.Equal(t, withPublish(natsgrant.Dispatch("example.dispatch"), natsgrant.PrivateProjectsWrite()), serviceGrant(entry))
+	require.Equal(t, withPublish(natsgrant.Dispatch("example.dispatch", natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite()), serviceGrant(entry))
 }
 
 func TestASessionReachesItsOwnRepliesAndNoHandOver(t *testing.T) {
@@ -763,12 +776,12 @@ func TestOnlyTheRoleServicesUserAndAccountGetItsGrant(t *testing.T) {
 	services := roleServices(t)
 	request := func(user, token string) Request {
 		req := serviceRequest(token)
-		req.User = user
+		req.User, req.Received = user, now
 		return req
 	}
 	decision, err := Decide(t.Context(), deps, services, request("role-service", "role-service"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "role-service/" + roleServiceAccount, Grant: natsgrant.RoleService(), Expires: now.Add(natsgrant.MailLoginLife)}, decision)
+	require.Equal(t, Decision{Name: "role-service/" + roleServiceAccount, Grant: natsgrant.RoleService(), Expires: now.Add(natsgrant.MailLoginLife), Drawn: true}, decision)
 	require.Nil(t, guard(config.GlobalNATSAccount, decision))
 
 	_, err = Decide(t.Context(), deps, services, request("service", "role-service"))

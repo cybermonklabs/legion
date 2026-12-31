@@ -12,6 +12,7 @@ go_library(
         "introspect.go",
         "introspect_batch.go",
         "issuer_keys.go",
+        "mail_projects.go",
         "minted.go",
         "pane_sessions.go",
         "provider.go",
@@ -35,6 +36,7 @@ go_library(
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/fold",
@@ -48,6 +50,7 @@ go_library(
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_authelia_provider_oauth2//token/jose",
         "@com_authelia_provider_oauth2//token/jwt",
+        "@com_authelia_provider_oauth2//x/errorsx",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sync//errgroup",
     ],
@@ -92,6 +95,7 @@ go_test(
         "launcher_key_test.go",
         "legion_status_test.go",
         "locked_buffer_helpers_test.go",
+        "mail_projects_test.go",
         "minted_test.go",
         "narrowing_test.go",
         "natsprobe_pod_test.go",
@@ -109,6 +113,7 @@ go_test(
         "rotation_test.go",
         "second_signin_test.go",
         "session_admit_test.go",
+        "session_list_test.go",
         "session_path_carry_test.go",
         "session_path_test.go",
         "testmain_test.go",
@@ -131,6 +136,7 @@ go_test(
     shards = 3,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -159,6 +165,7 @@ go_test(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
@@ -201,5 +208,6 @@ exports_files(
     ],
     visibility = [
         "//packages/cipher-client:__pkg__",
+        "//packages/envoy/internal/redact:__pkg__",
     ],
 )

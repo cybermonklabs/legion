@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -33,6 +34,19 @@ var (
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
+}
+
+func readFormWithoutVersionTables(t *testing.T, db *store.Store) (versions.Form, error) {
+	t.Helper()
+	tx, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `set local search_path = 'no such schema'`); err != nil {
+		t.Fatalf("set the search path: %v", err)
+	}
+	return versions.ReadForm(t.Context(), tx)
 }
 
 func seedDocument(t *testing.T, db *store.Store, projectKey, issueKey string, issueNum int, slug string) string {
@@ -344,11 +358,8 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	if !form.HasTextForm() {
 		t.Errorf("ReadForm().HasTextForm() = false on migrated database, want true")
 	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "public"); err != nil || !form.HasTextForm() {
-		t.Errorf("ReadFormIn(public) = (%+v, %v), want the head form on a migrated database", form, err)
-	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form.HasTextForm() {
-		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want the base form", form, err)
+	if form, err := readFormWithoutVersionTables(t, db); err != nil || form.HasTextForm() {
+		t.Errorf("ReadForm where the search path holds no version table = (%+v, %v), want the base form", form, err)
 	}
 
 	pairArtifact := seedDocument(t, db, "ENC", "ENC-1", 1, "pairs")
@@ -543,8 +554,8 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	if form, err := versions.ReadForm(ctx, db.Pool); err != nil || form != versions.HeadForm {
 		t.Errorf("ReadForm on a migrated database = (%+v, %v), want HeadForm", form, err)
 	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form != versions.BaseForm {
-		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want BaseForm", form, err)
+	if form, err := readFormWithoutVersionTables(t, db); err != nil || form != versions.BaseForm {
+		t.Errorf("ReadForm where the search path holds no version table = (%+v, %v), want BaseForm", form, err)
 	}
 }
 
@@ -589,9 +600,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Errorf("%s: versions.Text = (%+v, %v), want ErrCorruptVersion", corrupt.name, stored, err)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
-			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE XX001", corrupt.name, pgErr)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.DataCorrupted) {
+			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE %s", corrupt.name, state.PgError(), pgerrcode.DataCorrupted)
 		}
 	}
 	t.Run("task run refill isolates unreadable text", func(t *testing.T) {
@@ -617,12 +627,12 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		for _, corrupt := range []struct {
 			version int
 			code    string
-		}{{2, "XX001"}, {4, "22021"}} {
+		}{{2, pgerrcode.DataCorrupted}, {4, pgerrcode.CharacterNotInRepertoire}} {
 			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !store.ReadSQLState(err).Is(corrupt.code) {
 				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
-		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("XX001", "22021") {
+		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
 			t.Fatalf("strict fill wrote %d versions and returned %v, want no writes and a reconstruction error", written, err)
 		}
 		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
@@ -645,7 +655,7 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
 			t.Fatalf("remove the column to test an unrelated database error: %v", err)
 		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("42703") {
+		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
 		}
 	})

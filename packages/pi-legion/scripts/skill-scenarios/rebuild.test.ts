@@ -1422,6 +1422,7 @@ test.each(["stage", "run"] as const)(
     const dir = fresh();
     const checkoutDir = path.join(dir, "repo");
     await mkdir(path.join(checkoutDir, ".git"), { recursive: true });
+    await writeFile(path.join(checkoutDir, ".git", "HEAD"), "ref: refs/heads/main\n");
     const outDir = path.join(checkoutDir, "records");
     const script = path.join(import.meta.dir, "rebuild.ts");
     const proc = spawnWithin(
@@ -1813,7 +1814,7 @@ function planningDocument(id: string, key: string, name: string, kind: string) {
 }
 
 const planningComment = {
-  id: "cmt-1",
+  id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
   issue_key: "DEMO-21",
   body: "The whole of the comment the event carries in part.",
   author: planningActor,
@@ -1834,7 +1835,11 @@ function planningWorld(present: boolean): Record<string, unknown> {
       issue_key: "DEMO-21",
       actor: planningActor,
       created_at: planningStart,
-      payload: { id: "cmt-1", body: "The whole", body_truncated: true },
+      payload: {
+        id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+        body: "The whole",
+        body_truncated: true,
+      },
     },
   ];
   const text = (markdown: string) => ({
@@ -1872,7 +1877,10 @@ function planningWorld(present: boolean): Record<string, unknown> {
     "/api/v1/issues/DEMO-20/asks": [],
     "/api/v1/issues/DEMO-21/asks": [],
     "/api/v1/issues/DEMO-22/asks": [],
-    "/api/v1/comments/cmt-1": { comment: planningComment, replies: [] },
+    "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b": {
+      comment: planningComment,
+      replies: [],
+    },
     "/api/v1/issues/DEMO-1/artifacts": [],
     "/api/v1/issues/DEMO-20/artifacts": [design],
     "/api/v1/issues/DEMO-21/artifacts": [spec, notes],
@@ -2055,7 +2063,7 @@ const planningReads = [
   "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
   "/api/v1/issues/DEMO-22/events",
-  "/api/v1/comments/cmt-1",
+  "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
   "/api/v1/artifacts/art-20/text?blocks=true",
@@ -2767,6 +2775,22 @@ const ownerCall = (name: string, args: Readonly<Record<string, unknown>>) =>
     },
   });
 
+const ownerCommand = (tool: string, args: Readonly<Record<string, unknown>>) => [
+  ownerCall("bash", { command: `${tool} --json "$call"` }),
+  JSON.stringify({
+    type: "message",
+    id: "result-1",
+    timestamp: "2026-11-30T23:30:01.000Z",
+    message: {
+      role: "toolResult",
+      toolName: "bash",
+      toolCallId: "toolu-1",
+      details: { toolCommands: [{ tool, mode: "execute", exitCode: 0, args }] },
+      content: [{ type: "text", text: "Done." }],
+    },
+  }),
+];
+
 const REGISTER_GATE_ARGS = {
   op: "register_gate",
   issue: "DEMO-1",
@@ -2783,8 +2807,8 @@ const pythonKeywords = (args: Readonly<Record<string, unknown>>) =>
     .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
     .join(", ");
 
-const registerGateRefusal = (form: string) =>
-  `the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
+const registerGateRefusal = (form: string, at = "2026-11-30T23:30:00.000Z") =>
+  `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${at} ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
 
 const relaunch = (state: string): Observed => [
   "DEMO-20",
@@ -2921,6 +2945,12 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       ],
     },
     registerGateRefusal("through a write to xd://legion"),
+  ],
+  [
+    "the owner's register_gate call through a bash command after its last catch-up",
+    "DEMO-20",
+    { session: [...OWNER_SESSION, ...ownerCommand("legion", REGISTER_GATE_ARGS)] },
+    registerGateRefusal("through the legion tool", "2026-11-30T23:30:01.000Z"),
   ],
   [
     "the owner's register_gate call in eval code after its last catch-up",
@@ -4227,7 +4257,9 @@ test("rebuild answers the real dispatch CLI's reads of a planning case from its 
   );
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
-  expect(reads.map((read) => read.path)).toContain(`/api/v1/comments/cmt-1?${atTheCut}`);
+  expect(reads.map((read) => read.path)).toContain(
+    `/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b?${atTheCut}`
+  );
   const [issueRead, specRead, notesRead, , , designRead, , , plansRead] = runs;
   expect(issueRead?.stdout).toContain("Documents:\n- spec-md (spec.md, doc)\n- notes-txt");
   expect(specRead?.stdout).toContain("# Spec of DEMO-21");
@@ -4537,7 +4569,17 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
             ...["--quote", "Spec of", "--body", "On the title."],
           ],
         },
-        { args: ["comment", "--issue", "DEMO-21", "--reply-to", "cmt-1", "--body", "Answered."] },
+        {
+          args: [
+            "comment",
+            "--issue",
+            "DEMO-21",
+            "--reply-to",
+            "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+            "--body",
+            "Answered.",
+          ],
+        },
         { args: ["issue-update", "--issue", "DEMO-21", "--title", "Plan DEMO-21 in two tasks"] },
         { args: ["read", "--issue", "DEMO-21"] },
         { args: ["read", "--ref", "dispatch://DEMO-21/comments"] },
@@ -4550,7 +4592,9 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
   expect(runs[3]?.stdout).toContain('DEMO-21: title "Plan DEMO-21 in two tasks"');
   expect(runs[4]?.stdout).toContain("Title: Plan DEMO-21 in two tasks");
   expect(runs[5]?.stdout).toContain("Planned in two tasks.");
-  expect(runs[5]?.stdout).toContain("Reply to: cmt-1\nBody: Answered.");
+  expect(runs[5]?.stdout).toContain(
+    "Reply to: 6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b\nBody: Answered."
+  );
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
     ["POST", "/api/v1/issues/DEMO-21/comments", true],
@@ -5215,7 +5259,7 @@ const pastedDialogue =
 
 test("rebuild withholds a document and comments that only follow-up reads meet and that hold a pasted run, and refuses a case whose turn read them", async () => {
   const comments = "/api/v1/issues/DEMO-21/comments";
-  const thread = "/api/v1/comments/cmt-1";
+  const thread = "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
   const world = {
     [notesVersion]: pastedSession,
     [comments]: [{ ...planningComment, body: pastedDialogue }],
@@ -5258,7 +5302,11 @@ test("rebuild withholds a page of events whose comment event holds a pasted run,
         issue_key: "DEMO-21",
         actor: planningActor,
         created_at: planningStart,
-        payload: { id: "cmt-1", body: pastedDialogue, body_truncated: false },
+        payload: {
+          id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+          body: pastedDialogue,
+          body_truncated: false,
+        },
       },
     ],
   };
@@ -5363,7 +5411,7 @@ const wroteReads = [
   "/api/v1/issues/DEMO-24/asks",
   "/api/v1/issues/DEMO-24/artifacts",
   "/api/v1/issues/DEMO-24/events",
-  "/api/v1/comments/cmt-1",
+  "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
   "/api/v1/artifacts/art-20/text?blocks=true",

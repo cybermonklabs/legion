@@ -13,11 +13,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const replayLogicalDumpHelp = `A row is named by its place and not by its id. In the fields listed here each uuid is replaced by
+<id1>, <id2> and so on, in order of first use in the issue or document, and each timestamp by <ts>:
+an issue's blocked_by, claimed_by and created_by; a version's summary, authors and markdown; an ask's
+options, answer, approval and resolution; and a comment's author, suggestion and resolved_by. An ask's
+block, and an anchor's block and mark, are written as ordinals; an issue's claimed_at becomes claimed
+(true or false). Every other field is written as stored, with any uuid or timestamp that it holds: among them an issue's
+title, labels, route and assignee, an artifact's name and slug, an ask's question, a comment's body,
+and the quote of an ask's or a comment's anchor.`
+
 func runReplayLogicalDump(args []string) error {
-	fs := flag.NewFlagSet("replay-logical-dump", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-logical-dump", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
-	out := fs.String("out", "", "output file")
+	out := fs.String("out", "", "output file (required)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

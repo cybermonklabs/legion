@@ -96,6 +96,11 @@ export function wholeNumberText(value: bigint | number, max: number): string {
   return big.toString();
 }
 
+/** The text of a JSON object: its fields in this order, each with the text of its value. */
+export function objectText(fields: readonly (readonly [name: string, text: string])[]): string {
+  return `{${fields.map(([name, text]) => `${JSON.stringify(name)}:${text}`).join(",")}}`;
+}
+
 export const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 export const BASE64URL_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -262,4 +267,13 @@ export function pageTake(
     taken += 1;
   }
   return taken;
+}
+
+export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
+export const quoted = (value: string): string => JSON.stringify(value);
+export const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
+
+export function checked(text: string, decode: (body: string) => unknown): string {
+  decode(text);
+  return text;
 }

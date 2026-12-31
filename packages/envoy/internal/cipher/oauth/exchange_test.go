@@ -1108,7 +1108,7 @@ func fixedNameListing(name string) func(*identities) {
 	return listing(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
-			{Account: daemonAccount, Project: project, Person: person, Session: name},
+			{Account: daemonAccount, Project: project, Person: person, Session: exchange.FixedSessions(name)},
 			{Account: otherAccount, Project: otherProject, Person: otherPerson},
 		},
 		[]github.WorkflowEntry{

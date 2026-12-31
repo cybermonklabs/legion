@@ -294,7 +294,7 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
     go build -tags testhooks -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch &&
-    go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 ) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch, the listener or fixturebuckets did not build; see build-go.log'
 
 claude_manifest=null
@@ -415,7 +415,7 @@ start_dispatch() {
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$signing_key"
     DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url"
-    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
     "${dispatch_identity_dispatch_env[@]}")
   setting_flags "${settings[@]}"
   start_held "$1" "$2" DISPATCH_LISTEN_FD "${setting_flags[@]}" \

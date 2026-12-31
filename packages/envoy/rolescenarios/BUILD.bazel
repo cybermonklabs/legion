@@ -41,6 +41,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
@@ -53,6 +54,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/presence",
+        "//packages/envoy/rolecaller",
         "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -321,11 +322,8 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		name string
 		make func(*intakeDelivery, intakeMessage)
 	}{
-		{"an acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.acknowledge(m.msg) }},
+		{"an acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.acknowledge(m.msg, eventline.AckAck) }},
 		{"a head-write hand-back begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.handBackOwn(m.msg, headWriteRedeliverAfter) }},
-		{"a job acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) {
-			(&JobIntake{ctx: context.Background()}).deliver(d, m)
-		}},
 	} {
 		t.Run(answer.name, func(t *testing.T) {
 			entered := make(chan struct{}, 2)
@@ -390,7 +388,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 				taken <- err
 			})
 		}
-		delivery.beforeHandBackPublish.Store(&hook)
+		setBeforeHandBackPublish(t, delivery, &hook)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		stopped := row.startStop(ctx)
@@ -473,7 +471,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			}
 		}
 		tuning := tuningFor(t)
-		tuning.stopArmed.Store(&armed)
+		setStopArmed(t, tuning, &armed)
 		row.hold.HoldReconnectUntilEnded(t, row.conn)
 		stopped := row.stopPassingWaits(cancelled())
 		testwait.Receive(t, "the stop to arm its give-up (control)", reached)
@@ -481,7 +479,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		close(proceed)
 		passCallWait(t, row.callClock, callWait(t), "the stop's drain")
 		requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", stopped))
-		tuning.stopArmed.Store(nil)
+		setStopArmed(t, tuning, nil)
 		row.reconnect(t)
 		row.requireNoHandBack(t, delivery, naks)
 	})

@@ -112,19 +112,19 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		Status: 200, Phase: contracts.RepairPhaseObject, BackfillStartedAt: readAt, Body: suite(901, repairUnheldCommit)})
 	publish(contracts.RepairInput{Kind: contracts.GithubCheckRun, ObjectID: 14, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
 		Status: 200, Phase: contracts.RepairPhaseObject, ListingLast: true, ListingResult: contracts.ListingChanged, Body: run(14, "tester", repairHeldCommit)})
-	status := func(id int, context, state, createdAt, login string) map[string]any {
-		return map[string]any{"id": id, "context": context, "state": state, "description": state, "target_url": "https://example.invalid/" + context,
-			"created_at": createdAt, "creator": map[string]any{"login": login, "id": id, "type": "Bot"}}
+	status := func(id int, context, state, createdAt string) contracts.StatusListEntry {
+		return contracts.StatusListEntry{ID: new(int64(id)), Context: &context, State: &state, Description: new(&state),
+			TargetURL: new(new("https://example.invalid/" + context)), CreatedAt: &createdAt}
 	}
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "deploy", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{
-			status(3002, "deploy", "success", "2026-12-20T01:07:00Z", "deployer"),
-			status(3001, "deploy", "failure", "2026-12-20T01:02:00Z", "checker"),
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{
+			status(3002, "deploy", "success", "2026-12-20T01:07:00Z"),
+			status(3001, "deploy", "failure", "2026-12-20T01:02:00Z"),
 		})})
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "preview", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{
-			status(3004, "preview", "pending", "2026-12-20T01:08:00Z", "previewer"),
-			status(3003, "preview", "success", "2026-12-20T01:03:00Z", "previewer-2"),
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{
+			status(3004, "preview", "pending", "2026-12-20T01:08:00Z"),
+			status(3003, "preview", "success", "2026-12-20T01:03:00Z"),
 		})})
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "deploy", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
 		Status: 200, Phase: contracts.RepairPhaseObject})

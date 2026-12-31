@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A host's `gap` can answer `"stored"` once it has stored the notice. `createConsumerDelivery` then
+    offers the snapshot to `persist` with the frame that told of the gap or the replaced stream, and
+    a restart from that snapshot does not tell of the same loss again. For a host that answers
+    nothing, as the Claude Code and Codex channel server does, the place moves as before.
+time: 2026-12-29T05:55:00Z
+custom:
+    Issue: INFRA-7923

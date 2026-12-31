@@ -334,7 +334,7 @@ func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch
 		if errors.Is(after, nats.ErrMaxSubscriptionsExceeded) {
 			return after, true
 		}
-		if sameError(after, before) {
+		if SameError(after, before) {
 			return nil, true
 		}
 		if refused, ok := readSubscriptionRefusal(after); ok && refused.subject == probe {

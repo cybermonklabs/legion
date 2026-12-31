@@ -119,13 +119,12 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
+export function isKeyOfAnotherRequest(error: unknown): boolean {
+  return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
+}
+
 function refusedByItsHandler(ending: Error): boolean {
-  return (
-    ending instanceof ApiError &&
-    !ending.beforeKey &&
-    ending.code !== undefined &&
-    ending.code !== IDEMPOTENCY_KEY_REUSED
-  );
+  return ending instanceof ApiError && !ending.beforeKey && ending.code !== undefined;
 }
 
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
@@ -144,6 +143,10 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   return (
     refusal instanceof SendStoppedError || (refusal instanceof Error && unseenBefore.has(refusal))
   );
+}
+
+export function mayStandUnderAnotherKey(refusal: Error): boolean {
+  return unseenBefore.get(refusal) === "elsewhere";
 }
 
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
@@ -168,7 +171,7 @@ export function retryNote(
   words?: RetryWords
 ): string {
   if (!keyed) return UNKEYED_RETRY_NOTE;
-  const elsewhere = unseenBefore.get(refusal) === "elsewhere";
+  const elsewhere = mayStandUnderAnotherKey(refusal);
   if (retriesUnderItsKey(refusal)) {
     return elsewhere ? (words?.perhaps ?? secondTimeNote(made)) : sameKeyRetryNote(made);
   }
@@ -179,8 +182,8 @@ export function retryNote(
 }
 
 export type StoppedControl =
-  | { readonly method: WriteMethod; readonly stopped: Error }
-  | { readonly again: string; readonly method: WriteMethod; readonly stopped: Error }
+  | (SentRequest & { readonly stopped: Error })
+  | (SentRequest & { readonly again: string; readonly stopped: Error })
   | { readonly anew: string; readonly stopped?: SendStoppedError };
 
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
@@ -192,7 +195,7 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
     return `${lead} ${control.anew}`;
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
-  const note = retryNote(goesUnderKey({ method: control.method }), control.stopped, made);
+  const note = retryNote(goesUnderKey(control), control.stopped, made);
   return `${lead}${pressed} ${note}`;
 }
 
@@ -349,6 +352,10 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
+        if (isKeyOfAnotherRequest(error)) {
+          unseen = "elsewhere";
+          leftOpen?.(unseen);
+        }
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }

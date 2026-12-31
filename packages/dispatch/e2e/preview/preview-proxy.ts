@@ -6,6 +6,7 @@ import {
   relayWebSocket,
   requestBody,
   upstreamUrl,
+  withPolicyAt,
 } from "../http-relay";
 
 function required(name: string): string {
@@ -60,7 +61,11 @@ const listener = Bun.serve<RelaySocket>({
       });
       return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
     }
-    const relayed = await relayHttp(request, url, headers, await requestBody(request));
+    const relayed = withPolicyAt(
+      host,
+      target.host,
+      await relayHttp(request, url, headers, await requestBody(request))
+    );
     const location = relayed.headers.get("location") ?? "";
     if (!location.startsWith(`${target.origin}/`)) return relayed;
     const rewritten = new Headers(relayed.headers);

@@ -6,6 +6,7 @@ import {
   describe,
   expect,
   jest,
+  onTestFinished,
   setSystemTime,
   test,
 } from "bun:test";
@@ -379,6 +380,7 @@ const handoffs: {
   body: string;
   step_session?: string;
 }[] = [];
+const retractions = new Map<string, { reason: string; actor: unknown; created_at: string }>();
 const keptText = (markdown: string): Response =>
   Response.json({ markdown: markdown.endsWith("\n") ? markdown : `${markdown}\n` });
 let roundTrip: (
@@ -480,10 +482,10 @@ const server = Bun.serve({
         },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/results/dry-run" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/results/dry-run" && request.method === "POST") {
       return Response.json({ line: RESULT_DRY_RUN_LINE });
     }
-    if (pathname === "/api/v1/issues/DSP-1/results" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/results" && request.method === "POST") {
       return Response.json(
         {
           line: RESULT_DRY_RUN_LINE,
@@ -618,9 +620,25 @@ const server = Bun.serve({
         ],
       });
     }
-    const handoffWrite = pathname.match(/^\/api\/v1\/issues\/DSP-1\/handoffs\/([a-z-]+)$/);
-    if (handoffWrite !== null && request.method === "POST") {
-      const phase = handoffWrite[1] ?? "";
+    const retracting = pathname.match(/^\/api\/v2\/results\/([^/]+)\/state$/)?.[1];
+    if (retracting !== undefined && request.method === "PUT") {
+      const { reason, actor } = body;
+      const standing = retractions.get(retracting);
+      if (standing !== undefined && standing.reason !== reason) {
+        return Response.json(
+          { code: "RESULT_RETRACTED", error: `result ${retracting} was retracted already.` },
+          { status: 409 }
+        );
+      }
+      const created_at = `2026-10-26T00:00:0${retractions.size + 1}Z`;
+      const retracted = standing ?? { reason, actor, created_at };
+      retractions.set(retracting, retracted);
+      return Response.json(
+        routeAnswer("PUT /api/v2/results/{id}/state", { id: retracting, retracted })
+      );
+    }
+    if (pathname === "/api/v2/issues/DSP-1/handoffs" && request.method === "POST") {
+      const { phase } = body;
       const record = {
         id: `00000000-0000-4000-8000-00000000000${handoffs.length + 1}`,
         issue_key: "DSP-1",
@@ -634,20 +652,17 @@ const server = Bun.serve({
       const { body: _, ...summary } = record;
       return Response.json(summary, { status: 201 });
     }
-    const handoffLatest = pathname.match(/^\/api\/v1\/issues\/DSP-1\/handoffs\/([a-z-]+)\/latest$/);
-    if (handoffLatest !== null) {
-      const latest = handoffs.filter((handoff) => handoff.phase === handoffLatest[1]).at(-1);
-      return latest === undefined
-        ? Response.json(
-            { code: "HANDOFF_NOT_FOUND", error: `issue DSP-1 has no ${handoffLatest[1]} handoff` },
-            { status: 404 }
-          )
-        : Response.json(latest);
+    const phase = searchParams.get("phase");
+    if (pathname === "/api/v2/issues/DSP-1/handoffs" && phase !== null) {
+      expect(search).toBe(`?phase=${phase}&sort=-version&limit=1&include=body`);
+      const items = handoffs.filter((handoff) => handoff.phase === phase).reverse();
+      return Response.json({ items: items.slice(0, 1), total: items.length, limit: 1, offset: 0 });
     }
-    if (pathname === "/api/v1/issues/DSP-1/handoffs") {
-      return Response.json(handoffs.map(({ body: _, ...summary }) => summary).reverse());
+    if (pathname === "/api/v2/issues/DSP-1/handoffs") {
+      const items = handoffs.map(({ body: _, ...summary }) => summary).reverse();
+      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
     }
-    const byId = handoffs.find((handoff) => pathname === `/api/v1/handoffs/${handoff.id}`);
+    const byId = handoffs.find((handoff) => pathname === `/api/v2/handoffs/${handoff.id}`);
     if (byId !== undefined) return Response.json(byId);
     if (pathname === "/v1/interests/ses-1") return interests();
     if (pathname.endsWith("/answers")) {
@@ -679,6 +694,7 @@ beforeEach(() => {
   blocksServer = { tableRows: true };
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
+  retractions.clear();
   specResultQueries.length = 0;
   specRunReads = storedRunReads;
   searchQueries.length = 0;
@@ -1192,7 +1208,7 @@ describe("the dispatch CLI", () => {
   });
 
   test("handoff-write reports 503 CHECK_STATES_UNSETTLED without retrying into a later settle", async () => {
-    const path = "/api/v1/issues/DSP-1/handoffs/test";
+    const path = "/api/v2/issues/DSP-1/handoffs";
     const argv = ["handoff-write", "DSP-1", "--phase", "test", "--body-file", "-"];
     const keys: string[] = [];
     const inFlight = {
@@ -1449,7 +1465,7 @@ describe("the dispatch CLI", () => {
       `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nResult line:\n${RESULT_DRY_RUN_LINE}\n\n${RESULT_BODY_NOTE}\n`
     );
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "POST /api/v1/issues/DSP-1/results/dry-run",
+      "POST /api/v2/issues/DSP-1/results/dry-run",
     ]);
     const { issue: _, ...body } = args;
     expect(requests[0]?.body).toMatchObject(body);
@@ -1480,9 +1496,9 @@ describe("the dispatch CLI", () => {
     expect({ code: dry.code, stderr: dry.stderr }).toEqual({ code: 0, stderr: unsent });
 
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "POST /api/v1/issues/DSP-1/results",
-      "POST /api/v1/issues/DSP-1/results",
-      "POST /api/v1/issues/DSP-1/results/dry-run",
+      "POST /api/v2/issues/DSP-1/results",
+      "POST /api/v2/issues/DSP-1/results",
+      "POST /api/v2/issues/DSP-1/results/dry-run",
     ]);
     const { issue: _, ...fields } = RESULT_ARGS;
     for (const request of requests) {
@@ -1500,6 +1516,30 @@ describe("the dispatch CLI", () => {
     expect(record.stderr).toStartWith("dispatch: ");
     expect(dry).toEqual(record);
     expect(requests).toEqual([]);
+  });
+
+  test("dispatch result --retract sent again with the same reason prints the retraction that stands, exit 0", async () => {
+    const retract = (reason: string) =>
+      run(["result", "--retract", "res-2", "--reason", reason], omp);
+    const first = await retract("The run was wrong.");
+    expect(first).toEqual({
+      code: 0,
+      stdout:
+        "Retracted result res-2. session ses-1 retracted it at 2026-10-26T00:00:01Z. The reason: The run was wrong.\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.\n",
+      stderr: "",
+    });
+    expect(await retract("The run was wrong.")).toEqual(first);
+    const other = await retract("The run read another head.");
+    expect(other.code).toBe(1);
+    expect(other.stdout).toContain("RESULT_RETRACTED: result res-2 was retracted already.");
+    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual(
+      Array.from({ length: 3 }, () => "PUT /api/v2/results/res-2/state")
+    );
+    expect(requests[0]?.body).toMatchObject({
+      state: "retracted",
+      reason: "The run was wrong.",
+      actor: { kind: "session", id: "ses-1" },
+    });
   });
 
   test("dispatch result --retract --dry-run prints the arguments and sends nothing", async () => {
@@ -3551,7 +3591,7 @@ describe("the dispatch CLI", () => {
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
     const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran";
+      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -3712,7 +3752,7 @@ describe("dispatch api", () => {
     ]);
   });
 
-  test("refuses a path outside /api/v1, naming it, exit 2, and sends nothing", async () => {
+  test("refuses a path that leaves /api/v1, naming it, exit 2, and sends nothing", async () => {
     const outside = ["/api/v1/%2E%2e/healthz", "/api/v1/issues\\..\\..\\healthz"];
     for (const path of outside) {
       const { code, stdout } = await run(["api", "--path", path], session);
@@ -4308,10 +4348,33 @@ describe("the dispatch CLI's envoy.json", () => {
 describe("the dispatch CLI's subscription note", () => {
   const note =
     "(not subscribed to DSP-1; envoy_subscribe notifications.dispatch.issue.DSP.DSP-1.> for every event on it)";
-  const withListener = { ...omp, ENVOY_URL: `http://127.0.0.1:${server.port}` };
-  const post = () => run(["message", "--issue", "DSP-1", "--body", "hello"], withListener);
+  const LISTENER_TOKEN = fixtureSecret("envoy");
+  const withListener = {
+    ...omp,
+    ENVOY_URL: `http://127.0.0.1:${server.port}`,
+    ENVOY_TOKEN: LISTENER_TOKEN,
+  };
+  const message = ["message", "--issue", "DSP-1", "--body", "hello"];
   const listed = (topics: readonly string[]) => () =>
     Response.json({ session_id: "ses-1", machine_id: "m", dir: "/", topics });
+  const recordingListener = (answer: () => Response) => {
+    const heard: { path: string; authorization: string | null }[] = [];
+    const listener = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        heard.push({
+          path: new URL(request.url).pathname,
+          authorization: request.headers.get("Authorization"),
+        });
+        return answer();
+      },
+    });
+    onTestFinished(() => {
+      listener.stop(true);
+    });
+    return { url: `http://127.0.0.1:${listener.port}`, heard };
+  };
 
   test("a write names its issue only when the listener says none of the session's topics covers it", async () => {
     for (const [label, answer, noted] of [
@@ -4327,7 +4390,7 @@ describe("the dispatch CLI's subscription note", () => {
     ] as const) {
       interests = answer;
       requests.length = 0;
-      const { code, stdout } = await post();
+      const { code, stdout } = await run(message, withListener);
       expect(code).toBe(0);
       expect([label, stdout.includes(note), stdout.includes("not subscribed")]).toEqual([
         label,
@@ -4339,10 +4402,53 @@ describe("the dispatch CLI's subscription note", () => {
   });
 
   test("with Envoy off, a write says nothing about subscriptions and asks no listener", async () => {
-    const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "hello"], omp);
+    const { code, stdout } = await run(message, omp);
     expect(code).toBe(0);
     expect(stdout).not.toContain("not subscribed");
     expect(requests.some((request) => request.path.startsWith("/v1/interests/"))).toBe(false);
+  });
+
+  test("with no login for the listener, a write lands without the note and sends the listener nothing", async () => {
+    const listener = recordingListener(listed([]));
+    const { code, stdout } = await run(message, { ...omp, ENVOY_URL: listener.url });
+    expect(listener.heard).toEqual([]);
+    expect(code).toBe(0);
+    expect(stdout).toStartWith("Posted message message-1");
+    expect(stdout).not.toContain("not subscribed");
+  });
+
+  test("with a login that cannot be minted, a write lands without the note and sends the listener nothing", async () => {
+    onTestFinished(forgetBrokerClients);
+    const listener = recordingListener(listed([]));
+    const { code, stdout } = await run(message, {
+      ...omp,
+      ENVOY_URL: listener.url,
+      AGENT_SECRETS_URL: "http://broker.test",
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: join(stateDir, "absent"),
+    });
+    expect(listener.heard).toEqual([]);
+    expect(code).toBe(0);
+    expect(stdout).toStartWith("Posted message message-1");
+    expect(stdout).not.toContain("not subscribed");
+  });
+
+  test("a listener that refuses the session's login leaves the write reported as written, without the note", async () => {
+    for (const status of [401, 403]) {
+      const listener = recordingListener(() =>
+        Response.json({ error: "unauthorized" }, { status })
+      );
+      const { code, stdout } = await run(message, { ...withListener, ENVOY_URL: listener.url });
+      expect([status, code, stdout]).toEqual([
+        status,
+        0,
+        expect.stringMatching(/^Posted message message-1/),
+      ]);
+      expect(stdout).not.toContain("not subscribed");
+      expect(listener.heard).toEqual([
+        { path: "/v1/interests/ses-1", authorization: `Bearer ${LISTENER_TOKEN}` },
+      ]);
+    }
   });
 
   test("an ask names the subscribe line, in its result and its follow notice, only when no subscription covers the issue, reading the listener once", async () => {

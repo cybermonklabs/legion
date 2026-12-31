@@ -15,6 +15,11 @@ exports_files(
     visibility = ["//packages/envoy/alertrules:__pkg__"],
 )
 
+exports_files(
+    ["waiting-items-collector.test.yaml"],
+    visibility = ["//packages/envoy/infra/waitingmetrics:__pkg__"],
+)
+
 deadline_test(
     name = "test_rules",
     size = "small",
@@ -24,6 +29,7 @@ deadline_test(
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
         "delivery.rules.yaml",
+        "waiting-items-collector.test.yaml",
         "//:.github/ci-tools.yaml",
         "//:bazel_pins",
         "//packages/envoy/alertrules:all_files",
@@ -31,6 +37,7 @@ deadline_test(
         "//packages/envoy/cmd/catchup:testdata/served-series.txt",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "//packages/envoy/infra/waitingmetrics:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {

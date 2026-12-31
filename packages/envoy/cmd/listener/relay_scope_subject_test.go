@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -53,6 +50,7 @@ func (rig *relayScopeRig) open(t *testing.T, sessionID string, relay, socket []s
 	tap := startSessionStandIn(t, rig.owner.url, sessionID, nil)
 	rig.owner.deps.consumers.admissions.admit(sessionID, relay)
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.owner.storeProjects(t, sessionID, relay...)
 	return client, tap
 }
 
@@ -79,10 +77,7 @@ func (rig *relayScopeRig) store(t *testing.T, subject string, item contracts.Env
 func (rig *relayScopeRig) handOver(t *testing.T, previous, successor, subject string, item contracts.Envelope) {
 	t.Helper()
 	message := rig.store(t, subject, item, nil)
-	frame, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatalf("read the message's frame: %v", err)
-	}
+	frame := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, successor, frame, message); err != nil {
 		t.Fatalf("hand %s's message over to %s: %v", previous, successor, err)
 	}
@@ -116,14 +111,14 @@ func requireHosted(t *testing.T, client *relaySocketClient, eventID string) rela
 
 func (rig *relayScopeRig) requireWithheldAtTheSocket(t *testing.T, client *relaySocketClient, tap *sessionStandIn, sessionID, eventID, scope string) {
 	t.Helper()
+	marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	sent := tapNext(t, tap)
 	if sent.item.EventID != eventID {
-		t.Fatalf("the relay's next frame carries %s, want the copy %s", sent.item.EventID, eventID)
+		t.Fatalf("the relay's next frame carries %s, want the copy %s, before the marker %s", sent.item.EventID, eventID, marker.EventID)
 	}
 	if got := sent.msg.Header.Values(scopeSubjectHeader); len(got) != 1 || got[0] != scope {
 		t.Errorf("the relay's frame of %s names %s %q, want %s", eventID, scopeSubjectHeader, got, scope)
 	}
-	marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireHosted(t, client, marker.EventID)
 	tapNext(t, tap)
 }
@@ -151,10 +146,11 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		const session = "ses_scope_projected"
 		client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 		hidden := relaySocketOtherProject + "-2"
+		answered, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+		requireHosted(t, client, answered.EventID)
+		tapNext(t, tap)
 		form := formSubject(t, relaySocketProject, session)
-		data := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
-			Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-		}}), contracts.AgentSubject(relaySocketProject, session), "")
+		data := withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+hidden), contracts.AgentSubject(relaySocketProject, session))
 		if _, err := rig.owner.harness.client.JS().Publish(form, data); err != nil {
 			t.Fatalf("store the event on %s: %v", form, err)
 		}
@@ -307,16 +303,8 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		client.subscribeOwn(session)
 		rig.owner.deps.consumers.admissions.admit(session, []string{alpha, relaySocketProject})
 		rig.owner.subscribe(t, consumerRegistration(session, "epoch-1", contracts.DispatchIssueTopicPrefix+alpha+".>"))
-		author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
-		event := issueEvent(alpha, "comment.created", map[string]any{
-			"id": commentID, "author": author, "body": "Dispatch reopened this issue because " + hidden + " is open.",
-		})
-		event.Actor = author
-		item, _, err := outbox.Envelope(event, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		item.Topic = subject
+		rig.owner.storeProjects(t, session, alpha, relaySocketProject)
+		item := formsEnvelope(t, withTopic(t, dispatchFrame(t, "the outbox's copy of a status comment on ALPHA-1 naming "+hidden+" in its summary"), subject))
 		if _, err := rig.owner.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
 			t.Fatalf("store the comment on %s: %v", subject, err)
 		}

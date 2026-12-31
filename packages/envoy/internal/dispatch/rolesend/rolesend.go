@@ -16,7 +16,8 @@ import (
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
 // nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
 // listens for is Unavailable with no reason, and one that the role service answers with a bare status
-// is StatusAnswer.
+// is StatusAnswer. Send returns once ctx ends: a pass of the outbox that stops waits for its answer,
+// and nothing but ctx can end it.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
@@ -41,11 +42,11 @@ type Request struct {
 	Deadline func() time.Time
 }
 
-// Projects lists the project of an item and the project of the child issue that it is about, for
+// Projects lists the project of an item and the project of the second issue that it tells of, for
 // Request. Each may be empty.
-func Projects(own, childKey string) []string {
-	child, _ := contracts.IssueProject(childKey)
-	named := slices.DeleteFunc([]string{own, child}, func(project string) bool { return project == "" })
+func Projects(own, secondKey string) []string {
+	second, _ := contracts.IssueProject(secondKey)
+	named := slices.DeleteFunc([]string{own, second}, func(project string) bool { return project == "" })
 	slices.Sort(named)
 	return slices.Compact(named)
 }

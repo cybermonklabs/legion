@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
+# gazelle:build_tags testhooks
+
 # keep
 ALONE = [
     "TestAStandbyTakesAFreeHoldWithNoNotification",
@@ -13,6 +14,9 @@ go_library(
         "bodies.go",
         "entries.go",
         "fill.go",
+        "fill_nohooks.go",
+        "fill_testhooks.go",
+        "loadsignal.go",
         "pause.go",
         "reread.go",
         "restore.go",
@@ -28,9 +32,9 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/poolguard",
@@ -47,9 +51,12 @@ go_test(
         "corrections_test.go",
         "entries_test.go",
         "entry_count_lexemes_test.go",
+        "fill_hooks_test.go",
+        "fill_nohooks_test.go",
         "fill_test.go",
         "hold_test.go",
         "inventory_test.go",
+        "loadsignal_test.go",
         "lock_waits_test.go",
         "main_test.go",
         "pause_test.go",
@@ -61,7 +68,9 @@ go_test(
         "rollback_cancellation_test.go",
         "run_backoff_test.go",
         "specvectors_test.go",
+        "sweep_plan_test.go",
         "templates_test.go",
+        "to_horizon_test.go",
     ],
     args = [
         "-test.skip",
@@ -87,7 +96,6 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
@@ -99,8 +107,8 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -116,7 +124,6 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/textversions/textversions_alone_test.tsv",
     deadline = 600,
-    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server textversions_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",

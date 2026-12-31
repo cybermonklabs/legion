@@ -79,7 +79,9 @@ export function SubscribedAgents({
             <span title={tooltips ? subscriber.session_id : undefined}>
               <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
             </span>
-            <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
+            {subscriber.last_seen === 0 ? null : (
+              <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
+            )}
             {subscriber.removable ? null : page === null ? (
               <span className="text-xs italic">via {subscriber.via}</span>
             ) : (
@@ -102,6 +104,7 @@ export function SubscribedAgents({
                 onPress={() => setConfirming(subscriber)}
                 refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
                 refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
+                tabIndex={subscriber.removable ? undefined : -1}
               >
                 {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
               </RefusableButton>

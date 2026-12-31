@@ -41,7 +41,7 @@ func Configs() map[string]nats.StreamConfig {
 		bus.Stream: {
 			Subjects: []string{
 				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", bus.PrivateLegionWakeSubjects(),
+				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", "private.*." + bus.LegionWakeTopic,
 			},
 			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
 		},

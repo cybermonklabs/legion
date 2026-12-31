@@ -52,7 +52,7 @@ type presenceWriter struct {
 }
 
 func presentEntry(body listenerwire.SubscribeRequest, machineID string) session.SessionEntry {
-	entry := sessionEntryFromSubscribe(body, machineID, sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})
+	entry := sessionEntryFromSubscribe(body, machineID, sessionDeliveryOutcome{}, session.TokenProjects{}, false, session.SessionEntry{})
 	entry.SessionID = body.SessionID
 	return entry
 }

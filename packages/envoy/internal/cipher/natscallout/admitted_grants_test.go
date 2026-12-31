@@ -31,21 +31,33 @@ const (
 
 func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	t.Helper()
+	project := reviewedProject
+	if kind == config.NATSEdgeListener {
+		project = reviewedEdgeProject
+	}
+	return admittedGrantsOf(t, fixtureInventory(t), kind, project, phases)
+}
+
+func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kind config.NATSServiceKind, project string, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
+	t.Helper()
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
-		entry.AllProjects, entry.Projects = false, []string{reviewedEdgeProject}
+		entry.AllProjects, entry.Projects = false, []string{project}
 	} else if kind == config.NATSProofFrontier {
-		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{reviewedProject}
+		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{project}
 	}
 	var admitted []natsgrant.Permissions
-	inventory := fixtureInventory(t)
+	account := config.GlobalNATSAccount
+	if kind == config.NATSConnectionCut {
+		account = natslayout.SystemAccount
+	}
 	admit := func(owner natsgrant.ConsumerOwner, grant natsgrant.Permissions) {
 		scoped, err := scopeGrant(entry, grant)
 		if err != nil {
 			return
 		}
 		grant = issued(inventory, Decision{Grant: scoped, Owner: owner, Families: familiesOf(kind)})
-		if guard(config.GlobalNATSAccount, Decision{Grant: grant}) == nil {
+		if guard(account, Decision{Grant: grant}) == nil {
 			admitted = append(admitted, grant)
 		}
 	}
@@ -71,7 +83,7 @@ const admittedOnNative = "session ses_a on native"
 func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	t.Helper()
 	var admitted []admittedGrant
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		for _, phase := range operatorPhases {
 			for _, grant := range admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase}) {
 				admitted = append(admitted, admittedGrant{fmt.Sprintf("%s (%s)", kind, phase), grant})
@@ -82,7 +94,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 		}
 	}
 	session := newSession(t, "ses_a", time.Hour)
-	onNative, err := Decide(t.Context(), Deps{Introspect: introspector(session), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession}, nil, session.request(t, "nonce"))
+	onNative, err := Decide(t.Context(), Deps{Introspect: introspector(session), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil)}, nil, session.request(t, "nonce"))
 	require.NoError(t, err)
 	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, session)}, admittedGrant{admittedOnNative, onNative.Grant})
 }
@@ -125,11 +137,12 @@ func catchupSessionPublishes(grant natsgrant.Permissions) []string {
 
 // At each step and in each hold phase, no client this service places in CLIENTS publishes on
 // catch-up's session subjects: an allow entry that meets them outside a deny covering that meeting is
-// refused. The clients are the service user of every kind that has a grant at the hub, a session and
-// ClickHouse's reader, each as this service answers it. A session on native has such a subject, so
-// this service refuses it there. Each grant that this service admits with no step, wherever a step
-// would place its client, is held to the same, but for that session's: it publishes the subjects that
-// this test names, under its own id and its own context, and no other.
+// refused. The clients are a session, ClickHouse's reader and the service user of every kind config
+// declares, each as this service answers it, but for connection-cut, which no step places in CLIENTS
+// and a hold refuses. A session on native has such a subject, so this service refuses it there. Each
+// grant that this service admits with no step, wherever a step would place its client, is held to the
+// same, but for that session's: it publishes the subjects that this test names, under its own id and
+// its own context, and no other.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	allowed := map[string][]string{
@@ -138,10 +151,12 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	for _, admitted := range everyAdmittedGrant(t) {
 		require.Equal(t, allowed[admitted.name], catchupSessionPublishes(admitted.grant), "the catch-up session subjects that %s publishes", admitted.name)
 	}
-	kinds := hubServiceKinds(t)
+	kinds := config.NATSServiceKinds()
 	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
 	for _, kind := range kinds {
-		occupants = append(occupants, serviceOccupant(kind))
+		if kind != config.NATSConnectionCut {
+			occupants = append(occupants, serviceOccupant(kind))
+		}
 	}
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
@@ -149,6 +164,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 			r := newPlacementRig(t, kinds...)
 			onNative := *r
 			onNative.deps.Paths, onNative.deps.NativeGrant = onPath(sessionpath.Native), natsgrant.NativeSession
+			onNative.deps.Lists = listAnswer("a-list", nil, nil)
 			for _, phase := range operatorPhases {
 				r.setPhase(t, phase)
 				onNative.refusedAs(t, labelPathTryAgain, sessionOccupant, tag)

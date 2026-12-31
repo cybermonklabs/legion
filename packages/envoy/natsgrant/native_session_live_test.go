@@ -57,13 +57,14 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 
 	ownPublishes := []string{
 		"envoy.catchup.v1.heartbeat" + own, "envoy.roles.v1.send" + own, "envoy.roles.v1.claim" + own,
-		"_INBOX.x.ses_a.x", "agentstream.ses_a.frames",
+		"_INBOX.x.ses_a.x", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.x",
 	}
 	foreignPublishes := []string{
 		"envoy.catchup.v1.heartbeat" + anotherSession, "envoy.catchup.v1.heartbeat" + anotherContext, "envoy.catchup.v1.heartbeat" + own + ".x",
 		"envoy.catchup.v1.mail" + own, "envoy.roles.v1.send" + anotherSession, "envoy.roles.v1.send" + anotherContext, "envoy.roles.v1.claim" + anotherSession, "envoy.roles.v1.claim" + anotherContext, "envoy.roles.v1.pass.send",
 		"_INBOX_envoy" + own + ".catchup.x", "_INBOX_envoy" + own + ".roles.x", "_INBOX.x", "_INBOX.x.ses_b.x",
 		"envoy.live" + own, "agentstream.ses_a.control", "agentstream.ses_b.frames", "notifications.envoy.deliver.ses_a", "$JS.API.x",
+		"envoy.acp.ses_b.up.x", "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.x",
 	}
 	for _, patterns := range storedByStream(t) {
 		for _, pattern := range patterns {
@@ -72,13 +73,17 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 	}
 	slices.Sort(foreignPublishes)
 	foreignPublishes = slices.Compact(foreignPublishes)
-	ownSubscribes := []string{"_INBOX_envoy" + own + ".catchup.>", "_INBOX_envoy" + own + ".roles.>", "envoy.live" + own, "agentstream.ses_a.control"}
+	ownSubscribes := []string{
+		"_INBOX_envoy" + own + ".catchup.>", "_INBOX_envoy" + own + ".roles.>", "envoy.live" + own, "agentstream.ses_a.control",
+		"envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*",
+	}
 	foreignSubscribes := []string{
 		"notifications.envoy.deliver.ses_a", "notifications.>", "_INBOX.>", "_INBOX_envoy" + own + ".>",
 		"_INBOX_envoy" + anotherSession + ".catchup.>", "_INBOX_envoy" + anotherContext + ".catchup.>",
 		"_INBOX_envoy" + anotherSession + ".roles.>", "_INBOX_envoy" + anotherContext + ".roles.>",
 		"envoy.live" + anotherSession, "envoy.live" + anotherContext, "envoy.catchup.v1.heartbeat" + own,
 		"agentstream.ses_a.frames", "agentstream.ses_b.control",
+		"envoy.acp.ses_b.open", "envoy.acp.ses_b.down.*", "envoy.acp.ses_a.up.*",
 	}
 	for _, row := range []struct {
 		name               string

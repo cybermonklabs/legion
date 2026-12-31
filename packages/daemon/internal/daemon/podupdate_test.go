@@ -69,6 +69,8 @@ type podUpdateRole struct {
 	serving    uint64
 	given      int64
 	agent      claim.Role
+	// owes gives the claim a task its process has not taken.
+	owes bool
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -157,6 +159,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 				signalled := podUpdateStart
 				c.UpdateSignalledAt = &signalled
 			}
+		}
+		if role.owes {
+			c.Pending = owedTask(token)
 		}
 		claims = append(claims, c)
 	}
@@ -507,6 +512,12 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.t.Helper()
+	r.displacedFor(role, pod)
+	r.registerInto(role, pod)
+}
+
+func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
+	r.t.Helper()
 	token := r.tokens[role]
 	ended := r.claimOf(role).Locator
 	if ended == nil {
@@ -519,7 +530,6 @@ func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
 	}})
-	r.registerInto(role, pod)
 }
 
 func (r *podUpdateRig) registerInto(role claim.Role, pod string) {
@@ -1678,9 +1688,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 		t.Run(tc.runtimeName, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
 				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1},
+					contract: podUpdateContract - 1, owes: true},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1},
+					contract: podUpdateContract - 1, owes: true},
 			)
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}

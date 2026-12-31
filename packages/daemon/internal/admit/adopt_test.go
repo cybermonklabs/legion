@@ -274,7 +274,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			unstarted.Phase = phase.Admitted
 			putIssue(t, pool, unstarted)
 			applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
+				Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
 				HandedOver: handed, DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
 		}},
 		{name: "a closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -287,7 +287,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 				DispatchStatus: "done", Rank: "B", TakenBack: true, LastDispatchSeq: 1})
 			confirmNeverMerged(t, pool, child)
 			applyMirrored(t, pool, admission, "person-reopens", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
+				Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
 				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
 		}},
 	} {
@@ -307,7 +307,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 
 			confirmNeverMerged(t, pool, old)
 			applyMirrored(t, pool, admission, "old-readmitted", intake.DispatchIssue{Key: old, ResolvedRepo: "acme/widgets", Seq: 3,
-				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed}, admission.engine)
+				Type: "issue.updated", Status: "todo", StatusChanged: true, Title: old, Rank: "A", HandedOver: handed}, admission.engine)
 			if got := issue(t, pool, child); !reflect.DeepEqual(got, left) {
 				t.Fatalf("%s after %s's re-admission = %#v, want it untouched as %#v", child, old, got, left)
 			}
@@ -359,7 +359,7 @@ func TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases(t *testing.T) {
 		t.Fatalf("held %s = %#v, want it left its own root at generation 1", child, got)
 	}
 
-	applyFact(t, pool, admission, "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5})
+	applyFact(t, pool, admission, "position-reached", consumerAt(admission, 5, false))
 	if admission.Held() {
 		t.Fatal("the hold is still standing once the consumer reached its position")
 	}

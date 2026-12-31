@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The search index `search_items_search` is `gin (project_key, kind, search)` (btree_gin) in place
+  of `gin (search)`, so the near-copy gate's and the related-item check's lookup of a word reads
+  only the creating project's rows of one kind; the check names its project so the index's first
+  key narrows each lookup. `store.BuildSearchIndexes` now tells each search index by its definition
+  (`pg_get_indexdef`) as well as its name: an index valid under its name with another definition
+  is replaced under that name. The build makes the new definition under `<name>_next` while the
+  old index serves, moves the old index to `<name>_old` and the new one onto the name in one
+  transaction, then drops the old one concurrently, so a search of this release or the one before
+  finds the name at every moment, and the release before, which tells an index by its name, builds
+  nothing after it. A later build finishes a swap whose new index stands valid, builds again one
+  left not valid, and drops what a swap left under either name; `store.SearchIndexesReady` is
+  false until then, so the boot leaves the replacement to the background build on a large table.
+  Its per-index results distinguish an index built during the call from a finished swap that
+  reused an already-valid temporary index, and retain completed results before an error.
+time: 2026-12-20T16:08:04Z
+custom:
+  Issue: INFRA-7302

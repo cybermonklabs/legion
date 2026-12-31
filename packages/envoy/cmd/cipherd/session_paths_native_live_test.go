@@ -141,8 +141,12 @@ func TestAReleaseBuildGivesANamedSessionOnNativeItsRights(t *testing.T) {
 	t.Cleanup(service.Close)
 
 	p := s.session(t, name)
-	p.requireAdmittedOn(t, "legacy")
-	contextID := p.contextID()
+	token, _, _ := p.token(t, s.brokers[0])
+	p.admitted(t, token, "legacy").Close()
+	contextID, err := p.contextOf(token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	oldRights, err := natsgrant.Session(name)
 	if err != nil {
 		t.Fatal(err)

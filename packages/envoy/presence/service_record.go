@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -72,6 +73,7 @@ func LastServiceRecord(ctx context.Context, conn *nats.Conn) (ServiceRecord, err
 		return ServiceRecord{}, failure(op, err, nil, nil)
 	}
 	message, err := js.GetLastMsg(presenceStream, serviceRecordSubject, nats.DirectGet(), nats.Context(ctx))
+	eventline.APIError("LastServiceRecord", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrNoResponders) {
 		return ServiceRecord{}, &Outage{Op: op, Err: whatTheBucketLacks(ctx, conn)}
 	}

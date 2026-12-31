@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -285,7 +287,7 @@ func callOf[Q, A any](a *agent, verb string, ask Q, encode func(Q) ([]byte, erro
 	if err != nil {
 		a.r.t.Fatal(err)
 	}
-	answer := a.r.ask(a.by.conn, subject, nats.Header{native.RoleAuthorityHeader: {string(authority)}}, request)
+	answer := a.r.ask(a.by.conn, subject, nats.Header{rolecaller.AuthorityHeader: {string(authority)}}, request)
 	decoded, err := decode(answer.Data)
 	if err != nil {
 		a.r.t.Fatalf("%s hears %q on %s: %v", a.by.identity, answer.Data, subject, err)
@@ -560,7 +562,7 @@ func (r *rig) noticesFor(session, id string) []string {
 	r.t.Helper()
 	var texts []string
 	for _, m := range r.stored("notifications.envoy.notice.*." + session) {
-		if why := bus.LaneMessageRefusal(bus.StoredMessage{Subject: m.Subject, HeaderBlock: r.headerBlock(m)}); why != "" {
+		if why := copyrules.LaneMessageRefusal(m.Subject, r.headerBlock(m)); why != "" {
 			r.t.Errorf("a listener refuses the notice on %s: %s", m.Subject, why)
 		}
 		if text := textOf(r.t, string(m.Data)); strings.Contains(text, id) {

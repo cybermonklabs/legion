@@ -13,6 +13,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/compose"
+	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	"authelia.com/provider/oauth2/handler/rfc8693"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -73,7 +74,13 @@ type exchangeAccessTokenHandler struct {
 }
 
 func exchangeAccessTokenTypeFactory(config oauth2.Configurator, storage, strategy any) any {
-	return &exchangeAccessTokenHandler{compose.RFC8693AccessTokenTypeFactory(config, storage, strategy).(*rfc8693.AccessTokenTypeHandler)}
+	handler := compose.RFC8693AccessTokenTypeFactory(config, storage, strategy).(*rfc8693.AccessTokenTypeHandler)
+	now := strategy.(*codeStrategy).accessTokenNow
+	if now == nil {
+		return &exchangeAccessTokenHandler{handler}
+	}
+	handler.CoreStrategy = accessTokenExchangeStrategy{CoreStrategy: handler.CoreStrategy, now: now, lifespan: handler.AccessTokenLifespan}
+	return &accessTokenExchangeHandler{exchangeAccessTokenHandler: &exchangeAccessTokenHandler{handler}, now: now}
 }
 
 func (h *exchangeAccessTokenHandler) HandleTokenEndpointRequest(ctx context.Context, request oauth2.AccessRequester) error {
@@ -82,6 +89,26 @@ func (h *exchangeAccessTokenHandler) HandleTokenEndpointRequest(ctx context.Cont
 		return oauth2.ErrInvalidRequest.WithHint("An access-token actor is accepted only beside a registered-session subject.")
 	}
 	return h.AccessTokenTypeHandler.HandleTokenEndpointRequest(ctx, request)
+}
+
+type accessTokenExchangeStrategy struct {
+	hoauth2.CoreStrategy
+	now      func() time.Time
+	lifespan time.Duration
+}
+
+func (s accessTokenExchangeStrategy) GenerateAccessToken(ctx context.Context, request oauth2.Requester) (string, string, error) {
+	request.GetSession().SetExpiresAt(oauth2.AccessToken, s.now().UTC().Add(s.lifespan))
+	return s.CoreStrategy.GenerateAccessToken(ctx, request)
+}
+
+type accessTokenExchangeHandler struct {
+	*exchangeAccessTokenHandler
+	now func() time.Time
+}
+
+func (h *accessTokenExchangeHandler) PopulateTokenEndpointResponse(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder) error {
+	return h.exchangeAccessTokenHandler.PopulateTokenEndpointResponse(ctx, request, accessTokenResponder{AccessResponder: response, request: request, now: h.now})
 }
 
 type registeredSessionHandler struct {
@@ -135,7 +162,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if len(projects) != 1 || projects[0] != entry.Project || subject.Job.Listed() && subject.Job.Scope() != exchange.ProjectScopeNamed {
 		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current project differs from the daemon's project.")
 	}
-	if _, err := exchange.ResolveSession(subject.Session, name, principal); err != nil {
+	if _, err := subject.Session.Resolve(name, principal); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectSessionMismatch, fmt.Sprintf("The subject session was refused: %s.", err))
 	}
 	session := oauthstore.NewExchangeSession()
@@ -145,7 +172,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	session.Subject, session.Username = name, principal
 	session.Principal, session.Registrar = principal, account
 	session.VerifiedIssuer = evidence.Issuer
-	session.DelegatingSession = entry.Session
+	session.DelegatingSession = string(entry.Session)
 	session.AccessLifetime = delegationLifetime
 	service := ""
 	if subject.Person == "" {
@@ -228,7 +255,7 @@ func delegationDaemon(registry *identity.Registry, token delegationActorToken) (
 		return exchange.Listing{}, "", false
 	}
 	claims := token.claims
-	if token.clientID != oauthwire.ExchangeClientID || claims.Session != entry.Session || claims.ProjectScope != oauthwire.ProjectScopeNamed ||
+	if token.clientID != oauthwire.ExchangeClientID || claims.Session != string(entry.Session) || claims.ProjectScope != oauthwire.ProjectScopeNamed ||
 		!slices.Equal(claims.Projects, []string{entry.Project}) || claims.Person != entry.Person {
 		return exchange.Listing{}, "", false
 	}
@@ -244,7 +271,7 @@ func delegationDaemon(registry *identity.Registry, token delegationActorToken) (
 
 func legionDaemonEntry(registry *identity.Registry, principal string) (exchange.Listing, bool) {
 	entry, listed := registry.Policy().Listed(principal)
-	return entry, listed && entry.Project != "" && entry.Session == oauthwire.LegionDaemonSessionPrefix+entry.Project && !entry.Job.Listed()
+	return entry, listed && entry.Project != "" && string(entry.Session) == oauthwire.LegionDaemonSessionPrefix+entry.Project && !entry.Job.Listed()
 }
 
 func legionOwner(registry *identity.Registry, daemon string) string {
@@ -396,7 +423,7 @@ func (p *Provider) delegationActorName(actor oauth2.AccessRequester) string {
 	if exchange.DaemonNamed(name) {
 		principal := token.subject
 		entry, listed := p.exchange.Registry.Policy().Listed(principal)
-		if !listed || entry.Project == "" || entry.Session != name || name != oauthwire.LegionDaemonSessionPrefix+entry.Project {
+		if !listed || entry.Project == "" || string(entry.Session) != name || name != oauthwire.LegionDaemonSessionPrefix+entry.Project {
 			return "unverified"
 		}
 	}

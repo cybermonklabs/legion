@@ -21,7 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -46,7 +46,7 @@ type issueCreateClientsConfig struct {
 
 // If this test fails because it is brittle, delete it.
 func TestIssueCreateClientsLive(t *testing.T) {
-	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
+	for _, name := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; a skipped run is not a client proof", name)
 		}
@@ -97,7 +97,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	brokerFront := &receiverFront{credentials: map[string]struct{}{}}
 	brokerProxy := httptest.NewServer(brokerFront)
 	t.Cleanup(brokerProxy.Close)
-	brokerDatabase := cipherstoretest.URL(t)
+	brokerDatabase := ciphertest.BrokerDatabaseURL(t)
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
 		"BROKER_DATABASE_URL=" + brokerDatabase,
@@ -171,7 +171,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: binary, Env: settings, Without: omit, WebDist: web})
+		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: binary, EarlierBuild: binary == base, Env: settings, Without: omit, WebDist: web})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -257,6 +257,7 @@ func newIssueCreateClientsFront(conn *pgx.Conn) *issueCreateClientsFront {
 			}
 			f.wire.mu.Unlock()
 			request.SetURL(target)
+			request.Out.Host = request.In.Host
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {

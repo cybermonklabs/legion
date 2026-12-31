@@ -141,6 +141,7 @@ type replayOptions struct {
 }
 
 type replayFlags struct {
+	cmd                   string
 	inputs, mix, keysFile *string
 	rate, reads, uploads  *float64
 	from, to              *time.Duration
@@ -149,15 +150,16 @@ type replayFlags struct {
 
 func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 	return &replayFlags{
-		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required with -source replay)"),
-		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
+		cmd:      fs.Name(),
+		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required by replay-plan, and by run with -source replay)"),
+		rate:     fs.Float64("replay-rate", 0.05, "configured probability F of selecting each whole issue (0 < F <= 1); -replay-keys-file further restricts the selected issues, and CPU divided by F extrapolates only that restricted workload"),
 		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
 		mix:      fs.String("replay-read-mix", defaultReplayReadMix, "read action mix kind=weight,... over "+strings.Join(replayReadKinds, ", ")),
-		uploads:  fs.Float64("replay-uploads", 0.25, "share of named versions with a diff re-sent as a whole-document upload"),
+		uploads:  fs.Float64("replay-uploads", 0.25, "configured probability U of sending each named version event with a diff as a whole-document upload"),
 		from:     fs.Duration("replay-from", 0, "sub-window start, from the bundle's instant"),
 		to:       fs.Duration("replay-to", 39*time.Minute, "sub-window end, from the bundle's instant"),
 		roster:   fs.Int("replay-roster", 762, "sessions registered with the listener (the bundle's roster first)"),
-		keysFile: fs.String("replay-keys-file", "", "replay only the issues this file lists"),
+		keysFile: fs.String("replay-keys-file", "", "replay only listed issues that -replay-rate selects; F stays the configured probability, and CPU divided by F extrapolates this restricted workload"),
 	}
 }
 
@@ -165,6 +167,9 @@ func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed}
 	switch {
 	case o.inputs == "":
+		if f.cmd == "replay-plan" {
+			return o, fmt.Errorf("-replay-inputs is required")
+		}
 		return o, fmt.Errorf("-replay-inputs is required with -source replay")
 	case !finite(o.rate) || o.rate <= 0 || o.rate > 1:
 		return o, fmt.Errorf("-replay-rate must be more than 0 and at most 1")
@@ -1316,10 +1321,10 @@ type replayPlanOutput struct {
 }
 
 func runReplayPlan(args []string) error {
-	fs := flag.NewFlagSet("replay-plan", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-plan", flag.ContinueOnError)
 	rf := registerReplayFlags(fs)
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the issue sampling, the reads and the upload split")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

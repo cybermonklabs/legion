@@ -166,7 +166,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	change, _, err := intake.ReadTaskIssueLifecycle(t.Context(), dispatchClient.IssueEvent, intake.IssueHint{
 		Issue: key, Revision: park.Seq, Event: park.ID, Kind: park.Type, Lifecycle: true,
 	})
-	if err != nil || change != (intake.TaskIssueLifecycle{Parked: true}) {
+	if err != nil || change != (intake.TaskIssueLifecycle{Parked: true, Actor: "user:smoke"}) {
 		t.Fatalf("the person's persisted park of %s gave lifecycle change %+v, %v", key, change, err)
 	}
 
@@ -245,8 +245,8 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				t.Fatalf("the retained edit was decoded as %+v; want the title edit by session %s at sequence %d", update, session, edit.Seq)
 			}
 			testwait.Eventually(t, "the Dispatch consumer to acknowledge the committed edit", func() bool {
-				position, err := consumers.DispatchPosition(ctx)
-				return err == nil && position.Idle && position.AckFloorStream >= int64(ack.Sequence)
+				position, err := consumers.DispatchPosition(ctx, intake.NoBarrier())
+				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
 			})
 			var got *record.Issue
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

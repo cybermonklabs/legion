@@ -113,6 +113,9 @@ func TestTheServiceIsReadyWhileItIsConnectedAndServesAgainAfterALoss(t *testing.
 	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "publish.before", named("INFRA"), nil)).Outcome)
 	proxy.Cut()
 	awaitReady(t, base, http.StatusServiceUnavailable)
+	admin, sends := testnats.Connect(t, url), native.RoleServicePrefix+native.RoleSendVerb+".x"
+	t.Logf("at the first look the hub still listed of the cut connections: %v", testnats.Subscriptions(t, admin, sends))
+	testnats.AwaitNoSubscription(t, admin, sends)
 	proxy.Restore()
 	awaitReady(t, base, http.StatusOK)
 	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "publish.after", named("INFRA"), nil)).Outcome)
@@ -376,6 +379,7 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	session := newSession(t, url, sender, named("INFRA"))
 	running := session.begin(t, sendOf(t, "publish.running", named("INFRA"), nil))
 	testwait.Receive(t, "the hand-over", listener.passes)
+	endpoint := shifts.on.Load().endpoint
 	stop()
 	awaitReady(t, base, http.StatusServiceUnavailable)
 	forged := encoded(t, sendOf(t, "publish.new", everyProject(), nil))
@@ -383,8 +387,8 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 		_, err := session.ask(t, forged)
 		return err, errors.Is(err, nats.ErrNoResponders)
 	})
+	waitsForSends(t, endpoint, ended)
 	require.Equal(t, nats.CONNECTED, conn.Status(), "the connection stays open while a send runs")
-	require.Empty(t, ended)
 	release()
 	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
 	require.NoError(t, testwait.Receive(t, "the service to stop", ended))

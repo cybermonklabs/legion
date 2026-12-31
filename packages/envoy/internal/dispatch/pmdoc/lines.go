@@ -46,14 +46,25 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err != nil {
 		return nil, err
 	}
+	made := budget.elements.made
 	count.weigh(root, source)
+	sent := budget.elements.made
 	if refusal := count.refusal(source, at.line); refusal != nil {
 		return nil, refusal
 	}
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
-	return root, nil
+	if !reader.written {
+		return root, nil
+	}
+	if *reader.definitions, err = readLinkDefinitions(root, source, pc, budget, at); err != nil || !reader.definitions.found {
+		return root, err
+	}
+	budget.elements.made = made
+	count.weigh(root, source)
+	budget.elements.made = max(budget.elements.made, sent)
+	return root, count.refusal(source, at.line)
 }
 
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
@@ -78,36 +89,6 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
-}
-
-const maxReferenceLines = 1_024
-
-type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
-
-func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
-	lines := node.Lines()
-	if lines.Len() <= maxReferenceLines {
-		t.ParagraphTransformer.Transform(node, reader, pc)
-		return
-	}
-	parent, next := node.Parent(), node.NextSibling()
-	rest := lines.Sliced(maxReferenceLines, lines.Len())
-	head := gmtext.NewSegments()
-	head.AppendAll(lines.Sliced(0, maxReferenceLines))
-	node.SetLines(head)
-	t.ParagraphTransformer.Transform(node, reader, pc)
-	if node.Parent() == nil {
-		node = ast.NewParagraph()
-		node.SetLines(gmtext.NewSegments())
-		if next != nil {
-			parent.InsertBefore(parent, next, node)
-		} else {
-			parent.AppendChild(parent, node)
-		}
-	}
-	kept := node.Lines()
-	kept.AppendAll(rest)
-	node.SetLines(kept)
 }
 
 var unclosedFrontmatterKey = parser.NewContextKey()
@@ -515,7 +496,7 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	tab := bytes.IndexByte(source, '\t')
-	scanWork.Add(indexByteWork(len(source), tab))
+	countScanSearch(len(source), tab, 1)
 	context.Set(tabFreeKey, tab < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
 	root := p.Parse(reader, parser.WithContext(context))

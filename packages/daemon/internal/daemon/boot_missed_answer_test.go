@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ func TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch(t *testing.T) {
 	key := r.key(1)
 	r.caughtUpRoot(key, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + key, Since: record.EventMark{Seq: 6}}, 9)
 	r.openQuestion(key, "ask-"+key, 6)
+	r.storeQuiet(key, 7, 8)
 	r.store(r.askAnswered(key, "ask-"+key, 9, busPerson))
 	r.board.showWorkflow(key, dispatch.WorkflowSnapshot{Issue: key, Project: r.cfg.Project, Revision: 9, Open: true,
 		Labeled: true, Status: "in_progress", Admission: dispatch.WorkflowAdmission{Eligible: true}})
@@ -40,4 +42,14 @@ func TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch(t *testing.T) {
 	testwait.Eventually(t, "the daemon's selection of the answered root's default task plan", func() bool {
 		return slices.ContainsFunc(r.board.taskPlansOf(key), func(plan dispatch.TaskPlanWrite) bool { return plan.Source == "default" })
 	})
+}
+
+// storeQuiet keeps in key's log a comment that asks nothing of anyone at each revision from first through last:
+// Dispatch's log of an issue has no gap, and the daemon reads it from the revision it records through the one it is
+// shown.
+func (r *busRig) storeQuiet(key string, first, last int64) {
+	r.t.Helper()
+	for seq := first; seq <= last; seq++ {
+		r.store(r.event(key, "comment.created", seq, busPerson, map[string]any{"id": fmt.Sprintf("quiet-%d", seq), "issue_key": key, "body": "Noted."}))
+	}
 }

@@ -15,6 +15,8 @@ import {
 } from "./subject";
 
 export const ENVOY_SESSION_MAILBOX_PREFIX = "notifications.envoy.mailbox.session." as const;
+export const ENVOY_SESSION_LIST_PREFIX = "notifications.envoy.list." as const;
+export const ENVOY_SESSION_LIST_MAX_BYTES = 80 * 1024;
 export const ENVOY_ROLE_MAILBOX_PREFIX = "notifications.envoy.mailbox.role." as const;
 export const ENVOY_MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence." as const;
 export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
@@ -47,6 +49,15 @@ export const ENVOY_ROLE_CALL_VERBS = [
 ] as const;
 export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
 export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
+export const ENVOY_DISPATCH_ENDPOINTS = [
+  "interests_list",
+  "interests_unfollow",
+  "sends_resolve",
+  "sessions_successors",
+  "sessions_roles",
+] as const;
+export type DispatchEndpoint = (typeof ENVOY_DISPATCH_ENDPOINTS)[number];
+export const ENVOY_DISPATCH_IDENTITY_MAX_BYTES = 255;
 export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
@@ -360,6 +371,23 @@ export function parseRoleChainSubject(
     : undefined;
 }
 
+export function dispatchEndpointPrefix(endpoint: DispatchEndpoint): string {
+  const [service, verb] = endpoint.split("_");
+  return `envoy.${service}.v1.${verb}.dispatch.`;
+}
+
+export function dispatchEndpointSubject(endpoint: string, identity: string): string {
+  const known = ENVOY_DISPATCH_ENDPOINTS.find((candidate) => candidate === endpoint);
+  if (known === undefined) refuse("not an endpoint for Dispatch", endpoint);
+  if (utf8Bytes(identity) > ENVOY_DISPATCH_IDENTITY_MAX_BYTES || !isSubjectToken(identity)) {
+    refuse(
+      `not an identity of one subject token of at most ${ENVOY_DISPATCH_IDENTITY_MAX_BYTES} bytes`,
+      identity
+    );
+  }
+  return `${dispatchEndpointPrefix(known)}${identity}`;
+}
+
 export function sessionReplyPrefix(sid: string, ctx: string): string {
   return `${ENVOY_SESSION_INBOX_PREFIX}${sessionAndContext(sid, ctx)}`;
 }
@@ -476,10 +504,10 @@ export function envoyNativeFamilies(): string[] {
 }
 
 export function projectWakeSubject(project: string, isPrivate: boolean): string {
-  const subject = legionWakeSubject(legionProjectToken(project, "project"));
-  if (!isPrivate) return subject;
+  const token = legionProjectToken(project, "project");
+  if (!isPrivate) return legionWakeSubject(token);
   if (!isSubjectToken(project)) refuse("not a private project of one subject token", project);
-  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${subject}`);
+  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${LEGION_NOTICE_TOPIC_PREFIX}wake`);
 }
 
 export const AGENT_INPUT_SEGMENT = "input" as const;

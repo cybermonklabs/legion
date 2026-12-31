@@ -58,9 +58,10 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 	if err != nil {
 		return false, err
 	}
-	kv := s.kv()
+	rewatched, kv := s.currentHandle()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
+	_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
+	err = kv.ExpectedEmptyRefusal(key, err)
 	if bus.IsCASConflict(err) {
 		return false, nil
 	}
