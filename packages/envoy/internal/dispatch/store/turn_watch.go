@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -34,6 +36,51 @@ type turnOpening struct {
 }
 
 var watchedTurns atomic.Pointer[turnWatch]
+
+// WatchOwnerLocksForTest reports each transaction of this process that waits for an owner's lock
+// without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock while its
+// opening runs, and each that BeginInTurn opens. The last call's report is the one in force.
+func WatchOwnerLocksForTest(report func(TurnSighting)) {
+	watchedTurns.Store(&turnWatch{report: report})
+}
+
+func watchOpened(conn *pgconn.PgConn) (forget func()) {
+	if watch := watchedTurns.Load(); watch != nil {
+		return watch.opened(conn)
+	}
+	return nil
+}
+
+func watchInTurn(p *Pool) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.inTurn(p.pool.Config().ConnConfig.Database)
+	}
+}
+
+func watchLocks(q any, owners []Owner) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.locks(q, owners)
+	}
+}
+
+func watchWait(q any, sql string) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.waits(q, sql)
+	}
+}
+
+type queuedLocks struct{ owners []Owner }
+
+func (l *queuedLocks) add(owners ...Owner) {
+	if watchedTurns.Load() != nil {
+		l.owners = append(l.owners, owners...)
+	}
+}
+
+func (l *queuedLocks) sent(tx pgx.Tx) {
+	watchLocks(tx, l.owners)
+	l.owners = nil
+}
 
 func (w *turnWatch) opened(conn *pgconn.PgConn) (forget func()) {
 	opening := new(turnOpening)

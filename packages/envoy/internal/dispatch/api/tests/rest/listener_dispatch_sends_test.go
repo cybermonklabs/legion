@@ -120,7 +120,7 @@ type dispatchSendRig struct {
 	dispatch http.Handler
 }
 
-func newDispatchSendRig(t *testing.T, clk *clocktest.Fake, configure func(*api.DepsInput)) *dispatchSendRig {
+func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput)) *dispatchSendRig {
 	t.Helper()
 	server := listenerservertest.Start(t)
 	sends := &sendWatch{}
@@ -128,7 +128,7 @@ func newDispatchSendRig(t *testing.T, clk *clocktest.Fake, configure func(*api.D
 	testcleanup.Add(t, front.Close)
 	rig := &dispatchSendRig{server: server, sends: sends, url: front.URL, database: migratedDispatchDatabase(t)}
 	tokenFile := server.AccountTokenFile(t)
-	rig.dispatch = rig.dispatchMux(t, clk, func(input *api.DepsInput) {
+	rig.dispatch = rig.dispatchMux(t, nil, func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile = tokenFile
 		if configure != nil {
 			configure(input)
@@ -401,7 +401,7 @@ func (rig *dispatchSendRig) awaitBroadcastDeliveries(t *testing.T, broadcastID s
 
 func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	planner := rig.server.Register(t, "ses_planner", "Planner", rigCapabilities...)
 	key := rig.issueKey(t, "A mention while the cache refills")
 
@@ -419,7 +419,7 @@ func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 
 func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	planner := rig.server.Register(t, "ses_planner", "Planner", rigCapabilities...)
 	tester := rig.server.Register(t, "ses_tester", "Tester", rigCapabilities...)
 
@@ -538,7 +538,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 
 func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	holder := rig.server.Register(t, "ses_holder", "Implementer", rigCapabilities...)
 	contender := rig.server.Register(t, "ses_contender", "Second agent", rigCapabilities...)
 	working := rig.issueKey(t, "Work a refilling cache must not hand over")
@@ -580,7 +580,7 @@ func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, clocktest.New(time.Now()), nil)
+	rig := newDispatchSendRig(t, func(input *api.DepsInput) { input.ListenerTakeoverWindow = apitest.TestTakeoverWindow })
 	for _, session := range []string{"ses_unknown", "ses_released"} {
 		subject := contracts.LegacyAgentSubject(session)
 		response := rig.asHuman(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
@@ -593,8 +593,8 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			ID string `json:"id"`
 		}](t, response)
 		attempt := rig.awaitTry(t, "the relay to settle the message to "+session, messageTry, settled, message.ID)
-		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session {
-			t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, session)
+		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session || attempt.tries != 0 {
+			t.Fatalf("the message's attempt: %s; want it queued for %s on the relay's first try with no failure", attempt, session)
 		}
 		queued := rig.server.LastStored(t, subject)
 		if queued.Topic != subject || queued.Source != "dispatch" ||
@@ -805,7 +805,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	storetest.SkipWithoutDatabase(t)
 	routeRig := func(t *testing.T) (*dispatchSendRig, string) {
 		t.Helper()
-		rig := newDispatchSendRig(t, nil, nil)
+		rig := newDispatchSendRig(t, nil)
 		return rig, rig.issueKey(t, "Role-route sends")
 	}
 
@@ -850,7 +850,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 
 	t.Run("(2) no takeover, the holder continues: it receives each once, and its reply is accepted", func(t *testing.T) {
 		t.Parallel()
-		rig := newDispatchSendRig(t, nil, nil)
+		rig := newDispatchSendRig(t, nil)
 		key := rig.issueKey(t, "Role-route sends to the returning holder")
 		const role = "route-continues"
 		holder := rig.register(t, "ses_route_continues", "Holder")
@@ -872,7 +872,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 
 	t.Run("(5) Dispatch presents its refreshed token: the send after the token file is rewritten is made on the new token", func(t *testing.T) {
 		t.Parallel()
-		rig := newDispatchSendRig(t, nil, nil)
+		rig := newDispatchSendRig(t, nil)
 		const role = "route-principal"
 		holder := rig.register(t, "ses_route_principal", "Holder")
 		rig.server.Claim(t, holder.ID, role)
@@ -1077,7 +1077,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 
 	t.Run("(10) Dispatch's token file holds no token when a send for R starts and a live one moments later: the attempt is tried again and sent, marked", func(t *testing.T) {
 		t.Parallel()
-		rig := newDispatchSendRig(t, nil, nil)
+		rig := newDispatchSendRig(t, nil)
 		const role, text = "route-token-late", "Message sent once the token is there"
 		holder := rig.register(t, "ses_route_token_late", "Holder")
 		rig.server.Claim(t, holder.ID, role)
@@ -1100,7 +1100,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 }
 
 func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers(t *testing.T) {
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	const role, text = "route-metadata-outage", "Message sent once the metadata server answers"
 	holder := rig.register(t, "ses_route_metadata_outage", "Holder")
 	rig.server.Claim(t, holder.ID, role)

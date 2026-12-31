@@ -1,0 +1,22 @@
+//go:build !testhooks
+
+package store
+
+import (
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func watchOpened(*pgconn.PgConn) (forget func()) { return nil }
+
+func watchInTurn(*Pool) {}
+
+func watchLocks(any, []Owner) {}
+
+func watchWait(any, string) {}
+
+type queuedLocks struct{}
+
+func (*queuedLocks) add(...Owner) {}
+
+func (*queuedLocks) sent(pgx.Tx) {}

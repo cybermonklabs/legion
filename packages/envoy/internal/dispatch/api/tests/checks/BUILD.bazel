@@ -12,6 +12,7 @@ go_test(
         "approval_schema_install_test.go",
         "architecture_dependency_kinds_test.go",
         "architecture_head_notes_test.go",
+        "architecture_source_limit_test.go",
         "architecture_source_older_clients_test.go",
         "architecture_source_test.go",
         "attestations_test.go",

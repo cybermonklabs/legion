@@ -99,6 +99,7 @@ go_test(
         "login_check_test.go",
         "main_test.go",
         "maintenance_test.go",
+        "mark_cost_measure_test.go",
         "mixed_concurrency_stress_test.go",
         "move_read_back_test.go",
         "move_resolvers_test.go",
