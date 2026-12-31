@@ -651,10 +651,11 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 		plan = p.registerPlan(t, p.idleWakeRig, tree.root, architect, grant, markdown)
 	} else {
 		plan = p.uploadPlan(t, tree.root, markdown+admittedParkHeldTask(claim.RoleTester))
-		p.unseen(t, func() {
-			p.registerPlanAt(t, p.idleWakeRig, tree.root, architect, grant, plan)
-			p.takeHeld(t, tree, tree.root)
-		})
+		since := p.holdDispatch(t)
+		p.registerPlanAt(t, p.idleWakeRig, tree.root, architect, grant, plan)
+		p.takeHeld(t, tree, tree.root)
+		p.transform(t, nil)
+		p.deliver(t, p.heldSince(t, since))
 	}
 	var snapshot dispatch.WorkflowSnapshot
 	dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+tree.child+"/workflow", nil, &snapshot, asPerson)
