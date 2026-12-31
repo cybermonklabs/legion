@@ -31,15 +31,17 @@ func TestStagingSingletonDraftThenReadyMayRestartAtTheSameHeadAndBase(t *testing
 	r.step(t)
 	r.group.Members = nil
 	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutDraft}}
+	notReadyInWindow(r, 1, mergebot.LeftOutDraft)
 	r.recordGroup(t)
+	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
 	if r.first(t).Verdict != mergebot.StagingNotReady {
 		t.Fatal(r.first(t))
 	}
 	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}}
 	r.group.LeftOut = nil
+	r.readiness.Snapshot.PullRequests[0].Draft = false
 	r.recordGroup(t)
-	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
 	if all := r.all(t); len(all) != 2 || all[1].Verdict != mergebot.StagingPassed {
 		t.Fatalf("ready-again head was suppressed by not_ready: %+v", all)

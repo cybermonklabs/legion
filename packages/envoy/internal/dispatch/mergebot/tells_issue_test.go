@@ -145,9 +145,7 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 				} else {
 					r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 					r.step(t)
-					if phase == "staging" {
-						r.g.jobs[100] = greenStagingJobs()
-					}
+					r.g.jobs[100] = greenStagingJobs()
 				}
 				staging := r.first(t)
 				if !staging.EndedAt.IsZero() || len(staging.Members) != 1 || staging.Members[0].Head != head ||
@@ -167,6 +165,7 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 				r.group.Members = nil
 				if early {
 					r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: head, Rank: pr.Rank, Reason: reason}}
+					notReadyInWindow(r, 1, reason)
 					r.recordGroup(t)
 				}
 				pr.Rank.HasIssue, pr.Rank.IssueKey = tc.issue != "", tc.issue
