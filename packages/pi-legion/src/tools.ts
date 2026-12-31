@@ -305,7 +305,10 @@ function stateSummary(state: LegionState): string {
     }
     for (const blocked of admission.blocked ?? []) {
       const cycle = blocked.cycle === undefined ? "" : ` cycle ${blocked.cycle}`;
-      lines.push(`blocked ${blocked.issue} on ${blocked.blockedBy?.join(" ") ?? "(none)"}${cycle}`);
+      const noDelivery = blocked.closedWithoutDelivery?.length
+        ? ` (${blocked.closedWithoutDelivery.join(" ")} closed without delivery evidence)`
+        : "";
+      lines.push(`blocked ${blocked.issue} on ${blocked.blockedBy?.join(" ") ?? "(none)"}${cycle}${noDelivery}`);
     }
     for (const held of admission.held ?? []) {
       const by = held.heldBy === undefined ? "" : ` by ${held.heldBy.join(" ")}`;

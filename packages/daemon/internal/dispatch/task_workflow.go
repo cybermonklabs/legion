@@ -152,9 +152,10 @@ func (s WorkflowSnapshot) PositionalPlan() bool {
 }
 
 type WorkflowAdmission struct {
-	Eligible  bool     `json:"eligible"`
-	Rank      *string  `json:"rank"`
-	BlockedBy []string `json:"blocked_by"`
+	Eligible              bool     `json:"eligible"`
+	Rank                  *string  `json:"rank"`
+	BlockedBy             []string `json:"blocked_by"`
+	ClosedWithoutDelivery []string `json:"closed_without_delivery,omitempty"`
 }
 
 type WorkflowPlan struct {

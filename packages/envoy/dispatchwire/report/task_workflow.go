@@ -112,9 +112,10 @@ type WorkflowChildSnapshot struct {
 
 // WorkflowAdmissionFacts describes the issue's eligibility and visible blockers.
 type WorkflowAdmissionFacts struct {
-	Eligible  bool     `json:"eligible"`
-	Rank      *string  `json:"rank"`
-	BlockedBy []string `json:"blocked_by" nullable:"false"`
+	Eligible              bool     `json:"eligible"`
+	Rank                  *string  `json:"rank"`
+	BlockedBy             []string `json:"blocked_by" nullable:"false"`
+	ClosedWithoutDelivery []string `json:"closed_without_delivery,omitempty"`
 }
 
 // TaskWorkflow is the custody and evidence portion of one workflow snapshot.

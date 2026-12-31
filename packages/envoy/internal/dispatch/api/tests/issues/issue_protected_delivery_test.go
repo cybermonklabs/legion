@@ -229,6 +229,13 @@ func TestABlockerIsMetByItsPlannedProtectedIntegrationsWhileItsIssueIsOpen(t *te
 
 	setDeliveryHeadState(t, rig.Database, 71, "main", "merged")
 	requireEligibility("with the second planned merge landed again", true, []string{})
+
+	apitest.SeedExec(t, rig.Database, "restore the admission rule before cutover", `
+		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
+		language sql immutable parallel safe as $$ select false $$`)
+	requireEligibility("with delivery complete and the blocker still open before cutover", false, []string{blocker})
+	closeTestIssue(t, rig.Handler, blocker)
+	requireEligibility("with delivery complete and the blocker closed before cutover", true, []string{})
 }
 
 // R51: an intermediate merge is not delivery. A blocker whose one planned merge merged into a base
@@ -525,16 +532,23 @@ func TestAPullRequestBoundToAnotherIssueDoesNotHoldADeliveredPlan(t *testing.T) 
 	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+"'s planned merge on main and #4 proved "+other+"'s", dependent, true, []string{})
 }
 
-// Before the cutover a close carries no disposition, and done meets its waiter as it always did:
-// the legacy condition holds for a close from before Dispatch recorded the mark, where a close it
-// recorded ordinary does not meet.
+// The issue and list retain their done-only rule before cutover. Workflow admission can distinguish
+// a recorded ordinary close from one whose record predates close dispositions.
 func TestALegacyCloseWithNoMarkStillMeetsItsWaiter(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	blocker, dependent := createBlockerAndWaiter(t, handler)
 	setBlockerLinks(t, handler, dependent, blocker)
 	closeTestIssue(t, handler, blocker)
-	testserver.RequireListedEligibility(t, handler, "before cutover, done is enough", dependent, true, []string{})
+	testserver.RequireIssueAndListEligibility(t, handler, "before cutover, done meets the issue and list rule", dependent, true, []string{})
+	path := "/api/v2/issues/" + dependent + "/workflow"
+	workflow := apitest.DecodeBody[apitest.Rule7Snapshot](t, apitest.WantStatus(t, "read "+path,
+		apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	admission := workflow.Admission
+	if admission == nil || admission.Eligible || len(admission.BlockedBy) != 1 || admission.BlockedBy[0] != blocker ||
+		len(admission.ClosedWithoutDelivery) != 1 || admission.ClosedWithoutDelivery[0] != blocker {
+		t.Fatalf("before cutover, workflow admission of %s = %+v, want it held by %s's ordinary close", dependent, admission, blocker)
+	}
 	apitest.EnablePlannedBlockerDelivery(t, database)
 	testserver.RequireListedEligibility(t, handler, "with "+blocker+"'s close recorded ordinary", dependent, false, []string{blocker})
 

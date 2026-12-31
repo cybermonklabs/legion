@@ -718,6 +718,7 @@ const legionBlockedIssue = /* @__PURE__ */ lazySchema("legionBlockedIssue", () =
     issue: issueKey.optional(),
     blockedBy: z.array(issueKey).optional(),
     cycle: issueKey.optional(),
+    closedWithoutDelivery: z.array(issueKey).optional(),
   })
 );
 
@@ -2406,6 +2407,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "admission.blocked[].issue",
     "admission.blocked[].blockedBy",
     "admission.blocked[].cycle",
+    "admission.blocked[].closedWithoutDelivery",
     "admission.held[].issue",
     "admission.held[].reason",
     "admission.held[].heldBy",

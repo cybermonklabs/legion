@@ -10,11 +10,30 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func WorkflowAdmissionEligible(open, handedOver bool, status string, blockedBy []string) bool {
 	return open && handedOver && len(blockedBy) == 0 &&
 		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
+}
+
+// ReadWorkflowAdmissionBlockers uses the selected workflow's rule for the same issue on both the
+// snapshot read and the checked grant. The daemon starts the default task plan if no plan exists.
+func ReadWorkflowAdmissionBlockers(ctx context.Context, q store.Queryer, issue string, plan *workflowstore.Plan) (held, closed []string, err error) {
+	if plan == nil || len(plan.Tasks) == 0 || plan.TaskForm() {
+		var closedBeforeCutover []string
+		if err := q.QueryRow(ctx, store.TaskAdmissionBlockersQuery("$1"), issue).Scan(&held, &closed, &closedBeforeCutover); err != nil {
+			return nil, nil, err
+		}
+		if len(closedBeforeCutover) != 0 {
+			held = append(held, closedBeforeCutover...)
+			slices.Sort(held)
+		}
+		return held, closed, nil
+	}
+	err = q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue).Scan(&held)
+	return held, nil, err
 }
 
 func checkIssueAdmission(ctx context.Context, q Queryer, call IssueWriteCall, issue model.Issue) error {
@@ -27,8 +46,12 @@ func checkIssueAdmission(ctx context.Context, q Queryer, call IssueWriteCall, is
 	if !call.Writer.ProvesProjectDaemon(issue.Project) {
 		return Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
-	var blockedBy []string
-	if err := q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
+	plan, err := workflowstore.NewestPlan(ctx, q, issue.Key)
+	if err != nil {
+		return err
+	}
+	blockedBy, _, err := ReadWorkflowAdmissionBlockers(ctx, q, issue.Key, plan)
+	if err != nil {
 		return err
 	}
 	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {

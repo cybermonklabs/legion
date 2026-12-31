@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Dispatch keeps task workflows waiting when a blocker has a recorded ordinary or cancelled close and no qualifying delivery.
+  A verified close releases a wait on work that delivered no change.
+time: 2026-12-31T03:01:27Z
+custom:
+  Issue: INFRA-9347

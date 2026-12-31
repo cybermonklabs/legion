@@ -27,6 +27,7 @@ import (
 func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
+	rig.WritePlan(t, rig.Issue, uuid.NewString(), apitest.TourDefaultPlan())
 	blocker := testserver.NewRule7Issue(t, rig, "Actual blocker")
 	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "todo"})
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion", "triage"}, "rank": map[string]string{"before": blocker}})
@@ -62,6 +63,59 @@ func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.
 	}
 }
 
+func TestTaskAdmissionRequiresVerifiedCloseWhenNothingWasDelivered(t *testing.T) {
+	dependency := testserver.NewCloseRig(t, "WAC")
+	blocker := dependency.Issue
+	rig := testserver.TaskWorkflowRig{RouteTour: dependency.RouteTour, Issue: apitest.TourIssue{Key: blocker}, Daemon: dependency.Daemon}
+	key := testserver.NewRule7Issue(t, rig, "Waiter for a verified close")
+	waiter := rig
+	waiter.Issue.Key = key
+	waiter.SetPlan(t, map[string]any{"id": "plan", "role": "planner"})
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	checkAdmission := func() *httptest.ResponseRecorder {
+		t.Helper()
+		revision := apitest.ReadMarkedIssueState(t, rig.Database, key).LastSeq
+		return waiter.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
+			"status": "in_progress", "expected_sequence": revision, "check_admission": true,
+		})
+	}
+	refused := checkAdmission()
+	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "ISSUE_CHANGED") {
+		t.Errorf("checked admission after plain done = %d %s, want 409 ISSUE_CHANGED", refused.Code, refused.Body)
+	}
+	if got := testserver.ReadRule7(t, rig, key); got.Status != "todo" || got.Admission == nil ||
+		got.Admission.Eligible || !slices.Equal(got.Admission.BlockedBy, []string{blocker}) ||
+		!slices.Equal(got.Admission.ClosedWithoutDelivery, []string{blocker}) {
+		t.Fatalf("workflow after plain done = %s / %+v, want todo and waiting on %s", got.Status, got.Admission, blocker)
+	}
+	assertPlanner := func(want bool) {
+		t.Helper()
+		for _, slot := range waiter.Snapshot(t).Tasks {
+			if slot.ID == "plan" {
+				if slot.Ready != want {
+					t.Fatalf("planner ready = %t, want %t: %+v", slot.Ready, want, slot)
+				}
+				return
+			}
+		}
+		t.Fatal("workflow has no planner task")
+	}
+	assertPlanner(false)
+
+	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "in_progress"})
+	apitest.PublishGatedSteps(t, rig.Handler, dependency.Project, []string{model.GatedStepCriteria})
+	dependency.ApproveVerification(t, apitest.CloseDocumentCheck)
+	dependency.Record(t, "d1", "pass", apitest.MergeCommit)
+	dependency.PassStands(t, "d1", model.PassStandsYes)
+	testserver.WantClosed(t, dependency.Close(t, rig.Daemon, uuid.NewString(), dependency.Revision(t)), core.CloseOutcomeClosedForTest)
+	if got := testserver.ReadRule7(t, rig, key); got.Admission == nil || !got.Admission.Eligible || len(got.Admission.BlockedBy) != 0 {
+		t.Fatalf("workflow after verified close = %+v, want eligible and no blockers", got.Admission)
+	}
+	apitest.WantStatus(t, "admit after verified close", checkAdmission(), http.StatusOK)
+	assertPlanner(true)
+}
+
 func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
@@ -69,7 +123,9 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	slices.Sort(blockers)
 	first, second := blockers[0], blockers[1]
 	testserver.WriteRule7Issue(t, rig, first, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, first)
 	testserver.WriteRule7Issue(t, rig, second, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, second)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": blockers})
 	before := testserver.ReadRule7(t, rig, key)
 	if before.Admission == nil || !before.Admission.Eligible {
@@ -116,6 +172,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	}
 	apitest.WantStatus(t, "refuse admission from a mixture of blocker states", response, http.StatusConflict)
 	testserver.WriteRule7Issue(t, rig, first, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, first)
 	sequence = readSequence()
 	apitest.WantStatus(t, "confirm admission after both blockers close",
 		rig.Serve(rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
@@ -142,6 +199,7 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 	}
 	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
 	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	apitest.SeedVerifiedCloseMark(t, rig.Database, blocker)
 	judged("an issue whose blocker is closed", apitest.WantAllowed())
 }
 

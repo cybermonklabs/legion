@@ -271,9 +271,10 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 }
 
 type BlockedIssue struct {
-	Issue     string   `json:"issue"`
-	BlockedBy []string `json:"blockedBy"`
-	Cycle     string   `json:"cycle,omitempty"`
+	Issue                 string   `json:"issue"`
+	BlockedBy             []string `json:"blockedBy"`
+	Cycle                 string   `json:"cycle,omitempty"`
+	ClosedWithoutDelivery []string `json:"closedWithoutDelivery,omitempty"`
 }
 
 func (b BlockedIssue) MarshalJSON() ([]byte, error) {

@@ -1076,6 +1076,10 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
 		language sql immutable parallel safe as $$ select false $$`)
 	testserver.RequireListedEligibility(t, tour.Handler, "before cutover, delivery without done holds admission", whole.Issue.Key, false, []string{producer.Issue.Key})
+	beforeCutover := testserver.ReadDependencyWorkflow(t, whole.TaskWorkflowRig)
+	if beforeCutover.Admission.Eligible || !slices.Equal(beforeCutover.Admission.BlockedBy, []string{producer.Issue.Key}) {
+		t.Fatalf("workflow admission before cutover = %+v, want waiting on the still-open %s", beforeCutover.Admission, producer.Issue.Key)
+	}
 	apitest.EnablePlannedBlockerDelivery(t, tour.Database)
 	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{firstEvidence, secondEvidence})
 }
@@ -1326,12 +1330,8 @@ func TestPlanDependencyHoldsWhileTheDefaultBranchIsUnknown(t *testing.T) {
 }
 
 // R40: a planned merge whose task passes with no commit and names no pull request merges nothing.
-// Task readiness takes that pass as the task's delivery (workflowstore's issueDelivery), so
-// qualified's task can start on the other planned merge alone. Whole-issue admission keeps the
-// planned merge owed (store.IssueBlockerDeliveryJoin) until the producer's verified close, so
-// whole stays held with the producer among its blockers. The first task is a writer that merges:
-// a task that produces work must report a commit. A writer has no handoff phase
-// (report.HandoffPhase), so its report carries no handoff body.
+// The other task's protected merge and the unchanged result release task readiness. Admission
+// keeps the whole issue waiting while the selected plan still requires a merge for the writer.
 func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmission(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)
@@ -1353,11 +1353,19 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmissio
 	if inputs := testserver.ReadDependencyWorkflow(t, w.qualified.TaskWorkflowRig).Tasks[0].DependencyInputs; inputs[0].Evidence != evidence {
 		t.Fatalf("%s used evidence %+v, want the finalization event %s", w.qualified.Issue.Key, inputs, evidence)
 	}
-	held := testserver.ReadDependencyWorkflow(t, w.whole.TaskWorkflowRig).Admission
-	if held.Eligible || !slices.Contains(held.BlockedBy, w.producer.Issue.Key) {
-		t.Fatalf("%s admission = %+v with the writer's planned merge merging nothing, want held by %s",
-			w.whole.Issue.Key, held, w.producer.Issue.Key)
+	requireHeld := func(when string) {
+		t.Helper()
+		held := testserver.ReadDependencyWorkflow(t, w.whole.TaskWorkflowRig).Admission
+		if held.Eligible || !slices.Equal(held.BlockedBy, []string{w.producer.Issue.Key}) {
+			t.Fatalf("%s: %s admission = %+v, want held by %s", when, w.whole.Issue.Key, held, w.producer.Issue.Key)
+		}
+		testserver.RequireListedEligibility(t, tour.Handler, when, w.whole.Issue.Key, false, []string{w.producer.Issue.Key})
 	}
+	requireHeld("after cutover")
+	apitest.SeedExec(t, tour.Database, "restore the admission rule before cutover", `
+		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
+		language sql immutable parallel safe as $$ select false $$`)
+	requireHeld("before cutover")
 }
 
 func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
