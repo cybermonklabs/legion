@@ -8,6 +8,8 @@ import { type Json, record, Refusal } from "./host-records-runtime";
 
 /** The plugin renews its claim every 90 s, and reads then that another session has the role. */
 const TOLD_MS = 240_000;
+/** Before the first heartbeat of a session that comes back. */
+const TOLD_AT_THE_START_MS = 60_000;
 const HEARTBEATS_MS = 300_000;
 const BETWEEN_HEARTBEATS_MS = 60_000;
 const QUIET_MS = 6_000;
@@ -29,13 +31,31 @@ export interface TwoSessions {
 interface Notice {
   readonly role: string;
   readonly holder: string;
+  /** Claude Code can have taken the notice as a note that no request carried yet. The plugin then quotes it in a prompt of its own. */
+  readonly isQuoted: boolean;
 }
+
+const textsIn = (value: unknown): string[] => {
+  if (typeof value === "string") return [value];
+  return value === null || typeof value !== "object" ? [] : Object.values(value).flatMap(textsIn);
+};
 
 /** Each notice in a request that the session has lost a role. */
 export const noticesOfALostRole = (request: unknown): Notice[] =>
-  [...JSON.stringify(request).matchAll(/This session no longer has the role ([^:"\\]+): ([^\s"\\]+) holds it/g)].map(
-    ([, role, holder]) => ({ role: role!, holder: holder! })
+  textsIn(request).flatMap((text) =>
+    [...text.matchAll(/This session no longer has the role ([^:"\\]+): ([^\s"\\]+) holds it/g)].map(([, role, holder]) => ({
+      role: role!,
+      holder: holder!,
+      isQuoted: text.includes("An Envoy message delivered to this session, which nobody here typed:"),
+    }))
   );
+
+/** Whether a prompt that the row typed at the session's start stands last in the request. */
+const endsInTheStartPrompt = (request: unknown): boolean => {
+  const { input } = request as Json;
+  const turns: unknown = input?.messages ?? input;
+  return Array.isArray(turns) && JSON.stringify(turns.at(-1)).includes("HOST-RECORDS-START-");
+};
 
 const roleNamed = (what: string): string => `a-role-${what}-${randomUUID().slice(0, 8)}`;
 
@@ -81,13 +101,20 @@ class Side {
     });
     return new Side(two, open, roles, mark);
   }
-  /** The most notices about `role` in one request of this session that holds `words` too. */
-  notices(role: string, words = this.mark): Notice[] {
+  /** The requests of this session that hold `words` and a notice about `role`, each with its notices. */
+  told(role: string, words = this.mark): { request: unknown; notices: Notice[] }[] {
     return this.two
       .requestsWith(words)
       .filter((request) => words === this.mark || JSON.stringify(request).includes(this.mark))
-      .map((request) => noticesOfALostRole(request).filter((each) => each.role.endsWith(role)))
-      .reduce((most, each) => (each.length > most.length ? each : most), []);
+      .map((request) => ({ request, notices: noticesOfALostRole(request).filter((each) => each.role.endsWith(role)) }))
+      .filter(({ notices }) => notices.length > 0);
+  }
+  /** The most that one request holds of the notice about `role`: as it came, and quoted. */
+  most(role: string, words = this.mark): { itself: number; quotes: number } {
+    const told = this.told(role, words);
+    const count = (isQuoted: boolean): number =>
+      Math.max(0, ...told.map(({ notices }) => notices.filter((each) => each.isQuoted === isQuoted).length));
+    return { itself: count(false), quotes: count(true) };
   }
   /** Mail to the session itself, once it had its time to show. */
   async ownMail(name: string): Promise<{ words: string; rows: number }> {
@@ -100,9 +127,12 @@ class Side {
 type Note = (part: string, seen: Json) => void;
 
 /** The other session's agent takes the role by `envoy_role_set`. */
-async function takesIt(second: Side, role: string): Promise<number> {
-  if (!(await second.roles.take(role)).isHeld) throw new Refusal(`The other session did not get the role ${role}`);
-  return Date.now();
+async function takesIt(first: Side, second: Side, role: string): Promise<number> {
+  const { answer, isHeld } = await second.roles.take(role);
+  if (isHeld) return Date.now();
+  const holder = await second.roles.holder(role);
+  assert.notEqual(holder, first.open.session, `The role stays with the session that had it, though another one took it: ${answer}`);
+  throw new Refusal(`The other session did not get the role ${role}, which ${holder} has: ${answer}`);
 }
 
 /** How often each of the two sessions shows a post to the role. */
@@ -113,10 +143,13 @@ async function rowsOfBoth(first: Side, second: Side, words: string): Promise<{ f
 
 function judge(second: Side, seen: Json): void {
   const said = JSON.stringify(seen);
-  assert(seen.toldAfterMs !== null, `The agent does not hear by itself that another session has its role: ${said}`);
+  assert(seen.toldAfterMs !== null, `The agent does not hear in time that another session has its role: ${said}`);
   assert.equal(seen.notice?.holder, second.open.session, `The notice does not name the session that has the role: ${said}`);
-  for (const [when, count] of Object.entries(seen.notices as Record<string, number>))
-    assert.equal(count, 1, `The agent reads the notice ${count} times (${when}): ${said}`);
+  for (const [when, { itself, quotes }] of Object.entries(seen.notices as Record<string, { itself: number; quotes: number }>))
+    assert(
+      itself <= 1 && quotes <= 1 && itself + quotes >= 1,
+      `The agent reads the notice ${itself} times, and quoted ${quotes} times (${when}): ${said}`
+    );
   assert.equal(seen.noticesToTheOther, 0, `The session that took the role hears that it lost it: ${said}`);
   for (const [when, rows] of Object.entries(seen.posts as Record<string, { first: number; second: number }>))
     assert.deepEqual(rows, { first: 0, second: 1 }, `A post to the role did not come once to its new holder alone (${when}): ${said}`);
@@ -132,9 +165,9 @@ async function takenWhileItRuns(two: TwoSessions, first: Side, second: Side, not
   await first.roles.startsWith(role);
   await first.open.shown(await first.roles.post(role, "before-it-is-taken"));
   const from = two.gate.roleCalls.length;
-  const takenAt = await takesIt(second, role);
+  const takenAt = await takesIt(first, second, role);
   const atOnce = await first.roles.post(role, "at-once");
-  const isTold = await soon(() => first.notices(role).length > 0, TOLD_MS);
+  const isTold = await soon(() => first.told(role).length > 0, TOLD_MS);
   const toldAfterMs = isTold ? Date.now() - takenAt : null;
   const posts: Json = { atOnce: await rowsOfBoth(first, second, atOnce) };
   posts.afterTheNotice = await rowsOfBoth(first, second, await first.roles.post(role, "after-the-notice"));
@@ -143,19 +176,21 @@ async function takenWhileItRuns(two: TwoSessions, first: Side, second: Side, not
   const holders: Json = { afterTwoHeartbeats: (await first.roles.holder(role)) ?? null };
   await first.open.leave();
   await first.open.comeBack();
+  const heartbeatsOnceBack = await heartbeatsOf(two.relay.rig.listener, first.open.session, 1);
   const back = await first.ownMail("after-the-restart");
   holders.afterTheRestart = (await first.roles.holder(role)) ?? null;
   const seen = {
     role,
     sessions: { first: first.open.session, second: second.open.session },
     toldAfterMs,
-    notice: first.notices(role)[0] ?? null,
+    notice: first.told(role)[0]?.notices[0] ?? null,
     notices: {
-      afterTwoHeartbeats: first.notices(role, later.words).length,
-      afterTheRestart: first.notices(role, back.words).length,
+      afterTwoHeartbeats: first.most(role, later.words),
+      afterTheRestart: first.most(role, back.words),
     },
-    noticesToTheOther: second.notices(role).length,
+    noticesToTheOther: second.told(role).length,
     heartbeatsAfterMs: heartbeats.map((at) => at - takenAt),
+    heartbeatsOnceBack: heartbeatsOnceBack.length,
     posts,
     ownMail: { afterTwoHeartbeats: later.rows, afterTheRestart: back.rows },
     holders,
@@ -166,7 +201,8 @@ async function takenWhileItRuns(two: TwoSessions, first: Side, second: Side, not
   };
   note("while-it-runs", seen);
   judge(second, seen);
-  if (heartbeats.length < 2) throw new Refusal(`The listener heard no two heartbeats after the notice: ${JSON.stringify(seen)}`);
+  if (heartbeats.length < 2 || heartbeatsOnceBack.length < 1)
+    throw new Refusal(`The listener heard too few heartbeats after the notice: ${JSON.stringify(seen)}`);
   if (!seen.claims.some(({ status }) => status === 409))
     throw new Refusal(`No heartbeat of the session was refused the role: ${JSON.stringify(seen)}`);
 }
@@ -177,11 +213,11 @@ async function takenWhileItIsClosed(two: TwoSessions, first: Side, second: Side,
   await first.roles.startsWith(role);
   await first.open.shown(await first.roles.post(role, "before-it-closes"));
   await first.open.leave();
-  await takesIt(second, role);
+  await takesIt(first, second, role);
   const from = two.gate.roleCalls.length;
   await first.open.comeBack();
   const backAt = Date.now();
-  const isTold = await soon(() => first.notices(role).length > 0, TOLD_MS);
+  const isTold = await soon(() => first.told(role).length > 0, TOLD_AT_THE_START_MS);
   const toldAfterMs = isTold ? Date.now() - backAt : null;
   await Bun.sleep(QUIET_MS);
   const posts = { afterTheNotice: await rowsOfBoth(first, second, await first.roles.post(role, "after-the-notice")) };
@@ -190,9 +226,10 @@ async function takenWhileItIsClosed(two: TwoSessions, first: Side, second: Side,
     role,
     sessions: { first: first.open.session, second: second.open.session },
     toldAfterMs,
-    notice: first.notices(role)[0] ?? null,
-    notices: { afterItCameBack: first.notices(role, later.words).length },
-    noticesToTheOther: second.notices(role).length,
+    notice: first.told(role)[0]?.notices[0] ?? null,
+    notices: { afterItCameBack: first.most(role, later.words) },
+    cameWithTheStartPrompt: isTold ? endsInTheStartPrompt(first.told(role)[0]!.request) : null,
+    noticesToTheOther: second.told(role).length,
     posts,
     ownMail: { afterItCameBack: later.rows },
     holders: { afterItCameBack: (await first.roles.holder(role)) ?? null },

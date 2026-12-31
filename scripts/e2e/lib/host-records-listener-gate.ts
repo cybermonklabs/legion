@@ -13,6 +13,7 @@ export interface RoleCall {
   readonly at: number;
   readonly path: string;
   readonly role?: string;
+  readonly session?: string;
   readonly topics: readonly string[];
   /** Whether the route kept it, or its answer, from the other side. */
   held?: "request" | "answer";
@@ -128,8 +129,8 @@ export class ListenerGate {
     const parts: Buffer[] = [];
     for await (const part of request) parts.push(Buffer.from(part));
     const body = Buffer.concat(parts);
-    const { role, topics } = JSON.parse(body.toString("utf8")) as Json;
-    const call: RoleCall = { at: Date.now(), path, role, topics: (topics ?? []) as string[] };
+    const { role, topics, session_id: session } = JSON.parse(body.toString("utf8")) as Json;
+    const call: RoleCall = { at: Date.now(), path, role, session, topics: (topics ?? []) as string[] };
     this.roleCalls.push(call);
     if (path.startsWith(SET_ROLE) && this.refusedRole !== undefined && [this.refusedRole, `_.${this.refusedRole}`].includes(role)) {
       call.status = 403;
