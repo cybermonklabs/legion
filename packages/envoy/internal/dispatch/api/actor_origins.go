@@ -7,16 +7,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	stored := route.Shape.Opaque != "" && route.Shape.Response == nil
 	deliveries := answersDeliveries(route)
-	tagsCut := deliveries && route.Method == http.MethodGet
+	tagsCut := route.Method == http.MethodGet && (deliveries || route.Shape.Opaque == "" && answerTypes(route)[reflect.TypeFor[model.Actor]()])
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, admitted := core.AdmittedCallerOf(r)
 		if !admitted {
