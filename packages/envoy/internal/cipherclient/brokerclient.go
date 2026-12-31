@@ -26,11 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 const (
@@ -939,18 +941,30 @@ func brokerIOError(err error) error {
 		text = redact.ClassRequestFailed
 	}
 	return &brokerIOFailure{
-		text:    text,
-		matches: func(target error) bool { return errors.Is(err, target) },
+		text:      text,
+		matches:   func(target error) bool { return errors.Is(err, target) },
+		timeout:   nettimeout.InChain(err),
+		handshake: tlstimeout.IsTimeout(err),
 	}
 }
 
 type brokerIOFailure struct {
-	text    string
-	matches func(error) bool
+	text               string
+	matches            func(error) bool
+	timeout, handshake bool
 }
 
 func (e *brokerIOFailure) Error() string        { return e.text }
 func (e *brokerIOFailure) Is(target error) bool { return e.matches(target) }
+func (e *brokerIOFailure) Timeout() bool        { return e.timeout }
+func (e *brokerIOFailure) Temporary() bool      { return e.timeout }
+
+func (e *brokerIOFailure) Unwrap() error {
+	if e.handshake {
+		return tlstimeout.ErrHandshakeTimeout
+	}
+	return nil
+}
 
 type holderProofTransport struct {
 	key   *ecdsa.PrivateKey
