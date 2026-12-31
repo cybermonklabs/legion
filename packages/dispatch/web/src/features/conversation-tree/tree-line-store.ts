@@ -178,19 +178,6 @@ function isPosted(stored: StoredNode): boolean {
   return stored.kind === "comment" || stored.kind === "ask";
 }
 
-function savedElsewhere(line: Line): Line {
-  const { stored } = line;
-  return {
-    ...line,
-    clashed: undefined,
-    edit: undefined,
-    failed: undefined,
-    savedNegative: line.negative,
-    savedText: line.text,
-    stored: stored && { id: stored.id, kind: stored.kind },
-  };
-}
-
 function isOlder({ node }: TreeRow, revision: string | undefined): boolean {
   if (node.revision === undefined || revision === undefined) return false;
   return Number(node.revision) < Number(revision);
@@ -288,32 +275,18 @@ function createStore(login: string, issueKey: string): HeldStore {
     const raw = readKept(written);
     if (raw === written) return;
     const kept = linesOfKept(raw);
-    const isOwn = (line: Line) =>
-      isAtRest(line) || flying.has(line.key) || (line.stored !== undefined && isLive(line.key));
     const own = lines().filter(
-      (line) => isOwn(line) && kept.every((each) => each.key !== line.key)
+      (line) =>
+        (isAtRest(line) || flying.has(line.key)) && kept.every((each) => each.key !== line.key)
     );
     putAway.clear();
-    for (const { key } of own.filter((line) => !isAtRest(line) && flying.has(line.key))) {
-      putAway.add(key);
-    }
+    for (const line of own) if (!isAtRest(line)) putAway.add(line.key);
     if (raw === null && own.length === 0) {
       emptied();
       return;
     }
-    const saved = own.filter((line) => !isAtRest(line) && !flying.has(line.key));
-    for (const { key } of saved) {
-      window.clearTimeout(retries.get(key)?.timer);
-      retries.delete(key);
-    }
     written = raw;
-    show({
-      ...shown,
-      lines: [...kept, ...own.map((line) => (saved.includes(line) ? savedElsewhere(line) : line))],
-    });
-    const unread = saved.filter(({ stored }) => stored !== undefined && !isPosted(stored));
-    for (const { key } of unread) waits.set(key, { again: false, readAt: page()?.readAt ?? 0 });
-    if (unread.length > 0) page()?.readAgain();
+    show({ ...shown, lines: [...kept, ...own] });
   };
 
   const keep = (next: readonly Line[]) => {
@@ -353,7 +326,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     const line = lineOf(key);
     sync();
     putAway.delete(key);
-    if (line !== undefined && lineOf(key) === undefined) {
+    const wasSent = line?.create !== undefined || line?.stored !== undefined;
+    if (line !== undefined && wasSent && lineOf(key) === undefined) {
       commit((before) => withOpened(before, { ...line, ...change }));
       return;
     }
