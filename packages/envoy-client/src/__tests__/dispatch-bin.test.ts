@@ -4,6 +4,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { dispatchEntry } from "../../test/dispatch-entry";
+import { keyedLayer } from "../../test/keyed-layer";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const ENTRY = dispatchEntry();
@@ -25,10 +26,45 @@ const makeDirectory = temporaryDirectories("dispatch-bin");
 
 const TOKEN = fixtureSecret("dsp");
 
+const CREATED = {
+  key: "DSP-42",
+  title: "Bills are sent twice",
+  project: "DSP",
+  created: true,
+  components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+  advice: {
+    decision_blocks: 0,
+    decision_blocks_added: 0,
+    issue_status: "triage",
+    session_writes_since_human: 0,
+    your_open_asks: [],
+    suggestions: {
+      outcome: "none",
+      search: "keywords_only",
+      search_note: "meaning search did not answer within the write's 200ms search budget",
+      related: [],
+    },
+  },
+};
+const CREATED_LINE = "Created DSP-42: Bills are sent twice → ";
+const CREATE = ["issue", "--project", "DSP", "--title", CREATED.title];
+
+let related: () => Promise<Response>;
+let title = CREATED.title;
+
+const writes = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const { pathname } = new URL(new Request(input, init).url);
+  if (pathname === "/api/v1/issues") return Response.json({ ...CREATED, title }, { status: 201 });
+  if (pathname === "/api/v1/projects/DSP/related") return related();
+  return Response.json({ error: `unexpected POST ${pathname}` }, { status: 500 });
+});
+
 const server = Bun.serve({
   port: 0,
   fetch(request) {
     const url = new URL(request.url);
+    if (request.method === "POST") return writes(request);
+    if (url.pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
     if (request.method !== "GET") return Response.json({ error: "unexpected" }, { status: 500 });
     if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
     if (url.pathname === "/api/v1/projects") {
@@ -62,11 +98,23 @@ afterAll(() => server.stop(true));
 
 const OMP = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "ses-bin" };
 
+function entryEnvironment(host: Readonly<Record<string, string>>): Record<string, string> {
+  const state = makeDirectory();
+  return {
+    ...bunCacheOff,
+    PATH: process.env.PATH ?? "",
+    HOME: state,
+    DISPATCH_STATE_DIR: state,
+    ...host,
+    DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+    DISPATCH_TOKEN: TOKEN,
+  };
+}
+
 async function runEntry(
   args: readonly string[],
   host: Readonly<Record<string, string>>
 ): Promise<{ code: number; stdout: Uint8Array; stderr: string }> {
-  const state = makeDirectory();
   const child = Bun.spawn(
     [
       "bash",
@@ -77,15 +125,7 @@ async function runEntry(
       ...args,
     ],
     {
-      env: {
-        ...bunCacheOff,
-        PATH: process.env.PATH,
-        HOME: state,
-        DISPATCH_STATE_DIR: state,
-        ...host,
-        DISPATCH_URL: `http://127.0.0.1:${server.port}`,
-        DISPATCH_TOKEN: TOKEN,
-      },
+      env: entryEnvironment(host),
       stdout: "pipe",
       stderr: "pipe",
     }
@@ -127,4 +167,80 @@ describe("the dispatch entry", () => {
       expect(stdout).toEqual(FILES[path]?.bytes);
     }
   );
+
+  test("prints the new issue's line once, and the list compared by meaning under it", async () => {
+    related = async () =>
+      Response.json({
+        outcome: "found",
+        search: "meaning_and_keywords",
+        related: [
+          {
+            kind: "issue",
+            owner: { kind: "issue", key: "DSP-7", title: "Invoices go out again", status: "todo" },
+            id: "DSP-7",
+            snippet: "Invoices go out again",
+            href: "/issues/DSP-7",
+          },
+        ],
+      });
+    const { code, stdout, stderr } = await runEntry(CREATE, OMP);
+    const text = new TextDecoder().decode(stdout);
+    const lines = text.split("\n");
+
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(lines[0]).toStartWith(CREATED_LINE);
+    expect(lines[1]).toBe("Related items (searched by meaning and keywords):");
+    expect(lines[2]).toStartWith("- DSP-7 [todo] Invoices go out again → ");
+    expect(text.split(CREATED_LINE)).toHaveLength(2);
+  });
+
+  test.each([24_900, 30_000])(
+    "a first line of over %d characters is printed once where the host's output is cut",
+    async (length) => {
+      related = async () => new Response(null, { status: 503 });
+      title = "x".repeat(length);
+      try {
+        const { code, stdout, stderr } = await runEntry(CREATE, {
+          DISPATCH_HOST: "claude",
+          CLAUDE_CODE_SESSION_ID: "ses-bin-long",
+        });
+        const text = new TextDecoder().decode(stdout);
+
+        expect(stderr).toBe("");
+        expect(code).toBe(0);
+        expect(text.split("Created DSP-42: ")).toHaveLength(2);
+        expect(text).toContain("(the full result, ");
+        expect(text.length).toBeLessThanOrEqual(25_001);
+      } finally {
+        title = CREATED.title;
+      }
+    }
+  );
+
+  test("a command killed while it compares by meaning has printed the new issue's line", async () => {
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<Response>();
+    related = () => {
+      asked.resolve();
+      return answer.promise;
+    };
+    const child = Bun.spawn([process.execPath, ENTRY, ...CREATE], {
+      env: entryEnvironment(OMP),
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    try {
+      await settled("the second question", asked.promise);
+    } finally {
+      child.kill("SIGKILL");
+      answer.resolve(new Response(null, { status: 503 }));
+    }
+    const stdout = await settled("the killed command's output", new Response(child.stdout).text());
+    await settled("the killed command's exit", child.exited);
+
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(stdout).toStartWith(CREATED_LINE);
+    expect(stdout.split("\n")).toEqual([expect.any(String), ""]);
+  });
 });
