@@ -912,6 +912,41 @@ func TestANewConversationTakesTheRoleOver(t *testing.T) {
 	require.Equal(t, ownSession, l.wants().Session)
 }
 
+// The registration of the earlier conversation has ended, and the listener names it no more as the role's holder.
+func TestANewConversationTakesTheMessagesOfTheEndedOne(t *testing.T) {
+	t.Parallel()
+	for _, legions := range []string{"", legionsRole} {
+		t.Run("from Legion="+legions, func(t *testing.T) {
+			t.Parallel()
+			p := newPodAs(t, legions, http.NotFoundHandler(), (*hub).begin)
+			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
+			role := legions
+			if role == "" {
+				role = "lead"
+				var said map[string]any
+				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
+			}
+			p.awaitRole(t, role)
+			testwait.Eventually(t, "the program to note that it has the role", func() bool {
+				own, err := readAsked(Settings{StateDir: p.state}.askedFile())
+				return err == nil && own.Session == hubSession
+			})
+			p.killProgram(t)
+			p.send(t, 1)
+			p.server.EndSession(t, hubSession)
+			require.Empty(t, p.holder(t, role).Holder)
+			p.stop()
+			p.startAs("conversation-2")
+			p.begin()
+			p.startProgram(t)
+			p.awaitRole(t, role)
+			p.awaitWaiting(t, 1)
+			_, waiting := p.texts()
+			require.Equal(t, p.sent, waiting)
+		})
+	}
+}
+
 func TestUnsubscribeWhileTheListenerDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	const byPlugin = "notifications.team.plugin"

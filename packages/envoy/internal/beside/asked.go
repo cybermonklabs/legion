@@ -247,10 +247,15 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 			l.wanting = time.Now()
 		}
 		request := listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true}
+		// The messages that wait for the agent's earlier conversation come here when the claim names it. The
+		// listener names no holder whose registration has ended. And the disk can miss one: the program may have
+		// ended between the listener's answer and its own note.
+		previous := own.Session
 		if holder.ClientInstanceID == own.Instance {
-			// An earlier conversation of this agent has it. The disk can miss that: the program may have ended
-			// between the listener's answer and its own note.
-			request.PreviousSessionID = holder.Holder
+			previous = holder.Holder
+		}
+		if previous != l.session {
+			request.PreviousSessionID = previous
 		}
 		_, err = l.claim(ctx, request)
 	}
