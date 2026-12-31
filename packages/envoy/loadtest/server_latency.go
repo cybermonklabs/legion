@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,37 +43,12 @@ type requestLine struct {
 	agent     string
 }
 
-func isRequestLine(line string) bool { return dispatchlog.HasRawMessage(line, accesslog.Message) }
-
-func eachField(line string, fn func(key, value string, quoted bool) error) error {
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
-			return fmt.Errorf("%q is no key=value field", clipField(rest))
-		}
-		key, value := rest[:eq], rest[eq+1:]
-		var raw string
-		quoted := strings.HasPrefix(value, `"`)
-		if quoted {
-			q, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				return fmt.Errorf("field %s has an unterminated quoted value", key)
-			}
-			raw = q
-		} else {
-			raw, _, _ = strings.Cut(value, " ")
-		}
-		rest = value[len(raw):]
-		if rest != "" && rest[0] != ' ' {
-			return fmt.Errorf("field %s runs into the next one", key)
-		}
-		if err := fn(key, raw, quoted); err != nil {
-			return err
-		}
-		rest = strings.TrimLeft(rest, " ")
+func isRequestLine(line string) bool {
+	if !dispatchlog.HasRawMessage(line, accesslog.Message) {
+		return false
 	}
-	return nil
+	fields, err := lineFields(line, accesslog.Message)
+	return err != nil || fields["msg"] == accesslog.Message
 }
 
 func clipField(s string) string {
@@ -92,46 +67,35 @@ var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {k
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
 	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
 
-func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
-	if !isJSONLine(line) {
-		return eachField(line, fn)
+var writtenTime = regexp.MustCompile(`(?:time=|"time":")\d{4}-`)
+
+func damagedLineTime(line string) time.Time {
+	if len(writtenTime.FindAllString(line, 2)) > 1 {
+		return time.Time{}
 	}
-	fields, err := cloudFields(line)
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		if at, ok := dispatchlog.RawField(line, "time"); ok {
-			return cmp.Or(fn("time", at, false), err)
-		}
-	}
-	if err != nil {
-		return err
-	}
-	for _, field := range requestLineFields {
-		if value, ok := fields[field.key]; ok {
-			if err := fn(field.key, value, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	value, _ := dispatchlog.RawField(line, "time")
+	at, _ := time.Parse(time.RFC3339Nano, value)
+	return at
 }
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
-	var have uint16
-	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
-		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
-		if field < 0 {
-			return nil
-		}
-		if quoted {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				return fmt.Errorf("field %s: %w", key, err)
+	fields, err := lineFields(line, accesslog.Message)
+	if err != nil {
+		r.at = damagedLineTime(line)
+		return r, err
+	}
+	var missing []string
+	for _, field := range requestLineFields {
+		value, ok := fields[field.key]
+		if !ok {
+			if !field.optional {
+				missing = append(missing, field.key)
 			}
-			value = unquoted
+			continue
 		}
 		var err error
-		switch key {
+		switch field.key {
 		case "time":
 			r.at, err = time.Parse(time.RFC3339Nano, value)
 		case "method":
@@ -153,21 +117,7 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.agent = value
 		}
 		if err != nil {
-			if key == "time" {
-				r.at = time.Time{}
-			}
-			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
-		}
-		have |= 1 << field
-		return nil
-	})
-	if err != nil {
-		return r, err
-	}
-	var missing []string
-	for field, f := range requestLineFields {
-		if !f.optional && have&(1<<field) == 0 {
-			missing = append(missing, f.key)
+			return r, fmt.Errorf("%s=%q does not parse", field.key, clipField(value))
 		}
 	}
 	if len(missing) > 0 {

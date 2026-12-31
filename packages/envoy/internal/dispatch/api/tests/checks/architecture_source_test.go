@@ -171,10 +171,20 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
 	apitest.CreateTestProject(t, handler, "CORE")
-	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
-	testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+	for _, repo := range []string{"legion/arch", "acme/infra"} {
+		saved := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", repo), map[string]string{"branch": "main"}, "alice")
+		apitest.RequireTaken(t, "save CORE's source "+repo, saved, http.StatusOK)
+		apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, saved)
+		if source := apitest.DecodeBody[model.ArchitectureSource](t, saved); source.Repo != repo || source.Branch != "main" {
+			t.Fatalf("the saved source reads %+v, want %s on main", source, repo)
+		}
+	}
 	requireSourceEvent(t, database, "settings.architecture_source.updated-writer.json", listedSource(t, handler, "CORE", "architecture-sources", "acme/infra"), false)
-	syncSources(t, handler, "CORE")
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "alice")
+	apitest.RequireTaken(t, "sync CORE's sources", synced, http.StatusOK)
+	if sources := apitest.DecodeStrict[[]model.ArchitectureSource](t, synced); len(sources) != 2 {
+		t.Fatalf("the sync answered the sources %+v, want CORE's two", sources)
+	}
 	issue := apitest.CreateComponentIssue(t, handler, "Both sources", nil, map[string]any{"mode": "explicit", "ids": []string{"api", "deploy"}})
 
 	projection := func() string {
@@ -225,10 +235,13 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	if !reflect.DeepEqual(read.Components.IDs, []string{"deploy"}) || !reflect.DeepEqual(read.Components.Unknown, []string{"api"}) {
 		t.Fatalf("issue components after the delete = %+v, want deploy live and api retired", read.Components)
 	}
-	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")), []string{
-		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
-	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("CORE sources after the delete = %q, want %q", got, want)
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture-sources", nil, "alice")
+	apitest.RequireTaken(t, "list CORE's sources after the delete", listed, http.StatusOK)
+	if left := apitest.DecodeStrict[[]model.ArchitectureSource](t, listed); len(left) != 1 || left[0].Project != "CORE" || left[0].Repo != "acme/infra" ||
+		left[0].Branch != "main" || !left[0].Enabled || left[0].LastCommit == nil || *left[0].LastCommit != apitest.ShaInfra ||
+		left[0].LastError != nil || left[0].Components != 1 {
+		t.Fatalf("CORE sources after the delete = %s, want acme/infra@main alone, enabled, at commit %s with no error and one component",
+			listed.Body.String(), apitest.ShaInfra)
 	}
 
 	for _, repo := range []string{"legion/arch", "other/repo"} {
@@ -1044,5 +1057,46 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 	}
 	if sites["a put"] == sites["a sync"] {
 		t.Errorf("the put and the sync log the same site %q, not each its handler's", sites["a put"])
+	}
+}
+
+func TestASyncShowsNoAgentOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+	apitest.CreateTestProject(t, handler, "CORE")
+	apitest.CreateTestProject(t, handler, "HIDDEN")
+	apitest.RequireTaken(t, "add a source", apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"),
+		map[string]string{"branch": "main"}, "alice"), http.StatusOK)
+	apitest.SeedExec(t, database, "HIDDEN's agent added it", `update architecture_sources
+		set created_by = '{"kind":"session","id":"session-of-hidden","project":"HIDDEN","origin":{"session_title":"At work in HIDDEN"}}'`)
+	const v2 = "/api/v2/projects/CORE/architecture-syncs"
+	syncs := []struct {
+		name, target string
+		body         any
+	}{
+		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil},
+		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil},
+		{"one source", apitest.SourcePath("CORE", "legion/arch") + "/sync", nil},
+		{"every source at v2", v2, map[string]any{}},
+		{"a named source at v2", v2, map[string]any{"repos": []string{"legion/arch"}}},
+	}
+	names := func(name, target string, body any) bool {
+		t.Helper()
+		synced := apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
+		if synced.Code != http.StatusOK || !strings.Contains(synced.Body.String(), "legion/arch") {
+			t.Fatalf("a sync of %s: %d %s", name, synced.Code, synced.Body.String())
+		}
+		return strings.Contains(synced.Body.String(), "At work in HIDDEN") || strings.Contains(synced.Body.String(), "session-of-hidden")
+	}
+	for _, sync := range syncs {
+		if !names(sync.name, sync.target, sync.body) {
+			t.Errorf("a sync of %s hides who added it while every project is public", sync.name)
+		}
+	}
+	apitest.SeedExec(t, database, "HIDDEN is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private' where key = 'HIDDEN'`)
+	for _, sync := range syncs {
+		if names(sync.name, sync.target, sync.body) {
+			t.Errorf("a sync of %s names HIDDEN's agent to somebody who doesn't see HIDDEN", sync.name)
+		}
 	}
 }
