@@ -8,6 +8,7 @@ import type { Actor, DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { shownEvents } from "../activity/activity-model";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
 import { eventDescription } from "../issue/event-description";
@@ -62,8 +63,7 @@ export function IssuePins({
     queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
     queryKey: ["events", issueKey, "margin-pinned", eventPins],
   });
-  const events =
-    fetchedEventPins.data === undefined ? logEvents : [...logEvents, ...fetchedEventPins.data];
+  const events = shownEvents([...logEvents, ...(fetchedEventPins.data ?? [])]);
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);
