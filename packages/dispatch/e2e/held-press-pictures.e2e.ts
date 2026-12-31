@@ -234,38 +234,65 @@ async function newVersionAsPressed(
   return { before, spot };
 }
 
-async function changesAsANewVersionComes(
+async function newVersionOfTheNext(
   page: Page,
   name: string,
-  asked: string,
-  card: Locator,
+  [first, next]: readonly [string, string],
+  approve: (askId: string) => Locator,
   press: (spot: Spot) => Promise<void>
 ): Promise<void> {
-  await card.getByRole("button", { exact: true, name: "Request changes" }).click();
-  const reason = card.getByRole("textbox", { name: "Reason (required)" });
-  await reason.click();
-  await page.keyboard.type("Step 2 needs the measured time, not the staging guess.");
-  const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
-  const { before, spot } = await newVersionAsPressed(page, asked, send, press);
-  const came = await freeAt(page, send, spot);
+  const spot = await centreOf(approve(first));
+  const before = await boxOf(approve(first));
   await press(spot);
-  await record(page, name, send, before, Date.now() - came);
-  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await freeAt(page, approve(next), spot);
+  await page.waitForTimeout(1_500);
+  const artifact = (await getAsk(next)).ask.approval?.artifact_id;
+  if (artifact === undefined) throw new Error("the request names no document");
+  await editArtifact(
+    artifact,
+    {
+      ops: [{ find: "runs for a day.", op: "replace", with: "runs for two days." }],
+      summary: "The mirror runs for two days.",
+    },
+    asSession()
+  );
+  await expect.poll(async () => (await getAsk(next)).ask.approval?.version).toBe(2);
+  const label = page.getByLabel("Document version 2");
+  const seen = await label
+    .waitFor({ timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!seen) {
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await label.waitFor();
+  }
+  const drawn = await freeAt(page, approve(next), spot);
+  await press(spot);
+  await record(page, name, approve(next), before, Date.now() - drawn);
+  console.log(`HELD ${name}-label-without-a-nudge ${seen}`);
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
-  expect(await stateOf(asked)).toBe("open");
+  expect(await stateOf(first)).toBe("answered");
+  expect(await stateOf(next)).toBe("open");
 }
 
-test("pictures: Send request for changes pressed again as a new version is drawn, at 1440", async ({
+test("pictures: Approve pressed as a new version of the request is drawn, at 1440", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await createProject({ default_assignee: "alice", key: PROJECT, name: "Held" });
-  const asked = await approval("Ledger cluster move");
-  await page.goto(`/?item=${asked}`);
-  await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
-  const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
-  await changesAsANewVersionComes(page, "version-1440", asked, card, ({ x, y }) =>
-    page.mouse.click(x, y)
+  const asked = [await approval("Ledger cluster move"), await approval("Mirror clock at noon")];
+  await page.goto("/");
+  const order = await inListOrder(inboxList(page), asked);
+  for (const id of [order[1], order[0]]) {
+    await selectRow(page, id);
+    await expect(paneApprove(page, id)).not.toHaveAttribute("aria-disabled", "true");
+  }
+  await newVersionOfTheNext(
+    page,
+    "version-1440",
+    order,
+    (id) => paneApprove(page, id),
+    ({ x, y }) => page.mouse.click(x, y)
   );
 });
 
@@ -316,17 +343,25 @@ test.describe("on a phone", () => {
     expect(await stateOf(next)).toBe("open");
   });
 
-  test("pictures: Send request for changes tapped again as a new version is drawn, at 390", async ({
+  test("pictures: Approve tapped as a new version of the request is drawn, at 390", async ({
     page,
   }) => {
     await createProject({ default_assignee: "alice", key: PROJECT, name: "Held" });
-    const asked = await approval("Ledger cluster move");
+    const asked = [await approval("Ledger cluster move"), await approval("Mirror clock at noon")];
     await page.goto("/");
-    await page.locator("[data-inbox-row]").first().locator("time").first().tap();
-    await expect(approve(page, asked)).not.toHaveAttribute("aria-disabled", "true");
-    const card = page.getByTestId("inbox-reading-view").locator(`[data-ask-card="${asked}"]`);
-    await changesAsANewVersionComes(page, "version-390", asked, card, ({ x, y }) =>
-      page.touchscreen.tap(x, y)
+    const rows = page.locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(asked.length);
+    const [first = "", next = ""] = await rows.evaluateAll((all) =>
+      all.map((row) => row.getAttribute("data-inbox-row") ?? "")
+    );
+    await rows.first().locator("time").first().tap();
+    await expect(approve(page, first)).not.toHaveAttribute("aria-disabled", "true");
+    await newVersionOfTheNext(
+      page,
+      "version-390",
+      [first, next],
+      (id) => approve(page, id),
+      ({ x, y }) => page.touchscreen.tap(x, y)
     );
   });
 });
