@@ -277,7 +277,7 @@ func TestATokenWrittenAgainWithItsFactsKeepsNoneAndWaitsForNoDeletion(t *testing
 
 func TestAChangeOfEachFactOfAStoredTokenKeepsTheOldOnes(t *testing.T) {
 	t.Parallel()
-	_, pool := newStore(t)
+	s, pool := newStore(t)
 	extra := func(claim string) []string { return []string{"session", "extra", claim} }
 	paths := [][]string{{"requestedAt"}, {"session", "username"}, extra("session"), extra("person"), extra("service"), extra("held_for"), extra("project_scope"), extra("projects")}
 	for i, path := range paths {
