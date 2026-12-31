@@ -122,7 +122,7 @@ func (w *window) completionIndex() completionIndex {
 	var mutable = make([]bool, len(w.prs))
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
-		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
+		mutable[i] = w.unstable(i) || x.lendingAffected(i, w.unstable)
 		stacksMove = stacksMove || w.stackFact(i)
 		for _, layer := range w.chain[i] {
 			if layer != i {
@@ -310,11 +310,15 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		addRun(i)
 	}
 	queuedHead := slices.ContainsFunc(members, w.queued)
-	underCap := x.underCap && !queuedHead
+	underCap := x.underCap && !slices.ContainsFunc(members, func(i int) bool {
+		return w.queued(i) && !w.stackFact(i) && w.mayLandOnDefault(i)
+	})
 	if queuedHead {
 		trackQueueWait = false
-		for _, i := range members {
-			addWithLenders(i, false)
+		if underCap || slices.ContainsFunc(members, func(i int) bool { return len(x.questions[i]) > 0 }) {
+			for _, i := range members {
+				addWithLenders(i, false)
+			}
 		}
 	}
 	if trackQueueWait || underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] }) {
