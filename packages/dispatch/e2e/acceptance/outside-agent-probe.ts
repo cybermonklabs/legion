@@ -725,10 +725,10 @@ async function main(): Promise<void> {
       const title = words.join(" ");
       if (project === "" || title === "") throw new Unreadable("issue needs a project and a title");
       const query = new URLSearchParams({ project, limit: "250", offset: "0" });
-      const answer = await call("GET", dispatch(`/api/v1/issues?${query}`));
+      const answer = await call("GET", dispatch(`/api/v2/issues?${query}`));
       const issues: unknown =
         typeof answer.body === "object" && answer.body !== null
-          ? Reflect.get(answer.body, "issues")
+          ? Reflect.get(answer.body, "items")
           : undefined;
       let key: string | null = null;
       for (const issue of Array.isArray(issues) ? issues : []) {

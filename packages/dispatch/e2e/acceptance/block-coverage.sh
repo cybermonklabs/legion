@@ -52,8 +52,14 @@ fi
 while read -r project; do
   get "/api/v1/projects/$(q "$project")/artifacts" "$work/body"
   documents_of "$work/body"
-  get "/api/v1/issues?project=$(q "$project")" "$work/body"
-  jq -r '.[].key' "$work/body" >"$work/issues"
+  : >"$work/issues"
+  offset=0 total=1
+  while ((offset < total)); do
+    get "/api/v2/issues?project=$(q "$project")&sort=rank&limit=250&offset=$offset" "$work/body"
+    jq -r '.items[]?.key' "$work/body" >>"$work/issues"
+    total="$(jq '.total' "$work/body")"
+    offset=$((offset + 250))
+  done
   while read -r issue; do
     get "/api/v1/issues/$(q "$issue")/artifacts" "$work/body"
     documents_of "$work/body"

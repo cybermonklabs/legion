@@ -26,6 +26,12 @@ async function membersOf(response: Response): Promise<{ read: string; status: un
   });
 }
 
+export function issueSummaryRead(key: string): (read: URL) => boolean {
+  return ({ pathname, search }) =>
+    pathname === `/api/v1/issues/${key}/summary` ||
+    (pathname === `/api/v2/issues/${key}` && search === "");
+}
+
 export interface HeldReads {
   readonly requested: Promise<void>;
   release(): void;

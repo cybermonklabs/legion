@@ -29,10 +29,15 @@ import {
 const READER = "alice";
 const ISSUE: WaitingIssue = {
   ...issueBody,
-  artifacts: issueBody.artifacts.map((artifact) => ({
-    ...artifact,
-    approval: { ...artifact.approval, carries_version: null },
-  })),
+  artifacts: issueBody.artifacts.map(({ versions, ...artifact }) => {
+    const latest = versions.at(-1);
+    return {
+      ...artifact,
+      approval: { ...artifact.approval, carries_version: null },
+      latest_version: latest?.number ?? null,
+      latest_version_at: latest?.created_at ?? null,
+    };
+  }),
 };
 const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => {
   if (approval === undefined) return ask;
@@ -273,6 +278,9 @@ describe("the item table", () => {
       READER,
     ]);
     expect(drawn({ issue: ISSUE })).toEqual([`stale-${VERIFICATION_ID}`]);
+    expect(waitingItems({ ...NOTHING, issue: ISSUE }).map(({ at }) => at)).toEqual([
+      "2026-11-25T22:25:00.123254Z",
+    ]);
   });
 
   test("S2: it reads stale, by another person: none", () => {

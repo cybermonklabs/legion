@@ -865,14 +865,14 @@ interface IssueEvent {
 
 async function commentEvent(key: string, id: string): Promise<IssueEvent | undefined> {
   const response = await fetch(
-    new URL(`/api/v1/issues/${key}/events?order=desc&limit=50`, baseUrl),
+    new URL(`/api/v2/issues/${key}/events?sort=-seq&limit=50`, baseUrl),
     {
       headers: await userHeaders("alice"),
     }
   );
   expect(response.status, `the issue's events: ${await response.clone().text()}`).toBe(200);
-  const events: readonly IssueEvent[] = await response.json();
-  return events.find(
+  const { items }: { items: readonly IssueEvent[] } = await response.json();
+  return items.find(
     (each) => each.type === "comment.created" && `comment/${each.payload.id}` === id
   );
 }

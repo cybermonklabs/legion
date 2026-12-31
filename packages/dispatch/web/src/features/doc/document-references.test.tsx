@@ -38,7 +38,7 @@ answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
   answerRequests(
-    http.get("/api/v1/issues/:key/summary", ({ params }) =>
+    http.get("/api/v2/issues/:key", ({ params }) =>
       Response.json({ code: "NOT_FOUND", error: `no issue ${String(params.key)}` }, { status: 404 })
     ),
     ...documentSurfaceHandlers()

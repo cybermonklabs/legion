@@ -708,9 +708,9 @@ export function IssueMarginPanel({
                         : artifact.kind === "image"
                           ? FILE_WORDS.image
                           : FILE_WORDS.file}
-                      {artifact.versions === null || artifact.versions.length === 0 ? null : (
-                        <span {...authorText}> v{artifact.versions.length}</span>
-                      )}
+                      {(artifact.version_count ?? 0) > 0 ? (
+                        <span {...authorText}> v{artifact.version_count}</span>
+                      ) : null}
                     </span>
                   </Link>
                 </li>

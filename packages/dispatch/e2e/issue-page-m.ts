@@ -1,13 +1,8 @@
-import type {
-  ArtifactWithTrees,
-  PlanRecordInput,
-  PlanTaskInput,
-  StepExperimentInput,
-} from "@legion/contracts";
+import type { PlanRecordInput, PlanTaskInput, StepExperimentInput } from "@legion/contracts";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
+import type { ArtifactWithTrees, GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -85,15 +80,15 @@ export function expectShowMoreCounts(
 }
 
 export function isOlderPageRead(url: URL, key: string): boolean {
-  return url.pathname === `/api/v1/issues/${key}/events` && url.searchParams.has("before");
+  return url.pathname === `/api/v2/issues/${key}/events` && url.searchParams.has("before");
 }
 
 export function isReadMarkRead(url: URL, key: string): boolean {
   return (
-    url.pathname === `/api/v1/issues/${key}/events` &&
-    [...url.searchParams.keys()].sort().join(",") === "limit,order" &&
+    url.pathname === `/api/v2/issues/${key}/events` &&
+    [...url.searchParams.keys()].sort().join(",") === "limit,sort" &&
     url.searchParams.get("limit") === "1" &&
-    url.searchParams.get("order") === "desc"
+    url.searchParams.get("sort") === "-seq"
   );
 }
 

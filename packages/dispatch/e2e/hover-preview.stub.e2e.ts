@@ -20,7 +20,7 @@ import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub",
-  request: "GET //stub/api/v1/issues?open=true&project=CORE",
+  request: "GET //stub/api/v2/issues?limit=250&offset=0&open=true&project=CORE",
   row: "hovering a board card previews the issue and moving onto the card keeps it open",
 });
 

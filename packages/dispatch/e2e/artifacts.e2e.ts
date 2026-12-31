@@ -1001,7 +1001,7 @@ test("from an open document, the Artifacts tab goes back to the list when it is 
   await expect(row).toBeVisible();
 });
 
-test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
+test("cold issue read names each artifact without its versions, and an image address still draws", async ({
   page,
 }) => {
   await createProject({ key: "OPS", name: "Ops" });
@@ -1021,7 +1021,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     contentType: "image/png",
     name: "diagram.png",
   });
-  const detail = `/api/v1/issues/${issue.key}`;
+  const detail = `/api/v2/issues/${issue.key}`;
   const traffic = watchApiRequests(page);
   const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
   page.on("response", (response) => {
@@ -1060,10 +1060,10 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   expect(payload.artifacts.map((artifact: { name: string }) => artifact.name)).toEqual([
     "spec.md",
     "audit.md",
+    "diagram.png",
   ]);
-  expect(
-    payload.artifacts[1].versions.map((version: { number: number }) => version.number)
-  ).toEqual([4]);
+  expect(payload.artifacts[1]).toMatchObject({ latest_version: 4, version_count: 4 });
+  expect(payload.artifacts[1]).not.toHaveProperty("versions");
 });
 
 test("an image read leaves a mounted Conversation draft intact", async ({ page }) => {
@@ -1074,10 +1074,9 @@ test("an image read leaves a mounted Conversation draft intact", async ({ page }
     contentType: "image/png",
     name: "diagram.png",
   });
-  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
   const release = Promise.withResolvers<void>();
   const requested = Promise.withResolvers<void>();
-  await page.route(`**/api/v1${path}`, async (route) => {
+  await page.route(`**/api/v1/artifacts/${artifact.id}`, async (route) => {
     requested.resolve();
     await release.promise;
     await route.continue();
@@ -1106,13 +1105,13 @@ test("an existing image whose artifact read fails can be retried", async ({ page
     name: "diagram.png",
   });
   const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
-  await page.route(`**/api/v1${path}`, (route) =>
+  await page.route(`**/api/v1/artifacts/${artifact.id}`, (route) =>
     route.fulfill({ json: { error: "Could not read artifact" }, status: 500 })
   );
   await page.goto(path);
   await expect(page.getByText("Could not load this artifact.")).toBeVisible();
   await expect(page.getByText(/^No artifact /u)).toHaveCount(0);
-  await page.unroute(`**/api/v1${path}`);
+  await page.unroute(`**/api/v1/artifacts/${artifact.id}`);
   await page
     .getByRole("tabpanel", { name: "Artifacts 2" })
     .getByRole("button", { name: "Retry" })

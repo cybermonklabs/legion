@@ -36,7 +36,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     queryFn: ({ pageParam }) =>
       api.getIssueEvents(
         issueKey,
-        pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
+        pageParam === null ? { limit: 200, sort: "-seq" } : { before: pageParam, limit: 200 }
       ),
     getNextPageParam: (page) => (page.length >= 200 ? page.at(-1)?.seq : undefined),
     structuralSharing: (current, incoming) =>

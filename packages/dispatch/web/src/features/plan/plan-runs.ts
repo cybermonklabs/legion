@@ -11,7 +11,7 @@ export function planRuns(
 ): { cardRuns: ReadonlyMap<string, StepTaskRows>; otherTasks: readonly StepTaskRows[] } {
   const cardRuns = new Map<string, StepTaskRows>();
   const otherTasks: StepTaskRows[] = [];
-  const version = artifact?.versions?.at(-1)?.number;
+  const version = artifact?.latest_version;
   const withVersions = (task: ReadTask): StepTaskRows => {
     const planVersions = new Map<string, string>();
     for (const run of task.steps ?? []) {

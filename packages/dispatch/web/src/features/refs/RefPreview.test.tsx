@@ -81,7 +81,6 @@ function issue(key: string, title: string): IssueDetails {
     priority_from: null,
     project: "CORE",
     rank: "U",
-    referenced_by_count: null,
     route: null,
     repo: null,
     resolved_repo: null,
@@ -153,11 +152,7 @@ test("the card opens only after the hover delay, loads populated, and closes whe
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS - 1);
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    expect(getIssue).toHaveBeenCalledWith("CORE-1", {
-      artifacts: "documents",
-      referenced_by_count: "none",
-      versions: "latest",
-    });
+    expect(getIssue).toHaveBeenCalledWith("CORE-1");
 
     act(() => {
       jest.advanceTimersByTime(1);

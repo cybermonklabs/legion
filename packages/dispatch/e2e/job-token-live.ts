@@ -166,10 +166,10 @@ async function main(work: string): Promise<void> {
   );
   if (typeof key !== "string") throw new Error(`the job pod created no issue: ${created.body}`);
 
-  const listed = await dispatchApi(brokerUrl, pod, ["--path", `/api/v1/issues/${key}/events`]);
+  const listed = await dispatchApi(brokerUrl, pod, ["--path", `/api/v2/issues/${key}/events`]);
   let events: unknown;
   try {
-    events = JSON.parse(listed.body);
+    events = JSON.parse(listed.body).items;
   } catch {
     events = undefined;
   }
@@ -178,7 +178,7 @@ async function main(work: string): Promise<void> {
     .find((event) => event.type === "issue.created");
   const actor = creation?.actor ?? {};
   report(
-    `[job pod] GET /api/v1/issues/${key}/events`,
+    `[job pod] GET /api/v2/issues/${key}/events`,
     listed.exit === 0 &&
       actor.kind === "session" &&
       actor.id === jobSession &&

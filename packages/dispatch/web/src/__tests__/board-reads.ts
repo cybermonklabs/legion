@@ -7,7 +7,7 @@ import { type IntersectionControl, installIntersectionObserver } from "./interse
 import { answerRequests } from "./network";
 
 interface ListOptions {
-  readonly project?: string;
+  readonly project?: readonly string[];
   readonly label?: readonly string[];
 }
 
@@ -36,7 +36,7 @@ export function answerBoardReads(initial: BoardFixtureIssue[], state: UserState 
       const labels = params.getAll("label");
       let rows: BoardFixtureIssue[];
       try {
-        rows = await list({ project, ...(labels.length === 0 ? {} : { label: labels }) });
+        rows = await list({ project: [project], ...(labels.length === 0 ? {} : { label: labels }) });
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
         return Response.json({ code: error.code, error: error.message }, { status: error.status });

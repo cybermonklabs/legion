@@ -375,14 +375,6 @@ const ROWS: readonly WriteRow[] = [
     kind: "comment",
   },
   {
-    answer: { artifacts: [DOCUMENT], key: "CORE-1" },
-    copies: () => [],
-    deleted: ACCEPTED_DELETE,
-    family: "issue",
-    key: ["issue", "CORE-1"],
-    kind: "comment",
-  },
-  {
     answer: { comment: insertComment(), replies: [quotingReply("comment")] },
     copies: (answer) => [marksAt(answer, "comment"), marksAt(answer, "replies", 0, "reply_block")],
     family: "comment",

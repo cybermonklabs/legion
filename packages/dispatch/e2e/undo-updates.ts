@@ -301,7 +301,7 @@ export async function throughAnswer(page: Page): Promise<TypedRun & { readonly a
   const address = `dispatch://${world.target}`;
   const answer = Promise.withResolvers<void>();
   let asked = 0;
-  await page.route(`**/api/v1/issues/${world.target}/summary`, async (route) => {
+  await page.route(`**/api/v2/issues/${world.target}`, async (route) => {
     asked += 1;
     await answer.promise;
     await route.continue();

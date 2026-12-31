@@ -32,13 +32,13 @@ function paneSubject(page: Page, root: string): Locator {
 }
 
 function summaryReads(traffic: ApiRequests, key: string) {
-  const summary = `/api/v1/issues/${key}/summary`;
+  const gathered = `/api/v1/issues/${key}/summary`;
   return traffic.requests.flatMap(({ method, path }) => {
     if (method !== "GET") return [];
-    if (path === summary) return [path];
+    if (path === `/api/v2/issues/${key}`) return [path];
     const sent = new URL(path, "http://subject-extent.test");
     if (sent.pathname !== "/api/v1/reference-reads") return [];
-    return sent.searchParams.getAll("read").flatMap((read) => (read === summary ? [path] : []));
+    return sent.searchParams.getAll("read").flatMap((read) => (read === gathered ? [path] : []));
   });
 }
 
@@ -77,7 +77,7 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
   );
   expect(
     summaryReads(traffic, seeded.piece.key),
-    `the piece subject must not read GET /api/v1/issues/${seeded.piece.key}/summary`
+    `the piece subject must not read a summary of ${seeded.piece.key}`
   ).toEqual([]);
 });
 
@@ -103,7 +103,7 @@ test("subject extent: the person page reads only the whole node title's leading 
   expect(summaryReads(traffic, seeded.whole.key), "the whole title's summary GET").toHaveLength(1);
   expect(
     summaryReads(traffic, seeded.piece.key),
-    `the piece title must not read GET /api/v1/issues/${seeded.piece.key}/summary`
+    `the piece title must not read a summary of ${seeded.piece.key}`
   ).toEqual([]);
 });
 

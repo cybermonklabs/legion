@@ -25,7 +25,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { settledState } from "./settled";
-import { readAnswered } from "./single-reads";
+import { issueSummaryRead, readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -75,7 +75,7 @@ const FORMS: readonly Form[] = [
   },
   {
     href: () => "/issues/CORE-999999",
-    missing: "/api/v1/issues/CORE-999999/summary",
+    missing: "CORE-999999",
     name: "a dashboard address whose issue is missing",
     reference: () => missingIssue,
     title: () => missingIssue,
@@ -208,7 +208,7 @@ for (const form of FORMS) {
         },
         missing === undefined
           ? undefined
-          : () => readAnswered(page, (read) => read.pathname === missing, 404)
+          : () => readAnswered(page, issueSummaryRead(missing), 404)
       );
     } finally {
       await context.close();

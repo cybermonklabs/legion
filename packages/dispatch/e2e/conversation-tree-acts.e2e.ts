@@ -683,11 +683,12 @@ interface PostEvent {
 const WORDS_EVENTS = ["comment.created", "comment.edited"];
 
 async function postEvents(key: string): Promise<readonly object[]> {
-  const response = await fetch(new URL(`/api/v1/issues/${key}/events?limit=50`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/events?limit=50`, baseUrl), {
     headers: await userHeaders("alice"),
   });
   expect(response.status, `the issue's events: ${await response.clone().text()}`).toBe(200);
-  return ((await response.json()) as readonly PostEvent[])
+  const { items }: { items: readonly PostEvent[] } = await response.json();
+  return items
     .filter((each) => WORDS_EVENTS.includes(each.type))
     .map(({ payload, type }) => ({
       body: payload.body,

@@ -107,7 +107,6 @@ const details: IssueDetails = {
   last_seen: null,
   open_asks: [],
   progress: { tasks: null, children: null },
-  referenced_by_count: null,
   route_holder: null,
   route_status: null,
   route_status_reason: null,

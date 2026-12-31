@@ -40,6 +40,12 @@ export function SpecToolbar({
     toolbar.versions,
     versionsOpen
   );
+  const { approvedVersion } = toolbar;
+  const numbers = versions.map((item) => item.number);
+  const offered =
+    approvedVersion === undefined || numbers.includes(approvedVersion)
+      ? numbers
+      : [...numbers, approvedVersion].sort((left, right) => right - left);
   const versionLabels = new Map(
     versions.map((item) => [
       String(item.number),
@@ -61,14 +67,14 @@ export function SpecToolbar({
         onScrollEnd={onScrollEnd}
         open={versionsOpen}
         optionDetail={(value) =>
-          toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+          approvedVersion !== undefined && value === String(approvedVersion)
             ? "Approved"
             : undefined
         }
         optionLabel={(value) =>
           value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
         }
-        options={["", ...versions.map((item) => String(item.number))]}
+        options={["", ...offered.map(String)]}
         searchLabel="Search versions"
         triggerClassName={`ds-press h-9 min-w-0 max-w-48 rounded-md border px-2 text-left text-sm md:h-7 ${inputClasses(false)}`}
         triggerTextClassName="relative"

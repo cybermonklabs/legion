@@ -3366,10 +3366,10 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     let writing = false;
     let landed = false;
     await page.route(
-      (url) => url.pathname === "/api/v1/issues" || written.test(url.pathname),
+      (url) => url.pathname === "/api/v2/issues" || written.test(url.pathname),
       async (route) => {
         const request = route.request();
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/issues") {
+        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v2/issues") {
           if (!writing) return route.fallback();
           heldReads.push(route);
           return;
@@ -3880,7 +3880,7 @@ test("the project List's header filters draw no count while the closed issues th
   const held: Route[] = [];
   await page.route(
     (url) =>
-      url.pathname === "/api/v1/issues" &&
+      url.pathname === "/api/v2/issues" &&
       url.searchParams.get("project") === "CORE" &&
       !url.searchParams.has("open"),
     async (route) => {

@@ -533,6 +533,16 @@ function isEventList({ eventRefs }: Contract, schema: unknown): boolean {
   return typeof items.$ref === "string" && eventRefs.has(items.$ref);
 }
 
+function eventsOf(contract: Contract, schema: unknown, answered: unknown): RecordedEvent[] {
+  if (isEventList(contract, schema)) return answered as RecordedEvent[];
+  const { $ref = "" } = schema as { $ref?: string };
+  const page = contract.document.components?.schemas?.[$ref.split("/").at(-1) ?? ""] as
+    | { properties?: { items?: unknown } }
+    | undefined;
+  if (!isEventList(contract, page?.properties?.items)) return [];
+  return (answered as { items: RecordedEvent[] | null }).items ?? [];
+}
+
 interface RecordedEvent {
   id: number;
   type: string;
@@ -640,8 +650,7 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
       `${where}: a stored text is answered without a display tree that draws it, so the row ` +
         `that reads it reads the browser's own parse - ${withTrees.errorsText(validate.errors)}`
     ).toBe(true);
-    if (!isEventList(contract, schema)) continue;
-    for (const event of answered as RecordedEvent[]) {
+    for (const event of eventsOf(contract, schema, answered)) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [], storedTextFields)) {
         if (isReasonWord(event, at)) continue;
@@ -1361,19 +1370,20 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
       },
     };
     const checks = treeChecksFor([v1, contractOf(v2.id, v2.prefix, document)]);
-    const path = "/api/v1/issues/CORE-1/events";
+    const path = "/api/v2/issues/CORE-1/events";
+    const pageOf = (row: unknown) => ({ items: [row], limit: 200, offset: 0, total: 1 });
     const payload = { recording_text: "Stored v2 message", unpaired: "Not declared as text" };
     expect(
       checkTreeAnswer(
         directories(),
         path,
-        [{ ...event, payload, trees: { "payload.recording_text": drawing } }],
+        pageOf({ ...event, payload, trees: { "payload.recording_text": drawing } }),
         checks
       )
     ).toBe(1);
     for (const trees of [undefined, { "payload.recording_text": { content: [], type: "doc" } }]) {
       expect(() =>
-        checkTreeAnswer(directories(), path, [{ ...event, payload, trees }], checks)
+        checkTreeAnswer(directories(), path, pageOf({ ...event, payload, trees }), checks)
       ).toThrow("(message.created) answers payload.recording_text without a display tree");
     }
   });
@@ -1430,14 +1440,14 @@ describe("recorded event reasons keep the display-tree boundary", () => {
       for (const entry of har.log.entries) {
         if (
           entry.request.method !== "GET" ||
-          !/^\/api\/v1\/issues\/[^/]+\/events$/.test(new URL(entry.request.url).pathname) ||
+          !/^\/api\/v2\/issues\/[^/]+\/events$/.test(new URL(entry.request.url).pathname) ||
           entry.response.status !== 200 ||
           entry.response.content.text === undefined
         ) {
           continue;
         }
-        const events = JSON.parse(entry.response.content.text) as DispatchEvent[];
-        yield events;
+        const page: { items: DispatchEvent[] } = JSON.parse(entry.response.content.text);
+        yield page.items;
       }
     }
   }
@@ -1457,8 +1467,9 @@ describe("recorded event reasons keep the display-tree boundary", () => {
     );
   });
 
-  function checkEvents(events: unknown[]): number {
-    return checkTreeAnswer(directories(), "/api/v1/issues/CORE-1/events", events);
+  function checkEvents(items: unknown[]): number {
+    const page = { items, limit: 200, offset: 0, total: items.length };
+    return checkTreeAnswer(directories(), "/api/v2/issues/CORE-1/events", page);
   }
 
   function expectTreeRequired(event: RecordedEvent, at: string): void {
