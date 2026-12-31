@@ -272,6 +272,7 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		stopped   = `"Wall time: 4.7 seconds\naborted by user"`
 		cellRuns  = `[{"type":"input_text","text":"Script running with cell ID g2:1\nWall time 1.0 seconds\nOutput:\n"}]`
 		cellNames = `[{"type":"input_text","text":"Script completed\nWall time 1.0 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"6f\",\"session_id\":45447,\"output\":\"\"}"}]`
+		cellFails = `[{"type":"input_text","text":"Script failed\nWall time 0.2 seconds\nOutput:\n"},{"type":"input_text","text":"Error: write_stdin failed: Unknown process id 8032"}]`
 		cellEnds  = `[{"type":"input_text","text":"Script completed\nWall time 4.7 seconds\nOutput:\n"},{"type":"input_text","text":"done"}]`
 	)
 	response := func(at, payload string) string {
@@ -289,6 +290,12 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 	told := func(full bool, sessions string) string {
 		return `{"timestamp":"2026-12-30T22:30:37.500Z","ordinal":45,"type":"world_state","payload":{"full":` + strconv.FormatBool(full) + `,"state":{"command_sessions":{"sessions":` + sessions + `}}}}`
 	}
+	cell := func(text string) string {
+		return strings.Replace(cellEnds, `"done"`, strconv.Quote(text), 1)
+	}
+	prints := func(end, output string) string {
+		return strings.Replace(end, `"MARK42e1\n"`, strconv.Quote(output), 1)
+	}
 	var (
 		starts   = call("35.900", "call_1", "exec_command", `{"cmd":"make test","yield_time_ms":1000}`)
 		first    = answer("37.000", "call_1", runs)
@@ -297,7 +304,14 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		earlier  = script("34.000", "call_0", `await tools.exec_command({cmd: "make lint"}); text("done");`)
 		waiting  = call("38.000", "call_2", "wait", `{"cell_id":"g2:1","yield_time_ms":30000}`)
 		scripted = script("38.000", "call_2", `const r = await tools.write_stdin({session_id: 45447}); text(r.output);`)
+		stored   = script("38.000", "call_2", `await eval(load("poll"))(45447);`)
+		variable = script("38.000", "call_2", `await eval(load("poll"))(load("tests"));`)
+		another  = strings.NewReplacer("call_1", "call_0", "45447", "8032").Replace(end)
 		over     = []string{status("idle")}
+	)
+	const (
+		quoted = "All 128 checks of the \"harbour\" model passed"
+		long   = "All 128 checks passed: tide, wind, crane, quay, buoy, lock, ferry, pilot, anchor, beacon, dredger, fender, gangway, hawser, jetty, keel."
 	)
 	for name, tc := range map[string]struct {
 		rows []string
@@ -326,8 +340,35 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		"a script left it running, and a later one worked on":                           {[]string{starting, answer("37.000", "call_1s", cellEnds), script("38.000", "call_2", `await tools.exec_command({cmd: "ls"});`), end, answer("40.700", "call_2", cellEnds)}, over, true},
 		"a script left it running, and an earlier one that ran on ended after it":       {[]string{earlier, answer("35.000", "call_0", cellRuns), starting, answer("37.000", "call_1s", cellEnds), waiting, end, answer("40.700", "call_2", cellEnds)}, over, true},
 		"it ran on, and an earlier script that ran on ended after it":                   {[]string{earlier, answer("35.000", "call_0", cellRuns), starts, first, waiting, end, answer("40.700", "call_2", cellEnds)}, over, true},
-		"a script collected the output":                                                 {[]string{starts, first, scripted, end, answer("40.700", "call_2", cellEnds)}, over, false},
-		"a script asked before its end":                                                 {[]string{starts, first, scripted, answer("39.000", "call_2", cellEnds), end}, over, true},
+		"one of two scripts left it running, and the other one worked on":               {[]string{earlier, starting, answer("37.000", "call_0", cellEnds), end, answer("40.700", "call_1s", cellEnds)}, over, true},
+		"one of two scripts waited for it":                                              {[]string{earlier, starting, end, answer("40.700", "call_1s", cellEnds)}, over, false},
+		"a script collected the output":                                                 {[]string{starts, first, scripted, end, answer("40.700", "call_2", cell("MARK42e1\n"))}, over, false},
+		"a script asked before its end, and does not show it":                           {[]string{starts, first, scripted, end, answer("40.700", "call_2", cellEnds)}, over, true},
+		"a script asked before its end, and says that it runs":                          {[]string{starts, first, scripted, end, answer("40.700", "call_2", cell("running"))}, over, true},
+		"a script asked before its end, and shows an earlier line like the last one":    {[]string{starts, first, scripted, prints(end, "linking\nerror 7\nlinking\n"), answer("40.700", "call_2", cell("linking"))}, over, true},
+		"a script asked before its end, and only Codex's words have the last line":      {[]string{starts, first, scripted, prints(end, "7\n"), answer("40.700", "call_2", cell("running"))}, over, true},
+		"a script asked before its end, and does not show an output in escapes":         {[]string{starts, first, scripted, prints(end, `\u0045\u0052\u0052`), answer("40.700", "call_2", cell("running"))}, over, true},
+		"a script asked after its end, and failed before that":                          {[]string{starts, first, end, script("41.000", "call_2", `for (const id of [8032, 45447]) text((await tools.write_stdin({session_id: id})).output);`), answer("41.200", "call_2", cellFails)}, over, true},
+		"a script asked and answered before its end":                                    {[]string{starts, first, scripted, answer("39.000", "call_2", cellEnds), end}, over, true},
+
+		"a stored script collected the output":                        {[]string{starts, first, stored, end, answer("40.700", "call_2", cell("MARK42e1\n"))}, over, false},
+		"a stored script asked after its end":                         {[]string{starts, first, end, script("41.000", "call_2", `await eval(load("poll"))(45447);`), answer("41.010", "call_2", cell("exit code 0"))}, over, false},
+		"a stored script asked, and it runs on for the model":         {[]string{starts, first, stored, end, answer("40.700", "call_2", cell(`{"session":45447,"output":"MARK42e1\n"}`))}, over, true},
+		"a script names the number for another reason":                {[]string{starts, first, script("38.000", "call_2", `await tools.exec_command({cmd: "make lint LIMIT=45447 && seq 45447"});`), end, answer("40.700", "call_2", cell("MARK42e1\n"))}, over, true},
+		"a script without the number shows the end":                   {[]string{starts, first, variable, prints(end, quoted+"\n"), answer("40.700", "call_2", cell(quoted))}, over, false},
+		"a script without the number shows the end in JSON":           {[]string{starts, first, variable, prints(end, quoted+"\n"), answer("40.700", "call_2", cell(`{"exit_code":0,"output":`+strconv.Quote(quoted+"\n")+`}`))}, over, false},
+		"a script without the number shows the end in JSON in JSON":   {[]string{starts, first, variable, prints(end, quoted+"\n"), answer("40.700", "call_2", cell(strconv.Quote(`{"exit_code":0,"output":`+strconv.Quote(quoted+"\n")+`}`)))}, over, false},
+		"a script without the number shows the end of a long line":    {[]string{starts, first, variable, prints(end, long), answer("40.700", "call_2", cell(long[len(long)-110:]))}, over, false},
+		"a script without the number shows an end of two commands":    {[]string{starts, first, variable, prints(another, quoted), prints(end, quoted), answer("40.700", "call_2", cell(quoted))}, over, true},
+		"a script without the number shows an end that is short":      {[]string{starts, first, variable, prints(end, "ok\n"), answer("40.700", "call_2", cell("ok"))}, over, true},
+		"a script without the number showed its last line before":     {[]string{starts, first, variable, answer("39.000", "call_2", cell(quoted)), prints(end, quoted)}, over, true},
+		"it printed nothing, and a stored script asked":               {[]string{starts, first, stored, prints(end, ""), answer("40.700", "call_2", cell(`{"exit_code":0,"output":""}`))}, over, false},
+		"it printed nothing, and a script without the number worked":  {[]string{starts, first, variable, prints(end, ""), answer("40.700", "call_2", cell("done"))}, over, true},
+		"a script left it running, and named it in words of its own":  {[]string{starting, end, answer("40.700", "call_1s", cell(`{"session":45447}`))}, over, true},
+		"a script left it running, and gave the number alone":         {[]string{starting, end, answer("40.700", "call_1s", cell("45447"))}, over, true},
+		"a script left it running, and gave the number in a name":     {[]string{starting, end, answer("40.700", "call_1s", cell("bg_45447"))}, over, true},
+		"a script left it running, and gave the number in a line":     {[]string{starting, end, answer("40.700", "call_1s", cell("started\n45447\n"))}, over, true},
+		"a script left it running, and gave the number in JSON lines": {[]string{starting, end, answer("40.700", "call_1s", cell(`{"output":"started\n45447\n"}`))}, over, true},
 
 		"the list has it as running":                         {[]string{starts, first, told(false, runsOn), end}, over, true},
 		"the list has it as ended":                           {[]string{starts, first, told(false, runsOn), end, told(false, exited)}, over, false},

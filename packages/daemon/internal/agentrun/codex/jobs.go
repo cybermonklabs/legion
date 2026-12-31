@@ -52,7 +52,7 @@ type jobs struct {
 	// inside are the ends of commands in the turn that runs, which started them. The agent is the session of it.
 	inside []agentrun.Job
 	agent  acp.SessionId
-	heard  func(agent string) map[string]bool
+	heard  func(agent string, ended []agentrun.Job) map[string]bool
 	// ended are the ends that the next Update says. Died is set when Codex died, until Update has said so, and
 	// lost are the jobs that ran then.
 	ended []agentrun.Job
@@ -128,7 +128,7 @@ func (j *jobs) over(died bool) {
 	if len(j.inside) == 0 {
 		return
 	}
-	heard := j.heard(string(j.agent))
+	heard := j.heard(string(j.agent), j.inside)
 	for _, job := range j.inside {
 		switch known, kept := heard[job.ID]; {
 		case died && !kept:
