@@ -2127,6 +2127,61 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
   }
 });
 
+for (const kind of ["comment", "message", "agent"] as const) {
+  test(`a change of order keeps the ${kind} thread's reply box, its words and its undo`, async () => {
+    const user = userEvent.setup();
+    const onIssue = { issue_key: "CORE-1", target: null };
+    const root = message("message-1", "Which checks have you read?", onIssue);
+    const answer = message("message-2", "Both hold.", {
+      ...onIssue,
+      author: { id: "planner", kind: "session" },
+      created_at: "2026-10-12T01:00:00Z",
+      in_reply_to: root.id,
+    });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    if (kind === "agent") {
+      listed([session]);
+      spy("listAgentMessages", [{ message: root, replies: [answer] } satisfies MessageRead]);
+    } else if (kind === "message") {
+      spy("getMessage", { message: root, replies: [answer] });
+    } else {
+      serveCommentThread([
+        comment("comment-1", "The retry budget is too small."),
+        comment("comment-2", "Agreed.", {
+          created_at: "2026-10-12T01:00:00Z",
+          reply_to: "comment-1",
+        }),
+      ]);
+    }
+    const row =
+      kind === "agent"
+        ? plannerAgentRow()
+        : kind === "message"
+          ? commentRow({ kind, ref: "/issues/CORE-1?message=message-1", thread_id: root.id })
+          : commentRow();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <OrderPicker />
+          <ThreadRowCard thread={row} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox");
+    await user.click(box);
+    await user.keyboard("Hold the lease");
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    const after = screen.getByRole<HTMLTextAreaElement>("textbox");
+    expect(after).toHaveValue("Hold the lease");
+    expect(after).toBe(box);
+    await user.click(after);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(after).toHaveValue("");
+  });
+}
+
 test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ask = answeredAsk({
