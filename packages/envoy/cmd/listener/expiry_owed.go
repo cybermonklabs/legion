@@ -371,7 +371,7 @@ const (
 	expiryWriteWait    = 10 * time.Millisecond
 	expiryWriteWaitMax = 160 * time.Millisecond
 	// expiryStoredFromWait is short, since the write of a session's record waits for that read.
-	expiryStoredFromWait = time.Second
+	expiryStoredFromWait = 10 * time.Second
 )
 
 // updateExpiry writes what change makes of sessionID's record. The session's answers, its judgements and the walk all
