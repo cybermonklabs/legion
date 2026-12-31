@@ -1833,6 +1833,64 @@ async function commentOnStatement(
   ).not.toBe(statement);
 }
 
+// SLOW(>=2s): Seeds an issue with a comment whose writer fills the target line, and ends a reply to it by touch
+test("a touch just under the close button of a reply ends the reply, and sends nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A reply ended by touch" });
+  const comment = await createComment(
+    issue.key,
+    { body: "A comment by an agent with a long title." },
+    {
+      actor: {
+        id: "e2e-long-title",
+        kind: "session",
+        origin: { session_title: "An agent whose title fills the line ".repeat(6).trim() },
+      },
+      as: "agent",
+    }
+  );
+  await createComment(issue.key, { body: "A reply.", reply_to: comment.id }, { login: "bob" });
+  const alice = await asUser(browser, READER, {
+    hasTouch: true,
+    viewport: { height: 900, width: 900 },
+  });
+  await withIssuePage(alice, READER);
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    const writes = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+    await focusRow(page, comment.id);
+    await page.keyboard.press("r");
+    await expect(composerTarget(page)).toBeVisible();
+    const words = "Words that are not finished yet.";
+    await composerField(page).fill(words);
+
+    const close = composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
+    const send = composer(page).getByRole("button", { exact: true, name: CONTROL_LABELS.send });
+    const above = await close.boundingBox();
+    const below = await send.boundingBox();
+    if (above === null || below === null) throw new Error("a control of the box is not drawn");
+    const left = Math.max(above.x, below.x);
+    const right = Math.min(above.x + above.width, below.x + below.width);
+    expect(right, "UNKNOWN: the close button does not stand over Send").toBeGreaterThan(left);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "UNKNOWN: the window has no coarse pointer"
+    ).toBe(true);
+
+    await page.touchscreen.tap((left + right) / 2, above.y + above.height + 6);
+    await expect(composerTarget(page), "the reply did not end").toHaveCount(0);
+    await nextFrames(page);
+    expect(writes, "the touch sent the words").toHaveLength(0);
+    await expect(composerField(page)).toHaveValue(words);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): five writes from the box, each read back from the server and the outline.
 // If this test fails because it is brittle, delete it.
 test("r on a statement writes a comment on its text", async ({ browser }) => {

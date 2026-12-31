@@ -495,7 +495,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "bg=page-waiting-tint/orange-950",
     "text=page-waiting-text/orange-300",
   ],
-  "classes.ts › pageComposer.targetClear": ["text=page-quiet/slate-400"],
   "classes.ts › pageDecisionText": ["text=page-decision/violet-400"],
   "classes.ts › pageFailedText": ["text=page-failed/red-400"],
   "classes.ts › pageField": [
@@ -578,20 +577,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
-  "classes.ts › pageSend": [
-    "bg=page-ink/slate-100",
-    "focus-visible:ring=sky-600/sky-400",
-    "refused:bg=page-hair/slate-700",
-    "refused:text=page-muted/slate-300",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageSendAnswer": [
-    "bg=page-waiting-text/orange-300",
-    "focus-visible:ring=sky-600/sky-400",
-    "refused:bg=page-hair/slate-700",
-    "refused:text=page-muted/slate-300",
-    "text=page-paper/slate-950",
-  ],
   "classes.ts › pageStateText.decision": ["text=page-decision/violet-400"],
   "classes.ts › pageStateText.failed": ["text=page-failed/red-400"],
   "classes.ts › pageStateText.notRun": ["text=page-not-run/gray-400"],
