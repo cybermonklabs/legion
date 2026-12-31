@@ -1075,6 +1075,15 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 			// It begins no turn, so the program waits with the role.
 			p.startAs(second)
 			p.startProgram(t)
+			testwait.Eventually(t, "the second conversation to be listed", func() bool {
+				status, _ := p.call(t, http.MethodGet, "/v1/registry/"+second, nil)
+				return status == http.StatusOK
+			})
+			// Read before the request below, which writes the same file.
+			file := Settings{StateDir: p.state}.askedFile()
+			noted, err := readAsked(file)
+			require.NoError(t, err)
+			require.Equal(t, []string{hubSession, second}, noted.Conversations, "the conversation was registered before it was noted")
 			// The listener lists the session before it has written all of its registration, so only its answer counts.
 			testwait.Eventually(t, "the registration of the second conversation to be answered", func() bool {
 				var said map[string]any
@@ -1083,7 +1092,6 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 			})
 			p.killProgram(t)
 			p.tell(t, second, "for the second")
-			file := Settings{StateDir: p.state}.askedFile()
 			own, err := readAsked(file)
 			require.NoError(t, err)
 			require.Equal(t, hubSession, own.Session, "the second conversation had the role already")
