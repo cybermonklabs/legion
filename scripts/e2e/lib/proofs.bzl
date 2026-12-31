@@ -65,7 +65,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
-      part: one part of a script that can run directly from the read-only runfiles.
+      part: one part of the script, handed to it as its argument. A proof without cli runs that
+        part directly from the read-only runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -87,13 +88,11 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     name = name.replace("-", "_") + "_test"
     tools = ["jj", "loopback_libpq"] + tools
     if cli:
-        if part:
-            fail("%s: a proof that uses the checkout's CLI cannot run a part from runfiles" % name)
         script_path = "e2e/" + script
         with_tools_test(
             name = name,
             test = "//bazel/sh:checkout.sh",
-            args = ["scripts/" + script_path],
+            args = ["scripts/" + script_path] + ([part] if part else []),
             size = size,
             deadline = deadline,
             data = [
@@ -132,6 +131,13 @@ _DEADLINES = {"large": 840, "medium": 280, "small": 60}
 PARENT_WAITS_PARTS = [
     "released-and-closed",
     "held-boot",
+]
+
+OWNER_STEPS_CLIENT_PARTS = [
+    "planned",
+    "cancelled",
+    "hosts",
+    "older",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline, partitions = 1):
@@ -212,27 +218,30 @@ def live_proofs():
     )
     owner_archive = ":owner_source_archive"
     owner_install = ":owner_node_modules_archive"
-    daemon_proof_test(
-        script = "owner-steps-client.sh",
-        size = "medium",
-        deadline = _DEADLINES["medium"],
-        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
-        tools = ["gh", "git", "jq", "tmux"],
-        data = [
-            owner_archive,
-            owner_install,
-            "e2e/owner-client.ts",
-            "//packages/claude-envoy:owner_client",
-            "//packages/contracts:daemon_api_fixtures",
-            "//packages/pi-legion:owner_client",
-            "//packages/pi-shared:srcs",
-        ],
-        env = {
-            "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
-            "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
-        },
-        cli = True,
-    )
+    for part in OWNER_STEPS_CLIENT_PARTS:
+        daemon_proof_test(
+            script = "owner-steps-client.sh",
+            size = "small",
+            deadline = 60,
+            envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+            tools = ["gh", "git", "jq", "tmux"],
+            data = [
+                owner_archive,
+                owner_install,
+                "e2e/owner-client.ts",
+                "//packages/claude-envoy:owner_client",
+                "//packages/contracts:daemon_api_fixtures",
+                "//packages/pi-legion:owner_client",
+                "//packages/pi-shared:srcs",
+            ],
+            env = {
+                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+                "OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS),
+            },
+            part = part,
+            cli = True,
+        )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],

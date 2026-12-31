@@ -86,17 +86,62 @@ Make the change the issue asks for.
 :::
 `
 
+// ownerStepsClientPartEnv names the part of the proof one run makes: planned, cancelled, hosts or
+// older (OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl). Unset or empty, a run makes every
+// part. Each part boots its own daemon and Dispatch, so each fits the small test's deadline.
+const ownerStepsClientPartEnv = "OWNER_STEPS_CLIENT_PART"
+
+var ownerStepsClientParts = []string{"planned", "cancelled", "hosts", "older"}
+
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
+	part := os.Getenv(ownerStepsClientPartEnv)
+	if part != "" && !slices.Contains(ownerStepsClientParts, part) {
+		t.Fatalf("%s is %q; the parts are %v", ownerStepsClientPartEnv, part, ownerStepsClientParts)
+	}
+	runs := func(name string) bool { return part == "" || part == name }
+	// Each part seeds only the issues its checks use: one each for planned, cancelled and older,
+	// and one for each of clientHosts.
+	counts := map[string]int{"planned": 1, "cancelled": 1, "hosts": len(clientHosts), "older": 1}
+	first, issues := map[string]int{}, 0
+	for _, name := range ownerStepsClientParts {
+		if runs(name) {
+			first[name] = issues
+			issues += counts[name]
+		}
+	}
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
-	l := newOwnerStepsClientLive(t, proof, 3+len(clientHosts))
-	planned, cancelled, older := l.issues[0].key, l.issues[1].key, l.issues[2].key
-	l.note("Dispatch %s, project %s, issues %s, %s and %s, and for the hosts %v %s and %s; daemon at %s (contract %d); current client of %s",
-		l.dispatch.base, l.cfg.Project, planned, cancelled, older, clientHosts, l.issues[3].key, l.issues[4].key,
-		l.d.base, api.DaemonAPIVersion(), l.root)
-	l.check("older-client-tree", l.olderClient)
+	l := newOwnerStepsClientLive(t, proof, issues)
+	key := func(name string, place int) string { return l.issues[first[name]+place].key }
+	keys := make([]string, 0, len(l.issues))
+	for _, issue := range l.issues {
+		keys = append(keys, issue.key)
+	}
+	l.note("Dispatch %s, project %s, issues %v for the part %q (every part when empty) of %v, hosts %v; daemon at %s (contract %d); current client of %s",
+		l.dispatch.base, l.cfg.Project, keys, part, ownerStepsClientParts, clientHosts, l.d.base, api.DaemonAPIVersion(), l.root)
+	if runs("planned") {
+		l.plannedChecks(key("planned", 0))
+	}
+	if runs("cancelled") {
+		l.cancelledChecks(key("cancelled", 0))
+	}
+	if runs("hosts") {
+		for place, host := range clientHosts {
+			l.hostChecks(host, key("hosts", place))
+		}
+	}
+	if runs("older") {
+		l.check("older-client-tree", l.olderClient)
+		l.check("older-client-reads", func() { l.olderReads(key("older", 0)) })
+	}
+}
 
+// plannedChecks registers the task-form plan of planned through the current client, reads it as
+// its task owner, refuses a report and a registration from the wrong owner, reports a's task and
+// returns a to its session from the tester's failure.
+func (l *ownerStepsClientLive) plannedChecks(planned string) {
+	t := l.t
 	var plan string
 	l.check("control-client-plan-version-absent", func() {
 		l.on(planned)
@@ -226,7 +271,12 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("the tester's handoff_complete {verdict fail, failed_tasks [a]} through the current client: receipt %s; a's attempt %s follows %s with that finding, and a's session %s took it",
 			failed.ID, fixer.start.Run, implementer.start.Run, fixer.worker.session)
 	})
+}
 
+// cancelledChecks cancels t of cancelled's plan through the current client, keeps t's late report
+// as historical, and refuses a registration of a stale version.
+func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
+	t := l.t
 	var cancelledTester attestationTask
 	var cancelledPlan string
 	var done report.Receipt
@@ -296,11 +346,11 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the cancelled task's historical report stands as its result: %+v", attempt)
 		}
 		requireAttestationResult(t, view, "a", done)
-		if failed.Status == report.Historical {
-			t.Fatalf("control: the check of the status passed on %s's uncancelled tester's failure %+v", planned, failed)
+		if done.Status == report.Historical {
+			t.Fatalf("control: the check of the status passed on a's report %+v, whose task was not cancelled", done)
 		}
-		l.note("the cancelled tester's handoff_complete through the current client: Dispatch receipt %s, status %s; %s keeps version 2 with t cancelled and a's result %s; control: %s's uncancelled tester's failure %s has status %s",
-			kept.ID, kept.Status, cancelled, done.ID, planned, failed.ID, failed.Status)
+		l.note("the cancelled tester's handoff_complete through the current client: Dispatch receipt %s, status %s; %s keeps version 2 with t cancelled and a's result %s; control: a's report %s, whose task was not cancelled, has status %s",
+			kept.ID, kept.Status, cancelled, done.ID, done.ID, done.Status)
 	})
 	l.check("control-client-stale-plan-read", func() {
 		stale := l.client(l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": cancelled, "artifactId": cancelledPlan, "version": 1}, clientCall{})
@@ -316,11 +366,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 		l.note("after registration of version 2, register_plan of the stale version 1 %s; Dispatch keeps version 2 with t cancelled", stale)
 	})
-
-	for place, host := range clientHosts {
-		l.hostChecks(host, l.issues[3+place].key)
-	}
-	l.check("older-client-reads", func() { l.olderReads(older) })
 }
 
 func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerStepsClientLive {
