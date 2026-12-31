@@ -490,7 +490,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				writeErr = crdt.ApplyUpdateV1(held, update, "peer")
 			}()
 			waitFor(t, 10*time.Second, "the second writer's commit to reach the room's persistence", func() bool {
-				return goroutinesIn("consumeSuppressedPersistence") > 0
+				return len(goroutinetest.Running("consumeSuppressedPersistence")) > 0
 			})
 			pause.let()
 			for _, step := range []struct {

@@ -201,7 +201,7 @@ func TestOnlyADeploymentWithoutABusHasNoOwners(t *testing.T) {
 	require.NotErrorIs(t, unreachable, roombus.ErrOwnerGone)
 }
 
-//nolint:paralleltest // it publishes and asks before the client finds its frozen socket cut, about 2 s after the freeze.
+//nolint:paralleltest // it publishes and asks before the client finds its frozen socket cut, about 2 s after the freeze, and it reads every goroutine of the process.
 func TestAFrozenServerHoldsNoPublishAndNoAsk(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url, testnats.ProxySmallClientWindow())

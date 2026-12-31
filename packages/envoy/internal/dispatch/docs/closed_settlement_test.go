@@ -206,12 +206,9 @@ func (f closedSettlementFixture) storedText() string {
 
 func (f closedSettlementFixture) waitFor(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	testwait.Until(t, description, func() (string, bool) {
-		if condition() {
-			return "", true
-		}
-		return f.settlementState(), false
-	})
+	if err := testwait.InHelper(t.Name(), description, condition); err != nil {
+		t.Fatalf("%v\n%s", err, f.settlementState())
+	}
 }
 
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {

@@ -84,8 +84,7 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 		if last < 0 || !writes[last].returnedAt.IsZero() {
 			return fmt.Sprintf("%d writes, all of them returned", len(writes)), false
 		}
-		trace, _ := goroutinetest.Trace(writes[last].writer)
-		if header, frames, _ := strings.Cut(trace, "\n"); !strings.Contains(header, " [IO wait") || !strings.Contains(frames, "docs.(*serverSocket).Write(") {
+		if trace, stalled := goroutinetest.WaitsIn(writes[last].writer, "IO wait", "docs.(*serverSocket).Write"); !stalled {
 			return fmt.Sprintf("%d writes, the last of them not stalled: %s", len(writes), trace), false
 		}
 		read, err := readServerStream(streamOf(writes))

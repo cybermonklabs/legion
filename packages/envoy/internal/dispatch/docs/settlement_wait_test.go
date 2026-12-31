@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // it holds every connection of its service's four pools at once, more than the 20 of one test slot.
 func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
-	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	persist := NewPgVersioned(database)

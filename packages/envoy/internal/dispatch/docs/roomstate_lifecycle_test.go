@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -91,29 +89,18 @@ func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
 	t.Parallel()
 	service, _ := newRoomReleaseService(t)
 	const id = "00000000-0000-4000-8000-000000000516"
-	first, err := service.openLiveWrite(context.Background(), &Ledger{}, id)
-	if err != nil {
-		t.Fatalf("take the first writer slot: %v", err)
-	}
-	defer service.finishLiveWrite(first)
-	wait, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ids, answered := make(chan uint64, 1), make(chan error, 1)
-	go func() {
-		ids <- goroutinetest.ID()
-		_, err := service.openLiveWrite(wait, &Ledger{}, id)
-		answered <- err
-	}()
-	second := testwait.Receive(t, "the second writer to start", ids)
-	testwait.UntilBeforeAnswer(t, "the second writer to wait for the first", "openLiveWrite", answered, func() (string, bool) {
-		trace, _ := goroutinetest.Trace(second)
-		header, frames, _ := strings.Cut(trace, "\n")
-		return trace, strings.Contains(header, " [select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/dispatch/docs.(*Service).awaitEarlierWork(")
+	testwait.Bubble(t, func(t testing.TB) {
+		first, err := service.openLiveWrite(context.Background(), &Ledger{}, id)
+		if err != nil {
+			t.Fatalf("take the first writer slot: %v", err)
+		}
+		defer service.finishLiveWrite(first)
+		wait, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if _, err := service.openLiveWrite(wait, &Ledger{}, id); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("take a second writer slot while the first is open: %v, want it to wait until its context's deadline, %v", err, context.DeadlineExceeded)
+		}
 	})
-	cancel()
-	if err := testwait.Receive(t, "the second writer to end with its context", answered); !errors.Is(err, context.Canceled) {
-		t.Fatalf("take a second writer slot while the first is open: %v, want %v", err, context.Canceled)
-	}
 }
 
 // A room ygo has published but not finished loading is still live: releaseIfUnusedLocked must see

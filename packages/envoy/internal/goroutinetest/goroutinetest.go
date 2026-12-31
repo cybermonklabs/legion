@@ -47,6 +47,12 @@ func Trace(id uint64) (string, bool) {
 	return header + "has returned", false
 }
 
+func WaitsIn(id uint64, reason, function string) (trace string, waits bool) {
+	trace, _ = Trace(id)
+	header, frames, _ := strings.Cut(trace, "\n")
+	return trace, strings.Contains(header, " ["+reason) && strings.Contains(frames, function+"(")
+}
+
 func Running(frame string) []uint64 {
 	var ids []uint64
 	for _, trace := range Traces() {

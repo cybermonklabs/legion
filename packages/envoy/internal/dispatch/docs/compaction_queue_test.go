@@ -442,22 +442,13 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	if queueHolds(service, later) {
 		t.Fatal("the queue took a note after Shutdown began")
 	}
-	own := fmt.Sprintf("goroutine %d ", shutdownID)
 	testwait.Until(t, "Shutdown to wait for the queue's worker while the queue's compaction was inside its fold", func() (string, bool) {
 		select {
 		case err := <-shutdown:
 			t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
 		default:
 		}
-		var trace string
-		for _, each := range goroutinetest.Traces() {
-			if strings.HasPrefix(each, own) {
-				trace = each
-				break
-			}
-		}
-		header, frames, _ := strings.Cut(trace, "\n")
-		return trace, strings.Contains(header, " [select") && strings.Contains(frames, "(*compactionQueue).awaitStopped(")
+		return goroutinetest.WaitsIn(shutdownID, "select", "docs.(*compactionQueue).awaitStopped")
 	})
 
 	release()

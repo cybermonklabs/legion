@@ -62,7 +62,7 @@ func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T
 		consumed := startConsume(service, repaired)
 		requireParked(t, consumed, "the repair's update, before its own writer finished")
 		service.finishSuppressedPersistence(own, repaired)
-		if !<-consumed {
+		if !takenOnceFinished(t, consumed, "the repair's update, once its own writer finished") {
 			t.Fatal("the repair's update went by as no writer's: it did not take its own writer's slot")
 		}
 		if taken, _ := service.consumeSuppressedPersistence("room", published); !taken {
@@ -83,7 +83,7 @@ func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 		service.finishSuppressedPersistence(second, secondUpdate)
 		requireParked(t, consumed, "the browser's update, once the second slot was finished and before the first")
 		service.finishSuppressedPersistence(first, firstUpdate)
-		if <-consumed {
+		if takenOnceFinished(t, consumed, "the browser's update, once the first writer finished") {
 			t.Fatal("a browser's update took a writer's slot")
 		}
 		requireSlotsQueued(t, service, "room", 2)
@@ -112,6 +112,18 @@ func requireParked(t *testing.T, consumed <-chan bool, what string) {
 	case taken := <-consumed:
 		t.Fatalf("%s: it went by (took a slot: %t)", what, taken)
 	default:
+	}
+}
+
+func takenOnceFinished(t *testing.T, consumed <-chan bool, what string) bool {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case taken := <-consumed:
+		return taken
+	default:
+		t.Fatalf("%s: it still waits before any time has passed, so the writer's end does not wake it", what)
+		return false
 	}
 }
 

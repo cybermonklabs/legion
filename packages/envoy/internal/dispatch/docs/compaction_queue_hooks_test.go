@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -206,9 +205,7 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 		t.Fatal("the queue took a note while Quiesce ran")
 	}
 	testwait.UntilBeforeAnswer(t, "Quiesce to wait for the queue's compaction, which was inside its fold", "Quiesce", quiesced, func() (string, bool) {
-		trace, _ := goroutinetest.Trace(quiesceID)
-		header, frames, _ := strings.Cut(trace, "\n")
-		return trace, strings.Contains(header, " [select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/dispatch/docs.(*compactionQueue).pause(")
+		return goroutinetest.WaitsIn(quiesceID, "select", "docs.(*compactionQueue).pause")
 	})
 
 	release()

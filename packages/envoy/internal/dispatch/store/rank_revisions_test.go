@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTwoWritersAdvanceARevisionTwice(t *testing.T) {
@@ -52,22 +50,14 @@ func raceTwoWriters(t *testing.T, advance, revisionOf string, start int64) {
 		t.Fatal(err)
 	}
 	defer second.Rollback(context.WithoutCancel(ctx))
-	var pid int32
-	if err := second.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
 	done := make(chan error, 1)
 	go func() {
 		_, err := second.Exec(ctx, advance)
 		done <- err
 	}()
-	testwait.Eventually(t, fmt.Sprintf("the second writer from revision %d to wait on the first", start), func() bool {
-		var waits bool
-		if err := db.Pool.QueryRow(ctx, `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waits); err != nil {
-			t.Fatal(err)
-		}
-		return waits
-	})
+	if err, early := awaitBlockedBy(t, db, first.Conn().PgConn().PID(), second.Conn().PgConn().PID(), done); early {
+		t.Fatalf("the second writer from revision %d answered %v while the first had not committed, want it to wait on the first", start, err)
+	}
 	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

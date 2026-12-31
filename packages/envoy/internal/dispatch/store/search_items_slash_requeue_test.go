@@ -200,21 +200,30 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	}
 	receipts := hold(`lock table release_pass_receipts in access exclusive mode`)
 	queue := hold(`lock table search_items_queue in share mode`)
-	released := make(chan struct{})
+	receiptsHolder := receipts.Conn().PgConn().PID()
+	released, returned := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(released)
 		unheld := context.WithoutCancel(ctx)
 		defer queue.Rollback(unheld)
 		defer receipts.Rollback(unheld)
+		var waits, early bool
 		var unread error
 		if err := testwait.InHelper(t.Name(), "the requeue to wait for the receipt's lock", func() bool {
-			var waits bool
-			unread = database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and query like '%release_pass_receipts%'
-				  and pid <> pg_backend_pid())`).Scan(&waits)
+			select {
+			case <-returned:
+				early = true
+				return true
+			default:
+			}
+			unread = database.Pool.QueryRow(ctx, waitingBehind("$1::integer")+`select exists (select 1 from waiting)`, int32(receiptsHolder)).Scan(&waits)
 			return waits || unread != nil
 		}); err != nil || unread != nil {
 			t.Errorf("the requeue was never seen waiting for the receipt's lock: %v", errors.Join(err, unread))
+			return
+		}
+		if early {
+			t.Error("the requeue returned while the receipt's lock was held, and was never seen waiting for it")
 			return
 		}
 		const heldFor = "the requeue's bound runs on the server's clock, so each lock is held for the part of it that the test gives that statement"
@@ -229,7 +238,10 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 		}
 	}()
 	started := time.Now()
-	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
+	queued, err := func() (int64, error) {
+		defer close(returned)
+		return requeueSlashNamesIn(t, ctx, database, "build-a")
+	}()
 	<-released
 	if err == nil || queued != 0 {
 		t.Fatalf("a requeue that waited %v in all queued %d rows (%v), want none and an error", time.Since(started), queued, err)

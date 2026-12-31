@@ -552,7 +552,7 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 	}
 	requireWaiting := func(t testing.TB, answered <-chan error, why string) {
 		t.Helper()
-		synctest.Wait()
+		testwait.Idle(t, time.Minute, "a wait that looks again, or gives up, on a timer of its own answers within the minute")
 		select {
 		case err := <-answered:
 			t.Fatalf("awaitAppended answered %v %s, want it to wait", err, why)
@@ -595,24 +595,39 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 		})
 	})
 
-	t.Run("neither polls", func(t *testing.T) {
-		t.Parallel()
-		testwait.Bubble(t, func(t testing.TB) {
-			instance := &roomInstance{}
-			class := listed(instance, 1)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			answered := ask(ctx, instance, class)
-			requireWaiting(t, answered, "while its class was listed")
-			class.stored.Store(true)
-			testwait.Idle(t, time.Minute, "a wait that looks again on a timer of its own does so many times in a minute, and answers since its class is stored")
-			requireWaiting(t, answered, "a minute after its class was stored, with no notification of the room")
-			cancel()
-			if err := testwait.Receive(t, "awaitAppended to end with its context", answered); !errors.Is(err, context.Canceled) {
-				t.Errorf("awaitAppended answered %v once its context ended, want %v", err, context.Canceled)
-			}
+	for _, row := range []struct {
+		name  string
+		woken bool
+	}{{"neither polls", false}, {"neither polls after its first wake", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				instance := &roomInstance{}
+				first, class := listed(instance, 1), listed(instance, 2)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				storeFirst := func() {
+					first.stored.Store(true)
+					instance.unlistUnstored(first)
+				}
+				if !row.woken {
+					storeFirst()
+				}
+				answered := ask(ctx, instance, first, class)
+				if row.woken {
+					synctest.Wait()
+					storeFirst()
+				}
+				requireWaiting(t, answered, "while its second class was listed")
+				class.stored.Store(true)
+				requireWaiting(t, answered, "a minute after its second class was stored, with no notification of the room")
+				cancel()
+				if err := testwait.Receive(t, "awaitAppended to end with its context", answered); !errors.Is(err, context.Canceled) {
+					t.Errorf("awaitAppended answered %v once its context ended, want %v", err, context.Canceled)
+				}
+			})
 		})
-	})
+	}
 }
 
 // The hold's failure path at one instance: a failure closes a socket of the instance that was

@@ -1138,6 +1138,38 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 
 const killedBuildChildEnv, killedBuildIndexEnv = "STORE_KILLED_SEARCH_INDEX_BUILD_URL", "STORE_KILLED_SEARCH_INDEX_BUILD_INDEX"
 
+func TestASearchIndexBuildsSessionNeverChecksForItsClient(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	opened := openTestStore(t)
+	config := opened.Pool.Config()
+	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool whose sessions check for their client: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the checking pool to come back, so the pool closes", pool.Close)
+	})
+	store := &Store{Pool: NewPool(pool), storeSettings: opened.storeSettings}
+	conns, err := store.backgroundBuildConns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.acquireIndexBuildSession(ctx, conns, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	if err != nil {
+		t.Fatalf("take the build's session: %v", err)
+	}
+	var interval, before string
+	read := session.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'client_connection_check_interval'`).Scan(&interval, &before)
+	if err := store.finishIndexBuildSession(ctx, session, SearchIndexLockKey, searchIndexKeyName, read); err != nil {
+		t.Fatalf("read the setting of the build's session and end it: %v", err)
+	}
+	if interval != "0" || before != "100" {
+		t.Fatalf("the build's session checks for its client every %s ms, and its pool's sessions every %s ms; want 0, which never checks, and 100", interval, before)
+	}
+}
+
 func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

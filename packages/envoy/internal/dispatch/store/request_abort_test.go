@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-//nolint:paralleltest // rows (d) and (e) and the TLS held row hold wall-clock bounds (a refused cancel closes within 1 s of the abort; a held one within AbortedStatementBound and 1 s), and row (c) needs the held cancels' statements answered inside AbortedStatementBound: the parallel tests' load could break either.
+//nolint:paralleltest // rows (d) and (e) and the TLS held row hold wall-clock bounds (a refused cancel closes within 1 s of the abort; a held one within AbortedStatementBound and 1 s), and row (c) needs the held cancels' statements answered inside AbortedStatementBound: the parallel tests' load could break either. It reads every goroutine of the process.
 func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	t.Logf("the server's abort bound is %s", AbortedStatementBound)
 	database := openTestStore(t)
@@ -1096,7 +1096,7 @@ func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config
 // later, before which pgxpool pings a connection it parked, and not a rollback, on a context that
 // never ends, of a transaction pgx opened or of one Pool.Begin opened.
 //
-//nolint:paralleltest // a refused cancel closes within 1 s of the abort, and a held one within AbortedStatementBound and 1 s: the parallel tests' load could break either.
+//nolint:paralleltest // a refused cancel closes within 1 s of the abort, and a held one within AbortedStatementBound and 1 s: the parallel tests' load could break either. It reads every goroutine of the process.
 func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 	database := openTestStore(t)
 	watch := database.Pool
@@ -1350,10 +1350,11 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 			t.Fatal("a sleep whose cancel goes unanswered answered no error")
 		}
 	}
-	next, handlers := make([]*aborttest.Request, places), make(chan uint64, places)
+	next, handlers := make([]*aborttest.Request, places), make([]chan uint64, places)
 	for i := range next {
+		handlers[i] = make(chan uint64, 1)
 		next[i] = aborttest.Serve(t, func(ctx context.Context) error {
-			handlers <- goroutinetest.ID()
+			handlers[i] <- goroutinetest.ID()
 			_, err := pool.Exec(ctx, "select 1")
 			return err
 		})
@@ -1363,14 +1364,12 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 		return n, n > places || len(proxy.Held) == places
 	})
 	for i, request := range next {
-		handler := testwait.Receive(t, "a request after the abort to start", handlers)
+		handler := testwait.Receive(t, fmt.Sprintf("request %d after the abort to start", i+1), handlers[i])
 		most = max(most, testwait.Until(t, "the requests after the abort, which alone could open a session past the pool, to wait for a place of it, or such a session", func() (int, bool) {
 			if early, err := request.AnsweredEarly(); early {
 				t.Fatalf("request %d after the abort answered %v while both places are still taken, want it to wait", i+1, err)
 			}
-			trace, _ := goroutinetest.Trace(handler)
-			header, frames, _ := strings.Cut(trace, "\n")
-			waits := strings.Contains(header, " [select") && strings.Contains(frames, "semaphore.(*Weighted).Acquire(")
+			_, waits := goroutinetest.WaitsIn(handler, "select", "semaphore.(*Weighted).Acquire")
 			n := sessions()
 			return n, n > places || waits
 		}))
