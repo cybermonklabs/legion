@@ -15,16 +15,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1508,16 +1511,44 @@ type discoveryRig struct {
 	names  map[string]string
 }
 
+func discoveryIssueSeed(t *testing.T, appKey, project string) (*store.Store, string) {
+	t.Helper()
+	const title = "Work whose commits GitHub is asked about"
+	key := project + "-1"
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "checks/discovery-issue/" + project,
+		Fill: func(_ context.Context, database *store.Store) error {
+			upstream := parityStandIn(t, &parityGitHub{}, &parityCalls{counts: map[string]int{}})
+			documentClock := clocktest.New(time.Now())
+			handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
+				Store:         database,
+				App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: appKey},
+				GithubAPIBase: upstream.URL(),
+				DocumentClock: documentClock,
+			})
+			defer stop()
+			issue := testserver.IssueInRepository(t, handler, project, parityRepo, title)
+			if issue.Key != key {
+				return fmt.Errorf("discovery fixture created %s, want %s", issue.Key, key)
+			}
+			apitest.AwaitNoSettlementOwedOn(t, database, documentClock)
+			testserver.AwaitBackgroundWrites(t, served)
+			return nil
+		},
+	})
+	return database, key
+}
+
 func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
 	t.Helper()
+	database, issue := discoveryIssueSeed(t, appKey, project)
 	identity := newParityIdentity(t, appKey)
-	stack := identity.stack(t, "the row's Dispatch", parityWriterToken)
+	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, database)
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]apitest.DiscoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
-	issue := testserver.IssueInRepository(t, stack.rig.Handler, project, parityRepo, "Work whose commits GitHub is asked about")
 	return &discoveryRig{
 		stack: stack, served: stack.rig.Served, caller: identity.caller, clock: identity.clock,
-		github: github, issue: issue.Key, ids: map[string]string{}, names: map[string]string{},
+		github: github, issue: issue, ids: map[string]string{}, names: map[string]string{},
 	}
 }
 
