@@ -387,6 +387,61 @@ bun_test(
     tools = ["envoy_stack"],
 )
 
+bun_test(
+    name = "bun_test_role_topics_copy_1",
+    size = "small",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tools = ["envoy_stack"],
+)
+
+bun_test(
+    name = "bun_test_role_topics_copy_2",
+    size = "small",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tools = ["envoy_stack"],
+)
+
+bun_test(
+    name = "bun_test_role_topics_copy_3",
+    size = "small",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tools = ["envoy_stack"],
+)
+
+bun_test(
+    name = "bun_test_role_topics_copy_4",
+    size = "small",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tools = ["envoy_stack"],
+)
+
+bun_test(
+    name = "bun_test_role_topics_copy_5",
+    size = "small",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tools = ["envoy_stack"],
+)
+
 [bun_script_test(
     name = "smoke_role_takeover_" + group,
     size = "small",
