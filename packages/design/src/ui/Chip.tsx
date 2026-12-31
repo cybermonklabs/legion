@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { BAR_FACE, type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
@@ -16,7 +17,11 @@ const SELECTED: Readonly<Record<ChipTone, string>> = {
 
 const PAGE_RESTING = "border-border-strong bg-surface text-text-muted";
 const PAGE_SELECTED = "border-primary bg-primary text-on-primary";
-const PAGE_STATED = "border-transparent bg-surface-muted-strong text-text-muted";
+const PAGE_STATED: Readonly<Record<ChipTone, string>> = {
+  danger: "border-border bg-surface-hover text-danger",
+  muted: RESTING,
+  neutral: "border-transparent bg-surface-muted-strong text-text-muted",
+};
 
 const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPED = "min-h-9 min-w-0 py-1 text-left wrap-anywhere md:min-h-7";
@@ -34,7 +39,7 @@ function lookOf({ selected, size, tone, wrap }: Look): string {
     return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
   }
   const face = wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
-  if (selected === undefined) return `${face} px-2 text-xs font-medium ${PAGE_STATED}`;
+  if (selected === undefined) return `${face} px-2 text-xs font-medium ${PAGE_STATED[tone]}`;
   return `${face} px-3 text-sm font-semibold ${edge} ${selected ? PAGE_SELECTED : PAGE_RESTING}`;
 }
 
@@ -51,7 +56,7 @@ export type ChipProps = Omit<
 > & {
   readonly "aria-disabled"?: boolean;
   readonly label: string;
-  readonly removable?: boolean;
+  readonly removable?: boolean | { readonly title: string };
 } & (
     | {
         readonly selected?: boolean;
@@ -61,9 +66,16 @@ export type ChipProps = Omit<
         readonly wrap?: never;
       }
     | {
-        readonly selected?: boolean;
+        readonly selected: boolean;
         readonly size: "page";
         readonly tone?: never;
+        readonly value?: ReactNode;
+        readonly wrap?: never;
+      }
+    | {
+        readonly selected?: never;
+        readonly size: "page";
+        readonly tone?: ChipTone;
         readonly value?: ReactNode;
         readonly wrap?: boolean;
       }
@@ -84,7 +96,9 @@ export function Chip({
   ...props
 }: ChipProps) {
   const palette = usePaletteMark();
-  const hover = useTooltipsOn() ? title : undefined;
+  const tooltips = useTooltipsOn();
+  const hover = tooltips ? title : undefined;
+  const press = typeof removable === "object" ? removable.title : undefined;
   const stated =
     value === undefined ? null : (
       <>
@@ -96,12 +110,14 @@ export function Chip({
     <button
       {...props}
       {...palette}
+      aria-description={press ?? props["aria-description"]}
       aria-disabled={held}
       aria-pressed={selected}
       className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, tone, wrap })}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}
+      title={tooltips ? press : undefined}
       type="button"
     >
       {wrap ? (
@@ -117,7 +133,8 @@ export function Chip({
           {stated}
         </span>
       )}
-      {removable ? <span aria-hidden="true">×</span> : null}
+      {press !== undefined ? <Icon name="close" /> : null}
+      {removable === true ? <span aria-hidden="true">×</span> : null}
     </button>
   );
 }
