@@ -8,8 +8,8 @@
  			}
  			continue
  		}
--		if target.durable != "" || !slices.ContainsFunc(captures[target.stream], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
-+		if target.durable != "" || !slices.ContainsFunc(captures[target.stream], func(capture string) bool { return natsgrant.SubjectsOverlap(capture, c.Call) }) {
+-		if !slices.ContainsFunc(captures[target], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
++		if !slices.ContainsFunc(captures[target], func(capture string) bool { return natsgrant.SubjectsOverlap(capture, c.Call) }) {
  			return fmt.Errorf("natslayout: the catch-up storage call %s lies in no capture of its target %s", c.Call, c.Target)
  		}
  	}
