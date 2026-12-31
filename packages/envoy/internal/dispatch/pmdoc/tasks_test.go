@@ -40,10 +40,11 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{typedLineBreak}}}},
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
 	}}}}
 	if got := CountTasks(doc); got != (TaskProgress{Done: 0, Total: 1}) {
-		t.Fatalf("CountTasks = %+v, want 0/1: the empty checked item renders as a plain item", got)
+		t.Fatalf("CountTasks = %+v, want 0/1: an empty checked item renders as a plain item", got)
 	}
 	markdown, err := Render(doc)
 	if err != nil {

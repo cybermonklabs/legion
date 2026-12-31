@@ -90,7 +90,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Fix what the error names, as the paragraphs above that way back say, before continuing.
    Rerun a failed grouped transaction from its beginning, not from the statement that failed.
    Rerun an ungrouped way back before the next one.
-   Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, and those of the two `issue_stopped_by` migrations refuse a stop their target cannot keep or a queued row their target cannot read (SQLSTATE `LGW04`), start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
+   Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, those of the two `issue_stopped_by` migrations refuse a stop their target cannot keep or a queued row their target cannot read (SQLSTATE `LGW04`), and that of `20261229143831_kept_forgotten` refuses an approval that its target could lose, start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
    Resolve what the refusal names with it running, then start again from step 1.
 
 6. Take the steps that come after the ways back: those that each printed migration's header asks for after its way back, such as issues of a saved list to set back to `todo`.
@@ -125,7 +125,8 @@ Where the way back of `20261207062440_drop_outbox_kinds` refuses a row all the s
 **Queued rows whose payload carries a key the target release does not know.**
 The section above takes a queued row whose *kind* the target release does not name.
 A row of a kind that release does know can still carry a payload key it does not know, and that row fails for the same reason and is caught by none of the steps above: the target release decodes an outbox payload strictly (`DisallowUnknownFields` in `record/outbox.go`), and a decode error is a permanent refusal for no kind (`permanentRefusal` in `internal/daemon/outbox.go`), so such a row fails at every attempt and is retried on its backoff until the roll forward.
-Several of these rows cost more than their own delivery: a `notice` row of a kind or key the target release cannot decode is one of the rows `WaitingNotices` returns, the state source reads every one of them through `pacedCatchUps`, and the decode fails there too, so `GET /legion/v1/state` fails for the whole project — `legion state`, every role's `read_record` and the controller's state reads with it — and the release of an architect's waiting notices (`releaseWaiting`) fails the same way.
+Several of these rows cost more than their own delivery: a `notice` row of a kind or key the target release cannot decode is one of the rows `WaitingNotices` returns, the state source reads every one of them through `pacedCatchUps`, and the decode fails there too, so `GET /legion/v1/state` fails for the whole project — `legion state` and the controller's state reads with it — and the release of an architect's waiting notices (`releaseWaiting`) fails the same way.
+A role's `read_record` fails with it for the issue that the row names, and for every issue where the target release still makes one issue's record from the state of the whole project (it has no `WaitingNoticesOfIssue` in `packages/daemon/internal/record`).
 A queued `state_change` row that cannot be decoded holds back every later state row of its project, so Dispatch would hear no state event of the project again, the earlier release's own boot event included.
 
 The steps below belong to changes that carry no store migration, so the command above prints no header for them and the ways back hold no place for them.
@@ -151,6 +152,13 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   Run it with the project's daemon stopped and before the earlier image is pinned; do not run it while that project's daemon is running.
   It makes only that project's held controller todo notices due at their original event time plus 30 seconds, changes neither the issue nor the payload, and leaves other projects, other notice kinds and already-released rows untouched.
   The earlier daemon publishes each released notice when it is due, or at its next outbox turn if the original due time has passed.
+
+- `close_look_way_back.sql`, for a rollback below the release that keeps a dropped close request only to look whether it had closed its issue.
+  That release keeps a queued close request that has a reason when a newer write or a move of its issue drops it: the `dispatch_status` row stays as a close whose `observedStatus` is `done` (`record.CloseLook`), and it asks Dispatch for nothing.
+  An earlier daemon decodes that row, ignores the value and asks Dispatch to close the issue, which can be one that a person took back.
+  Run it with the project's daemon stopped and before the earlier image is pinned.
+  It deletes that project's rows that only look, and leaves its real close requests, its other rows and every other project's rows as they are.
+  What it costs is a comment: where such a request had closed its issue and Dispatch's answer had not arrived, the reason of that close is posted nowhere.
 
 - `followed_topic_way_back.sql`, for a rollback below the release that wakes a role on a followed topic.
   That release queues a `supervise` start with wake kind `followed_topic` when a message on a followed topic wakes a released role, and an earlier daemon does not recognize that wake kind and retries the start every time it fails to decode the row.

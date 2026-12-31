@@ -152,7 +152,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
-			Description: "How the daemon names its durable consumers: `fixed`, the fixed names `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer's `legion-go-<token>-answers`, or `fresh`, a new physical name at each creation of each, which the logical name's row of the daemon's `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an empty string or any other value is refused. On `fresh` the daemon refuses every consumer call until the operator's cutover has marked that table done; on `fixed` it stops, at its start or at the first reconnect of its NATS connection, once the cutover has.",
+			Description: "How the daemon names its durable consumers: `fixed`, the fixed names `legion-go-<project>-dispatch`, `-wake`, `-kept`, the four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and `-private-project`) and the hand-off consumer's `legion-go-<token>-answers`, or `fresh`, a new physical name at each creation of each, which the logical name's row of the daemon's `intake_consumers` table selects. The two readers of the project's own wakes, `-wake-project` and `-private-wake`, keep their names either way. An absent key, or one with no value (null), is the default; an empty string or any other value is refused. On `fresh` the daemon refuses every consumer call until the operator's cutover has marked that table done; on `fixed` it stops, at its start or at the first reconnect of its NATS connection, once the cutover has.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
 		},
 		{
@@ -206,8 +206,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.OperatorTokenFile = v }),
 		},
 		{
-			Name: "state_token_file", Default: "no service reads the state: `GET /legion/v1/state`, an issue's record and its pod release records admit the operator's bearer and the sessions the daemon registered alone", RequiredBy: "when Dispatch reads this daemon (a project's Legion daemon setting names it)",
-			Description: "The file holding the read-only bearer Dispatch presents when it reads the daemon's state whole (`GET /legion/v1/state?view=observed`), which opens that route, an issue's record (`GET /legion/v1/issues/{key}/record`) and its pod release records (`GET /legion/v1/issues/pod-release-records`) and nothing else; make it one long random string of its own, never the operator's, and give Dispatch the same value as its file for this project (`DISPATCH_LEGION_STATE_TOKEN_DIR`).",
+			Name: "state_token_file", Default: "no service reads the state: `GET /legion/v1/state` and an issue's record admit the operator's bearer and the sessions the daemon registered alone", RequiredBy: "when Dispatch reads this daemon (a project's Legion daemon setting names it)",
+			Description: "The file holding the read-only bearer Dispatch presents when it reads the daemon's state whole (`GET /legion/v1/state?view=observed`), which opens that route and an issue's record (`GET /legion/v1/issues/{key}/record`) and nothing else; make it one long random string of its own, never the operator's, and give Dispatch the same value as its file for this project (`DISPATCH_LEGION_STATE_TOKEN_DIR`).",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.StateTokenFile = v }),
 		},
 		{
@@ -346,6 +346,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        readCodexIssues,
 		},
 		{
+			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
+			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. Only `implementer` is taken so far, `worker_backends` must name `claude` for each role listed, and the deployment must run under Kubernetes. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
+			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
+		},
+		{
 			Name: "role_config_files", Default: "no role-specific overlays are configured", RequiredBy: "no",
 			Description: "Oh My Pi settings overlays one role names and no other — a model fallback chain for the roles whose output a machine checks, say: each key a role, each value absolute paths that role's `PI_CONFIG_FILES` names after the overlays every role names, so each outranks those.",
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
@@ -357,7 +362,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "capabilities", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
-			Description: "The worker capabilities this deployment decides rather than closes: under `decided`, each capability the report would leave open mapped to the reason the boot, `legion state` and the controller's tick then show in the gap's place.",
+			Description: "The worker capabilities this deployment decides rather than closes: under `decided`, each capability the report would leave open mapped to the reason the boot and `legion state` then show in the gap's place.",
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
@@ -389,6 +394,19 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "goal_check_interval_minutes", Default: "`60`", RequiredBy: "no",
 			Description: "How many minutes apart the daemon wakes a root's architect for its goal check while the root's goal is open; decimals allowed.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.GoalCheckInterval = v }),
+		},
+		{
+			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
+			Description: "How many hours without movement a running tree waits before the daemon tells the controller; decimals allowed. An invalid value uses the default and logs a warning.",
+			Read: func(value *yaml.Node, key string, file *fileConfig) error {
+				hours, err := readHours(value, key)
+				if err != nil {
+					file.Warnings = append(file.Warnings, fmt.Sprintf("%v; using the default of %s", err, DefaultStalledTreeNotice))
+					return nil
+				}
+				file.StalledTreeNotice = hours
+				return nil
+			},
 		},
 		{
 			Name: "pod_update_max_open_rounds", Default: "no limit at all: the daemon opens a round for any number of issues at once", RequiredBy: "no",
@@ -921,7 +939,7 @@ var nestedKeys = []memberGroup{
 		{Name: "wait_seconds", Default: "`5`", RequiredBy: "no",
 			Description: "The longest the guard waits, from 1 to 60 seconds, after the kills of a reading for the killed processes to exit; from their exit, or from the end of the wait where one has not exited, the guard ends the next process at a reading still at the mark where the reading has fallen since the kills or a process it may end has grown since them, and it stops for that rise once the wait has passed with neither."},
 		{Name: "interval_milliseconds", Default: "`100`", RequiredBy: "no",
-			Description: "How often, from 50 to 5000 milliseconds, the guard reads the pod's anonymous memory and the container's limit."},
+			Description: "How often, from 50 to 5000 milliseconds, the guard reads the pod's anonymous memory and the container's limit; far below `act_percent` it waits longer between two reads, up to 1 second."},
 	}},
 	{Path: kubernetesKey + ".memory_guard.controller_pod", Members: []member{
 		{Name: "enabled", Default: "`true`", RequiredBy: "no",
@@ -933,7 +951,7 @@ var nestedKeys = []memberGroup{
 		{Name: "wait_seconds", Default: "`1`", RequiredBy: "no",
 			Description: "The longest the controller's pod's guard waits, from 1 to 60 seconds, after the kills of a reading for the killed processes to exit; from their exit, or from the end of the wait where one has not exited, the guard ends the next process at a reading still at the mark where the reading has fallen since the kills or a process it may end has grown since them, and it stops for that rise once the wait has passed with neither."},
 		{Name: "interval_milliseconds", Default: "`100`", RequiredBy: "no",
-			Description: "How often, from 50 to 5000 milliseconds, the controller's pod's guard reads the pod's anonymous memory and the container's limit."},
+			Description: "How often, from 50 to 5000 milliseconds, the controller's pod's guard reads the pod's anonymous memory and the container's limit; far below `act_percent` it waits longer between two reads, up to 1 second."},
 	}},
 	{Path: answersKey, Members: []member{
 		{Name: "routes_file", Default: "none: a block that names a provider and no routes file is refused", RequiredBy: "when `providers` names a provider",

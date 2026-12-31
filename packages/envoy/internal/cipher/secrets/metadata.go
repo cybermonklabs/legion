@@ -39,17 +39,6 @@ type Metadata struct {
 	// (ParseValue): the projected token the release would carry is not read. It is zero for every
 	// other type.
 	Azure AzureLoginValue
-	// CheckMints says the release's provider check cannot be made from this metadata: a github-app
-	// or github-app-kms profile of installation tokens whose scope names repositories, since GitHub
-	// says whether an installation reaches a repository only by answering a token request for it
-	// (its 422). Such a release mints once, as Mint mints, and hands the value it minted on rather
-	// than discarding it (requests' HandedValues).
-	CheckMints bool
-	// Listed is the App's installations listing, every page of it, where a GitHub App's metadata
-	// read (GitHubApp.Metadata, MetadataKMS) listed them from GitHub for this release, and nil where
-	// it answered from the listing it held or listed nothing. A release whose check must mint hands
-	// it to that mint (MintRequest.Listed), so the one release lists the App's installations once.
-	Listed *InstallationListing
 }
 
 // InstallationListingLife is how long a GitHub App's metadata read (GitHubApp.Metadata,
@@ -75,24 +64,6 @@ type InstallationListings struct {
 type installationListing struct {
 	read          time.Time
 	installations []githubInstallation
-}
-
-// InstallationListing is one GitHub App's installations listing, every page of it, as
-// GitHubApp.Metadata or MetadataKMS read it from GitHub for one release (Metadata.Listed), for that
-// release's mint to take (MintRequest.Listed). It names installations, accounts and permissions,
-// and no credential, and only the GitHub App minters (Mint, MintKMS) read it.
-type InstallationListing struct {
-	appID         string
-	installations []githubInstallation
-}
-
-// of is the listing l holds of appID's installations, and false for none: a nil listing, or one of
-// another App.
-func (l *InstallationListing) of(appID string) ([]githubInstallation, bool) {
-	if l == nil || l.appID != appID {
-		return nil, false
-	}
-	return l.installations, true
 }
 
 // held is appID's listing while it is younger than InstallationListingLife at now, and false

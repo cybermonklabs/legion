@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `envoy-admin session report` shows waiting and unfinished session mail, unread facts, replay
+  progress and delivery reasons. `session give-again` asks the read service to mark one stretch
+  of handled mail from the last 72 hours. Both use the operator's login and print no message
+  text, topic or sender. The operator page covers session-mail alarms and restore checks.
+time: 2026-12-29T08:00:00Z
+custom:
+  Issue: INFRA-8537

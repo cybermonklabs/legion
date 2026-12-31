@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -27,8 +27,8 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
-  growingField,
   inlineWarningText,
+  lineBoxFlush,
   pageKindBullet,
   pageKindTag,
   pageStateText,
@@ -51,8 +51,8 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
-import { focusAnswerField } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
+import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
@@ -104,6 +104,8 @@ const ON_PAGE = {
 } as const;
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
+
+const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
@@ -220,7 +222,8 @@ export function AskBody({
     upload,
     words,
   } = form;
-  const inBlock = frame === "block";
+  const outline = frame === "outline";
+  const inBlock = frame !== "card";
   const optionDigits = useContext(OptionDigitsContext);
   const showOptionDigits = optionDigits?.kind === "row" || optionDigits?.askId === displayedAsk.id;
   const retriedNote = useRef<typeof mutation.kept>(undefined);
@@ -248,8 +251,7 @@ export function AskBody({
       answerFieldRef.current?.textarea()?.focus();
     }
     focusReasonOnShow.current = false;
-  }, [reasonRequired, reasonFieldShownBefore]);
-  const optionsRef = useRef<HTMLFieldSetElement>(null);
+  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
@@ -260,11 +262,7 @@ export function AskBody({
   });
   useLayoutEffect(() => {
     const node = formRef.current;
-    if (changing && node !== null && takeChangeFocus()) {
-      const options = optionsRef.current;
-      const firstChoice = options === null ? null : firstFocusableIn(options, () => true);
-      (firstChoice ?? firstFocusableIn(node, () => true))?.focus();
-    }
+    if (changing && node !== null && takeChangeFocus()) focusChangeForm(node);
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
@@ -367,7 +365,7 @@ export function AskBody({
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
           {...heldPress(refusing, sendClarification)}
-          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
+          className={`${outline ? "min-h-6 rounded-md px-2 text-xs" : "min-h-11 rounded-lg px-3 py-2 text-sm"} font-semibold ${filledLook}`}
           disabled={uploading}
           ref={focusAskBackInstead}
           type="button"
@@ -384,7 +382,7 @@ export function AskBody({
                 : undefined
           }
           held={refusing}
-          look="secondary"
+          look={outline ? "secondary-small" : "secondary"}
           onPress={() => sendAnswer(words.read(), answerPress.take())}
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
@@ -434,6 +432,7 @@ export function AskBody({
         {menu.splitButton({
           onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
           reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
+          size: outline ? "small" : "regular",
         })}
       </div>
     );
@@ -458,7 +457,6 @@ export function AskBody({
             <MentionField
               {...props}
               askAnswer={true}
-              className={`font-normal ${growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
               issueKey={displayedAsk.issue_key ?? undefined}
@@ -472,7 +470,9 @@ export function AskBody({
                       : ASK_FORM_WORDS.your_answer
               }
               labelHidden={menu.asksBack || !reasonRequired}
+              look={outline ? OUTLINE_FIELD : undefined}
               onKeyDown={props.onKeyDown}
+              pickerFloats={outline}
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
               placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
@@ -524,21 +524,23 @@ export function AskBody({
   if (completed !== null) {
     return (
       <>
-        <AskCompletionCard
-          agentNames={agentNames}
-          answers={answers}
-          artifactSlug={artifactSlug}
-          ask={completed}
-          documentLink={documentLink}
-          edits={edits}
-          frame={frame}
-          markRef={markRecord}
-          onChangeAnswer={canChangeAnswer ? startChanging : undefined}
-          owner={askOwner}
-          palette={palette}
-          quoteRef={quote?.record}
-          renderText={renderText}
-        />
+        {frame === "outline" ? null : (
+          <AskCompletionCard
+            agentNames={agentNames}
+            answers={answers}
+            artifactSlug={artifactSlug}
+            ask={completed}
+            documentLink={documentLink}
+            edits={edits}
+            frame={frame}
+            markRef={markRecord}
+            onChangeAnswer={canChangeAnswer ? startChanging : undefined}
+            owner={askOwner}
+            palette={palette}
+            quoteRef={quote?.record}
+            renderText={renderText}
+          />
+        )}
         {unsentAnswer === "" ? null : (
           <UnsentBox
             className="mt-3"
@@ -605,66 +607,68 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
-  const options = (displayedAsk.options ?? []).length === 0 ? null : (
-    <fieldset
-      aria-disabled={refusing || undefined}
-      className="min-w-0 space-y-2"
-      ref={optionsRef}
-      {...(inInbox ? ARM_ON_PRESS : undefined)}
-      {...marks?.authorText}
-    >
-      <legend className="sr-only" {...marks?.pageChrome}>
-        {ASK_FORM_WORDS.options}
-      </legend>
-      {(displayedAsk.options ?? []).map((option, index) => (
-        <AskChoiceRow
-          checked={selected.includes(option.label)}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[index]}
-          key={option.label}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusReasonOnShow.current = requiresReason(option.label);
-            selectRealOption(option.label);
-          }}
-          option={original === undefined ? option : originalOption(option, original)}
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      ))}
-      {isApproval ? null : (
-        <AskChoiceRow
-          checked={otherSelected}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
-            toggleOther();
-          }}
-          onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
-          option={{ label: ASK_FORM_WORDS.other }}
-          other
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      )}
-    </fieldset>
-  );
+  const options =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset
+        aria-disabled={refusing || undefined}
+        className={outline ? "min-w-0" : "min-w-0 space-y-2"}
+        {...(inInbox ? ARM_ON_PRESS : undefined)}
+        {...marks?.authorText}
+      >
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option, index) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[index]}
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={original === undefined ? option : originalOption(option, original)}
+            palette={palette}
+            quiet={outline}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
+              toggleOther();
+            }}
+            onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
+            option={{ label: ASK_FORM_WORDS.other }}
+            other
+            palette={palette}
+            quiet={outline}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        )}
+      </fieldset>
+    );
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
-      className="mt-3 space-y-3"
+      className={outline ? "mt-1 space-y-1" : "mt-3 space-y-3"}
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       id={formId}
@@ -738,7 +742,7 @@ export function AskBody({
   const threadBlock =
     thread === undefined ? null : (
       <div
-        className="mt-3 [&:not(:has(:not(:empty)))]:hidden"
+        className={`${outline ? "mt-1" : "mt-3"} [&:not(:has(:not(:empty)))]:hidden`}
         data-ask-answer-thread=""
         key="thread"
       >
@@ -746,65 +750,72 @@ export function AskBody({
       </div>
     );
   const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
+  const headerWords = (
+    <>
+      {ruleLine}
+      {boxSlot === null ? instructionsBox : null}
+      {inBlock ? (
+        ownWording === undefined ? null : (
+          <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
+            {renderText({
+              markdown: ownWording,
+              source,
+              surface: "ask-card-question",
+              tree: undefined,
+            })}
+          </div>
+        )
+      ) : (
+        <div
+          aria-busy={drafting || undefined}
+          aria-live="polite"
+          className={`min-w-0 basis-full ${questionClass}`}
+          data-ask-card-words=""
+          data-ask-question=""
+          data-ask-wording={ownWording === undefined ? "saved" : "shown"}
+          ref={questionBox}
+        >
+          <div className={onCard ? "flow-root" : undefined}>
+            {renderText({
+              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+              source,
+              surface: "ask-card-question",
+              tree:
+                ownWording === undefined && blockQuestion === undefined
+                  ? displayedAsk.question_tree
+                  : undefined,
+            })}
+          </div>
+        </div>
+      )}
+    </>
+  );
   const rest = (
     <>
-      {}
-      <AskHeader
-        agentNames={agentNames}
-        ask={displayedAsk}
-        badge={badge}
-        control={(name) => (
-          <AskAsker
-            ask={displayedAsk}
-            label={name}
-            onOpenChange={setAskerOpen}
-            open={askerOpen}
-            thread={threadQuery.data}
-          />
-        )}
-        leading={lead}
-        marks={marks}
-        owner={askOwner}
-        place="card"
-      >
-        {}
-        {ruleLine}
-        {boxSlot === null ? instructionsBox : null}
-        {inBlock ? (
-          ownWording === undefined ? null : (
-            <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
-              {renderText({
-                markdown: ownWording,
-                source,
-                surface: "ask-card-question",
-                tree: undefined,
-              })}
-            </div>
-          )
-        ) : (
-          <div
-            aria-busy={drafting || undefined}
-            aria-live="polite"
-            className={`min-w-0 basis-full ${questionClass}`}
-            data-ask-card-words=""
-            data-ask-question=""
-            data-ask-wording={ownWording === undefined ? "saved" : "shown"}
-            ref={questionBox}
-          >
-            <div className={onCard ? "flow-root" : undefined}>
-              {renderText({
-                markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-                source,
-                surface: "ask-card-question",
-                tree:
-                  ownWording === undefined && blockQuestion === undefined
-                    ? displayedAsk.question_tree
-                    : undefined,
-              })}
-            </div>
-          </div>
-        )}
-      </AskHeader>
+      {outline ? (
+        headerWords
+      ) : (
+        <AskHeader
+          agentNames={agentNames}
+          ask={displayedAsk}
+          badge={badge}
+          control={(name) => (
+            <AskAsker
+              ask={displayedAsk}
+              label={name}
+              onOpenChange={setAskerOpen}
+              open={askerOpen}
+              thread={threadQuery.data}
+            />
+          )}
+          leading={lead}
+          marks={marks}
+          owner={askOwner}
+          place="card"
+        >
+          {headerWords}
+        </AskHeader>
+      )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
@@ -820,7 +831,11 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {options === null ? null : <div className="mt-3" ref={optionsBox}>{options}</div>}
+      {options === null ? null : (
+        <div className={outline ? "mt-1" : "mt-3"} ref={optionsBox}>
+          {options}
+        </div>
+      )}
       {}
       <div className="contents" data-ask-turn-region="">
         <AskTurnLine
@@ -828,6 +843,7 @@ export function AskBody({
           ask={displayedAsk}
           handOn={menu.handOn}
           marks={marks}
+          quiet={outline}
           turnHolder={turnHolder}
           viewer={viewer}
         />

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -169,9 +169,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("open the read-only transaction: %v", err)
 	}
 	reader := api.ServerReadDisplayTreesForTest(served, held, true)
-	read := core.ShapedCommentForTest{Comment: model.Comment{Body: body}}
-	core.ShapedCommentShapeForTest(&read, reader)
-	core.DisplayTreeReaderResolveForTest(reader)
+	read := displaymodel.ShapedComment{Comment: model.Comment{Body: body}}
+	texttrees.ShapeComment(&read, reader)
+	reader.Resolve()
 	if read.BodyTree == nil {
 		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
 	}
@@ -224,10 +224,6 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
-	}
-	if _, err := database.Pool.Exec(context.Background(),
-		`update broadcasts set created_at = now() - interval '31 days' where id = $1`, unstored); err != nil {
-		t.Fatalf("age the broadcast past the display tree fill's 30 days: %v", err)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
 	answered := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)

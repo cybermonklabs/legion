@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -27,6 +28,7 @@ var (
 	searchAuthorInvalidRefusal      = apicode.Refusal{Condition: apicode.SearchAuthorInvalid, Code: apicode.InvalidAuthor}
 	numberProjectMalformedRefusal   = apicode.Refusal{Condition: apicode.NumberProjectMalformed, Code: apicode.InvalidNumberProject}
 	searchCoverageTimedOutRefusal   = apicode.Refusal{Condition: apicode.SearchCoverageTimedOut, Code: apicode.SearchCoverageTimeout}
+	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
 	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
@@ -108,7 +110,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, Page: core.Page[displaymodel.SessionAnswerWithTrees]{
 		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
 	}}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Items)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -161,7 +163,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[referenceTargetsV2Query](r)
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	targets, err := s.ReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -188,7 +190,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
 	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
-	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
+	"count leaves out, an issue named by key, an issue or document matched by its title or name alone (a word "+
+	"of the name that its text does not hold as a word, as legion in Dispatch/Legion/Envoy or main in main.go), "+
+	"or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
 	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
@@ -202,7 +206,14 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
-	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
+	"first. Where kind= names issue alone and q is such a key, not the number alone, of a project the caller may "+
+	"read, that issue is the whole answer: no other search runs, and a key that names no issue, an issue the caller "+
+	"may not read or one that another filter leaves out answers an empty page with a total of 0. Where no kind is "+
+	"named, a q that is one number of 10 or more digits, such as the id of a GitHub run, puts each item whose own "+
+	"text holds that number as a word outside a link's address ahead of every other item, whichever list found it; "+
+	"the visible words of a link are text. An issue that "+
+	"only its document brings in or lifts stays behind every item that holds the number itself. The number of an "+
+	"issue is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
 	"matches an item holding any of them, and BM25, where it ranks the answer, weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR, in capitals, as alternatives (an or in any other case is a word, as in a sentence), requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
@@ -243,7 +254,7 @@ type searchResultsV2Query struct {
 
 type searchFiltersV2 struct {
 	Project []string `json:"project"`
-	Status  string   `json:"status,omitempty"`
+	Status  string   `json:"status,omitempty" closedset:"issue_status"`
 	Author  string   `json:"author,omitempty"`
 	From    string   `json:"from,omitempty"`
 	To      string   `json:"to,omitempty"`
@@ -302,7 +313,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.SearchParameters, *core.ApiError) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.SearchParameters, *apicode.Refused) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
 		return core.SearchParameters{}, problem
@@ -323,7 +334,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.Searc
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
 	parameters := core.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
-		Kinds: kinds, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Trees: core.WantsDisplayTrees(r)}
+		Kinds: kinds, KindsNamed: len(query.Kind) > 0, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Trees: texttrees.Wanted(r)}
 	if query.Status != nil {
 		if parameters.Status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.Status) {
 			return core.SearchParameters{}, searchStatusRefusal()

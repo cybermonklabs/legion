@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,7 +41,7 @@ type inboxCountsCase struct {
 
 type inboxCountsTableAsk struct {
 	core.InboxCountRowForTest
-	Document *core.InboxDocumentForTest `json:"document"`
+	Document *displaymodel.InboxDocument `json:"document"`
 }
 
 func (ask inboxCountsTableAsk) Project() string {
@@ -211,7 +212,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				}
 				return response.Body.Bytes()
 			}
-			var privateAsks api.AskListV2ForTest
+			var privateAsks askroutes.AskListV2
 			if err := json.Unmarshal(read("/api/v2/asks?author_session="+privateAsker), &privateAsks); err != nil {
 				t.Fatal(err)
 			}
@@ -233,7 +234,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				"/api/v1/asks/open?author_session=" + privateAsker,
 				"/api/v1/asks/open?project=" + countsPrivateProject,
 			} {
-				var page api.OpenAsksResponseForTest
+				var page askroutes.OpenAsksResponse
 				if err := json.Unmarshal(read(target), &page); err != nil {
 					t.Fatal(err)
 				}
@@ -374,9 +375,11 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	}
 }
 
-// TestTheInboxKeepsConversationAsksWithoutASessionOwner covers a stored conversation ask
-// when a private project exists but no session ownership or project index has been recorded.
-func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
+// One rule says who may see an ask, so no list, count or recipient tells of an ask that its own
+// route refuses to open. No route writes an ask on a file of an agent's conversation, so the test
+// stores one. Everybody may open it until a project is private. From then on a conversation with no
+// recorded owner has no reader.
+func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateTestProject(t, handler, countsPrivateProject)
@@ -384,8 +387,6 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 	issue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": countsPrivateProject, "title": "Private rollout", "assignee": "bob"}, "bob")).Key
 	privateAsk := testserver.OpenAskAs(t, handler, issue, session, "Which release is ready?")
-	makeInboxFixtureProjectPrivate(t, database, deps)
-
 	var askID string
 	if err := database.Pool.QueryRow(t.Context(), `
 		with file as (
@@ -402,84 +403,102 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 		from opened returning payload->>'id'`, session, "bob").Scan(&askID); err != nil {
 		t.Fatalf("store the conversation ask: %v", err)
 	}
-	var recipients []model.WriteRecipient
-	if err := api.ServerAddRecordedWriteRecipientsForTest(server, t.Context(), model.Event{
-		Type: "ask.opened", Payload: map[string]any{"id": askID},
-	}, func(recipient model.WriteRecipient) {
-		recipients = append(recipients, recipient)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(recipients) != 1 || recipients[0].Kind != "person" ||
-		recipients[0].ID != "bob" || recipients[0].State != "inbox" {
-		t.Errorf("the conversation ask's Inbox recipients: %+v, want Bob only", recipients)
-	}
 
-	for _, tc := range []struct {
+	type seen struct {
 		login     string
+		opens     int
 		ids       []string
 		issueKeys []string
 		waiting   int
-	}{
-		{login: "bob", ids: []string{askID}, waiting: 1},
-		{login: "alice", ids: []string{askID, privateAsk}, issueKeys: []string{issue}},
-	} {
-		t.Run(tc.login, func(t *testing.T) {
-			read := func(path string) *httptest.ResponseRecorder {
-				t.Helper()
-				response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, tc.login)
-				if response.Code != http.StatusOK {
-					t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
-				}
-				return response
-			}
-			checkIDs := func(route string, ids []string) {
-				t.Helper()
-				want := slices.Clone(tc.ids)
-				slices.Sort(want)
-				slices.Sort(ids)
-				if !slices.Equal(ids, want) {
-					t.Errorf("%s lists %v, want %v", route, ids, want)
-				}
-			}
-			inbox := apitest.DecodeBody[[]core.InboxAskForTest](t, read("/api/v1/inbox"))
-			var ids []string
-			for _, row := range inbox {
-				ids = append(ids, row.ID)
-			}
-			checkIDs("Inbox", ids)
-			if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v1/me/asks/waiting-count")).Count; got != tc.waiting {
-				t.Errorf("waiting count: %d, want %d", got, tc.waiting)
-			}
-			perSession := apitest.DecodeBody[api.SessionAskCountsReadForTest](t, read("/api/v1/me/asks/by-session")).Sessions
-			if len(perSession) != 1 || perSession[0].SessionID != session ||
-				perSession[0].WaitingOnYou != tc.waiting || !slices.Equal(perSession[0].IssueKeys, tc.issueKeys) {
-				t.Errorf("per-session counts: %+v, want %s with %d waiting on you and keys %v",
-					perSession, session, tc.waiting, tc.issueKeys)
-			}
-			open := apitest.DecodeBody[api.OpenAsksResponseForTest](t, read("/api/v1/asks/open?author_session="+session))
-			ids = ids[:0]
-			for _, row := range open.Asks {
-				ids = append(ids, row.ID)
-			}
-			checkIDs("v1 open asks", ids)
-			page := apitest.DecodeBody[api.AskListV2ForTest](t, read("/api/v2/asks?author_session="+session+"&include=thread"))
-			ids = ids[:0]
-			for _, row := range page.Items {
-				ids = append(ids, row.ID)
-			}
-			checkIDs("v2 asks", ids)
-			if open.Count != len(tc.ids) || open.WaitingOnHuman != len(tc.ids) ||
-				page.Count != len(tc.ids) || page.WaitingOnHuman != len(tc.ids) {
-				t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
-					open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(tc.ids))
-			}
-			checkConversationAskInUnifiedInbox(t, handler, tc.login, tc.ids, tc.waiting)
-		})
 	}
+	check := func(when string, recipients []string, readers ...seen) {
+		t.Helper()
+		told := []string{}
+		if err := api.ServerAddRecordedWriteRecipientsForTest(server, t.Context(), model.Event{
+			Type: "ask.opened", Payload: model.AskEventPayload{Ask: model.Ask{ID: askID}},
+		}, func(recipient model.WriteRecipient) {
+			told = append(told, recipient.Kind+" "+recipient.ID+" "+recipient.State)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(told, recipients) {
+			t.Errorf("%s, the conversation ask's recipients: %v, want %v", when, told, recipients)
+		}
+		for _, reader := range readers {
+			t.Run(when+", "+reader.login, func(t *testing.T) {
+				if got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, reader.login).Code; got != reader.opens {
+					t.Errorf("the ask's own route: status %d, want %d", got, reader.opens)
+				}
+				checkOpenAsksOf(t, handler, reader.login, session, reader.ids, reader.issueKeys, reader.waiting)
+			})
+		}
+	}
+
+	both := []string{askID, privateAsk}
+	check("with no private project", []string{"person bob inbox"},
+		seen{login: "bob", opens: http.StatusOK, ids: both, issueKeys: []string{issue}, waiting: 2},
+		seen{login: "alice", opens: http.StatusOK, ids: both, issueKeys: []string{issue}})
+	makeInboxFixtureProjectPrivate(t, database, deps)
+	check("with a private project", []string{},
+		seen{login: "bob", opens: http.StatusNotFound},
+		seen{login: "alice", opens: http.StatusNotFound, ids: []string{privateAsk}, issueKeys: []string{issue}})
 }
 
-func checkConversationAskInUnifiedInbox(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {
+func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, want, issueKeys []string, waiting int) {
+	t.Helper()
+	read := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		return response
+	}
+	want = slices.Sorted(slices.Values(want))
+	checkIDs := func(route string, ids []string) {
+		t.Helper()
+		slices.Sort(ids)
+		if !slices.Equal(ids, want) {
+			t.Errorf("%s lists %v, want %v", route, ids, want)
+		}
+	}
+	var ids []string
+	for _, row := range apitest.DecodeBody[[]core.InboxAskForTest](t, read("/api/v1/inbox")) {
+		ids = append(ids, row.ID)
+	}
+	checkIDs("Inbox", ids)
+	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v1/me/asks/waiting-count")).Count; got != waiting {
+		t.Errorf("waiting count: %d, want %d", got, waiting)
+	}
+	var counted []api.SessionAskCountForTest
+	if len(want) > 0 {
+		counted = []api.SessionAskCountForTest{{SessionID: session, WaitingOnYou: waiting, IssueKeys: issueKeys}}
+	}
+	if got := apitest.DecodeBody[api.SessionAskCountsReadForTest](t, read("/api/v1/me/asks/by-session")).Sessions; !slices.EqualFunc(got, counted, func(a, b api.SessionAskCountForTest) bool {
+		return a.SessionID == b.SessionID && a.WaitingOnYou == b.WaitingOnYou && slices.Equal(a.IssueKeys, b.IssueKeys)
+	}) {
+		t.Errorf("per-session counts: %+v, want %+v", got, counted)
+	}
+	open := apitest.DecodeBody[askroutes.OpenAsksResponse](t, read("/api/v1/asks/open?author_session="+session))
+	ids = nil
+	for _, row := range open.Asks {
+		ids = append(ids, row.ID)
+	}
+	checkIDs("v1 open asks", ids)
+	page := apitest.DecodeBody[askroutes.AskListV2](t, read("/api/v2/asks?author_session="+session+"&include=thread"))
+	ids = nil
+	for _, row := range page.Items {
+		ids = append(ids, row.ID)
+	}
+	checkIDs("v2 asks", ids)
+	if open.Count != len(want) || open.WaitingOnHuman != len(want) || page.Count != len(want) || page.WaitingOnHuman != len(want) {
+		t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
+			open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(want))
+	}
+	checkUnifiedInboxAsks(t, handler, login, want, waiting)
+}
+
+func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {
 	t.Helper()
 	list := readUnifiedInboxAs(t, handler, login, "?waiting_on=anyone")
 	var ids []string
@@ -641,10 +660,10 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 					t.Errorf("read as Bob returned %s, want %s", got, tc.empty)
 				}
 			} else if strings.HasPrefix(tc.path, "/api/v1/asks/") {
-				if page := apitest.DecodeBody[api.OpenAsksResponseForTest](t, response); page.Count != 0 || len(page.Asks) != 0 {
+				if page := apitest.DecodeBody[askroutes.OpenAsksResponse](t, response); page.Count != 0 || len(page.Asks) != 0 {
 					t.Errorf("open asks as Bob counted %d and returned %d asks, want none", page.Count, len(page.Asks))
 				}
-			} else if page := apitest.DecodeBody[api.AskListV2ForTest](t, response); page.Count != 0 || len(page.Items) != 0 {
+			} else if page := apitest.DecodeBody[askroutes.AskListV2](t, response); page.Count != 0 || len(page.Items) != 0 {
 				t.Errorf("read as Bob counted %d and returned %d asks, want none", page.Count, len(page.Items))
 			}
 			owner := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
@@ -660,7 +679,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 	for _, path := range []string{"/api/v1/inbox", "/api/v2/asks?include=thread"} {
 		t.Run(path, func(t *testing.T) {
 			database := storetest.Open(t)
-			commits := storetest.NewCommitBetweenReads(" as waiting_on_person")
+			commits := storetest.NewCommitBetweenReads("a.last_reply_author")
 			reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, batchedCommitBetweenReads{commits})})
 			writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 			apitest.CreateTestProject(t, writer, countsPrivateProject)
@@ -681,7 +700,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("read %s as %s: status=%d body=%s", path, login, response.Code, response.Body.String())
 				}
-				var thread core.AskThreadForTest
+				var thread displaymodel.AskThread
 				if path == "/api/v1/inbox" {
 					rows := apitest.DecodeBody[[]core.InboxAskForTest](t, response)
 					if len(rows) != 1 || rows[0].ID != ask {
@@ -689,7 +708,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 					}
 					thread = rows[0].Thread
 				} else {
-					page := apitest.DecodeBody[api.AskListV2ForTest](t, response)
+					page := apitest.DecodeBody[askroutes.AskListV2](t, response)
 					if len(page.Items) != 1 || page.Items[0].ID != ask || page.Items[0].Thread == nil {
 						t.Fatalf("read as %s did not return the seeded ask and thread", login)
 					}
