@@ -21,6 +21,8 @@ const (
 	transitionRender = transitionSeed + "\n"
 )
 
+const quickFleetHeartbeat = 2 * quickProcessHeartbeat
+
 func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters, want string) *docstest.Peer {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
@@ -155,6 +157,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	builds.heartbeat = quickFleetHeartbeat
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
@@ -194,6 +197,7 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			b := newTwoBuilds(t)
+			b.heartbeat = quickFleetHeartbeat
 			dispatchSlots.reserve(t, 2)
 			b.startPrevious(t, nil)
 			b.startCurrent(t, nil)
