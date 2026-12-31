@@ -3,13 +3,13 @@
 package documents_test
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -121,8 +121,13 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	}
 	answers := func(run, login string) bool {
 		t.Helper()
-		node, found, err := refs.Node(context.Background(), database.Pool, apitest.RecordedReader(t, database.Pool, model.Actor{Kind: "user", ID: login}),
-			graphstore.KindInteraction, run, false)
+		reader := model.BrowserActor(login)
+		viewer, err := access.Resolve(ctx, database.Pool, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Viewer = &viewer
+		node, found, err := refs.Node(ctx, database.Pool, reader, graphstore.KindInteraction, run, false)
 		if err != nil || !found {
 			t.Fatalf("read %s's run: found %t, %v", login, found, err)
 		}

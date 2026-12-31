@@ -366,7 +366,7 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 			ctx := t.Context()
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				_, err := goingrun.Create(ctx, tx, goingrun.NewRun{
-					ID: id, Login: login, Words: "What changed?", Level: "standard", Mode: "ask",
+					ID: id, Asker: model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}}, Words: "What changed?", Level: "standard", Mode: "ask",
 					Context: &goingrun.Context{Project: "RUNS"},
 				}, goingrun.Grant{Kind: "header", Login: login})
 				return err

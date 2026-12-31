@@ -34,6 +34,7 @@ go_test(
         "related_cross_project_test.go",
         "related_keyword_legs_test.go",
         "related_match_once_test.go",
+        "related_readers_test.go",
         "related_routes_test.go",
         "related_terms_oracle_test.go",
         "related_terms_refresh_contract_test.go",
