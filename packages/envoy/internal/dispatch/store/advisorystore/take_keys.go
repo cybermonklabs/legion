@@ -220,7 +220,7 @@ func keysRow(keys []TakeKey) *Row {
 	}
 	row := keyFamily(keys[0].row)
 	for _, key := range keys[1:] {
-		if keyFamily(key.row) != row {
+		if key.row != keys[0].row {
 			panic("advisorystore: a statement over keys of " + keys[0].row.Name + " and " + key.row.Name + ", which share no key form")
 		}
 	}
