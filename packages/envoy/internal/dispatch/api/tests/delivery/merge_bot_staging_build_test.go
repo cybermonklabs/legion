@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,7 +78,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 			},
 		},
 	}
-	answer, err := api.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 			{Kind: mergebot.BuildEvidence, Cause: &cause},
 		}},
 	}
-	answer, err := api.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestMergeBotStagingDoesNotAcceptAnUnboundMainResult(t *testing.T) {
 				events:      map[int][]mergebot.BuildEvent{2: tc.journal},
 				mainIntents: []mergebot.BuildEvent{subject},
 			}
-			answer, err := api.MergeBotStagingDayForTest(t.Context(), reads, model.Viewer{}, repo, at, false)
+			answer, err := delivery.MergeBotStagingDayForTest(t.Context(), reads, model.Viewer{}, repo, at, false)
 			if err != nil {
 				t.Fatal(err)
 			}

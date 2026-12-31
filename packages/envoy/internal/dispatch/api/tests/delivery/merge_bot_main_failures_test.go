@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -63,7 +63,7 @@ func TestMergeBotMainFailureRecord(t *testing.T) {
 		}
 	}
 
-	factory, ok := any(api.NewMergeBotTeller(deps)).(interface {
+	factory, ok := any(delivery.NewMergeBotTeller(deps)).(interface {
 		MainFailureWriter(string, func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error
 	})
 	if !ok {
@@ -123,7 +123,7 @@ func TestMergeBotMainFailureRecordWritesTheConfiguredProjectDocument(t *testing.
 	}
 	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7())}
 	commit := strings.Repeat("a", 40)
-	write := api.NewMergeBotTeller(deps).MainFailureWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
+	write := delivery.NewMergeBotTeller(deps).MainFailureWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
 		if repo != staging.Repo || sha != commit || pkg != "other" {
 			t.Fatalf("package read at %s %s %s", repo, sha, pkg)
 		}

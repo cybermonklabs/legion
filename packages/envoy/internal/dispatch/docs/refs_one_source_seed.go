@@ -44,10 +44,9 @@ const (
 // takes it up where the last committed batch left it.
 // kept for one release: one-source-ref-repair
 type oneSourceSeeder struct {
+	oneSourceSeams
 	size int
 	done bool
-	// held replaces a batch's measured duration in tests that plant a cost per source.
-	held func(refs.OneSourceSeedBatch) time.Duration
 	// seeded is how many rows the seed has owed in this process, which its last line logs.
 	seeded int64
 }
@@ -80,9 +79,7 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 			return spent, err
 		}
 		held := batch.Held
-		if seeder.held != nil {
-			held = seeder.held(batch)
-		}
+		seeder.oneSourceSeams.onSeedBatch(batch, &held)
 		spent += held
 		seeder.seeded += batch.Owed
 		if batch.Done {

@@ -21,6 +21,11 @@ const (
 	StagingTransitionsPerStep = 8
 )
 
+// CancelledInFailedTargetsWork is the lost work of a run that runs again because its failed
+// targets name a cancelled job, when the jobs read shows no job cancelled: the run is counted
+// once all the same, toward the third loss of that work.
+const CancelledInFailedTargetsWork = "cancelled job (failed targets)"
+
 type StagingRun struct {
 	GroupRun
 	Branch string
@@ -394,6 +399,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
+	return b.stepTester(ctx, s, push, dbNow, cache)
+}
+
+func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	if len(push.Cancelled) > 0 {
+		return b.cancelStaging(ctx, s, push, push.Cancelled, push.CancelNamed, push.CancelReason)
+	}
 	return b.testerOf(s).step(ctx, b, s, push, dbNow, cache)
 }
 
@@ -407,33 +419,59 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			}
 		}
 	}
+	storedTimeout := len(push.TimedOut) > 0
+	noResult := !storedTimeout && completionErr == nil && pushRun.ID != 0 && pushRun.Completed && noResultRun(pushRun.Conclusion)
+	actOnEnd := noResult
 	if push.Run == 0 {
 		if completionErr != nil {
 			return false, completionErr
 		}
-		if pushRun.ID != 0 {
-			if bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, pushRun.ID); err != nil || !bound || !pushRun.Completed {
-				return stagingCAS(bound, err)
+		if pushRun.ID == 0 {
+			if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
+				return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
 			}
+			return false, nil
+		}
+		if bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, pushRun.ID); err != nil || !bound || !pushRun.Completed {
+			return stagingCAS(bound, err)
+		}
+		if !actOnEnd {
 			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID))
 		}
-		if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-			return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
-		}
-		return false, nil
-	}
-	if push.CompletedAt.IsZero() && completionErr == nil && pushRun.ID != 0 && pushRun.Completed {
+		push.Run = pushRun.ID
+	} else if push.CompletedAt.IsZero() && completionErr == nil && pushRun.ID != 0 && pushRun.Completed && !actOnEnd {
 		if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
+	if completionErr == nil && pushRun.ID == 0 && !storedTimeout && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 		return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
+	}
+	lost := func(jobs []RunJob) (bool, error) {
+		works, named := []string{"workflow (" + pushRun.Conclusion + ")"}, []int{}
+		for _, job := range jobs {
+			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+				works, named = append(works, job.Name), nil
+			}
+		}
+		return b.cancelStaging(ctx, s, push, works, named, PushOutsideCancel)
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
+		if noResult {
+			return lost(nil)
+		}
 		return false, errors.Join(completionErr, err)
+	}
+	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
+		var timedOut []string
+		for _, job := range jobs {
+			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
+				timedOut = append(timedOut, job.Name)
+			}
+		}
+		return stagingCAS(b.Stagings.RecordStagingTimeout(ctx, s.Repo, s.ID, push.N, push.Run, timedOut))
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	var failedJobs []FailedJob
@@ -442,15 +480,21 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}) {
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, evidenceRun, cache)
 		if err != nil {
+			if noResult {
+				return lost(jobs)
+			}
 			return false, err
 		}
 		failedJobs = failures.Jobs
 	}
-	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
+	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart && !storedTimeout {
 		return b.cancelStaging(ctx, s, push, recovery.Works, nil, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
 		return false, completionErr
+	}
+	if noResult {
+		return lost(jobs)
 	}
 	state := judgeRun(jobs, s.SHA)
 	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
@@ -464,7 +508,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			state = RunIncomplete
 		}
 	}
-	if slices.ContainsFunc(jobs, func(job RunJob) bool {
+	if storedTimeout || slices.ContainsFunc(jobs, func(job RunJob) bool {
 		conclusion := cievidence.Conclusion(job.Conclusion)
 		return conclusion.IsExactTimeout() || conclusion.IsExactFailure() && job.FailedInGroupsStep
 	}) {
@@ -482,9 +526,6 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
 		}
 	}
-	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
-		return b.cancelStaging(ctx, s, push, []string{"workflow"}, []int{}, PushOutsideCancel)
-	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
@@ -499,11 +540,14 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		if err != nil {
 			return false, err
 		}
-		for _, job := range jobs {
-			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false
-				break
-			}
+		timedOut := ""
+		if storedTimeout {
+			timedOut = push.TimedOut[0]
+		} else if i := slices.IndexFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }); i >= 0 {
+			timedOut = jobs[i].Name
+		}
+		if timedOut != "" {
+			cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", timedOut), false
 		}
 	}
 	if state == RunGreen {
@@ -528,6 +572,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if failure.SetupOnly {
 				works = append(works, failure.Name)
 			}
+		}
+		if len(works) == 0 {
+			works = []string{CancelledInFailedTargetsWork}
 		}
 		return b.cancelStaging(ctx, s, push, works, nil, PushRunsAgain)
 	case CauseLeaves:
@@ -601,30 +648,37 @@ func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
-	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1), Reason: reason}))
+	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1), Reason: reason}))
 }
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
+	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, named, reason)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return true, nil
 	}
-	for _, count := range counts {
-		if count < CancelLimit {
-			continue
+	ended := slices.ContainsFunc(slices.Collect(maps.Values(counts)), func(count int) bool { return count >= CancelLimit })
+	if reason == PushOutsideCancel {
+		lost := 1
+		for _, p := range s.Pushes {
+			if p.N <= push.N && p.Reason == PushOutsideCancel {
+				lost++
+			}
 		}
-		numbers := make([]int, len(s.Members))
-		for i, m := range s.Members {
-			numbers[i] = m.Number
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
+		ended = ended || lost >= CancelLimit
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+	if !ended {
+		return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+	}
+	numbers := make([]int, len(s.Members))
+	for i, m := range s.Members {
+		numbers[i] = m.Number
+	}
+	return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

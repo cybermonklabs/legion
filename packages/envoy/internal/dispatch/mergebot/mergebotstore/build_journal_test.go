@@ -162,7 +162,7 @@ func pushBuildStagingFixture(t *testing.T, s *mergebotstore.Store, g mergebot.St
 	}
 	for i, reason := range []string{mergebot.PushFirst, mergebot.PushOutsideCancel} {
 		n := i + 1
-		push := mergebot.StagingPush{N: n, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, n), Reason: reason}
+		push := mergebot.StagingPush{N: n, Ref: fmt.Sprintf("automation/merge-bot-build/%s/%d", g.ID, n), Reason: reason}
 		if ok, err := s.IntendPush(ctx, g.Repo, g.ID, i, 0, push); !ok || err != nil {
 			t.Fatalf("IntendPush %d = %t, %v", n, ok, err)
 		}

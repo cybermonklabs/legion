@@ -3,12 +3,13 @@ package mergebotstore
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,6 +21,9 @@ const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed
 // A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
 const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
+// runVerdicts are the ends that a run's result gives a staging.
+var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.StagingLands, mergebot.StagingLeaves, mergebot.StagingSplits, mergebot.StagingUnknown}
+
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
 const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
@@ -27,7 +31,10 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
  coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves, s.tester,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
- 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'WaitedAt',p.waited_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb`
+ 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'WaitedAt',p.waited_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
+ 'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
+ 'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
+ 'CancelNamed',p.cancel_named_pull_requests`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -238,14 +245,24 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 		return tag.RowsAffected() == 1, err
 	})
 }
+
+// IntendPush records the intent of push n of staging id, numbered from 1 and the one after the
+// newest push, after, under the staging's tester's prefix. A stale intent answers false with no
+// error in transition, before its number is checked. push.N-1 compares without the overflow of
+// after+1, and push.N < 1 refuses an intent after a negative after, for which transition skips
+// its newest-push comparison.
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
-		if push.N != after+1 || push.Ref != fmt.Sprintf("automation/merge-bot/%s/%d", id, push.N) {
+		if push.N < 1 || push.N-1 != after {
 			return false, errors.New("staging push has another number or ref")
 		}
 		var sha *string
-		if err := tx.QueryRow(ctx, `select sha from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha); err != nil {
+		var tester string
+		if err := tx.QueryRow(ctx, `select sha,tester from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &tester); err != nil {
 			return false, err
+		}
+		if push.Ref != conflicts.StagingRef(mergebot.StagingRefPrefix(tester), id.String(), push.N) {
+			return false, errors.New("staging push has another number or ref")
 		}
 		if sha == nil {
 			return false, nil
@@ -263,20 +280,55 @@ func (s *Store) MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n i
 		return tag.RowsAffected() == 1, err
 	})
 }
+
+// RecordStagingRun binds run to push n of staging id, the newest push, sent and with no run. It
+// refuses a push whose lost work the bot stored: the recovery that stored it goes on against the
+// push as it was, with no run, so a run that a pod which read the push earlier finds is not bound.
 func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error) {
 	if run <= 0 {
 		return false, errors.New("staging run has no identity")
 	}
 	return s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
-		tag, err := tx.Exec(ctx, `update merge_bot_staging_pushes set run=$4 where repo=$1 and staging=$2 and n=$3 and run is null and sent_at is not null`, repo, id, n, run)
+		tag, err := tx.Exec(ctx, `update merge_bot_staging_pushes p set run=$4 where repo=$1 and staging=$2 and n=$3 and run is null and sent_at is not null
+ and not exists(select from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`, repo, id, n, run)
 		return tag.RowsAffected() == 1, err
 	})
 }
-func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (map[string]int, bool, error) {
+
+// ObserveCancels stores works as the lost work of push n of staging id with run, the newest push,
+// with named, the pull requests their departures name, and reason, the reason of the push after
+// it, and answers how often each work of the staging was lost. The first lost work stored for a
+// push is its recovery: a call with other works, names or reason, as from a pod that read the push
+// before that store, stores nothing and answers false, so the caller reads the stored recovery.
+// The reason and names are the push's own, stored once with that first lost work. Lost work that
+// an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
+// not known.
+// A push with a stored timeout has a result, so a call for it stores nothing and answers false.
+func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		var stored []string
+		var same, timedOut bool
+		if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
+ coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
+ from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
+			return false, err
+		}
+		if timedOut {
+			return false, nil
+		}
+		slices.Sort(stored)
+		if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {
+			return false, nil
+		}
 		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works); err != nil {
 			return false, err
+		}
+		if len(stored) == 0 {
+			if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
+				return false, err
+			}
 		}
 		rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)
 		if err != nil {
@@ -300,9 +352,14 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 // EndStaging ends staging id with verdict, its departures and its halves, in mode. A passing
 // verdict keeps the staging in flight to land only when it ends in land and land started it: a
 // staging another mode started was built at that mode's group size, so it ends with no landing,
-// and its members are staged again.
+// and its members are staged again. A verdict read from a run does not end a staging whose push
+// expectPush has stored lost work: a pod that read the run before that store leaves the push to its
+// recovery. The other ends still end it.
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
+		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, expectPush, verdict); err != nil || lost {
+			return false, err
+		}
 		count := 0
 		if verdict == mergebot.StagingCancelledThrice {
 			var err error
@@ -324,6 +381,17 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		}
 		return true, nil
 	})
+}
+
+// runVerdictAfterLostWork answers whether verdict is a run's and push n of staging id holds stored
+// lost work.
+func runVerdictAfterLostWork(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, verdict mergebot.StagingVerdict) (bool, error) {
+	if !slices.Contains(runVerdicts, verdict) {
+		return false, nil
+	}
+	var lost bool
+	err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3)`, repo, id, n).Scan(&lost)
+	return lost, err
 }
 
 func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebot.Staging, bool, error) {

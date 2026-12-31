@@ -393,17 +393,21 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N           int
-	Ref         string
-	Reason      string
-	IntendedAt  time.Time
-	SentAt      time.Time
-	CompletedAt time.Time
-	WaitedAt    time.Time // the latest recorded wait at its run's conclusion for the merge window (RecordStagingWait)
-	Run         int64
-	HasRetry    bool
-	Retry       []RetryPair
-	BaseRuns    []BaseRun
+	N            int
+	Ref          string
+	Reason       string
+	IntendedAt   time.Time
+	SentAt       time.Time
+	CompletedAt  time.Time
+	WaitedAt     time.Time // the latest recorded wait at its run's conclusion for the merge window (RecordStagingWait)
+	Run          int64
+	HasRetry     bool
+	Retry        []RetryPair
+	BaseRuns     []BaseRun
+	TimedOut     []string
+	Cancelled    []string
+	CancelReason string
+	CancelNamed  []int
 }
 
 func (p StagingPush) isKeyedRetry() bool {
