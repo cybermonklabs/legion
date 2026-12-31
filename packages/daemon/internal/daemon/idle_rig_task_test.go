@@ -610,9 +610,6 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 	}
 	launch := key + "/" + strconv.FormatUint(number, 10)
 	held := w.executions[launch]
-	if refused := taskFakeExecutionConflict(held, observed); refused != "" {
-		return http.StatusConflict, refused, nil
-	}
 	if (observed.ExecutionModel == nil || held.model != nil) && (observed.EndedAt == nil || held.ended != nil) && (observed.ScopeEnd == nil || held.scope != nil) {
 		return http.StatusOK, "", func() {}
 	}
