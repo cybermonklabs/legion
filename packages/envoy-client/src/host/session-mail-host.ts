@@ -515,16 +515,20 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const handTo = <Effect>(give: () => Placed<Effect>): Placed<Effect> => {
     closing.signal.throwIfAborted();
     const given = give();
+    let takingBack: Promise<TakenBack> | undefined;
+    const forget = (): void => {
+      if (takingBack === undefined) queued.delete(placed);
+    };
     const placed: Placed<Effect> = {
       admitted: given.admitted,
       effect: given.effect,
       takeBack: () => {
-        queued.delete(placed);
-        return given.takeBack();
+        takingBack ??= given.takeBack().finally(() => {
+          takingBack = undefined;
+          forget();
+        });
+        return takingBack;
       },
-    };
-    const forget = (): void => {
-      queued.delete(placed);
     };
     queued.add(placed);
     void given.effect.then(forget, forget);

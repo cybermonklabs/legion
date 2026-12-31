@@ -2590,6 +2590,35 @@ describe("a second host in one program", () => {
   });
 });
 
+describe("a take-back that is under way when the host closes", () => {
+  test("ends before the next host opens, and the message shows once", async () => {
+    const world = new World();
+    const first = await world.start();
+    world.isBusy = true;
+    first.give(personsMessage("m-1", "look"));
+    await world.settle();
+    const free = Promise.withResolvers<void>();
+    world.takingBack = free.promise;
+    const stopping = endOf(first.mail.stop());
+    await world.settle();
+    let isClosed = false;
+    const closing = first.mail.close().then(() => {
+      isClosed = true;
+    });
+    await world.settle();
+    expect(isClosed).toBe(false);
+    free.resolve();
+    await world.settle();
+    expect(isClosed).toBe(true);
+    await Promise.all([closing, stopping]);
+    const second = await world.openBeside();
+    const again = second.give(personsMessage("m-1", "look"));
+    await world.becomeFree();
+    expect(second.answerTo(again)).toBe("handled");
+    expect(world.read).toEqual(["turn: look"]);
+  });
+});
+
 describe("a record that its schema refuses", () => {
   test("is not made for an empty topic, and the other topics of the call go on", async () => {
     const world = new World(follows("alerts"));

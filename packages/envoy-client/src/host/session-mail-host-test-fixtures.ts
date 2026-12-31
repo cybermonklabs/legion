@@ -278,6 +278,7 @@ export class World {
   wasRead = true;
   mayHaveSeen: boolean | Promise<boolean> = false;
   takesBack: "as it is" | "not-known" = "as it is";
+  takingBack: Promise<void> | undefined;
   mailTimes: MailTimes = {};
   readonly slow = new Map<string, Promise<void>>();
   noAnswer: string | undefined;
@@ -544,6 +545,7 @@ export class Process {
       admitted: admitted.promise,
       effect: effect.promise,
       takeBack: async () => {
+        if (world.takingBack !== undefined) await world.takingBack;
         if (state !== "queued") return "seen";
         if (world.takesBack === "not-known") return "not-known";
         state = "gone";

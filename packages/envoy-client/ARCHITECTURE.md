@@ -528,7 +528,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A plugin that answers its agent sooner puts its limit on this one promise, from the call on: the wait for an earlier change of the same topic is then part of it.
   It resolves with the empty topics of the call as `refused`: they are neither saved nor handed on, and the plugin tells its agent.
 
-- `close` takes back what waits in the harness's queue, starts no new write, and resolves once the write that was under way has ended.
+- `close` takes back what waits in the harness's queue, starts no new write, and resolves once the write that was under way has ended, and each take-back too.
   A plugin opens the next host of the session only after that.
   It lasts as long as the store gives no answer, so a program that ends sets its own limit.
 
