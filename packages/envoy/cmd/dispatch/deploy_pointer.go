@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const deployPointerUsage = `usage:
@@ -22,9 +24,10 @@ const deployPointerUsage = `usage:
       pointer and admit Apply receipts, both for every server at once. One pair that disagrees
       refuses the switch and writes nothing.
 
-Each mode holds every repository's deploy writer lock while it runs, so no deploy write of either
-build commits between the comparison and the switch. The switch is thrown once; a second switch
-changes nothing.
+Each mode refuses a database that has a migration still to apply, and applies none: boot a server
+of this build, which applies them, first. Each mode holds every repository's deploy writer lock
+while it runs, so no deploy write of either build commits between the comparison and the switch.
+The switch is thrown once; a second switch changes nothing.
 `
 
 func deployPointerCommand(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
@@ -51,7 +54,7 @@ func deployPointerCommand(ctx context.Context, args []string, databaseURL string
 		fmt.Fprintf(errOut, "deploy-pointer: unexpected argument %q\n%s", flags.Arg(0), deployPointerUsage)
 		return 2
 	}
-	database, ok := openMigratedWithoutBlockSchema(ctx, "deploy-pointer", databaseURL, errOut)
+	database, ok := openDeployPointerStore(ctx, databaseURL, errOut)
 	if !ok {
 		return 1
 	}
@@ -78,4 +81,30 @@ func deployPointerCommand(ctx context.Context, args []string, databaseURL string
 	}
 	fmt.Fprintf(out, "%d pairs agree with their latest deploy\n", done.Pairs)
 	return 0
+}
+
+func openDeployPointerStore(ctx context.Context, databaseURL string, errOut io.Writer) (*store.Store, bool) {
+	if strings.TrimSpace(databaseURL) == "" {
+		fmt.Fprintln(errOut, "deploy-pointer: DATABASE_URL is required")
+		return nil, false
+	}
+	check, err := store.CheckVersions(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintf(errOut, "deploy-pointer: read which migrations the database has still to apply: %v\n", err)
+		return nil, false
+	}
+	if len(check.Pending) > 0 {
+		owed := "every migration of this build"
+		if check.Recorded > 0 {
+			owed = strings.Join(check.Pending, ", ")
+		}
+		fmt.Fprintf(errOut, "deploy-pointer: the database has %s still to apply, and deploy-pointer applies no migration; boot a server of this build first\n", owed)
+		return nil, false
+	}
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintf(errOut, "deploy-pointer: open database: %v\n", err)
+		return nil, false
+	}
+	return database, true
 }
