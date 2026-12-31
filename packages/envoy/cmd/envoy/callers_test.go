@@ -42,6 +42,7 @@ var notCommands = []notCommand{
 	{"packages/pi-envoy/extensions/envoy.test.ts", "fix envoy ps titles", "a session title in a test"},
 	{"packages/envoy/internal/codesurvival/testdata/diffs/removed-dashdash.diff", "the `envoy broadcast` script", "the diff of commit 2802db4c929 as it was, the diff parser's test data"},
 	{"packages/envoy/infra/routes/kubectl_test.go", "--namespace envoy config view", "kubectl's config view in the namespace envoy"},
+	{"packages/envoy/cmd/listener/source_refusal_test.go", `"envoy", "slack", "whatsapp"`, "the listener's message sources in a test"},
 }
 
 func skippedPath(path string) bool {
