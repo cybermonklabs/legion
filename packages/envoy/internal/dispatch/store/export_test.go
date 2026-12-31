@@ -31,3 +31,17 @@ func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
 
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
+
+// TaskRunStartsSelectionForTest, TaskRunStartsTextReadForTest, TaskRunStartsValueWriteForTest,
+// TaskRunStartsRecordWriteForTest and TaskRunStartsHoldDeleteForTest are the text of the task run
+// starts fill's owed selection, which a fill sends with more clauses after it, of its text read,
+// of its value write, of its write of unreadable records and of its deletion of the empty form
+// rows it held, which a test finds among the statements a fill sent.
+const (
+	TaskRunStartsSelectionForTest   = taskRunStartsSelectionStatement
+	TaskRunStartsValueWriteForTest  = taskRunStartsFormWrite
+	TaskRunStartsRecordWriteForTest = taskRunStartsRecordWrite
+	TaskRunStartsHoldDeleteForTest  = taskRunStartsDropHeld
+)
+
+var TaskRunStartsTextReadForTest = taskRunStartsTextsStatement

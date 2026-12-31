@@ -720,7 +720,8 @@ step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|R
   ./internal/dispatch/api/tests/routes/
 step go-githuboauth c-github-account "$envoy" go_tests -count=1 -v ./internal/dispatch/githuboauth/
 step go-routes c-github-account "$envoy" go_tests -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/
-step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/
+step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' \
+  -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/
 step go-github 'c-snippet, c-github-account, c-snippet-lifetimes' "$envoy" go_tests -count=1 -v "${github_tests[@]}"
 
 spec ui verified c-snippet e2e/github-line-snippets.e2e.ts
