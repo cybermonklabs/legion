@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A screen reader now hears what changes in an agent's live view: a new current to-do, a subagent that finishes or fails, a turn that ends, and a question that waits for your answer.
+  It hears nothing for what was already there when the view opens, reconnects or loads earlier turns, and a quick run of changes is said as one line.
+  With two views side by side, each line begins with the session's name.
+time: 2026-12-30T09:42:00Z
+custom:
+  Issue: LINUX-2501

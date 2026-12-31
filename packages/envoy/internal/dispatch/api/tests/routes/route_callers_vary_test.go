@@ -48,6 +48,22 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
 
 var callerValueChecks = []callerValueCheck{
+	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
+		value: "the session the query names", why: "a credential that proved one session reads as that session; the query's session parameter names another",
+		mounts:  []string{"GET /api/v1/reference-rows", "GET /api/v2/reference-rows", "GET /api/v1/reference-row-count", "GET /api/v2/reference-row-count"},
+		witness: callerMounted{mount: "GET /api/v2/reference-rows"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("session") }), v.built.target)
+		},
+		unvaried: func(t *testing.T, v callerVary) string {
+			_, raw, _ := strings.Cut(v.built.send.target, "?")
+			query, _ := url.ParseQuery(raw)
+			issue := callerSend{method: http.MethodGet, target: "/api/v2/issues/" + strings.TrimPrefix(query.Get("to"), "dispatch://")}
+			if reply := v.w.Send(t, v.mount, v.kind.present(t, v.w, issue, v.built.target)); reply.status == http.StatusNotFound {
+				return "the caller may not read the issue the query names, which GET /api/v2/issues/{key} answers 404, so the read answers 404 whatever session the query names"
+			}
+			return ""
+		}},
 	{code: apicode.ActorSessionMismatch, check: "the person rule of a session's answers (refuseAnswersOfAnotherPerson)",
 		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person",
 		mounts: callerSessionAnswersMounts, witness: callerMounted{mount: callerSessionAnswersMounts[0]},
@@ -69,7 +85,7 @@ var callerValueChecks = []callerValueCheck{
 			defer v.Exec(t, `delete from session_owners where session_id = $1 and first_at = $2`, session, tied)
 			return v.Send(t, v.built.send, v.built.target)
 		}},
-	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
+	{code: apicode.ActorSessionMismatch, check: "core.Server.BearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
 		layer: func(mount callerMount, credential callerCredential) bool {
@@ -502,16 +518,9 @@ func (v callerVary) Send(t *testing.T, send callerSend, target callerTarget) cal
 }
 
 func declaresActor(body core.RequestBodyForTest) bool {
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value != nil && core.DeclaresMemberForTest(core.MembersDeclaredByForTest(reflect.TypeOf(value)), "actor") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(core.BodyTypesForTest(body), func(typ reflect.Type) bool {
+		return core.DeclaresMemberForTest(core.MembersDeclaredByForTest(typ), "actor")
+	})
 }
 
 func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {
