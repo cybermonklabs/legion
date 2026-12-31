@@ -56,6 +56,7 @@ func TestCompleteReadSurfacesReadAgainAfterEveryInstall(t *testing.T) {
 		{"single ask", "/api/v1/asks/" + ask.ID, "\n\t\tfrom ask_followers f\n", "ask.question_tree"},
 		{"single v2 ask", "/api/v2/asks/" + ask.ID + "?include=thread", "order by a.id", "question_tree"},
 		{"v2 ask list", "/api/v2/asks?project=SRFACE&include=thread", "select statement_timestamp()", "items.0.question_tree"},
+		{"v2 asks by activity", "/api/v2/issues/" + issue.Key + "/ask-threads?include=thread", "order by page.last_activity_at desc, page.id desc", "items.0.question_tree"},
 		{"comment thread", "/api/v1/comments/" + comment.ID, "from comments where id = $1", "comment.body_tree"},
 		{"comment v2 thread", "/api/v2/comments/" + comment.ID, "from comments where id = $1", "body_tree"},
 		{"legacy inbox", "/api/v1/inbox?project=SRFACE", "with recursive ask_visibility as materialized", "0.question_tree"},
