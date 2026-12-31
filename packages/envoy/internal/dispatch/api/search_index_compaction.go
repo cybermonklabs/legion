@@ -13,13 +13,14 @@ import (
 )
 
 const (
-	searchIndexCompactionInterval = 5 * time.Second
-	searchIndexCompactionRetryMax = time.Minute
-	searchIndexCompactionAskAgain = 10 * time.Minute
-	searchIndexCompactionPause    = time.Hour
-	searchIndexCompactionCuts     = 2
-	searchIndexVacuumLong         = 30 * time.Minute
-	searchIndexStepSlow           = 5 * time.Second
+	searchIndexCompactionInterval    = 5 * time.Second
+	searchIndexCompactionRetryMax    = time.Minute
+	searchIndexCompactionAskAgain    = 10 * time.Minute
+	searchIndexCompactionFailedPause = time.Minute
+	searchIndexCompactionPause       = time.Hour
+	searchIndexCompactionCuts        = 2
+	searchIndexVacuumLong            = 30 * time.Minute
+	searchIndexStepSlow              = 5 * time.Second
 )
 
 const (
@@ -34,7 +35,8 @@ const (
 )
 
 type searchIndexCompactor interface {
-	SearchIndexLevels(ctx context.Context) ([]store.SearchIndexLevels, error)
+	SearchIndexNames(ctx context.Context) ([]string, error)
+	SearchIndexLevels(ctx context.Context, index string) (store.SearchIndexLevels, error)
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
 }
@@ -48,7 +50,7 @@ type searchIndexCompactor interface {
 // it again of the same index only once the counts have changed, or searchIndexCompactionAskAgain
 // has passed: segments that lost rows can be due for a join with no change of a count. It asks one
 // index at a time, right before its step, so where another process's step runs it asks no further
-// than the first index that has some to join. It asks nothing of an index that it has paused.
+// than the first index that has some to join. It neither counts nor asks an index that it has paused.
 //
 // It makes the joins inside writes rarer and does not end them. These indexes keep pg_textsearch's
 // default, under which a write that spills joins segments itself unless a step of another session
@@ -59,8 +61,12 @@ type searchIndexCompactor interface {
 // pass: each step tries the lease of the steps for its own transaction, and a process that finds it
 // held asks again at its next poll.
 //
-// An index whose question or step fails is left until the next pass, which comes later after each
-// pass that failed, and the pass goes on with the others.
+// An index whose counts, question or step fails is paused for searchIndexCompactionFailedPause, and
+// the process goes on with the others. The first read of the counts after that takes it up again,
+// also inside a pass that still joins segments of the others. The process counts every index before it
+// asks one, so it says which cannot be counted also where another process's step ends its pass at an
+// earlier index. Where the indexes cannot even be listed, the pass ends, and the next one comes later
+// after each such pass.
 //
 // A pass leaves an index alone where a VACUUM or an ANALYZE has its lock or waits for it
 // (store.ErrSearchIndexStepBesideVacuum), and looks again at the next poll. searchIndexVacuumLong
@@ -122,10 +128,9 @@ func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor) *se
 }
 
 func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
-	failed := map[string]bool{}
 	for joined := true; joined; {
 		joined = false
-		indexes, err := p.compactor.SearchIndexLevels(ctx)
+		indexes, err := p.count(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error(searchIndexCompactionReadLine, "error", err)
@@ -133,16 +138,12 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 			return false
 		}
 		for _, index := range indexes {
-			if failed[index.Index] {
-				continue
-			}
 			owes, err := p.owesJoin(ctx, index)
 			if err != nil {
 				if ctx.Err() != nil {
 					return false
 				}
-				slog.Error(searchIndexCompactionReadLine, "index", index.Index, "error", err)
-				failed[index.Index] = true
+				p.failed(searchIndexCompactionReadLine, index.Index, err)
 				continue
 			}
 			if !owes {
@@ -157,7 +158,7 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 			case ctx.Err() != nil:
 				return false
 			case errors.Is(err, store.ErrSearchIndexStepHeld):
-				return len(failed) == 0
+				return true
 			case errors.Is(err, store.ErrSearchIndexStepBesideVacuum):
 				p.leaveToVacuum(index.Index)
 			case errors.Is(err, store.ErrSearchIndexStepBusy):
@@ -166,8 +167,7 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 				p.cut(index.Index, step, err)
 				joined = true
 			case err != nil:
-				slog.Error(searchIndexStepFailedLine, "index", index.Index, "error", err)
-				failed[index.Index] = true
+				p.failed(searchIndexStepFailedLine, index.Index, err)
 			default:
 				delete(p.cuts, index.Index)
 				joined = joined || step.Ran
@@ -180,14 +180,34 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 			}
 		}
 	}
-	return len(failed) == 0
+	return true
+}
+
+func (p *searchIndexCompaction) count(ctx context.Context) (counted []store.SearchIndexLevels, err error) {
+	names, err := p.compactor.SearchIndexNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if p.clock.Now().Before(p.paused[name]) {
+			continue
+		}
+		delete(p.paused, name)
+		index, err := p.compactor.SearchIndexLevels(ctx, name)
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil:
+			p.failed(searchIndexCompactionReadLine, name, err)
+		default:
+			counted = append(counted, index)
+		}
+	}
+	return counted, nil
 }
 
 func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.SearchIndexLevels) (bool, error) {
 	now := p.clock.Now()
-	if index.Levels == nil || now.Before(p.paused[index.Index]) {
-		return false, nil
-	}
 	if last, known := p.settled[index.Index]; known && slices.Equal(last.levels, index.Levels) && now.Before(last.at.Add(searchIndexCompactionAskAgain)) {
 		return false, nil
 	}
@@ -208,6 +228,11 @@ func (p *searchIndexCompaction) leaveToVacuum(index string) {
 		slog.Warn(searchIndexVacuumLongLine, "index", index, "for", waited)
 	}
 	p.vacuumed[index] = vacuum
+}
+
+func (p *searchIndexCompaction) failed(line, index string, err error) {
+	slog.Error(line, "index", index, "pause", searchIndexCompactionFailedPause, "error", err)
+	p.paused[index] = p.clock.Now().Add(searchIndexCompactionFailedPause)
 }
 
 func (p *searchIndexCompaction) cut(index string, step store.SearchIndexStep, err error) {

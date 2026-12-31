@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,15 +25,11 @@ const compactedIndex = "search_items_bm25_message"
 
 func compactionLevels(t *testing.T, s *Store) SearchIndexLevels {
 	t.Helper()
-	levels, err := s.SearchIndexLevels(testwait.Context(t))
+	levels, err := s.SearchIndexLevels(testwait.Context(t), compactedIndex)
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(levels, func(l SearchIndexLevels) bool { return l.Index == compactedIndex })
-	if len(levels) != 9 || at < 0 {
-		t.Fatalf("SearchIndexLevels read %+v, want the nine bm25 indexes and %s among them", levels, compactedIndex)
-	}
-	return levels[at]
+	return levels
 }
 
 func oweAJoin(t *testing.T, s *Store, from int) SearchIndexLevels {
@@ -63,16 +60,71 @@ func takeStepLease(t *testing.T, tx pgx.Tx) (took bool) {
 	return took
 }
 
+// An index whose segments cannot be counted hides the counts of no other: its own count answers an
+// error that names it, and each other index is counted as before. The list holds the bm25 indexes in
+// the order of their names, without one that is not valid. A stand-in for bm25_level_counts, first on
+// the store's search_path, fails for one index and counts the others.
+//
+// Negative controls: a count that reads every index in its statement fails for each; a list of all
+// the bm25 indexes holds the one that is not valid.
+func TestAnIndexWhoseSegmentsCannotBeCountedHidesNoOther(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
+	})
+	oweAJoin(t, s, 0)
+	const broken = "search_items_bm25_comment"
+	names, err := s.SearchIndexNames(ctx)
+	if err != nil || len(names) != 9 || !slices.IsSorted(names) || !slices.Contains(names, broken) || !slices.Contains(names, compactedIndex) {
+		t.Fatalf("the list is %q, %v; want the nine bm25 indexes in order, %s and %s among them", names, err, broken, compactedIndex)
+	}
+	whole := map[string][]int32{}
+	for _, name := range names {
+		read, err := s.SearchIndexLevels(ctx, name)
+		if err != nil || read.Index != name || read.Levels == nil {
+			t.Fatalf("the count of %s answers %+v, %v; want its levels", name, read, err)
+		}
+		whole[name] = read.Levels
+	}
+	seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
+	seedSearchItemsExec(t, s, "the stand-in", `create function stand_in.bm25_level_counts(index regclass) returns integer[]
+		language plpgsql as $$ begin
+			if index = 'public.`+broken+`'::regclass then raise exception 'its first page is broken'; end if;
+			return public.bm25_level_counts(index);
+		end $$`)
+
+	if read, err := s.SearchIndexLevels(ctx, broken); err == nil || !strings.Contains(err.Error(), "its first page is broken") || !strings.Contains(err.Error(), broken) {
+		t.Errorf("the count of the broken index answers %+v, %v; want its name and what PostgreSQL said of it", read, err)
+	}
+	others := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == broken })
+	for _, name := range others {
+		if read, err := s.SearchIndexLevels(ctx, name); err != nil || !slices.Equal(read.Levels, whole[name]) {
+			t.Errorf("beside the broken index the count of %s answers %+v, %v; want %v", name, read, err, whole[name])
+		}
+	}
+
+	seedSearchItemsExec(t, s, "the index that is not valid", `update pg_index set indisvalid = false where indexrelid = $1::text::regclass`, broken)
+	if read, err := s.SearchIndexNames(ctx); err != nil || !slices.Equal(read, others) {
+		t.Errorf("beside an index that is not valid the list is %q, %v; want %q", read, err, others)
+	}
+	ended, end := context.WithCancel(ctx)
+	end()
+	if read, err := s.SearchIndexNames(ended); !errors.Is(err, context.Canceled) || read != nil {
+		t.Errorf("a list whose context has ended is %q, %v; want its error and no index", read, err)
+	}
+}
+
 // The two limits of a step hold only between two others. A step that waits less long than the
-// longest write gives the lock up before a write that holds it ends, and a step that runs longer
+// longest write gives the lock up before a write that holds it ends, and a join that runs longer
 // than a concurrent index build waits makes that build fail.
-func TestAStepOutwaitsTheLongestWriteAndEndsBeforeAConcurrentBuildGivesUp(t *testing.T) {
+func TestAStepOutwaitsTheLongestWriteAndItsLimitIsShorterThanAConcurrentBuildWaits(t *testing.T) {
 	t.Parallel()
 	if SearchIndexStepLockTimeout <= RoleStatementTimeout {
 		t.Errorf("a step waits %s for a lock that a write can hold for %s", SearchIndexStepLockTimeout, RoleStatementTimeout)
 	}
 	if room := pgmigrate.IndexBuildLockTimeout - SearchIndexStepTimeout; room < 30*time.Second {
-		t.Errorf("a step runs up to %s, and a concurrent index build that waits for it gives up after %s: %s is no room for a cut-off step's clean-up",
+		t.Errorf("a step's join runs up to %s, and a concurrent index build that waits for it gives up after %s: %s is no room for a cut-off step's clean-up",
 			SearchIndexStepTimeout, pgmigrate.IndexBuildLockTimeout, room)
 	}
 }
@@ -319,17 +371,20 @@ func TestAStepThatFindsAnotherProcesssStepJoinsNothing(t *testing.T) {
 	}
 }
 
-// A step whose process freezes between its statement and its COMMIT loses its session at its idle
-// timeout, and another process's step gets the lease. The join stands: the step had published it.
+// A step whose process freezes between its statement and its COMMIT loses its session at the limit
+// that each session of the store has for sitting idle in a transaction, and another process's step
+// gets the lease. The join stands: the step had published it.
 //
-// Negative control: a step that sets no idle timeout keeps the lease for as long as it is frozen.
+// Negative controls: where the pool's sessions have no such limit, or a step lifts it, the frozen
+// step keeps the lease for as long as it is frozen.
 func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	s := openTestStore(t)
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[idleTransactionSetting] = "1000"
+	})
 	before := oweAJoin(t, s, 0)
 	other := connectForTest(t, ctx, s)
-	s.searchIndexStepIdleTimeout = time.Second
 	s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) error {
 		testwait.Eventually(t, "another process's step to get the lease of the frozen one", func() bool {
 			tx, err := other.Begin(ctx)
@@ -350,10 +405,10 @@ func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
 	}
 }
 
-// A step runs under its own limits and its own name, and its connection goes back to the pool with
-// what it had. It writes no row of any table, which is what lets a read that waits for open writers
-// of events pass over it (textVersionsOpenWritersQuery): a row of the test's own shows that the
-// count sees one.
+// A step runs under its own limits and its own name, but under its session's limit on sitting idle,
+// and its connection goes back to the pool with what it had. It writes no row of any table, which is
+// what lets a read that waits for open writers of events pass over it
+// (textVersionsOpenWritersQuery): a row of the test's own shows that the count sees one.
 //
 // Negative controls: a step that sets no statement_timeout reads the session's; a step that writes
 // a row counts 1.
@@ -392,7 +447,7 @@ func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, settings).Scan(&after.statement, &after.lock, &after.idle, &after.name); err != nil {
 		t.Fatal(err)
 	}
-	if want := (bounds{"4min", "40s", "30s", SearchIndexStepApplicationName}); inside != want {
+	if want := (bounds{"4min", "40s", before.idle, SearchIndexStepApplicationName}); inside != want {
 		t.Errorf("the step ran under %+v, want %+v", inside, want)
 	}
 	if after != before || after.name == inside.name {
@@ -458,11 +513,11 @@ func TestAStepWhoseCallerLeftIsNotCutByALimit(t *testing.T) {
 // A search at a past time is answered for a time after a running step began, since a step writes no
 // event. Any other open transaction of the same role still ends the reach at its own start, since it
 // may write an event that carries that time, and so does one that has the name of a step without the
-// lease of the steps, or the lease without the name.
+// lease of the steps, or with that lease in shared mode, or the lease without the name.
 //
 // Negative controls: a query that does not leave the step out ends the reach at the step's start; a
-// query that asks for the name alone, or for the lease alone, answers a reach after the start of the
-// transaction that has it.
+// query that asks for the name alone, for the lease alone, or for the lease in any mode, answers a
+// reach after the start of the transaction that has it.
 func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -504,12 +559,13 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	}
 
 	for _, other := range []struct {
-		what        string
-		name, lease bool
+		what                string
+		name, lease, shared bool
 	}{
 		{what: "another transaction"},
 		{what: "a transaction with the name of a step and no lease", name: true},
 		{what: "a transaction with the lease of the steps and another name", lease: true},
+		{what: "a transaction with the name of a step and its lease in shared mode", name: true, shared: true},
 	} {
 		writer, err := connectForTest(t, ctx, s).Begin(ctx)
 		if err != nil {
@@ -522,6 +578,11 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 		}
 		if other.lease && !takeStepLease(t, writer) {
 			t.Fatalf("%s did not get the free lease", other.what)
+		}
+		if other.shared {
+			if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2))`, duty.LeaseNamespace, searchIndexCompactionLease); err != nil {
+				t.Fatal(err)
+			}
 		}
 		start, _ := justAfter(writer)
 		if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.After(start) {
