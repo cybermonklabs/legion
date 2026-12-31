@@ -219,7 +219,7 @@ test("Architecture Refresh keeps keyboard focus while syncing", async ({ page })
     "Architecture Refresh",
     /Refreshing/,
     "POST",
-    /\/api\/v1\/projects\/CORE\/architecture-sources\/legion\/arch\/sync$/
+    /\/api\/v2\/projects\/CORE\/architecture-syncs$/
   );
 });
 
@@ -1272,7 +1272,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   page,
 }) => {
   const issue = await seedIssue("Referenced issue");
-  const url = /\/api\/v1\/reference-rows\?/;
+  const url = /\/api\/v2\/reference-rows\?/;
   const refuse = async (route: Route) => {
     await route.fulfill({
       json: { code: "INTERNAL", error: "Could not read references." },

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -18,24 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func judged(t *testing.T, versioned *PgVersioned, q store.Queryer, artifactID string) roomowner.Claim {
-	t.Helper()
-	claim, err := versioned.owners.Judge(testwait.Context(t), q, artifactID)
-	if err != nil {
-		t.Fatalf("judge the document's owner: %v", err)
-	}
-	return claim
-}
-
-func takeFromAnyOwner(versioned *PgVersioned) *PgVersioned {
-	versioned.owners = roomowner.New(uuid.NewString(), func(context.Context, string) error { return roombus.ErrOwnerGone })
-	return versioned
-}
-
-func newTakingProcess(database *store.Store) *PgVersioned {
-	return takeFromAnyOwner(NewPgVersioned(database))
-}
 
 func compactAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()

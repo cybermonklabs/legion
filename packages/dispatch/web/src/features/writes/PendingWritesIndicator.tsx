@@ -16,6 +16,9 @@ import {
   borderDefault,
   calloutWarningBorder,
   dangerText,
+  pressClearance,
+  pressClearanceAbove,
+  pressClearanceStack,
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -89,13 +92,15 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
       >
         {text}
       </span>
-      <Button onClick={() => copy(text)} variant="secondary-compact">
-        {status === "copied"
-          ? "Copied"
-          : status === "idle"
-            ? "Copy your text"
-            : "Copy failed - select the text"}
-      </Button>
+      <span className={`block ${pressClearanceAbove}`}>
+        <Button onClick={() => copy(text)} variant="secondary-compact">
+          {status === "copied"
+            ? "Copied"
+            : status === "idle"
+              ? "Copy your text"
+              : "Copy failed - select the text"}
+        </Button>
+      </span>
     </span>
   );
 }
@@ -257,9 +262,9 @@ export function PendingWritesIndicator(): ReactNode {
       {named.length === 0 ? null : (
         <section
           aria-label="Each pending change"
-          className={`max-h-48 overflow-y-auto ${out.length === 0 ? "" : "mt-2"}`}
+          className={`-m-1 max-h-50 overflow-y-auto p-1 xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-1"}`}
         >
-          <ul className="space-y-1">
+          <ul className={`space-y-1 ${pressClearanceStack}`}>
             {named.map((row) => {
               const uploaded = uploadedPercent(row);
               const checking = checkingEdit(row);
@@ -270,7 +275,7 @@ export function PendingWritesIndicator(): ReactNode {
               const draft = checking?.draft.draft.body ?? writeDraft(row);
               return (
                 <li
-                  className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
+                  className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
                   data-pending-write={row.id}
                   key={row.id}
                 >
