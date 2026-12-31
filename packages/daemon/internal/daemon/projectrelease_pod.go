@@ -470,6 +470,7 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 
 func writeDeleted(line *api.ReleasedSandbox, last releaseRead) {
 	if !last.read && (line.Commits != nil || line.Refusal != "") {
+		writeRead(line, last)
 		line.Outcome, line.Reason = api.ReleaseDeletedReadRefused, releaseNoRoleAtLastRead
 		return
 	}
