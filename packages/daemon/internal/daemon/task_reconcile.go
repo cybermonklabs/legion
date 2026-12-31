@@ -84,9 +84,6 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 	}
 	q := &taskIssueQueue{engine: workers, work: w, client: client, apply: apply, issues: make(map[string]*pendingTaskIssue),
 		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1)}
-	if watched, ok := w.records.(dispatchCursorWatch); ok {
-		watched.WatchDispatchCursor(q.cursorMoved)
-	}
 	return q, nil
 }
 
