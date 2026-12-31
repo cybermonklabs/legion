@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
@@ -56,6 +57,8 @@ type Bus struct {
 	bytes   int
 	sending chan struct{}
 	flushed bool
+
+	unheard atomic.Bool
 }
 
 type outgoing struct {
