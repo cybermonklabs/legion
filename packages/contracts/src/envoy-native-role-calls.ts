@@ -10,18 +10,20 @@ import {
 } from "./envoy-native-roles";
 import { type AgentInputRefusalCase, roleMailboxSubject } from "./envoy-native-subjects";
 import {
-  compareBytes,
+  checked,
+  compareUtf8,
   DIGEST_HEX_LENGTH,
   isDigestHex,
+  number,
+  objectText,
   pageTake,
-  textBytes,
-  wholeNumberText,
+  quoted,
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
  * The calls of a role holder on `envoy.roles.v1.<verb>.session.<session>.<context>`
- * (`roleCallSubject`), and Dispatch's read of every holder (`roleHoldersSubject`): one request and
+ * (`roleCallSubject`), and the read of the holders (`roleHoldersSubject` for Dispatch): one request and
  * one answer each, as one JSON object. The Go twin is `role_calls.go` of
  * `packages/envoy/listenerwire/native`, and both run `fixtures/envoy-native/role-calls.json`.
  *
@@ -46,10 +48,12 @@ export const ROLE_END_RESULTS = ["done", "claim_again", "superseded", "unavailab
 export const ROLE_RELEASE_MODES = ["release", "hand_back"] as const;
 export type RoleReleaseMode = (typeof ROLE_RELEASE_MODES)[number];
 export const ROLE_HOLDERS_RESULTS = ["page", "unavailable"] as const;
+export const ROLE_GROUP_SIDES = ["listener", "moving", "service"] as const;
+export type RoleGroupSide = (typeof ROLE_GROUP_SIDES)[number];
 /** The most copies of one page. */
 export const ROLE_PAGE_MAX_COPIES = 100;
 
-interface RoleName {
+export interface RoleName {
   readonly role: string;
   readonly project: string;
 }
@@ -144,15 +148,26 @@ export interface RoleHeldBy extends HeldRole {
   readonly client_instance_id: string;
 }
 
+export interface RoleGroupState {
+  readonly side: RoleGroupSide;
+  readonly number: number;
+}
+
 /**
  * `holders` stand in the order of their projects and then of their roles, by their bytes. `next` is
- * null on the last page. `listener_serves_all` is false from the first moment of a move of a group.
+ * null on the last page. They are the roles of the groups that the service serves and of a group that
+ * moves away from it: the listener lists the roles of its own groups, so a reader joins the two lists.
+ * A listener of some projects gets the roles of those projects alone. `groups` says who
+ * serves each group of roles, and the number of the record that says so, by which a reader tells two
+ * pages of different states apart. `listener_serves_all` is true while the listener serves both
+ * groups, and false from the first moment of a move of either.
  */
 export type RoleHoldersAnswer =
   | {
       readonly result: "page";
       readonly next: string | null;
       readonly listener_serves_all: boolean;
+      readonly groups: { readonly small: RoleGroupState; readonly rest: RoleGroupState };
       readonly holders: readonly RoleHeldBy[];
     }
   | RoleCallUnavailable;
@@ -173,13 +188,6 @@ const PAGE_FIELDS = ["next", "more", "gap_at", "copies"] as const;
 const HOLDER_FIELDS = ["project", "role", "session", "client_instance_id", "holder_epoch"] as const;
 const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
 
-const quoted = (value: string): string => JSON.stringify(value);
-const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
-
-function object(fields: readonly (readonly [name: string, text: string])[]): string {
-  return `{${fields.map(([name, text]) => `"${name}":${text}`).join(",")}}`;
-}
-
 const PROTOCOL = ["protocol", String(ROLE_CALL_PROTOCOL)] as const;
 
 function nameTexts(name: RoleName) {
@@ -198,12 +206,10 @@ function resultTexts(result: string) {
 }
 
 function unavailableText(answer: RoleCallUnavailable): string {
-  return object([...resultTexts(answer.result), ["retry_after_ms", number(answer.retry_after_ms)]]);
-}
-
-function checked(text: string, decode: (body: string) => unknown): string {
-  decode(text);
-  return text;
+  return objectText([
+    ...resultTexts(answer.result),
+    ["retry_after_ms", number(answer.retry_after_ms)],
+  ]);
 }
 
 function readRequest(
@@ -243,7 +249,7 @@ function positive(reader: RecordReader, key: string): bigint {
   return BigInt(reader.integer(key, JSON_SEQUENCE_MAX, 1));
 }
 
-function readName(reader: RecordReader): RoleName {
+export function readRoleName(reader: RecordReader): RoleName {
   const name = { role: reader.string("role"), project: reader.string("project") };
   try {
     roleMailboxSubject(name.project, name.role);
@@ -254,7 +260,7 @@ function readName(reader: RecordReader): RoleName {
 }
 
 function readHeld(reader: RecordReader): HeldRole {
-  return { ...readName(reader), holder_epoch: positive(reader, "holder_epoch") };
+  return { ...readRoleName(reader), holder_epoch: positive(reader, "holder_epoch") };
 }
 
 function readInstance(reader: RecordReader): string {
@@ -271,7 +277,7 @@ export function decodeRoleClaimRequest(body: string | Uint8Array): RoleClaimRequ
   const mode = reader.oneOf("mode", ROLE_CLAIM_MODES);
   if (mode === "soft" && reader.has("if_epoch")) reader.fail("a soft claim carries if_epoch");
   return {
-    ...readName(reader),
+    ...readRoleName(reader),
     client_instance_id: readInstance(reader),
     mode,
     ...(reader.has("previous_session_id")
@@ -283,7 +289,7 @@ export function decodeRoleClaimRequest(body: string | Uint8Array): RoleClaimRequ
 
 export function encodeRoleClaimRequest(request: RoleClaimRequest): string {
   const { previous_session_id: previous, if_epoch: epoch } = request;
-  const text = object([
+  const text = objectText([
     PROTOCOL,
     ...nameTexts(request),
     ["client_instance_id", quoted(request.client_instance_id)],
@@ -326,7 +332,7 @@ export function encodeRoleClaimAnswer(answer: RoleClaimAnswer): string {
   if (answer.result === "refused" && "holder" in answer && answer.holder !== undefined) {
     fields.push(["holder", roleLeaseHolderText(answer.holder)]);
   }
-  return checked(object([...resultTexts(answer.result), ...fields]), decodeRoleClaimAnswer);
+  return checked(objectText([...resultTexts(answer.result), ...fields]), decodeRoleClaimAnswer);
 }
 
 export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
@@ -335,7 +341,7 @@ export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchup
 }
 
 export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
-  const text = object([PROTOCOL, ...heldTexts(request), ["after", number(request.after)]]);
+  const text = objectText([PROTOCOL, ...heldTexts(request), ["after", number(request.after)]]);
   return checked(text, decodeRoleCatchupRequest);
 }
 
@@ -354,7 +360,7 @@ function readCopy(reader: RecordReader): RoleMailCopy {
 }
 
 function copyText(copy: RoleMailCopy): string {
-  return object([
+  return objectText([
     ["copy", quoted(copy.copy)],
     ["seq", number(copy.seq)],
     ["first_at", number(copy.first_at)],
@@ -394,7 +400,7 @@ export function decodeRoleCatchupAnswer(body: string | Uint8Array): RoleCatchupA
 }
 
 function pageText(page: Extract<RoleCatchupAnswer, { result: "page" }>): string {
-  return object([
+  return objectText([
     ...resultTexts(page.result),
     ["next", number(page.next)],
     ["more", String(page.more)],
@@ -409,7 +415,7 @@ export function encodeRoleCatchupAnswer(answer: RoleCatchupAnswer): string {
       ? pageText(answer)
       : answer.result === "unavailable"
         ? unavailableText(answer)
-        : object(resultTexts(answer.result));
+        : objectText(resultTexts(answer.result));
   return checked(text, decodeRoleCatchupAnswer);
 }
 
@@ -468,7 +474,7 @@ export function decodeRoleReceiptRequest(body: string | Uint8Array): RoleReceipt
 }
 
 export function encodeRoleReceiptRequest(request: RoleReceiptRequest): string {
-  return checked(object(receiptTexts(request)), decodeRoleReceiptRequest);
+  return checked(objectText(receiptTexts(request)), decodeRoleReceiptRequest);
 }
 
 export function decodeRoleRefuseRequest(body: string | Uint8Array): RoleRefuseRequest {
@@ -478,11 +484,14 @@ export function decodeRoleRefuseRequest(body: string | Uint8Array): RoleRefuseRe
 
 export function encodeRoleRefuseRequest(request: RoleRefuseRequest): string {
   const { kind, case: refusalCase } = request.reason;
-  const reason = object([
+  const reason = objectText([
     ["kind", quoted(kind)],
     ...(refusalCase === undefined ? [] : [["case", quoted(refusalCase)] as const]),
   ]);
-  return checked(object([...receiptTexts(request), ["reason", reason]]), decodeRoleRefuseRequest);
+  return checked(
+    objectText([...receiptTexts(request), ["reason", reason]]),
+    decodeRoleRefuseRequest
+  );
 }
 
 export function decodeRoleReleaseRequest(body: string | Uint8Array): RoleReleaseRequest {
@@ -491,7 +500,7 @@ export function decodeRoleReleaseRequest(body: string | Uint8Array): RoleRelease
 }
 
 export function encodeRoleReleaseRequest(request: RoleReleaseRequest): string {
-  const text = object([PROTOCOL, ...heldTexts(request), ["mode", quoted(request.mode)]]);
+  const text = objectText([PROTOCOL, ...heldTexts(request), ["mode", quoted(request.mode)]]);
   return checked(text, decodeRoleReleaseRequest);
 }
 
@@ -505,7 +514,9 @@ export function decodeRoleEndAnswer(body: string | Uint8Array): RoleEndAnswer {
 
 export function encodeRoleEndAnswer(answer: RoleEndAnswer): string {
   const text =
-    answer.result === "unavailable" ? unavailableText(answer) : object(resultTexts(answer.result));
+    answer.result === "unavailable"
+      ? unavailableText(answer)
+      : objectText(resultTexts(answer.result));
   return checked(text, decodeRoleEndAnswer);
 }
 
@@ -519,7 +530,7 @@ export function decodeRoleHoldersRequest(body: string | Uint8Array): RoleHolders
 
 export function encodeRoleHoldersRequest(request: RoleHoldersRequest): string {
   const after = request.after === null ? "null" : quoted(request.after);
-  return checked(object([PROTOCOL, ["after", after]]), decodeRoleHoldersRequest);
+  return checked(objectText([PROTOCOL, ["after", after]]), decodeRoleHoldersRequest);
 }
 
 function readHeldBy(reader: RecordReader): RoleHeldBy {
@@ -532,14 +543,11 @@ function readHeldBy(reader: RecordReader): RoleHeldBy {
 }
 
 function compareNames(a: RoleName, b: RoleName): number {
-  return (
-    compareBytes(textBytes(a.project), textBytes(b.project)) ||
-    compareBytes(textBytes(a.role), textBytes(b.role))
-  );
+  return compareUtf8(a.project, b.project) || compareUtf8(a.role, b.role);
 }
 
 function heldByText(held: RoleHeldBy): string {
-  return object([
+  return objectText([
     ["project", quoted(held.project)],
     ["role", quoted(held.role)],
     ["session", quoted(held.session)],
@@ -548,13 +556,33 @@ function heldByText(held: RoleHeldBy): string {
   ]);
 }
 
+function readGroupState(reader: RecordReader): RoleGroupState {
+  reader.keys(["side", "number"]);
+  return { side: reader.oneOf("side", ROLE_GROUP_SIDES), number: reader.integer("number") };
+}
+
+function groupStateText(state: RoleGroupState): string {
+  return objectText([
+    ["side", quoted(state.side)],
+    ["number", number(state.number)],
+  ]);
+}
+
 export function decodeRoleHoldersAnswer(body: string | Uint8Array): RoleHoldersAnswer {
   const what = "role holders answer";
   const { reader, result } = readAnswer(what, body, ROLE_HOLDERS_RESULTS);
   if (result === "unavailable") return readUnavailable(reader);
-  answerKeys(reader, "next", "listener_serves_all", "holders");
+  answerKeys(reader, "next", "listener_serves_all", "groups", "holders");
   const next = readCursor(reader, "next");
   const listenerServesAll = reader.boolean("listener_serves_all");
+  const groupsReader = reader.object("groups").keys(["small", "rest"]);
+  const groups = {
+    small: readGroupState(groupsReader.object("small")),
+    rest: readGroupState(groupsReader.object("rest")),
+  };
+  if (listenerServesAll !== (groups.small.side === "listener" && groups.rest.side === "listener")) {
+    reader.fail("listener_serves_all is not what the groups say");
+  }
   const holders = reader
     .array("holders")
     .map((value, i) => readHeldBy(RecordReader.of(`${what} holder ${i}`, value)));
@@ -565,17 +593,24 @@ export function decodeRoleHoldersAnswer(body: string | Uint8Array): RoleHoldersA
     }
   });
   if (next !== null && holders.length === 0) reader.fail("a next beside no holder");
-  return { result, next, listener_serves_all: listenerServesAll, holders };
+  return { result, next, listener_serves_all: listenerServesAll, groups, holders };
 }
 
 export function encodeRoleHoldersAnswer(answer: RoleHoldersAnswer): string {
   if (answer.result === "unavailable") {
     return checked(unavailableText(answer), decodeRoleHoldersAnswer);
   }
-  const text = object([
+  const text = objectText([
     ...resultTexts(answer.result),
     ["next", answer.next === null ? "null" : quoted(answer.next)],
     ["listener_serves_all", String(answer.listener_serves_all)],
+    [
+      "groups",
+      objectText([
+        ["small", groupStateText(answer.groups.small)],
+        ["rest", groupStateText(answer.groups.rest)],
+      ]),
+    ],
     ["holders", `[${answer.holders.map(heldByText).join(",")}]`],
   ]);
   return checked(text, decodeRoleHoldersAnswer);

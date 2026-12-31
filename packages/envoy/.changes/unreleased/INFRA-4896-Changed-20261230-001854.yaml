@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A search by an author (`author=`) counts that author's items instead of every item that holds the words, a count that could take seconds or end in a 503 for a common word. It also reads that author's items alone where they hold at most 100 matches of a kind; past that it still scans the kind, so a common word can still take seconds. Its results, their total and what a reader may see stay the same.
+  The worker process builds one new index, `search_items_author`, after the deploy, without blocking writes. Until it is built, a search by an author runs as before and carries no `degraded` mark for it.
+time: 2026-12-30T00:18:54Z
+custom:
+    Issue: INFRA-4896

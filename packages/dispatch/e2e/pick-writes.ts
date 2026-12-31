@@ -1,7 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import type { InboxRow } from "../web/src/api/types";
 import type { IssueField } from "../web/src/features/issue/issue-field-writes";
 import { getIssueEvents } from "./api";
 import { listTrigger } from "./filters";
@@ -136,7 +138,26 @@ export function listRead(param: string, value: string): (url: URL) => boolean {
   return (url) => url.pathname === "/api/v1/issues" && url.searchParams.get(param) === value;
 }
 
-export const inboxRead = (url: URL): boolean => url.pathname === "/api/v1/inbox";
+export const inboxRead = (url: URL): boolean =>
+  url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") !== "counts";
+
+export function inboxAnswerAsks(answer: unknown): InboxRow[] {
+  return ((answer as MeInbox).items ?? []).flatMap((entry) =>
+    entry.kind === "ask" && entry.ask != null ? [entry.ask as unknown as InboxRow] : []
+  );
+}
+
+export function withInboxAnswerAsks(answer: unknown, edit: (ask: InboxRow) => InboxRow): MeInbox {
+  const read = answer as MeInbox;
+  return {
+    ...read,
+    items: (read.items ?? []).map((entry) =>
+      entry.kind === "ask" && entry.ask != null
+        ? { ...entry, ask: edit(entry.ask as unknown as InboxRow) as unknown as typeof entry.ask }
+        : entry
+    ),
+  };
+}
 
 export function readAnsweredSince(reads: readonly LoggedRead[], since: number): boolean {
   return reads.some((read) => read.sentAt >= since && read.answeredAt !== undefined);

@@ -14,6 +14,8 @@ func nonTransactionalHeader(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
+const directivePrefix = "-- pgmigrate:"
+
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
@@ -186,8 +188,12 @@ func blankSQLText(text string, out []byte, at int, body, stringsToo bool) {
 	}, nil)
 }
 
+// Statements is the statements of text as psql sends them, each without the comments around and
+// inside it, but with the comments of a dollar-quoted body, which are the body's own text.
 func Statements(text string) []string {
-	blanked := WithoutComments(text)
+	out := []byte(text)
+	blankSQLText(text, out, 0, true, false)
+	blanked := string(out)
 	var statements []string
 	from := 0
 	cut := func(to int) {

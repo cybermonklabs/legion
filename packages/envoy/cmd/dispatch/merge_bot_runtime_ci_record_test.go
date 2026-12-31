@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -10,9 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,34 +32,31 @@ type runtimeCIRun struct {
 	NoWorkflowRun, Rerun bool
 }
 
-func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
+func (h *mergeBotRuntime) recordCI(ci *cirecordtest.Store) {
 	t := h.t
 	var record *cieventstest.Writer
 	if h.scenario.EventCI {
-		bustest.ProvisionURL(t, h.nats, 1)
-		bustest.ProvisionStream(t, []string{h.nats}, testnatsstream.Settings{})
+		envoybustest.ProvisionURL(t, h.nats, 1)
+		envoybustest.ProvisionStream(t, []string{h.nats}, testnatsstream.Settings{})
 		conn := testnats.Connect(t, h.nats)
 		defer conn.Close()
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 			t.Fatalf("provision the CI evidence streams: %v", err)
 		}
 		stream, err := js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
 			t.Fatal(err)
 		}
-		record = cieventstest.New(t, h.database.Pool).OnStream(bus.StreamEpoch(stream.Created))
+		record = cieventstest.New(t, h.database.Pool).OnStream(envoybustest.StreamEpoch(stream.Created))
 		cieventstest.ServeForTest(t, h.database.Pool)
 	}
 	for _, p := range h.pulls {
 		number := strconv.Itoa(p.Number)
 		checks := []string{"ci-ok", "pr-title"}
-		if p.BaseRef == "main" {
-			checks = append(checks, "private-names")
-		}
 		for i, check := range checks {
 			observation := contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 			if check == "ci-ok" || check == "pr-title" {
@@ -157,7 +155,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 			_, err := ci.Record(t.Context(), contracts.CIObservation{Owner: strings.ToUpper(runtimeOwner), Repo: strings.ToUpper(runtimeName), Number: strconv.Itoa(number), SHA: p.Head,
 				CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(100000 + i), Status: "completed", Conclusion: "success",
 				ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)})
-			overflowed = errors.Is(err, bus.ErrTooLarge)
+			overflowed = errors.Is(err, envoybustest.ErrTooLarge)
 			if err != nil && !overflowed {
 				t.Fatal(err)
 			}

@@ -4,12 +4,12 @@
 # must fail: TestEachSignInNamesTheRecordsBehindIt/a_pane
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -473,7 +473,7 @@
- 	case session.Instance != "":
+@@ -479,7 +479,7 @@
  		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
+ 		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
  	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 -		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
 +		decided.Registration = registrationRecord("pane", session.Principal, "")
+ 		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
  	}
  	var placeholderAnswer map[string]any
- 	var resp oauth2.AccessResponder

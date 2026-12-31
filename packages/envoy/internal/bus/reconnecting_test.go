@@ -238,7 +238,7 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	client, hold := heldHandshakeClient(t, answered(t, WithPromptReconnect())...)
 	conn := client.Connection()
 	const prefix = "held-read"
-	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
+	js, err := jetStreamOn(conn, 0, nats.APIPrefix(prefix))
 	if err != nil {
 		t.Fatalf("open the JetStream context: %v", err)
 	}
@@ -294,4 +294,31 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 		}
 	}
 	testnats.RequireLockHeld(t, conn)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAVersionRefusalOnAConnectionThatReconnectedSinceIsReadAsUnsent(t *testing.T) {
+	conn := testnats.Connect(t, testnats.URL(t))
+	closed := testnats.Connect(t, testnats.URL(t))
+	closed.Close()
+	for _, row := range []struct {
+		name   string
+		conn   *nats.Conn
+		err    error
+		unsent bool
+	}{
+		{"no server version on a connection connected again", conn, ErrNoServerVersion, true},
+		{"control: no server version on a closed connection", closed, ErrNoServerVersion, false},
+		{"control: another refusal on a connected connection", conn, errors.New("refused"), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			named := namedOn(t.Context(), row.conn, row.err)
+			if got := refusedUnsent(named); got != row.unsent || errors.Is(named, ErrReconnecting) != row.unsent {
+				t.Fatalf("namedOn(%v) = %v, read as refused before its send: %t, want %t", row.err, named, got, row.unsent)
+			}
+			if !errors.Is(named, row.err) {
+				t.Fatalf("namedOn(%v) = %v, which no longer holds the refusal", row.err, named)
+			}
+		})
+	}
 }

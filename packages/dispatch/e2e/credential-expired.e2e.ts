@@ -1,6 +1,7 @@
 /** @stack real a Dismiss is a write the server relays to the broker, and the reload after it reads
  *  the list the broker kept; an expired machine login's record is the one the broker answers for
  *  its typed code */
+import { pressFaults } from "./design-audits";
 import type { FakePendingRequest } from "./fake-broker";
 import {
   expiredCredentialRequest,
@@ -10,7 +11,7 @@ import {
 } from "./fake-broker-helpers";
 import { expectInboxCount } from "./inbox-threads";
 import { expect, test } from "./test";
-import { withAlice } from "./users";
+import { asUser, withAlice } from "./users";
 
 const deadline = new Date(Date.now() - 3_600_000).toISOString();
 const askedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
@@ -136,6 +137,41 @@ test("an expired secret request is marked with its deadline, leads to no decisio
     await expect(pending.getByText("Expired", { exact: true })).toHaveCount(0);
     await expectInboxCount(page, 1);
   });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the Inbox.
+test("on a touch screen the Dismiss of an expired request that names six secrets does not cover its deadline", async ({
+  browser,
+}) => {
+  const identifiers = Array.from({ length: 6 }, (_, at) => `RETIRED_API_KEY_NUMBER_${at}`);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    await setPendingCredentialRequests([{ ...expiredSecret, identifiers }]);
+    const page = await alice.newPage();
+    await page.goto("/");
+    const expired = page
+      .getByRole("region", { name: "Credential requests" })
+      .getByRole("listitem")
+      .filter({ hasText: "RETIRED_API_KEY_NUMBER_5" });
+    const dismiss = expired.getByRole("button", { name: /^Dismiss/ });
+    await expect(dismiss).toBeVisible();
+    const face = await dismiss.boundingBox();
+    const passed = await expired
+      .getByText(/^Its deadline passed/)
+      .locator("time")
+      .boundingBox();
+    expect(
+      Math.min((face?.x ?? 0) + (face?.width ?? 0), (passed?.x ?? 0) + (passed?.width ?? 0)) -
+        Math.max(face?.x ?? 0, passed?.x ?? 0),
+      "Dismiss does not stand over the time of the deadline"
+    ).toBeGreaterThan(0);
+    expect(await pressFaults(dismiss, "li time")).toEqual([]);
+  } finally {
+    await alice.close();
+  }
 });
 
 test("an expired machine login is marked with its deadline, leads to no machine-code page, and Dismiss takes it off for good", async ({

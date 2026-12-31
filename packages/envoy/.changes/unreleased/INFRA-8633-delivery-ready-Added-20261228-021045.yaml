@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `listenerwire` declares the `delivery_ready` wake report, generated from `@legion/contracts`:
+  `DeliveryReadyKind`, the paths `DeliveryReadyPathNew` and `DeliveryReadyPathOld`, the payload
+  `DeliveryReady` and its decode `DecodeDeliveryReady`. No producer sends it and no consumer reads
+  it yet.
+time: 2026-12-28T02:10:45Z
+custom:
+    Issue: INFRA-8633

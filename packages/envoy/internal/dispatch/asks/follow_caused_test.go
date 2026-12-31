@@ -28,11 +28,8 @@ func TestAFollowersNodeAndItsBaseTuplesNameOneEvent(t *testing.T) {
 		t.Run(run.name, func(t *testing.T) {
 			who := model.Actor{Kind: "session", ID: run.session}
 			runFollow(t, database, run.name, func(ctx context.Context, tx pgx.Tx) error {
-				followed, err := Follow(ctx, tx, ask, run.session, who, followLockAt, graphstore.NoEvent)
-				if err != nil {
-					return err
-				}
-				return graphstore.Caused(ctx, tx, followed.Uncaused, run.cause)
+				_, err := follow(ctx, tx, ask, who, followLockAt, run.cause)
+				return err
 			})
 			requireOneCause(t, database, run.session, run.cause)
 		})

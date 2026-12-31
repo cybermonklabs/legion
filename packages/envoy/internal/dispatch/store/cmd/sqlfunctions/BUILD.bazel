@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "sqlfunctions_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/sqlfunctions",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/dispatch/store/internal/functionlist"],
+)
+
+go_binary(
+    name = "sqlfunctions",
+    embed = [":sqlfunctions_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

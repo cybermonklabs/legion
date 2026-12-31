@@ -225,12 +225,18 @@ func codeOf(err error) codes.Code {
 	return status.Code(err)
 }
 
+// SignRS256 answers a failure as ErrSign, the bound key version, and a status code or this package's
+// own words. A release hands that text to its caller, so it never repeats what Cloud KMS answered or
+// what the client library said.
 func (s signer) SignRS256(ctx context.Context, digest [32]byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.client.timeout())
 	defer cancel()
 	client, err := s.client.keyManagement(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: make the Cloud KMS client to sign with %s: %w", ErrSign, s.version, err)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return nil, fmt.Errorf("%w: make the Cloud KMS client to sign with %s: %w", ErrSign, s.version, ctx.Err())
+	case err != nil:
+		return nil, fmt.Errorf("%w: make the Cloud KMS client to sign with %s: %s", ErrSign, s.version, codeOf(err))
 	}
 	answer, err := client.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
 		Name:         s.version,
@@ -243,7 +249,7 @@ func (s signer) SignRS256(ctx context.Context, digest [32]byte) ([]byte, error) 
 	case !answer.GetVerifiedDigestCrc32C():
 		return nil, fmt.Errorf("%w: asymmetric sign with %s: Cloud KMS did not verify the digest's CRC32C, so it may have signed another digest than the one sent", ErrSign, s.version)
 	case answer.GetName() != s.version:
-		return nil, fmt.Errorf("%w: asymmetric sign with %s: Cloud KMS signed with %q, not the bound key version", ErrSign, s.version, answer.GetName())
+		return nil, fmt.Errorf("%w: asymmetric sign with %s: Cloud KMS answered for another key version than the bound one", ErrSign, s.version)
 	case answer.GetSignatureCrc32C() == nil || answer.GetSignatureCrc32C().GetValue() != crc32c(answer.GetSignature()):
 		return nil, fmt.Errorf("%w: asymmetric sign with %s: the signature does not match its CRC32C, so it changed on the way", ErrSign, s.version)
 	}

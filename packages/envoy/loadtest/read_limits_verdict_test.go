@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -129,9 +130,12 @@ func (v *verdictWitness) run(mode string) (int, string) {
 	}
 	_ = serverLatency(reduce, io.Discard, io.Discard)
 	var output strings.Builder
-	code := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
-		"--routes-v1", v.v1, "--routes-v2", v.v2, "--subscribers", mode}, &output, &output)
-	return code, output.String()
+	var code commandExit
+	if err := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
+		"--routes-v1", v.v1, "--routes-v2", v.v2, "--subscribers", mode}, &output, &output); err != nil && !errors.As(err, &code) {
+		v.t.Fatal(err)
+	}
+	return int(code), output.String()
 }
 
 func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {

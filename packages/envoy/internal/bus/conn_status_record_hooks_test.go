@@ -31,7 +31,7 @@ func TestAClientFollowsTheStatusOfEachConnectionItInstalls(t *testing.T) {
 		client, hold := proxiedClient(t, WithClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))
 		closed := client.Connection()
 		installed := make(chan *nats.Conn, 4)
-		client.afterInstall = func(nc *nats.Conn) { installed <- nc }
+		client.testHooks.afterInstall = func(nc *nats.Conn) { installed <- nc }
 		closed.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 		defer cancel()

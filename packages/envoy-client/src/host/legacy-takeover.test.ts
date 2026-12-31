@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery, type HandledIdentity, type PersonIdentity } from "./identity";
+import {
+  decideDelivery,
+  digestOfWords,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "./identity";
 import {
   computeLegacyTakeover,
   decideCommand,
   identityFromCard,
   type LegacyTakeoverInput,
+  legacyCardIdentity,
   needsLegacyTakeover,
+  queuedCommand,
 } from "./legacy-takeover";
 import { type CommandPayload, type HostRecord, projectRecords, type RecordView } from "./records";
 import { ANSWER, BINDING, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
@@ -25,7 +32,7 @@ describe("legacy takeover computation", () => {
       sessionMail: true,
       eventId: "printed-a",
       sender: "sender-a",
-      words: JSON.stringify([null, "exact words"]),
+      wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
     });
     expect(identityFromCard(BINDING, `someone said:\n${text}`)).toBeUndefined();
     const result = computeLegacyTakeover({
@@ -48,7 +55,7 @@ describe("legacy takeover computation", () => {
           sessionMail: true,
           eventId: "printed-a",
           sender: "sender-a",
-          words: JSON.stringify([null, "exact words"]),
+          wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
         },
         undefined,
         T0
@@ -64,6 +71,50 @@ describe("legacy takeover computation", () => {
     ).toBe("unseen");
     expect(savedFollows(view).state).toEqual({ topics: ["X"] });
   });
+
+  test.each(["github", "slack"])(
+    "a pre-read %s identity retains its event key after takeover",
+    (source) => {
+      const identity = legacyCardIdentity(
+        { sessionId: BINDING.sessionId, source, eventId: "first-envelope" },
+        `${source}.source-event`
+      );
+      const result = found(
+        computeLegacyTakeover({
+          binding: BINDING,
+          view: empty(),
+          now: T0,
+          checkpoint: { sources },
+          follows: { kind: "retain" },
+          rows: [{ identity, effect: EFFECT }],
+          people: [],
+          commands: [],
+        })
+      );
+      const view = found(projectRecords(BINDING, result));
+      expect(
+        decideDelivery(
+          view,
+          { ...identity, eventId: "second-envelope", sourceEventId: "source-event" },
+          undefined,
+          T0
+        ).kind
+      ).toBe("handled");
+      expect(
+        decideDelivery(
+          view,
+          {
+            ...identity,
+            eventId: "unrelated-envelope",
+            sourceEventId: "another-event",
+            dedupeKey: `${source}.another-event`,
+          },
+          undefined,
+          T0
+        ).kind
+      ).toBe("unseen");
+    }
+  );
 
   test("imports exact attributed person evidence but never promotes acceptance alone", () => {
     const result = found(
@@ -149,7 +200,12 @@ describe("legacy takeover computation", () => {
         view: upgraded,
         now: T0 + HOUR,
         checkpoint: changed,
-        follows: { kind: "replace", topics: ["Y"] },
+        follows: {
+          kind: "replace",
+          topics: ["Y"],
+          unfollowed: ["Z"],
+          unreleasedShortKeys: ["a1"],
+        },
         rows: [],
         people: [
           { identity: PERSON, evidence: { kind: "take", source: "take", fingerprint: "taken" } },
@@ -158,7 +214,11 @@ describe("legacy takeover computation", () => {
       })
     );
     const restored = found(projectRecords(BINDING, [...first, ...records]));
-    expect(savedFollows(restored).state).toEqual({ topics: ["Y"] });
+    expect(savedFollows(restored).state).toEqual({
+      topics: ["Y"],
+      unfollowed: ["Z"],
+      unreleasedShortKeys: ["a1"],
+    });
     expect(restored.initialization?.firstUpgradedAt).toBe(T0 + HOUR);
     expect(decideCommand(restored, PERSON, T0 + 2 * HOUR).kind).toBe("result-not-known");
     expect(decideDelivery(restored, PERSON, undefined, T0 + 100 * HOUR).kind).toBe("handled");
@@ -340,6 +400,13 @@ describe("a command and the other copies of its attempt", () => {
   const otherMode = under("mode", { mode: "steer" });
   const corrected = under("corrected", { edited_at: "2026-12-27T12:01:00Z" });
   const retry = under("retry", { attempt: 2 });
+  const elsewhere = under("elsewhere", { target: "session:recipient-b" });
+  const underOneKey = (id: string, person: Partial<PersonIdentity>): HandledIdentity => ({
+    ...under(id, { edited_at: "2026-12-27T12:01:00Z", ...person }),
+    dedupeKey: PERSON.dedupeKey,
+  });
+  const correctedCopy = underOneKey("corrected-copy", {});
+  const correctedRetry = underOneKey("corrected-retry", { attempt: 2 });
   const begun: HostRecord = {
     format: 1,
     required: true,
@@ -373,7 +440,15 @@ describe("a command and the other copies of its attempt", () => {
     ["queued", "with corrected words", corrected, "launch"],
     ["started", "with corrected words", corrected, "result-not-known"],
     ["answered", "with corrected words", corrected, "result-not-known"],
+    ["queued", "as a Retry under a key of its own", retry, "launch"],
     ["started", "as a Retry under a key of its own", retry, "launch"],
+    ["queued", "for another recipient", elsewhere, "launch"],
+    ["started", "for another recipient", elsewhere, "result-not-known"],
+    ["answered", "for another recipient", elsewhere, "result-not-known"],
+    ["started", "with corrected words under the same key", correctedCopy, "result-not-known"],
+    ["queued", "as a Retry with corrected words", correctedRetry, "launch"],
+    ["started", "as a Retry with corrected words", correctedRetry, "result-not-known"],
+    ["answered", "as a Retry with corrected words", correctedRetry, "result-not-known"],
   ] as const)(
     "a command that was %s and comes again %s is decided as its attempt was",
     (state, _, next, decision) => {
@@ -399,4 +474,16 @@ describe("a command and the other copies of its attempt", () => {
         expect(decideCommand(view, next, T0 + 1).kind).toBe("result-not-known");
     }
   );
+
+  test("the text saved for a queued command is found by the same words of the same attempt, until it starts", () => {
+    const queued = saved("first", PERSON, "queued");
+    const view = found(projectRecords(BINDING, [begun, queued]));
+    expect(queuedCommand(view, PERSON)?.command).toBe("!once");
+    expect(queuedCommand(view, otherMode)?.command).toBe("!once");
+    for (const next of [corrected, retry, elsewhere])
+      expect(queuedCommand(view, next)).toBeUndefined();
+    const started = saved("second", PERSON, "started");
+    const later = found(projectRecords(BINDING, [begun, queued, started]));
+    expect(queuedCommand(later, PERSON)).toBeUndefined();
+  });
 });

@@ -97,7 +97,7 @@ func TestTheOverlapOfSplitPatternsIsThatOfTheirText(t *testing.T) {
 	}
 	for _, a := range patterns {
 		for _, b := range patterns {
-			if split, whole := tokensOverlap(strings.Split(a, "."), strings.Split(b, ".")), subjectsOverlap(a, b); split != whole {
+			if split, whole := TokensOverlap(strings.Split(a, "."), strings.Split(b, ".")), subjectsOverlap(a, b); split != whole {
 				t.Fatalf("%q and %q overlap as tokens: %t, as text: %t", a, b, split, whole)
 			}
 		}

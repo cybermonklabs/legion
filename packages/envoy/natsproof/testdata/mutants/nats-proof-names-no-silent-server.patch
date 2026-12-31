@@ -1,0 +1,15 @@
+# nats-proof-names-no-silent-server: the refusal does not say which server is silent.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -144,7 +144,7 @@
+ 		server, ok := answered[name]
+ 		switch {
+ 		case !ok:
+-			missing(name, "did not answer")
++			missing("a server", "did not answer")
+ 			continue
+ 		case server.Before.ID == "" || server.After.ID == "":
+ 			missing(name, "gave no id")

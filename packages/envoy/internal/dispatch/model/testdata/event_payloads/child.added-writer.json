@@ -1,0 +1,6 @@
+{
+  "type": "child.added",
+  "payload": {
+    "child_key": "ACME-2"
+  }
+}

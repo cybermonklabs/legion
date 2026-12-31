@@ -65,7 +65,7 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	queued := process.mention(t, key, "Queued behind it.", "session:s1")
 
 	process.Terminate(t)
-	process.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	process.awaitLoggedLine(t, logLine("dispatch: shutting down"))
 	letAnswer()
 	process.WaitExit(t, "SIGTERM")
 
@@ -137,7 +137,7 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		}
 		return string(body)
 	}
-	kinds := []string{"owner_topic", "session", "role_forward", "role_kept"}
+	kinds := []string{"owner_topic", "session", "task_dependency", "role_forward", "role_kept", "other"}
 	countSeries := func(kind string) string {
 		return outbox.SendTimeMetric + `_count{destination="` + kind + `"}`
 	}
@@ -473,7 +473,7 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	storetest.WaitForLockWaiters(t, holder, 1)
 
 	old.Terminate(t)
-	old.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	old.awaitLoggedLine(t, logLine("dispatch: shutting down"))
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}

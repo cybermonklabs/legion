@@ -1,0 +1,13 @@
+# nats-mailrules-list-identity-trusts-number: identity adoption trusts the number without the retained writing id.
+# package: ./internal/catchup/mailrules/
+# must fail: TestListIdentityAdoptionRequiresTheSameEntryAtTheSameNumber
+--- a/packages/envoy/internal/catchup/mailrules/list_identity.go
++++ b/packages/envoy/internal/catchup/mailrules/list_identity.go
+@@ -25,6 +25,6 @@
+-	if f.Finished.WriteID == "" || !namesEntry(LogPosition{f.LogID, f.Finished.Number}, f.Finished.WriteID, f.AtFinished) {
++	if f.AtFinished == nil || f.AtFinished.LogID != f.LogID || f.AtFinished.Number != f.Finished.Number {
+ 		return ListIdentityDecision{Status: "repair", WholeWanted: f.WholeWanted}
+ 	}
+ 	mark := f.WholeWanted
+ 	if mark != nil {
+ 		mark = &WholeWanted{Every: true, Since: mark.Since}

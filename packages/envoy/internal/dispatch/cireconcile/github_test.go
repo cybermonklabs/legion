@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -558,10 +559,14 @@ func queryNumber(values url.Values, name string, fallback int) int {
 
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
+	return f.clientAt(githubtest.Server(f.t, githubtest.Spec{Handle: f.serve}), limits, options...)
+}
+
+func (f *fakeGitHub) clientAt(base string, limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
+	f.t.Helper()
 	_, text := githubtest.Key(f.t)
-	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t))}
+	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapptest.WithRateLimitClock(f.clock),
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)

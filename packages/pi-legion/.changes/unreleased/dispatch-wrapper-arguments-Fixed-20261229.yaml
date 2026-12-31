@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Forward command arguments through the skill-scenario rig's Dispatch wrapper,
+  so launcher settings probes inspect the server instead of starting it.
+custom:
+  Issue: INFRA-7385

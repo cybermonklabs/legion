@@ -133,8 +133,12 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 	for _, which := range []string{"replaced", "wrong time", "closed", "absent", "step without a check"} {
 		t.Run(which, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			closesAfterGrant := which == "closed" || which == "absent"
 			at := phase.Done
-			if which == "step without a check" {
+			switch {
+			case closesAfterGrant:
+				at = phase.Admitted
+			case which == "step without a check":
 				at = phase.Testing
 			}
 			seedIssueAt(t, h, "LEGION-208", at)
@@ -155,7 +159,11 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 			} else {
 				c.worksLook(t, 2, opened)
 			}
-			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "passes", Verdict: "pass", LookID: checkLookID}, opened), http.StatusConflict, "CHECK_NOT_OPEN")
+			grant := c.grant(t)
+			if closesAfterGrant {
+				seedIssueAt(t, h, "LEGION-208", phase.Done)
+			}
+			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant, Summary: "passes", Verdict: "pass", LookID: checkLookID}, opened), http.StatusConflict, "CHECK_NOT_OPEN")
 			if which == "replaced" || which == "wrong time" {
 				for _, detail := range []string{"production check is open", "look 2", intake.LookIDRule} {
 					if !strings.Contains(message, detail) {
@@ -198,9 +206,12 @@ func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
 func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	grant := c.grant(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
-	c := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
-	refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "passes", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_ROLE_MISMATCH")
+	c.worksLook(t, 2, checkOpenedAt)
+	refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant, Summary: "passes", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_ROLE_MISMATCH")
 	assertNoNamedFact(t, h, facts)
 }

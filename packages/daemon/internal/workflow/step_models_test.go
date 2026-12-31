@@ -16,11 +16,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -102,6 +104,39 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 				t.Fatalf("countStep = %q, %s; want %q, %s", setModel, shownAnswers(answers), tc.setModel, shownAnswers(tc.answers))
 			}
 		})
+	}
+}
+
+func TestAFactAsksOnlyItsOwnIssuesAgentsForTheirCalls(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	openTree(t, pool)
+	parent := "LEGION-208"
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
+	want := []claim.Token{
+		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleArchitect, ""),
+		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleImplementer, ""),
+	}
+	seedPhaseWorker(t, pool, "LEGION-208", claim.RoleArchitect, "")
+	seedPhaseWorker(t, pool, "LEGION-210", claim.RoleArchitect, "")
+	if _, err := pool.Exec(t.Context(), `update claims set tree = 'LEGION-208'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range []intake.Fact{
+		intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "needs_review"},
+		intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: want[1], Reason: "the harness exited"},
+	} {
+		var asked []claim.Token
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+			asked = append(asked, agents...)
+			return nil, nil
+		}
+		engine.ReadFact(t.Context(), testpg.ForProject(pool), fact)
+		if !slices.Equal(asked, want) {
+			t.Errorf("%T of LEGION-209 asks %v for their calls, want LEGION-209's own agents alone, %v", fact, asked, want)
+		}
 	}
 }
 

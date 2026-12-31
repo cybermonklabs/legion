@@ -1,0 +1,16 @@
+# nats-session-path-no-hub-restore-refused: a copy without a hub refuses to start with the setting of a restore.
+# package: ./internal/cipher/config/
+# must fail: TestTheSettingsOfTheSessionPaths/restore
+# package: ./cmd/cipherd/
+# must fail: TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -123,7 +123,7 @@
+ 		return NATSCallout{}, err
+ 	}
+ 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
+-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
++		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && getenv(NATSSessionProfilesVariable) != "restore" {
+ 		for _, entry := range services {
+ 			if entry.Kind != NATSEdgeListener {
+ 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)

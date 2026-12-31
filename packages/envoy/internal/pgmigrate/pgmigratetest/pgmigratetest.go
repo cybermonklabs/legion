@@ -67,7 +67,7 @@ func CheckNumberedOneToN(fsys fs.FS, dir string) error {
 }
 
 var (
-	createTable         = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
+	createTable         = regexp.MustCompile(`(?is)\bcreate\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
 	renameTable         = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`)
 	versionControlNames = []string{".git", ".hg", ".svn", ".bzr"}
 )
@@ -107,6 +107,12 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 	if err != nil {
 		return err
 	}
+	if _, err := conn.Exec(ctx, `create table public.schema_migrations (
+		version bigint primary key,
+		applied_at timestamptz not null default now(),
+		`+pgmigrate.IdentityColumns+`)`); err != nil {
+		return fmt.Errorf("create the replay's migration history: %w", err)
+	}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
 			continue
@@ -115,10 +121,11 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 				return err
 			}
-			continue
-		}
-		if err := auditFirstLocks(ctx, conn, migration); err != nil {
+		} else if err := auditFirstLocks(ctx, conn, migration); err != nil {
 			return err
+		}
+		if err := pgmigrate.Record(ctx, conn, "schema_migrations", migration); err != nil {
+			return fmt.Errorf("record the replayed migration: %w", err)
 		}
 	}
 	return nil
