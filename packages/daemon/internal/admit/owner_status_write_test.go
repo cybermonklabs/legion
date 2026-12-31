@@ -15,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -105,6 +107,9 @@ type ownerRig struct {
 	admission *Admission
 	engine    *workflow.Engine
 	mirrored  bool
+	notices   map[string][]intake.StopReached
+	logHead   map[string]int64
+	todoMoves map[string]int64
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
@@ -152,7 +157,75 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 
 func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
 	r.t.Helper()
-	return r.writeAt(key, status, session, issue(r.t, r.pool, key).LastDispatchSeq+1)
+	return r.writeAt(key, status, session, r.nextSeq(key))
+}
+
+func (r *ownerRig) nextSeq(key string) int64 {
+	r.t.Helper()
+	return max(issue(r.t, r.pool, key).LastDispatchSeq, r.logHead[key]) + 1
+}
+
+func (r *ownerRig) unreadEvent(key string) int64 {
+	r.t.Helper()
+	seq := r.nextSeq(key)
+	r.logged(key, seq)
+	return seq
+}
+
+func (r *ownerRig) logged(key string, seq int64) {
+	if r.logHead == nil {
+		r.logHead = map[string]int64{}
+	}
+	r.logHead[key] = max(r.logHead[key], seq)
+}
+
+func (r *ownerRig) writeNotice(key, by string, bySeq int64) intake.StopReached {
+	r.t.Helper()
+	for _, notice := range r.notices[key] {
+		if notice.By == by && notice.BySeq == bySeq {
+			return notice
+		}
+	}
+	notice := intake.StopReached{Issue: key, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: r.nextSeq(key)}
+	if r.notices == nil {
+		r.notices = map[string][]intake.StopReached{}
+	}
+	r.notices[key] = append(r.notices[key], notice)
+	r.logged(key, notice.Seq)
+	return notice
+}
+
+func (r *ownerRig) deliverNotice(key, by string, bySeq int64) intake.StopReached {
+	r.t.Helper()
+	notice := r.writeNotice(key, by, bySeq)
+	if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "dispatch", fmt.Sprintf("notice-%s-%s-%d-%d", key, by, bySeq, notice.Seq),
+		notice, r.engine, r.admission, issueWorkerHold{}); err != nil || result.Refusal != nil {
+		r.t.Fatalf("deliver Dispatch's notice of the stop of %s on %s: refusal %+v, error %v", by, key, result.Refusal, err)
+	}
+	return notice
+}
+
+type issueWorkerHold struct{}
+
+func (issueWorkerHold) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	stop, ok := fact.(intake.StopReached)
+	if !ok || stop.Seq <= 0 {
+		return intake.Result{}, nil
+	}
+	records := record.NewStore()
+	held, err := records.Issue(ctx, tx, stop.Issue)
+	if err != nil || held == nil {
+		return intake.Result{}, err
+	}
+	by := stop.By
+	if held.StoppedBy != stop.By {
+		if held.StoppedBy == "" || held.StopSeq == 0 {
+			return intake.Result{}, nil
+		}
+		by = held.StoppedBy
+	}
+	_, err = records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
+	return intake.Result{}, err
 }
 
 func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.DispatchIssue {
@@ -171,11 +244,121 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
-	if r.mirrored {
-		applyMirrored(r.t, r.pool, r.admission, eventID, fact, r.engine)
-		return
+	if recorded := maybeIssue(r.t, r.pool, fact.Key); recorded != nil && fact.TaskRootHistory == nil && recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
-	apply(r.t, r.pool, r.admission, eventID, fact, r.engine)
+	before := r.stopSources()
+	if move := fact.TodoMove(); fact.Status == "todo" && move > 0 {
+		if r.todoMoves == nil {
+			r.todoMoves = map[string]int64{}
+		}
+		r.todoMoves[fact.Key] = max(r.todoMoves[fact.Key], move)
+	} else if fact.Status != "todo" && (fact.StatusChanged || fact.StatusMoveSeq > 0) {
+		delete(r.todoMoves, fact.Key)
+	}
+	handlers := []intake.Handler{issueWorkerCustody{notices: r.notices}}
+	if r.mirrored {
+		handlers = append(handlers, blockers.NewMirror(record.NewStore(), testProject))
+	}
+	if _, err := applyRankedFact(r.t, context.Background(), r.pool, "dispatch", eventID, fact, append(handlers, r.engine, r.admission)...); err != nil {
+		r.t.Fatalf("ApplyFact %s: %v", eventID, err)
+	}
+	r.afterStop(fact, before)
+}
+
+type stopSource struct {
+	by  string
+	seq int64
+}
+
+func (r *ownerRig) stopSources() map[string]stopSource {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select key, stopped_by, stop_seq from issues where project = $1`, testProject)
+	if err != nil {
+		r.t.Fatalf("read the stop sources: %v", err)
+	}
+	defer rows.Close()
+	sources := map[string]stopSource{}
+	for rows.Next() {
+		var key string
+		var source stopSource
+		if err := rows.Scan(&key, &source.by, &source.seq); err != nil {
+			r.t.Fatalf("read a stop source: %v", err)
+		}
+		sources[key] = source
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the stop sources: %v", err)
+	}
+	return sources
+}
+
+func (r *ownerRig) afterStop(fact intake.DispatchIssue, before map[string]stopSource) {
+	r.t.Helper()
+	after := r.stopSources()
+	own := after[fact.Key]
+	if fact.Seq > 0 && own.by == fact.Key && own.seq < fact.Seq &&
+		(before[fact.Key].by != fact.Key || fact.StatusChanged && dispatch.Parked(fact.Status)) {
+		inTx(r.t, r.pool, func(tx pgx.Tx) {
+			if _, err := record.NewStore().HoldStopSeq(r.t.Context(), tx, fact.Key, fact.Key, fact.Seq); err != nil {
+				r.t.Fatalf("record the own stop of %s at %d: %v", fact.Key, fact.Seq, err)
+			}
+		})
+	}
+	for _, key := range slices.Sorted(maps.Keys(after)) {
+		if key != fact.Key && after[key].by == fact.Key && after[key].seq == 0 && before[key].by != fact.Key {
+			r.writeNotice(key, fact.Key, fact.Seq)
+		}
+	}
+}
+
+func (r *ownerRig) rereadAsTheIssueReconcile(key string) {
+	r.t.Helper()
+	recorded := issue(r.t, r.pool, key)
+	reconcileListed(r.t, r.pool, r.admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo,
+		Title: recorded.Title, Status: recorded.DispatchStatus, Parent: recorded.Parent, Rank: recorded.Rank, HandedOver: recorded.HandedOver,
+		LastSeq: recorded.LastDispatchSeq}, r.todoMoves[key])}, 1, 1, true)
+}
+
+type issueWorkerCustody struct {
+	notices map[string][]intake.StopReached
+}
+
+func (c issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok || move.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	records := record.NewStore()
+	stored, err := records.Issue(ctx, tx, move.Key)
+	if err != nil || stored == nil || stored.StoppedBy == "" || !workflow.TodoMoveClearsStop(*stored, move) {
+		return intake.Result{}, err
+	}
+	if hold := c.existingHold(*stored); stored.StopSeq == 0 && hold > 0 && hold < move.Seq {
+		if _, err := records.HoldStopSeq(ctx, tx, move.Key, stored.StoppedBy, hold); err != nil {
+			return intake.Result{}, err
+		}
+		stored.StopSeq = hold
+	}
+	if !stored.TodoClearsHold(move.Seq) {
+		return intake.Result{}, nil
+	}
+	_, err = records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
+}
+
+func (c issueWorkerCustody) existingHold(held record.Issue) int64 {
+	if held.StoppedBy == held.Key {
+		return held.LastDispatchSeq
+	}
+	var seq int64
+	for _, notice := range c.notices[held.Key] {
+		hidden := notice.By == record.HiddenAncestor && !claim.KeyOfProject(testProject, held.StoppedBy)
+		if notice.By == held.StoppedBy || hidden {
+			seq = max(seq, notice.Seq)
+		}
+	}
+	return seq
 }
 
 func (r *ownerRig) pullRequest(key string, number int, state record.PullRequestState) {

@@ -106,11 +106,19 @@ func (s askServer) Quote(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner asking.Owner, quote *model.AnchorInput, askID string, who model.Actor,
 ) (asking.Quoted, error) {
 	quoting := OwnerOf(owner.IssueKey, owner.ArtifactID)
-	anchor, name, written, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	before, name, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	if err != nil || before == nil {
+		return asking.Quoted{}, err
+	}
+	ledger.RegisterPendingAnchor(docs.PendingAnchor{
+		ID: askID, Kind: docs.MarkAsk, Anchor: *before, Open: true, Writes: docs.RefreshWritesNothing,
+	})
+	written, err := s.snapshotAnchor(ctx, before, who)
 	if err != nil {
 		return asking.Quoted{}, err
 	}
-	quoted := asking.Quoted{Anchor: anchor}
+	anchor := AnchorTheWriteLeft(ledger, askID, before)
+	quoted := asking.Quoted{Anchor: anchor, AnchorBefore: before}
 	if written != nil {
 		quoted.VersionEvent = func() (*model.Event, error) {
 			return s.CommitArtifactVersionEvent(ledger, quoting, who, anchor.ArtifactID, name, *written, nil)
@@ -153,7 +161,7 @@ func (s *Server) RequestedDocument(ctx context.Context, q Queryer, request asks.
 }
 
 func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, documents []model.AskApprovalDocument) (string, error) {
-	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, nil, documents, specform.ActRestore)
+	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, TermsUnheld(), documents, specform.ActRestore)
 	if err != nil {
 		return "", err
 	}

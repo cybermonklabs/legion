@@ -267,6 +267,9 @@ func TestIntrospectionReadsThePrimaryIncludingHolds(t *testing.T) {
 		}
 	}
 	expect(b.URL, "first", "before any hold", false)
+	if err := b.access.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	expect(second, "second", "before any hold, from the standing the first kept", false)
 
 	b.dispatch.SetHeld(heldAda, true)

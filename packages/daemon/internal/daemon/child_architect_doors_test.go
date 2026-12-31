@@ -188,7 +188,7 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	work.pool, work.records, work.engine, work.admission, work.dispatch, work.dispatchProject = pool, records, engine, admission, rig.board, "LEGION"
 	work.projectID, work.bootStore, work.outbox, work.handlers, work.log, work.now = "legion", st, rig.runner, handlers, quietLogger(), time.Now
 	rig.work = work
-	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, snapshot, rig.board, nil)
 	})
 	if err != nil {

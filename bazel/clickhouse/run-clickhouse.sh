@@ -33,7 +33,16 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
     trap 'stop_read 130' INT
     trap 'stop_read 143' TERM
     timeout -k 1s 8s bash -c '
-      trap "wait; exit 1" TERM
+      stop_readers() {
+        trap "" TERM
+        local reader
+        for reader in $(jobs -p); do
+          kill -KILL "$reader" 2>/dev/null || :
+        done
+        wait 2>/dev/null
+        exit 1
+      }
+      trap stop_readers TERM
       bytes=$(stat -Lc %s -- "$1") || exit 1
       blocks=$(((bytes + 1048575) / 1048576))
       span=$(((blocks + 15) / 16))
@@ -58,8 +67,15 @@ cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_USERS" "$dir/users.d/legion.xml"
+hold=()
 if [[ -n ${CLICKHOUSE_BACKUP_ROOT:-} ]]; then
   export CLICKHOUSE_PAUSE_VIEWS=${CLICKHOUSE_PAUSE_VIEWS:-0}
+  if [[ ${CLICKHOUSE_HOLD_VIEWS:-0} == 1 ]]; then
+    # Hold every refreshable view from the server's start, through each restore, until a test
+    # starts it (telemetrytest.RestoreHeldFixture).
+    CLICKHOUSE_PAUSE_VIEWS=1
+    hold=(-hold-views)
+  fi
   cat > "$dir/config.d/fixture-backup.xml" <<'XML'
 <clickhouse>
     <backups><allowed_path from_env="CLICKHOUSE_BACKUP_ROOT"/></backups>
@@ -130,7 +146,7 @@ stop() {
 }
 trap 'stop; exit 143' TERM
 trap 'stop; exit 130' INT
-"$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
+"$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" "${hold[@]}" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
 restorer=$!
 status=0
 wait "$restorer" || status=$?

@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -219,7 +220,7 @@ func keptRoleEvent(t *testing.T, key, role string) (*store.Store, *events.Broker
 	seedIssue(t, database, key, &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f10", IssueKey: new(key), Body: "for the role"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f10", IssueKey: new(key), Body: "for the role"}},
 	})
 	return database, broker, event
 }
@@ -546,7 +547,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	// the holder must receive in that order.
 	next := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "3b2f1a8c-5d44-4e7a-9b61-2c8f0a6d1e52", IssueKey: new(key), Body: "the issue's next event"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "3b2f1a8c-5d44-4e7a-9b61-2c8f0a6d1e52", IssueKey: new(key), Body: "the issue's next event"}},
 	})
 	outbox.scan(context.Background(), unfenced{})
 	handedNext := handedNow(t, recv, "the issue's next event")
@@ -569,6 +570,79 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	if !slices.Equal(stored, forwards) {
 		t.Fatalf("the stream holds %v on %s, want the handover's copy of the kept event and the next event's forward, each under the id the drain's own forward of it would carry: %v",
 			stored, subject, forwards)
+	}
+}
+
+type endlessLane struct {
+	KeptLaneReader
+	subject string
+	began   func()
+}
+
+func (l endlessLane) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
+	if subject != l.subject {
+		return l.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
+	}
+	l.began()
+	<-ctx.Done()
+	return envoybustest.StoredMessage{}, searched, ctx.Err()
+}
+
+func TestARoleWhoseReadsNeverEndLeavesNoOtherRolesCopyBehind(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const endless, role, holder, key = "kept-reads-never-end", "kept-beside-endless-reads", "ses_kept_beside_endless_reads", "T-2"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	recv := rig.receiver(t, holder)
+	rig.routedEvent(t, "T-1", endless, alice)
+	kept := rig.routedEvent(t, key, role, alice)
+	ctx, claims, bounded := testwait.Context(t), make(chan error, 2), make(chan struct{})
+	clk := clocktest.New(time.Time{})
+	deps := rig.publisherOn(&takenKeeps{Publisher: rig.client, takers: []func(func() <-chan error) <-chan error{
+		func(publish func() <-chan error) <-chan error {
+			claims <- rig.claimUnder(endless, "ses_kept_reads_never_end", roleresolution.SessionEntry{SelfSubscribed: true})
+			return publish()
+		},
+		func(publish func() <-chan error) <-chan error {
+			claims <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			stored, acknowledged := publish(), make(chan error, 1)
+			go func() {
+				select {
+				case <-bounded:
+					acknowledged <- <-stored
+				case <-ctx.Done():
+					acknowledged <- ctx.Err()
+				}
+			}()
+			return acknowledged
+		},
+	}})
+	deps.Clock = clk
+	deps.KeptLanes = endlessLane{KeptLaneReader: rig.client, subject: envoybustest.KeptRoleSubject(endless), began: sync.OnceFunc(func() {
+		clk.Advance(probeTimeout)
+		close(bounded)
+	})}
+	outbox := holding(t, deps)
+
+	outbox.scan(context.Background(), unfenced{})
+
+	for range 2 {
+		if err := testwait.Receive(t, "the claims made under the two keeps", claims); err != nil {
+			t.Fatalf("a claim made under a keep: %v", err)
+		}
+	}
+	want := []string{fmt.Sprintf("dispatch-%d", kept.ID)}
+	if got := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(got, want) {
+		t.Errorf("the batch that kept %v for role %s handed its holder %v: the reads of role %s took its time", want, role, got, endless)
+	}
+	next := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(key), Type: "message.created", Actor: alice,
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f6d3a52-91c7-4b0e-a8d4-5e27c1b9f360", IssueKey: new(key), Body: "the issue's next event"}},
+	})
+	outbox.scan(context.Background(), unfenced{})
+	want = append(want, fmt.Sprintf("dispatch-%d", next.ID))
+	if got := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(got, want) {
+		t.Errorf("the holder of role %s received %v, want the kept event once and the issue's next one after it: %v", role, got, want)
 	}
 }
 
@@ -604,7 +678,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 	}
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "6c1d9f20-7a83-4f15-8de4-19b70c3a5e88", IssueKey: new(key), Body: "the issue's later event"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6c1d9f20-7a83-4f15-8de4-19b70c3a5e88", IssueKey: new(key), Body: "the issue's later event"}},
 	})
 	claimed := make(chan error, 1)
 	publisher := claimedUnderTheKeep(rig.client, func() {
@@ -699,7 +773,7 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 	first := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
 	second := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "b7d3c6a1-0f52-4a39-8e77-9c4215db60fa", IssueKey: new(key), Body: "the issue's second event"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "b7d3c6a1-0f52-4a39-8e77-9c4215db60fa", IssueKey: new(key), Body: "the issue's second event"}},
 	})
 	claimed := make(chan error, 1)
 	publisher := claimedUnderTheKeep(rig.client, func() {
@@ -773,7 +847,7 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 	first := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
 	second := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "d41f8a93-2b6e-4c18-9f05-7ae3061b24cd", IssueKey: new(key), Body: "the issue's second event"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "d41f8a93-2b6e-4c18-9f05-7ae3061b24cd", IssueKey: new(key), Body: "the issue's second event"}},
 	})
 	claimed := make(chan error, 2)
 	publisher := claimedUnderTheKeep(rig.client,
