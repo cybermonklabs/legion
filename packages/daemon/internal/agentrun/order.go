@@ -20,16 +20,13 @@ var errTooManyTurns = errors.New("the program started more turns than the journa
 
 func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
 
-// heard takes what a message of the program says: which jobs run now, and what became of its turns. Both change at
+// heard takes what a message of the program says: what became of its turns, and which jobs run now. Both change at
 // once. So where a job runs until the program begins the turn with its result, one of the two is always there.
 func (r *runner) heard(signal Signal) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	jobs := running(r.program.Background())
-	changed := !slices.Equal(jobs, r.running)
-	r.running = jobs
 	r.apply(signal)
-	if changed && r.free() {
+	if r.runsOn(running(r.program.Background())) && (r.free() || r.turn != nil && r.turn.kind == journal.KindProgram) {
 		r.saveRunning()
 	}
 }
@@ -50,6 +47,7 @@ func (r *runner) apply(signal Signal) {
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
 		r.program.Ending(acp.PromptResponse{}, nil)
+		r.work = nil
 		return
 	}
 	switch {
@@ -177,7 +175,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
-	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
+	r.runsOn(running(r.program.Background())) // The end can say that the program died, with no update after it.
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
@@ -285,7 +283,8 @@ func (r *runner) saveNext() (more bool, err error) {
 			return false, err
 		}
 		r.queue = r.queue[1:]
-		r.saveRunning() // Only now, so that the journal has the turn before it loses the job whose result began it.
+		r.runsOn(r.listed)
+		r.saveRunning()
 		return true, nil
 	}
 	t := r.turn

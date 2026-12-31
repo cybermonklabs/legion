@@ -119,6 +119,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		Command string `json:"command_uuid"`
 		Status  int    `json:"error_status"`
 		Phase   string `json:"status"`
+		Prompts []any  `json:"user_message_uuids"`
 		Tasks   []struct {
 			ID          string `json:"task_id"`
 			Description string `json:"description"`
@@ -135,14 +136,19 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	switch {
 	case message.Subtype == "session_state_changed":
 		if message.State == "running" {
-			c.turn, c.unread = turn{}, nil
+			c.turn = turn{}
 		}
-		late := c.owed && c.worked
+		idle := message.State == "idle" && !(c.owed && c.worked)
 		c.owed = false
-		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle" && !late}
-	case message.Subtype == "status" && message.Phase == "requesting": // Only the agent's own requests, not a subagent's.
+		if idle { // The model gets no request any more for what has ended.
+			c.unread = nil
+		}
+		return agentrun.Signal{Running: message.State == "running", Idle: idle}
+	case message.Subtype == "status" && message.Phase == "requesting":
+		// A subagent's requests are not here. A request in the turn of a prompt names it, also after a stop has ended that
+		// turn. One of Claude Code's own turns names nothing, and begins it.
 		c.unread, c.worked = nil, true
-		return agentrun.Signal{Running: true}
+		return agentrun.Signal{Running: len(message.Prompts) == 0}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":

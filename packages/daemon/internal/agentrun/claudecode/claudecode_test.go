@@ -192,12 +192,36 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 	}
 	running := claude.Background()
 	list("")
-	raw(claude, `{"type":"system","subtype":"status","status":"compacting"}`)
-	if got := claude.Background(); len(got) != 1 || got[0].ID != running[0].ID {
-		t.Errorf("the job has ended, and the model does not have its result yet: the jobs are %+v, want %+v", got, running)
+	for _, message := range []string{
+		`{"type":"system","subtype":"status","status":"compacting"}`,
+		`{"type":"system","subtype":"session_state_changed","state":"running"}`,
+		`{"type":"result","subtype":"success","num_turns":0,"origin":{"kind":"task-notification"}}`,
+	} {
+		raw(claude, message)
+		if got := claude.Background(); len(got) != 1 || got[0].ID != running[0].ID {
+			t.Errorf("after %s the model does not have the job's result yet: the jobs are %+v, want %+v", message, got, running)
+		}
 	}
 	if signal := raw(claude, requesting); !signal.Running || len(claude.Background()) != 0 {
 		t.Errorf("with the request that has the result, the program works: %t, and the jobs are %+v", signal.Running, claude.Background())
+	}
+}
+
+// Without a request after its end, a job would count as running for good.
+func TestAnIdleEndsAJobThatTheModelNeverHearsOf(t *testing.T) {
+	t.Parallel()
+	claude, _ := prepare(t)
+	for _, message := range []string{
+		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"btcmzsq2v","task_type":"local_bash","description":"Sleep"}]}`,
+		`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
+		`{"type":"system","subtype":"session_state_changed","state":"running"}`,
+		`{"type":"result","subtype":"success","num_turns":0,"origin":{"kind":"task-notification"}}`,
+		`{"type":"system","subtype":"session_state_changed","state":"idle"}`,
+	} {
+		raw(claude, message)
+	}
+	if got := claude.Background(); len(got) != 0 {
+		t.Errorf("Claude Code is idle after the job's end, and the jobs are %+v", got)
 	}
 }
 
@@ -271,15 +295,16 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"system","subtype":"session_state_changed","state":"running"}`: {Running: true},
 		`{"type":"system","subtype":"session_state_changed","state":"idle"}`:    {Idle: true},
 		requesting: {Running: true},
-		`{"type":"system","subtype":"status","status":"compacting"}`:                                                   {},
-		`{"type":"system","subtype":"status","status":null}`:                                                           {},
-		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"queued"}`:          {},
-		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"started"}`:         {Took: "67df848a-03fd-4c51-96e2-652c033f3e11"},
-		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"completed"}`:       {},
-		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`: {},
-		`{"type":"result","origin":{"kind":"human"},"user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`:    {Took: "67df848a-03fd-4c51-96e2-652c033f3e11", Result: true},
-		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"human"}}`:                    {Took: "c98f5731-0889-4df8-95a7-ffeeeae3a0f8", Result: true},
-		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
+		`{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`: {},
+		`{"type":"system","subtype":"status","status":"compacting"}`:                                                               {},
+		`{"type":"system","subtype":"status","status":null}`:                                                                       {},
+		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"queued"}`:                      {},
+		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"started"}`:                     {Took: "67df848a-03fd-4c51-96e2-652c033f3e11"},
+		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"completed"}`:                   {},
+		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`:             {},
+		`{"type":"result","origin":{"kind":"human"},"user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`:                {Took: "67df848a-03fd-4c51-96e2-652c033f3e11", Result: true},
+		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"human"}}`:                                {Took: "c98f5731-0889-4df8-95a7-ffeeeae3a0f8", Result: true},
+		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:                    {Result: true},
 	} {
 		claude, _ := prepare(t)
 		if got := raw(claude, message); !reflect.DeepEqual(got, want) {

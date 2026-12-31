@@ -173,6 +173,7 @@ type runner struct {
 	items        []*item
 	inserted     map[string]bool
 	running      []journal.Held
+	listed       []journal.Held // what the program said last of running
 	cut          []journal.Held
 	dead         bool
 }

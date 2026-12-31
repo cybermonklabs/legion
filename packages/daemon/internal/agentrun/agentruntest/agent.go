@@ -29,7 +29,8 @@ const Model = "claude-scripted-1"
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
 // into the conversation.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
-// a setting, and the question for the list of the conversations, with an error.
+// a setting, and the question for the list of the conversations, with an error. With Empty, a turn that
+// the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -41,6 +42,7 @@ type Agent struct {
 	Steered   func(message string) (outcome string)
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
+	Empty     bool
 
 	mu       sync.Mutex
 	requests []Request
@@ -121,14 +123,14 @@ func (a *Agent) Work(play func(*Turn) Outcome) {
 	}
 }
 
-// Subagents says that these subagents run now, and no other one.
-func (a *Agent) Subagents(ids ...string) {
+// Jobs says that these jobs of this type run now, and no other one: local_agent is a subagent, and local_bash a command.
+func (a *Agent) Jobs(kind string, ids ...string) {
 	a.mu.Lock()
 	served := a.live
 	a.mu.Unlock()
 	tasks := []map[string]any{}
 	for _, id := range ids {
-		tasks = append(tasks, map[string]any{"task_id": id, "task_type": "local_agent", "description": "Look"})
+		tasks = append(tasks, map[string]any{"task_id": id, "task_type": kind, "description": "Look"})
 	}
 	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": tasks})
 }
@@ -447,7 +449,12 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
 		}
-		t.live.raw(map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
+		if t.Prompt == nil && t.live.agent.Empty {
+			t.live.raw(map[string]any{
+				"type": "result", "subtype": "success", "num_turns": 0, "total_cost_usd": t.live.total, "origin": map[string]any{"kind": t.origin},
+			})
+		}
+		t.Request()
 		outcome := play(t)
 		if t.live.ctx.Err() != nil {
 			return
@@ -455,6 +462,15 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 		t.end(outcome)
 		t, play = t.live.next(outcome.Then != nil), outcome.Then
 	}
+}
+
+// Request says that the agent asks the model now. In the turn of a prompt it names the prompt.
+func (t *Turn) Request() {
+	message := map[string]any{"type": "system", "subtype": "status", "status": "requesting"}
+	if t.Prompt != nil {
+		message["user_message_uuids"] = []string{t.id}
+	}
+	t.live.raw(message)
 }
 
 func (l *live) next(own bool) *Turn {

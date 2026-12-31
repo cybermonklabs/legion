@@ -144,6 +144,23 @@ func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
 
+// runsOn takes over which jobs the program lists now, and says whether that changed something. A turn that the program
+// began can wait for the journal. Until that has it, each job stays, because the turn can be the one with its result.
+func (r *runner) runsOn(listed []journal.Held) (changed bool) {
+	jobs := slices.Clone(listed)
+	r.listed = listed
+	if len(r.queue) > 0 {
+		for _, job := range r.running {
+			if !slices.ContainsFunc(jobs, func(runs journal.Held) bool { return runs.ID == job.ID }) {
+				jobs = append(jobs, job)
+			}
+		}
+	}
+	changed = !slices.Equal(jobs, r.running)
+	r.running = jobs
+	return changed
+}
+
 func running(jobs []Job) (held []journal.Held) {
 	for _, job := range jobs {
 		state := journal.HeldRuns
@@ -155,8 +172,8 @@ func running(jobs []Job) (held []journal.Held) {
 	return held
 }
 
-// saveRunning puts the jobs that run into the journal. It comes when a turn is over or none runs, and when the program
-// has begun one: a job that starts and ends in one turn is never there.
+// saveRunning puts the jobs that run into the journal. In the turn of a prompt it waits for the end: a job that starts
+// and ends there writes nothing. A turn of the program can begin before the model has the result of a job.
 func (r *runner) saveRunning() {
 	if err := r.failure(r.journal.Runs(r.running)); err != nil {
 		r.log.Error("the journal does not have the jobs that run, so a restart can lose them unsaid", "jobs", r.running, "error", err)

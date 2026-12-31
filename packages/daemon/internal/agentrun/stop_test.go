@@ -200,9 +200,9 @@ func TestStopAnswersForItsOwnTurnOnly(t *testing.T) {
 func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		message, work bool
-		ends          []launcherwire.EndReason
-		prompts       []string
+		message, work, output bool
+		ends                  []launcherwire.EndReason
+		prompts               []string
 	}{
 		"when nobody says anything": {
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
@@ -212,6 +212,11 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 			message: true,
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted},
 			prompts: []string{"Do it.", "And this."},
+		},
+		"when the program then works, and says nothing but its output": {
+			output:  true,
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
+			prompts: []string{"Do it."},
 		},
 		"when the program then starts a turn that fails": {
 			work:    true,
@@ -233,7 +238,7 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 					turn.Show()
 					turn.Say("I stop.")
 					<-late
-					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}}
+					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}, Subagent: tc.output}
 				}
 				r.launch()
 				r.turn("m1", "Do it.").silent()
@@ -247,6 +252,13 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 				pass(time.Second)
 				if tc.work {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+				}
+				if tc.output {
+					r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("The subagent is done.")})
+					pass(time.Second)
+					if r.running() == "" {
+						t.Error("the program works, and the daemon sees no turn")
+					}
 				}
 				pass(time.Hour)
 				ends := r.daemon.ends()

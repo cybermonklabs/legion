@@ -279,7 +279,9 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	time.Sleep(quiet)
 	eventually(t, 2*time.Minute, "a second turn did not end", free)
-	if longest, reads := gap(); longest > 100*time.Millisecond {
+	if longest, reads, err := gap(); err != nil || reads == 0 {
+		t.Errorf("nobody can say whether the journal always had a turn or a job: %d reads had one, and one failed: %v", reads, err)
+	} else if longest > 100*time.Millisecond {
 		t.Errorf("for %s the journal had neither a turn nor a job, and then a turn with the result came", longest)
 	} else {
 		t.Logf("the longest time in which the journal had neither a turn nor a job before the last turn: %s, in %d reads", longest, reads)
@@ -443,14 +445,15 @@ func given(t *testing.T, rows []codexRow, output string) []codexRow {
 }
 
 // longestGap reads the journal's file every few milliseconds until the case is over. It gives the longest time from
-// one read with an open turn or a job to the next one, where a read between the two had neither, and the number of
-// all reads that had one.
-func longestGap(t *testing.T, file string) func() (time.Duration, int) {
+// one read with an open turn or a job to the next one, where a read between the two had neither, the number of all
+// reads that had one, and the error of the last read that failed.
+func longestGap(t *testing.T, file string) func() (time.Duration, int, error) {
 	t.Helper()
 	over, ended := make(chan struct{}), make(chan struct{})
 	stop := sync.OnceFunc(func() { close(over) })
 	t.Cleanup(stop)
 	var most time.Duration
+	var failed error
 	reads := 0
 	go func() {
 		defer close(ended)
@@ -467,7 +470,12 @@ func longestGap(t *testing.T, file string) func() (time.Duration, int) {
 				Held []any     `json:"held"`
 			}
 			at := time.Now()
-			if data, err := os.ReadFile(file); err != nil || json.Unmarshal(data, &kept) != nil || kept.Open == nil && len(kept.Held) == 0 {
+			data, err := os.ReadFile(file)
+			if err := cmp.Or(err, json.Unmarshal(data, &kept)); err != nil {
+				failed = err
+				continue
+			}
+			if kept.Open == nil && len(kept.Held) == 0 {
 				missed = true
 				continue
 			}
@@ -478,10 +486,10 @@ func longestGap(t *testing.T, file string) func() (time.Duration, int) {
 			reads++
 		}
 	}()
-	return func() (time.Duration, int) {
+	return func() (time.Duration, int, error) {
 		stop()
 		<-ended
-		return most, reads
+		return most, reads, failed
 	}
 }
 
