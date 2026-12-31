@@ -607,6 +607,9 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 					}
 				}
 				requireFenceRefusal(t, point.name, response, http.StatusConflict, contracts.StaleEpochCode, "")
+				if names := response.Header().Values("Dispatch-Caller"); len(names) != 1 {
+					t.Errorf("the borrowed write refused %s names the callers %q, want one", point.name, names)
+				}
 				borrowedUnchanged(t, rig, before, point.mayStay...)
 				borrowedTie(t, rig, point.tied)
 				retry := rig.Serve(borrowedRequest(t, rig, operation, "ACME/3", "borrowed-race"))
@@ -633,7 +636,7 @@ func borrowedWaitForGate(t *testing.T, observer pgx.Tx, what string, answered <-
 func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
-		for _, change := range []string{"revoked", "authority narrowed", "unchanged"} {
+		for _, change := range []string{"revoked", "authority narrowed", "broker unreachable", "unchanged"} {
 			t.Run(version+"/"+change, func(t *testing.T) {
 				t.Parallel()
 				registry := metrics.New()
@@ -646,7 +649,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				apitest.SeedExec(t, rig.Database, "a person with no project access", `insert into people (email, member_kind) values ($1, 'restricted')`, narrowerPerson)
 				fake := clocktest.New(time.Now())
 				fixture := rig.BrokerFixture.Broker
-				var narrow atomic.Bool
+				var narrow, unreachable atomic.Bool
 				var introspections atomic.Int64
 				proxy := apitest.StandInProxy(t, fixture.URL)
 				proxy.ModifyResponse = func(response *http.Response) error {
@@ -654,6 +657,10 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 						return nil
 					}
 					introspections.Add(1)
+					if unreachable.Load() {
+						response.StatusCode = http.StatusBadGateway
+						return nil
+					}
 					if !narrow.Load() {
 						return nil
 					}
@@ -702,6 +709,8 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				}
 				observed, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
 				request := borrowedRequest(t, rig, operation, "ACME/2", "borrowed-rechecked")
+				request.Header.Set(contracts.DispatchInvocationIDHeader, "borrowed-rechecked")
+				request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
 				sent := time.Now()
 				answered := sentThrough(rig.Handler, request)
 				borrowedWaitForLock(t, rig, hold, holder, answered)
@@ -728,6 +737,8 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 					}
 				case "authority narrowed":
 					narrow.Store(true)
+				case "broker unreachable":
+					unreachable.Store(true)
 				}
 				fake.Set(fake.Now().Add(9 * time.Second))
 				testwait.Span(t, waits.Sub(sent), "authTime reads the real clock, which no fake clock moves, so the session's record waits longer than all that the request did before it")
@@ -747,14 +758,20 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				if timed := testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest) - spent; timed < held.Seconds() {
 					t.Errorf("the borrowed write was observed with %.3f s on authentication, want at least the %s that its session's record and the broker's fresh answer took", timed, held)
 				}
-				if names := response.Header().Values("Dispatch-Caller"); (len(names) == 1) != (change == "unchanged") {
-					t.Errorf("the borrowed write whose token is %s at its later check names the callers %q, want one only where the token still stands", change, names)
+				ended := change == "revoked" || change == "authority narrowed"
+				if names := response.Header().Values("Dispatch-Caller"); (len(names) == 0) != ended {
+					t.Errorf("the borrowed write in the case %q names the callers %q, want none only where the token has ended", change, names)
+				}
+				if steps := strings.Contains(response.Body.String(), `steps":`); steps != (version == "v2" && change == "broker unreachable") {
+					t.Errorf("the borrowed write in the case %q lists its invocation's steps: %t, want them only in a v2 refusal of a token that has not ended: %s", change, steps, response.Body)
 				}
 				switch change {
 				case "revoked":
 					requireFenceRefusal(t, "the token revoked during its tie", response, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "")
 				case "authority narrowed":
 					requireFenceRefusal(t, "authority narrowed during its tie", response, http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION", "")
+				case "broker unreachable":
+					requireFenceRefusal(t, "the broker lost during its tie", response, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "")
 				case "unchanged":
 					borrowedOperationAnswer(t, rig, operation, response)
 				}
