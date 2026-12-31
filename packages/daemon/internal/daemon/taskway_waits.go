@@ -88,7 +88,7 @@ type waitLook struct {
 }
 
 func (n *taskwayNotices) lookAtWaits(ctx context.Context, token claim.Token, open []store.SavedTaskLaunch, rest agentRest, seen time.Time) error {
-	if !rest.known || rest.state.Compacting {
+	if !rest.known {
 		return nil
 	}
 	n.mu.Lock()
@@ -140,6 +140,7 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 			return false, errNoLongerIdle
 		}
 	}
+	works := rest.state.Turn != "" && !rest.state.Compacting
 	for _, row := range open {
 		snapshot, err := n.idle.snapshot(ctx, row.Issue)
 		if dispatch.Missing(err) {
@@ -156,7 +157,7 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 			switch {
 			case mine.Turn > rest.end.Number:
 				return false, errNoLongerIdle
-			case rest.state.Turn == "" && mine.Turn == rest.end.Number:
+			case !works && mine.Turn == rest.end.Number:
 				ownJob = ownJob || mine.OwnJob
 				continue
 			}
