@@ -1220,7 +1220,7 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         rows += ''.join(f'sh_test rule {label}\n' for label in tests)
         self.comparison(rows)
         result = self.select(head, rows + f'sh_test rule {added}\n')
-        self.assertEqual(sorted(tests + [added, '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+        self.assertEqual(sorted(tests + [added, '//:gazelle_test', '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
                          result.stdout.splitlines())
 
     def test_the_dead_code_and_import_checks_follow_the_changed_envoy_package(self):
