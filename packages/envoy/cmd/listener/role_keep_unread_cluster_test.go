@@ -358,8 +358,9 @@ func TestOnThreeServersAGapEndsOnceItsMessagesArriveOrLeave(t *testing.T) {
 			h.lead(t, hubWhole)
 			h.requireLeaderReads(t, hubFirst, "inside", true)
 		}, arrives: []string{"inside"}},
-		{name: "the stream no longer holds their numbers", ends: func(t *testing.T, h *spoiledHub) {
+		{name: "the stream of the server that leads next no longer holds their numbers", ends: func(t *testing.T, h *spoiledHub) {
 			through := h.gaps(t, hubFirst)[0].Through
+			h.lead(t, hubWhole)
 			if err := h.direct.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
 				t.Fatalf("let the stream drop its messages up to %d: %v", through, err)
 			}
