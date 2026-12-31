@@ -608,7 +608,8 @@ const kept: Readonly<Record<string, Kept>> = {
   },
   outbox_kept_forward_cursor: {
     class: "server",
-    reason: "the forward notices' cursor over the same NATS stream, kept for the same reason as outbox_kept_expiry_cursor",
+    reason:
+      "the forward notices' cursor over the same NATS stream, kept for the same reason as outbox_kept_expiry_cursor",
   },
   block_index_event_cursors: {
     class: "server",
