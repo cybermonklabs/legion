@@ -1309,6 +1309,31 @@ func sameRecipient(first, second *podperson.Recipient) bool {
 	return *first == *second
 }
 
+// HeldRecipients answers the managed recipient of each live pod enrollment of the Pod claims names:
+// its runtime id, account subject and issuer (podperson.Persons.HeldRecipients). An enrollment
+// that holds no managed recipient is not among them.
+func (s *Service) HeldRecipients(ctx context.Context, claims identity.PodClaims) ([]*podperson.Recipient, error) {
+	rows, err := s.Store.Pool.Query(ctx, `select issuer, managed_recipient from enrollments
+		where kind='pod' and runtime_id=$1 and subject=$2 and revoked_at is null
+		and enrollment_lease_live(lease_expires_at) and managed_recipient is not null`, claims.PodUID, claims.Subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var held []*podperson.Recipient
+	for rows.Next() {
+		var issuer *string
+		var recipient *podperson.Recipient
+		if err := rows.Scan(&issuer, &recipient); err != nil {
+			return nil, err
+		}
+		if s.issuerName(issuer) == claims.Issuer {
+			held = append(held, recipient)
+		}
+	}
+	return held, rows.Err()
+}
+
 type managedBinding struct {
 	uid                       string
 	issuer, subject, operator *string
@@ -1484,9 +1509,20 @@ func (s *Service) legacyOwnerWindow(issuer, service, subject *string) (cutover, 
 	return s.Persons.LegacyOwnerLabelWindow(s.issuerName(issuer), *subject)
 }
 
+// legacyOwnerWarns reports whether the worker of a legacy person login admits a Pod created at or
+// after its cutover by its owner label alone (podperson.Persons.LegacyOwnerLabelWarns).
+func (s *Service) legacyOwnerWarns(issuer, service, subject *string) bool {
+	return loginOperator(service) == podperson.LoginService && subject != nil &&
+		s.Persons.LegacyOwnerLabelWarns(s.issuerName(issuer), *subject)
+}
+
+// legacyOwnerDeadline is when a legacy Pod enrollment of a Pod that existed from existed stops
+// receiving credentials: the end of its worker's legacy window. A Pod created at or after the
+// cutover, or of no known creation time, is refused ErrNotLive, except inside the window of a
+// worker in warn mode, which admits such a Pod (personOfPod) and so delivers to its enrollment.
 func (s *Service) legacyOwnerDeadline(issuer, service, subject *string, existed time.Time) (time.Time, error) {
 	cutover, until, scoped := s.legacyOwnerWindow(issuer, service, subject)
-	if scoped && (existed.IsZero() || !existed.Before(cutover)) {
+	if scoped && (existed.IsZero() || !existed.Before(cutover)) && (until.IsZero() || !s.legacyOwnerWarns(issuer, service, subject)) {
 		return time.Time{}, ErrNotLive
 	}
 	return until, nil
@@ -1514,8 +1550,16 @@ func (s *Service) LegacyEnrollmentDeadline(ctx context.Context, id, token string
 		return time.Time{}, err
 	}
 	until, err = s.legacyOwnerDeadline(issuer, service, subject, existed)
-	if err != nil || token == "" {
+	if err != nil {
 		return until, err
+	}
+	if token == "" {
+		// A worker that protects Pods needs the Pod's token, so the broker can read that this
+		// enrollment's Pod is not one only a managed enrollment receives for (VerifyHeldLegacyPod).
+		if s.Persons.LegacyDeliveryNeedsProof(s.issuerName(issuer), loginOperator(subject)) {
+			return time.Time{}, podperson.ErrManagedPodProofRequired
+		}
+		return until, nil
 	}
 	claims, err := s.verifyPodToken(ctx, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

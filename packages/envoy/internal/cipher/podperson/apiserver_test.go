@@ -230,6 +230,42 @@ func TestManagedPersonalExchangeAttestsTheWatchAssignment(t *testing.T) {
 	}
 }
 
+// TestManagedPersonalExchangeComparesTheHeldRecipient: an exchange of a managed Pod answers while
+// every live enrollment of the Pod holds the recipient the exchange verifies now. A held recipient
+// that differs refuses it ErrManagedPodUnverified, and a failed read of the enrollments refuses it
+// with that error.
+func TestManagedPersonalExchangeComparesTheHeldRecipient(t *testing.T) {
+	t.Parallel()
+	persons := managedPersonalFixture(t, "", "", "", "")
+	recipient, err := persons.ManagedRecipient(t.Context(), adaToken, adaPod())
+	if err != nil || recipient == nil {
+		t.Fatalf("managed login = %+v, %v; want the verified recipient", recipient, err)
+	}
+	var asked []identity.PodClaims
+	held := []*podperson.Recipient{recipient}
+	persons.HeldRecipients = func(_ context.Context, claims identity.PodClaims) ([]*podperson.Recipient, error) {
+		asked = append(asked, claims)
+		return held, nil
+	}
+	if person, _, err := persons.ManagedForExchange(t.Context(), adaToken, adaPod(), "broker-exchange"); err != nil || person != "ada@example.com" {
+		t.Fatalf("exchange with the held recipient = %q, %v; want the verified launch owner", person, err)
+	}
+	if len(asked) != 1 || asked[0].PodUID != adaPod().PodUID || asked[0].Subject != adaPod().Subject || asked[0].Issuer != adaPod().Issuer {
+		t.Fatalf("HeldRecipients was asked %+v; want one read for the exchanged Pod", asked)
+	}
+	other := *recipient
+	other.Launcher = "carol@example.com"
+	held = []*podperson.Recipient{recipient, &other}
+	if person, _, err := persons.ManagedForExchange(t.Context(), adaToken, adaPod(), "broker-exchange"); !errors.Is(err, podperson.ErrManagedPodUnverified) || person != "" {
+		t.Fatalf("exchange with a different held recipient = %q, %v; want ErrManagedPodUnverified", person, err)
+	}
+	unread := errors.New("the enrollments could not be read")
+	persons.HeldRecipients = func(context.Context, identity.PodClaims) ([]*podperson.Recipient, error) { return nil, unread }
+	if person, _, err := persons.ManagedForExchange(t.Context(), adaToken, adaPod(), "broker-exchange"); !errors.Is(err, unread) || person != "" {
+		t.Fatalf("exchange with an unread enrollment = %q, %v; want the read's error", person, err)
+	}
+}
+
 func TestManagedPersonalRecipientRejectsAnUnconfiguredPlacementCopy(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

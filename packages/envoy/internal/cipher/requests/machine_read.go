@@ -633,7 +633,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		return Release{}, err
 	}
 	if managed {
-		if err := m.checkLaunchBinding(ctx, grantID); err != nil {
+		if err := m.checkLaunchBinding(ctx, grantID, checked); err != nil {
 			return Release{}, err
 		}
 	}
@@ -720,7 +720,7 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 			}
 		}
 		if checked.enr.managedRecipient {
-			if err := m.checkLaunchBinding(ctx, grantID); err != nil {
+			if err := m.checkLaunchBinding(ctx, grantID, checked); err != nil {
 				return err
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,6 +372,11 @@ func TestLegacyWarnModeRecordsEachOwnerLabelAdmission(t *testing.T) {
 			if person != row.wantPerson || !errors.Is(err, row.wantErr) {
 				t.Fatalf("LegacyPodForEnrollment = %q, %v; want %q, %v", person, err, row.wantPerson, row.wantErr)
 			}
+			// The enrollment's delivery (enroll's legacyOwnerDeadline) asks the same predicate, so it
+			// admits a later Pod exactly where the admission's mode does.
+			if warns := p.LegacyOwnerLabelWarns(cluster, session); warns != (row.mode == podperson.LegacyOwnerLabelWarn && !row.noRecorder) {
+				t.Errorf("LegacyOwnerLabelWarns = %t for mode %q with a recorder %t", warns, row.mode, !row.noRecorder)
+			}
 			if !row.wantRecorded {
 				if len(recorded) != 0 {
 					t.Fatalf("the admission recorded %+v; want no record of a refused Pod", recorded)
@@ -391,6 +397,69 @@ func TestLegacyWarnModeRecordsEachOwnerLabelAdmission(t *testing.T) {
 			recorded[0].Created, recorded[0].WindowEnds = want.Created, want.WindowEnds
 			if recorded[0] != want {
 				t.Errorf("the admission recorded %+v; want %+v", recorded[0], want)
+			}
+		})
+	}
+}
+
+// TestVerifyHeldLegacyPodRefusesAPodOnlyAManagedEnrollmentReceivesFor: a credential delivery to a
+// legacy enrollment reads its Pod, and refuses ErrManagedPodUnverified a Pod the worker's settings
+// protect or one marked for an Engineering launch, as the Pod's admission refuses it. A plain Pod
+// passes. A worker that protects any Pod needs the Pod's token for such a delivery
+// (LegacyDeliveryNeedsProof); one that protects none does not.
+func TestVerifyHeldLegacyPodRefusesAPodOnlyAManagedEnrollmentReceivesFor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		annotations map[string]string
+		want        error
+	}{
+		{name: "plain Pod", annotations: map[string]string{}},
+		{name: "class annotation", annotations: map[string]string{"example.com/class": "personal"}, want: podperson.ErrManagedPodUnverified},
+		{name: "launcher annotation", annotations: map[string]string{"example.com/launcher": "bob@example.com"}, want: podperson.ErrManagedPodUnverified},
+		{name: "Engineering launch", annotations: map[string]string{"agent-session/launch-mode": podperson.EngineeringLoginService}, want: podperson.ErrManagedPodUnverified},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			settings := podperson.ManagedSettings{
+				Namespaces: []string{"engineering"}, Audience: "broker-exchange", NamePrefix: "managed-",
+				ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+				OwnerIssuer: "https://accounts.example.com", LauncherAnnotation: "example.com/launcher",
+			}
+			var read atomic.Bool
+			worker := apiServer(t, func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case http.MethodPost + " /apis/authentication.k8s.io/v1/tokenreviews":
+					_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":true,"audiences":["broker-exchange"],
+						"user":{"username":"` + session + `","uid":"sa-uid","extra":{"authentication.kubernetes.io/pod-name":["` + adaPodName + `"],
+						"authentication.kubernetes.io/pod-uid":["` + adaPodUID + `"]}}}}`))
+				case http.MethodGet + " /api/v1/namespaces/engineering/pods/" + adaPodName:
+					read.Store(true)
+					_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Pod", "status": map[string]string{"phase": "Running"},
+						"metadata": map[string]any{
+							"name": adaPodName, "namespace": "engineering", "uid": adaPodUID,
+							"labels": map[string]string{podperson.OwnerLabel: "ada"}, "annotations": row.annotations,
+						}})
+				default:
+					t.Errorf("the worker received an unexpected request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+			p := newRig().persons
+			p.Workers = map[string]podperson.ManagedWorker{cluster: {Worker: worker, Settings: settings}}
+			err := p.VerifyHeldLegacyPod(t.Context(), adaToken, adaPod())
+			if !read.Load() {
+				t.Fatalf("VerifyHeldLegacyPod = %v without reading the Pod; the case tests nothing", err)
+			}
+			if row.want == nil && err != nil || row.want != nil && !errors.Is(err, row.want) {
+				t.Fatalf("VerifyHeldLegacyPod = %v; want %v", err, row.want)
+			}
+			if !p.LegacyDeliveryNeedsProof(cluster, session) {
+				t.Error("a worker that protects Pods does not need the Pod's token for a legacy delivery")
+			}
+			p.Workers = map[string]podperson.ManagedWorker{cluster: {Worker: worker, Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}}}}
+			if p.LegacyDeliveryNeedsProof(cluster, session) {
+				t.Error("a worker that protects no Pod needs the Pod's token for a legacy delivery")
 			}
 		})
 	}

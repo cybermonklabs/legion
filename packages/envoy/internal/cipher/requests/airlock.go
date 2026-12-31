@@ -781,7 +781,10 @@ func AirlockPodToken(ctx context.Context) string {
 // comes from the policy snapshot already in memory, which costs no query. The ends of a grant
 // that is not live are read in that same first read, from the rows it joins already. The checks a
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
-// profile fingerprint — are AirlockValues's, once per grant per pod.
+// profile fingerprint — are AirlockValues's, once per grant per pod. One release check runs here
+// too, on every connection: a grant of a Pod another person launched is held to its owner's launch
+// binding (checkLaunch), which reads the live Pod's image digests from its worker when the request
+// carries a binding, and nothing more for an agent-tier grant or a Pod its owner launched.
 //
 // A name of a requester role whose requesters name a group not read in the last two hours pauses the
 // grant (proxyNamesOf): the connection is refused with the RequesterGroupUnread, which the proxy
@@ -816,11 +819,14 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	var live bool
 	var enr enrollmentRow
 	var ends grantEnds
+	var launch *LaunchBinding
+	var recipient *podperson.Recipient
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
 		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, e.managed_recipient is not null,
-		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
+		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now(),
+		r.launch_binding, e.managed_recipient
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
@@ -829,7 +835,8 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
 			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &enr.managedRecipient,
-			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
+			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now,
+			&launch, &recipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -885,6 +892,15 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if conn.RequirePodProof || !conn.LegacyOwnerUntil.IsZero() {
 		conn.RequirePodProof, conn.LegacyOwnerUntil, err = m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
 		if err != nil {
+			return AirlockConnection{}, err
+		}
+	}
+	// The proxy reads this for each request it handles for a grant (proxy's readConnection), before
+	// it answers from its value cache (valuesFor), so a Pod another person launched is held to its
+	// owner's launch binding on every request, a cache hit too, not only on the release that
+	// filled the cache.
+	if enr.managedRecipient {
+		if err := m.checkLaunch(ctx, set, launch, recipient, slices.Collect(maps.Keys(conn.Names))); err != nil {
 			return AirlockConnection{}, err
 		}
 	}
@@ -1339,7 +1355,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		return nil, "", err
 	}
 	if checked.enr.managedRecipient {
-		if err := m.checkLaunchBinding(ctx, grantID); err != nil {
+		if err := m.checkLaunchBinding(ctx, grantID, checked); err != nil {
 			return nil, "", err
 		}
 	}

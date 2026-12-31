@@ -151,6 +151,11 @@ type Persons struct {
 	// worker's legacy window. Its error refuses the admission. A worker in warn mode
 	// (LegacyOwnerLabelWarn) admits a Pod created at or after the cutover only when it is set.
 	UnprovenOwner func(ctx context.Context, use UnprovenOwnerUse) error
+	// HeldRecipients answers the managed recipient of each live pod enrollment of the Pod the claims
+	// name (its runtime id and account subject), so ManagedForExchange refuses a Pod whose recipient
+	// now differs from one an enrollment of it holds (ErrManagedPodUnverified). Nil reads no
+	// enrollment.
+	HeldRecipients func(ctx context.Context, claims identity.PodClaims) ([]*Recipient, error)
 }
 
 // UnprovenOwnerUse is one admission of a Pod of a managed worker's namespace by its owner label
@@ -336,7 +341,7 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 			mode = LegacyOwnerLabelDeny
 		}
 		// Warn mode admits a Pod created after the cutover only where each admission is recorded.
-		if afterCutover && (mode != LegacyOwnerLabelWarn || p.UnprovenOwner == nil) {
+		if afterCutover && !p.LegacyOwnerLabelWarns(pod.Issuer, pod.Subject) {
 			return "", ErrLegacyOwnerLabelAfterCutover
 		}
 		if held.Deleting {
@@ -399,20 +404,36 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	return person, nil
 }
 
-// VerifyHeldLegacyPod reads the Pod named by the worker's TokenReview for the bound token.
+// VerifyHeldLegacyPod reads the Pod named by the worker's TokenReview for the bound token. A Pod the
+// worker's settings protect, or one marked for an Engineering launch, is refused
+// ErrManagedPodUnverified, as personOfPod refuses its admission: only a managed enrollment, which
+// binds its recipient, receives credentials for it.
 func (p *Persons) VerifyHeldLegacyPod(ctx context.Context, token string, claims identity.PodClaims) error {
 	worker, configured := p.workerFor(claims.Issuer, claims.Subject)
 	if !configured || worker.Worker == nil {
 		return ErrClusterUnavailable
 	}
-	pod, _, err := reviewPod(ctx, worker.Worker, p.Audiences, token, claims, true)
+	pod, name, err := reviewPod(ctx, worker.Worker, p.Audiences, token, claims, true)
 	if err != nil {
 		return err
+	}
+	if worker.Settings.protected(pod, name) || engineeringMarked(pod.Annotations) {
+		return ErrManagedPodUnverified
 	}
 	if pod.Deleting {
 		return ErrPodGone
 	}
 	return nil
+}
+
+// LegacyDeliveryNeedsProof reports whether the worker of issuer and subject's namespace protects any
+// Pod (a name prefix or a class, owner or launcher annotation), so a credential delivery to a legacy
+// enrollment of it must carry the Pod's projected token: without it the broker cannot read whether
+// the Pod is one only a managed enrollment may receive for (VerifyHeldLegacyPod).
+func (p *Persons) LegacyDeliveryNeedsProof(issuer, subject string) bool {
+	worker, scoped := p.workerFor(issuer, subject)
+	s := worker.Settings
+	return scoped && (s.NamePrefix != "" || s.ClassAnnotation != "" || s.OwnerAnnotation != "" || s.LauncherAnnotation != "")
 }
 
 func reviewPod(ctx context.Context, cluster Cluster, audiences []string, token string, claims identity.PodClaims, exact bool) (Pod, string, error) {

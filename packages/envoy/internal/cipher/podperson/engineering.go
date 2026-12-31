@@ -46,7 +46,10 @@ type EngineeringRecipient struct {
 	WorkloadID        string         `json:"workload_id"`
 }
 
-// ManagedForExchange verifies the class and assignment before a listed account can trade.
+// ManagedForExchange verifies the class and assignment before a listed account can trade. A Pod
+// whose recipient differs from the one a live enrollment of it holds (Persons.HeldRecipients) is
+// refused ErrManagedPodUnverified, as Renew refuses it, so an exchange never acts for a recipient
+// the enrollment did not bind.
 func (p *Persons) ManagedForExchange(ctx context.Context, token string, claims identity.PodClaims, audience string) (string, identity.SandboxAssignment, error) {
 	worker, configured := p.workerFor(claims.Issuer, claims.Subject)
 	if !configured {
@@ -74,6 +77,17 @@ func (p *Persons) ManagedForExchange(ctx context.Context, token string, claims i
 	}
 	if err != nil {
 		return "", identity.SandboxAssignment{}, err
+	}
+	if p.HeldRecipients != nil {
+		held, err := p.HeldRecipients(ctx, claims)
+		if err != nil {
+			return "", identity.SandboxAssignment{}, err
+		}
+		for _, h := range held {
+			if h == nil || *h != *recipient {
+				return "", identity.SandboxAssignment{}, ErrManagedPodUnverified
+			}
+		}
 	}
 	if recipient.IsEngineering() {
 		assignment = identity.SandboxAssignment{UID: recipient.Parent.UID, Session: recipient.Session}

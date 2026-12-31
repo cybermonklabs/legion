@@ -224,6 +224,15 @@ func (p *Persons) LegacyOwnerLabelRetired(issuer, subject string) bool {
 	return scoped && until.IsZero()
 }
 
+// LegacyOwnerLabelWarns reports whether the worker of issuer and subject's namespace admits, by its
+// owner label alone, a Pod created at or after its legacy cutover: warn mode (LegacyOwnerLabelWarn),
+// with each admission recorded (UnprovenOwner). The admission of a Pod (personOfPod) and of its
+// enrollment (enroll's legacyOwnerDeadline) both ask this, so they never disagree.
+func (p *Persons) LegacyOwnerLabelWarns(issuer, subject string) bool {
+	worker, scoped := p.workerFor(issuer, subject)
+	return scoped && worker.Settings.LegacyOwnerLabelMode == LegacyOwnerLabelWarn && p.UnprovenOwner != nil
+}
+
 func (s ManagedSettings) protected(pod Pod, name string) bool {
 	if s.NamePrefix != "" && strings.HasPrefix(name, s.NamePrefix) {
 		return true

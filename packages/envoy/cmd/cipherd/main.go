@@ -413,6 +413,11 @@ func main() {
 		Subjects:                identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}, requests.PendingEnder{})
 	fatal(err)
+	if persons != nil {
+		// Set before the mux below serves any exchange, so every exchange of a managed Pod compares
+		// its recipient with the one its live enrollments hold.
+		persons.HeldRecipients = enr.HeldRecipients
+	}
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	enr.Chain.EdgeAudience = cfg.EdgeURL
 	mux := http.NewServeMux()
