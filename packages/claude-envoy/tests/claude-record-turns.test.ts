@@ -337,6 +337,11 @@ test("a message that the mod gives back is not answered, and is no possible repe
   await expect(work.effect).rejects.toThrow("Claude Code refused the message's row")
   expect(replies).toBe(0)
   const opened = await f.runtime.read()
+  const outcomes = Array.from(
+    opened.personAttributions.values(),
+    ({ queueOutcome }) => queueOutcome,
+  )
+  expect(outcomes).toEqual(["refused"])
   const restarted = createClaudeRecordRuntime({
     binding,
     records: f.records,
@@ -927,9 +932,11 @@ function relayedSession(
   runtime: ClaudeRecordRuntime,
   {
     shown,
+    stopping = () => false,
     ...dispatch
   }: Pick<NonNullable<Parameters<typeof routerOn>[2]>, "accepts" | "fork" | "shows"> & {
     readonly shown?: () => Promise<void>
+    readonly stopping?: () => boolean
   },
 ) {
   const identity = new SessionIdentity(sessionId, "/tmp")
@@ -968,6 +975,7 @@ function relayedSession(
     },
     router: () => router,
     reply,
+    stopping,
     stderr: () => undefined,
   })
   return {
@@ -1200,6 +1208,58 @@ test.each([
     await question.ended
   },
 )
+
+async function questionBeingNoted() {
+  const f = await fixture("which file?", { mode: "btw" })
+  const noting = heldStep()
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async append(address, batch) {
+        if (batch.some(({ kind }) => kind === "hand-over")) await noting.wait()
+        return await f.records.append(address, batch)
+      },
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  const asked: string[] = []
+  const process = { isStopping: false }
+  const session = relayedSession(f, runtime, {
+    stopping: () => process.isStopping,
+    fork: async (body) => {
+      asked.push(body)
+      return "the answer"
+    },
+  })
+  const question = session.send(f.raw)
+  await noting.reached
+  return { asked, noting, process, question, session }
+}
+
+test.each([
+  { ends: "a /clear", clears: true },
+  { ends: "a stop", clears: false },
+])("a side question not noted yet at $ends is refused once, and asks nobody", async (row) => {
+  const { asked, noting, question, session } = await questionBeingNoted()
+  if (row.clears) session.clear()
+  expect(await question.answer()).toBe("done")
+  noting.release()
+  await question.ended
+  const refused = { result: { error: MOVED_BTW_REFUSAL }, from: sessionId }
+  expect({ asked, told: session.told }).toEqual({ asked: [], told: [refused] })
+})
+
+test("a side question not noted yet where another process takes the session is not asked here", async () => {
+  const { asked, noting, process, question, session } = await questionBeingNoted()
+  process.isStopping = true
+  noting.release()
+  await question.ended
+  expect({ asked, told: session.told }).toEqual({ asked: [], told: [] })
+})
 
 test("a /clear refuses no side question whose answer is on its way", async () => {
   const f = await fixture("unused")
