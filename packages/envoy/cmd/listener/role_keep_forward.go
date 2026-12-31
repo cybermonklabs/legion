@@ -228,15 +228,12 @@ func keptCopyStands(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 
 func readForwardedFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, holder string, forward contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	subject := contracts.LegacyAgentSubject(holder)
-	frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
+	frame, stored, err := readStoredFrame(ctx, cfg.client, cfg, subject, forward, seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		if !sequenceGone(ctx, cfg.client, seq) {
 			return frame, stored, fmt.Errorf("%w: %v", &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: subject}, err)
 		}
 		err = fmt.Errorf("%w: the stream no longer holds sequence %d of %s", errStoredCopyRefused, seq, subject)
-	}
-	if err == nil {
-		err = refuseForgedCopy(cfg, stored)
 	}
 	return frame, stored, err
 }
