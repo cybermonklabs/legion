@@ -1485,6 +1485,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							return got.Delivered
 						}
 						if settleMerges("after the merge") {
+							f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin("later-review"))...)
+							if !settleMerges("after a later plan adds a review of the merged join") {
+								t.Errorf("%s: a plan version after the merge takes the delivery away", tc.land)
+							}
 							return
 						}
 						recordJoinedVerification(t, f, forwardManual, next, "pass", "The check passed after the merge.")
