@@ -276,6 +276,19 @@ describe("the session's heartbeat", () => {
     });
   }
 
+  test("rule 14: an answer to the heartbeat before the last ends the silence for 10 seconds, and no longer", () => {
+    const answeredAfter = (ms: number) => {
+      const rig = new Rig().on({ kind: "up" }).wait(130 * SECOND);
+      rig.on({ kind: "beat-by", at: rig.now }).wait(3 * SECOND);
+      rig.on({ kind: "beat-by", at: rig.now }).since();
+      rig.wait(ms - 3 * SECOND);
+      return rig.on({ kind: "answer", beat: rig.state.beats - 1, answer: STANDS }).since();
+    };
+    expect(answeredAfter(10 * SECOND - 1)).toEqual(["presence-answers"]);
+    expect(answeredAfter(10 * SECOND)).toEqual([]);
+    expect(answeredAfter(14 * SECOND)).toEqual([]);
+  });
+
   test("E1: after the end only the end goes, again until it is confirmed", () => {
     const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(89_900).answering(undefined);
     rig.since();

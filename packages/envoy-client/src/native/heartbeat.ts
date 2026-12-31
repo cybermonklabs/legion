@@ -172,8 +172,9 @@ function taken(
       }
       const { open, since } = state;
       if (beat !== open?.beat) {
-        const isFirst = presences.length < state.presences.length;
-        const stands = isFirst && since !== undefined && answer.result === "stands";
+        const sent = state.presences.find((one) => one.beat === beat);
+        const isInTime = sent !== undefined && now < sent.at + ANSWER_MAX_MS;
+        const stands = isInTime && since !== undefined && answer.result === "stands";
         if (!stands || !standsNone(state)) return { ...state, presences };
         if (state.silent) tell.push({ kind: "presence-answers" });
         return { ...state, presences, since: open?.at, ...STANDS };

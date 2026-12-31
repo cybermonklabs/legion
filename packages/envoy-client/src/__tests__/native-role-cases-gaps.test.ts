@@ -29,12 +29,22 @@ const fromOne = (texts: readonly string[]) =>
 const readsFromStart = (bench: Bench) =>
   bench.asked("catchup").filter((text) => text.endsWith(" after 0"));
 
-async function betweenTwoPages(pageSize: number, open?: string, savedGap: number | null = null) {
+async function untilReadFromStart(bench: Bench) {
+  for (let i = 0; i < 100 && readsFromStart(bench).length === 0; i += 1) await bench.run(0.05);
+  expect(readsFromStart(bench)).not.toEqual([]);
+}
+
+async function heldWith(savedGap: number | null) {
   const bench = await held();
   roleOf(bench).gapAt = savedGap;
   bench.service.push("reviewer");
   await bench.run(1);
   expect(bench.hears()).toEqual(savedGap === null ? [] : [`gap ${savedGap}`]);
+  return bench;
+}
+
+async function betweenTwoPages(pageSize: number, open?: string, savedGap: number | null = null) {
+  const bench = await heldWith(savedGap);
   bench.host = (what) => (what === open ? "open" : "handled");
   bench.service.pageSize = pageSize;
   stored(bench, numbered("old", pageSize + 1));
@@ -148,53 +158,54 @@ describe("a page that shows a new gap", () => {
     expect(readsFromStart(bench)).toHaveLength(1);
   });
 
-  for (const [run, what, word] of [
-    [7, "while the host works on the gap", "open"],
-    [8, "after the host has put the gap off", "not-now"],
+  for (const [before, savedGap] of [
+    ["", null],
+    ["the host has saved a gap of a later time, ", 200],
   ] as const) {
-    test(`G5, ${run}: the connection breaks before the read from the start is answered, ${what}, and the host gets each message once and in order`, async () => {
-      const { bench } = await betweenTwoPages(2);
-      bench.host = (what) => (what.startsWith("gap") ? word : "handled");
+    for (const [run, what, word] of [
+      [7, "while the host works on the gap", "open"],
+      [8, "after the host has put the gap off", "not-now"],
+    ] as const) {
+      test(`G5, ${run}: ${before}the connection breaks before the read from the start is answered, ${what}, and the host gets each message once and in order`, async () => {
+        const { bench } = await betweenTwoPages(2, undefined, savedGap);
+        bench.host = (what) => (what.startsWith("gap") ? word : "handled");
+        mailboxLost(bench, 100, fromOne(names(1, 5)));
+        bench.service.plan("catchup", SLOW, { request: "lost" });
+        await untilReadFromStart(bench);
+        await bench.run(0.1);
+        expect(bench.hears()).toEqual(["gap 100"]);
+        bench.program.loseConnection();
+        if (word === "open") bench.answer("gap 100", "handled");
+        bench.host = () => "handled";
+        await bench.run(MINUTE);
+        expect(bench.hears()).toEqual([...(word === "open" ? [] : ["gap 100"]), ...names(1, 5)]);
+        expect(bench.service.waiting()).toBe(0);
+      });
+    }
+
+    test(`G5, 9: ${before}the connection breaks before the read from the start is answered, the host has 16 messages open and has not heard of the gap, and it gets the gap and each message once`, async () => {
+      const bench = await heldWith(savedGap);
+      bench.host = () => "open";
+      bench.service.pageSize = 16;
+      stored(bench, numbered("old", 20));
+      bench.service.plan("catchup", {}, SLOW);
+      bench.service.push("reviewer");
+      await bench.run(0.3);
+      expect(bench.hears()).toEqual(numbered("old", 16));
+      bench.forgetAsked();
       mailboxLost(bench, 100, fromOne(names(1, 5)));
-      bench.service.plan("catchup", SLOW, { request: "lost" });
-      while (readsFromStart(bench).length === 0) await bench.run(0.05);
-      await bench.run(0.1);
-      expect(bench.hears()).toEqual(["gap 100"]);
+      bench.service.plan("catchup", { request: "lost" });
+      await untilReadFromStart(bench);
+      expect(bench.hears()).toEqual([]);
       bench.program.loseConnection();
-      if (word === "open") bench.answer("gap 100", "handled");
       bench.host = () => "handled";
+      await bench.run(1);
+      for (const text of numbered("old", 16)) bench.answer(text, "handled");
       await bench.run(MINUTE);
-      const heard = bench.hears();
-      expect(heard.filter((what) => !what.startsWith("gap"))).toEqual(names(1, 5));
-      expect(heard.filter((what) => what.startsWith("gap")).length).toBe(word === "open" ? 0 : 1);
+      expect(bench.hears()).toEqual(["gap 100", ...names(1, 5)]);
       expect(bench.service.waiting()).toBe(0);
     });
   }
-
-  test("G5, 9: the connection breaks before the read from the start is answered, the host has 16 messages open and has not heard of the gap, and it gets the gap and each message once", async () => {
-    const bench = await held();
-    bench.host = () => "open";
-    bench.service.pageSize = 16;
-    stored(bench, numbered("old", 20));
-    bench.service.plan("catchup", {}, SLOW);
-    bench.service.push("reviewer");
-    await bench.run(0.3);
-    expect(bench.hears()).toEqual(numbered("old", 16));
-    bench.forgetAsked();
-    mailboxLost(bench, 100, fromOne(names(1, 5)));
-    bench.service.plan("catchup", { request: "lost" });
-    while (readsFromStart(bench).length === 0) await bench.run(0.05);
-    expect(bench.hears()).toEqual([]);
-    bench.program.loseConnection();
-    bench.host = () => "handled";
-    await bench.run(1);
-    for (const text of numbered("old", 16)) bench.answer(text, "handled");
-    await bench.run(MINUTE);
-    const heard = bench.hears();
-    expect(heard.filter((what) => what !== "gap 100")).toEqual(names(1, 5));
-    expect(heard.filter((what) => what === "gap 100")).toHaveLength(1);
-    expect(bench.service.waiting()).toBe(0);
-  });
 
   test("G5, 6: page after page shows a new gap, the first read from the start goes at once, the next ones after pauses that double up to a minute, and at once again after a quiet minute", async () => {
     const bench = await held();
