@@ -65,7 +65,6 @@ var editsParsedOnce = []struct {
 		ops:    []model.EditOp{{Op: "move", Before: "kept"}},
 		moved:  "too",
 		blocks: []string{"kept", "too"},
-		parses: 1,
 		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- too\n- kept\n\nBeside.\n",
 	},
 	{
@@ -162,7 +161,11 @@ func TestABatchOfHeaderEditsReadsEachTableBackOnce(t *testing.T) {
 		t.Errorf("%d edits of a table's header did %v bytes of block work, want the render and the parse of each of its %d states once, %v",
 			len(ops), counted, len(ops)+1, want)
 	}
-	if stored, err := renderTree(batch.tree); err != nil || stored != edited {
+	whole, err := batch.tree.Whole()
+	if err != nil {
+		t.Fatalf("read the edited document: %v", err)
+	}
+	if stored, err := renderTree(whole); err != nil || stored != edited {
 		t.Errorf("the batch leaves %q (%v), want %q", stored, err, edited)
 	}
 }

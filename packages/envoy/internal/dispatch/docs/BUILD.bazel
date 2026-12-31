@@ -422,6 +422,7 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "backfill_order_test.go",
+        "batch_removed_marks_test.go",
         "batch_table_read_back_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
