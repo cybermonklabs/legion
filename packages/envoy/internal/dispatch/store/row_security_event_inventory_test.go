@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 )
 
 type eventRepoInventoryRule struct {
@@ -118,18 +117,18 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "comment.resolved", sample: model.CommentEventPayload{}},
 	{kind: "controller.feed", sample: model.ControllerFeedEventPayload{}},
 	{kind: "decision.kept", explicitFields: []string{"artifact_id", "block_id", "text_sha256", "changed_version", "kept_by", "kept_at"}},
-	{kind: "deploy.recorded", explicitFields: []string{"repo", "program", "commit", "deployed_at", "source"}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the deploys row"},
-	{kind: "deploy.written", explicitFields: []string{"id", "repo", "program", "commit", "deployed_at", "source", "run_id", "run_attempt", "url", "recorded_at", "recorded_by", "generation"}, repoHandling: "repository row-security branch owns this event until merged: follows the deploys row"},
+	{kind: "deploy.recorded", sample: model.DeployRecordedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the deploys row"},
+	{kind: model.DeployWrittenEventType, sample: model.Deploy{}, repoHandling: "repository row-security branch owns this event until merged: follows the deploys row"},
 	{kind: "document.retired", sample: model.DocumentRetiredEventPayload{}},
 	{kind: "github_repository.invalidated", sample: events.GitHubRepositoryInvalidatedEventPayload{}, repoHandling: "does not follow a repository row; holds only GitHub numeric repository_ids and every_repository flag and copies no row"},
 	{kind: "handoff.recorded", sample: model.HandoffRecordedEventPayload{}},
 	{kind: "issue.claimed", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.closed", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.created", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
-	{kind: "issue.deployed", sample: delivery.IssueDeployedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
+	{kind: "issue.deployed", sample: model.IssueDeployedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.eligibility_changed", sample: model.IssueEligibilityChangedEventPayload{}},
-	{kind: "issue.pull_request_attribution_changed", sample: delivery.IssuePullRequestAttributionEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
-	{kind: "issue.pull_request_closed", sample: prclose.IssuePullRequestClosedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
+	{kind: "issue.pull_request_attribution_changed", sample: model.IssuePullRequestAttributionEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
+	{kind: "issue.pull_request_closed", sample: model.IssuePullRequestClosedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.released", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.role_holders_changed", explicitFields: []string{"key", "holders", "previous_holders"}},
 	{kind: contracts.DispatchIssueStopped, explicitFields: []string{contracts.DispatchStopByField, contracts.DispatchStopBySeqField, contracts.DispatchStopCauseField}},
@@ -150,7 +149,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "project.controller_changed", explicitFields: []string{"previous_session", "session", "written_at"}},
 	{kind: "project.created", sample: model.ProjectCreatedPayload{}, repoHandling: "owned by its project (project_key); default_repo is the project's own setting string, not a copied repository row"},
 	{kind: "project.updated", sample: model.Project{}, repoHandling: "owned by its project (project_key); default_repo is the project's own setting string, not a copied repository row"},
-	{kind: delivery.FinalizedEventType, sample: delivery.PullRequestFinalizedEventPayload{}, repoHandling: "owned by its issue (issue_key); records the end of the pull request that carries that issue's work"},
+	{kind: delivery.FinalizedEventType, sample: model.PullRequestFinalizedEventPayload{}, repoHandling: "owned by its issue (issue_key); records the end of the pull request that carries that issue's work"},
 	{kind: "references.published", sample: model.ReferencesPublishedEventPayload{}},
 	{kind: "result.recorded", sample: model.CheckResultEventPayload{}, repoHandling: "owned by the check's issue (issue_key); commit_sha is the attested commit hash on the check result, not a copied repository row"},
 	{kind: "result.retracted", sample: model.CheckResultRetractedEventPayload{}, repoHandling: "owned by the check's issue (issue_key); commit_sha is the retracted check result's commit hash, not a copied repository row"},

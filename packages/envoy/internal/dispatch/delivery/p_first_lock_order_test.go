@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -245,7 +244,7 @@ func TestMoveParentRowAcquiresSortedPullRequestLocksBeforeRowLocks(t *testing.T)
 	for candidate := 710; candidate < 780; candidate++ {
 		var forkKey, parentKey int64
 		if err := pool.QueryRow(ctx, `
-			select `+refs.PullRequestHeadLockKeyOf("$1")+`, `+refs.PullRequestHeadLockKeyOf("$2")+`
+			select `+store.PullRequestHeadLockKeyOf("$1")+`, `+store.PullRequestHeadLockKeyOf("$2")+`
 			from (values ($3::bigint)) pr(number)
 		`, forkRepo, parentRepo, candidate).Scan(&forkKey, &parentKey); err != nil {
 			t.Fatalf("compute lock keys for #%d: %v", candidate, err)
@@ -308,8 +307,8 @@ func TestMoveParentRowAcquiresSortedPullRequestLocksBeforeRowLocks(t *testing.T)
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, lowHolder, moverPID, done); answeredEarly {
 		t.Fatalf("moveParentRow finished (moved %v, err %v) while destination P was held", early.moved, early.err)
 	}
-	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID); held != 1 {
-		t.Fatalf("moveParentRow holds %d advisory lock(s) while waiting on lower key; want the shared one of its evidence alone (must lock in sorted key order)", held)
+	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID); held != 0 {
+		t.Fatalf("moveParentRow holds %d advisory lock(s) while waiting on lower key; want 0 (must lock in sorted key order)", held)
 	}
 	if holdsTransactionID(t, pool, moverPID) {
 		t.Fatal("moveParentRow holds a transaction id while waiting on lower P")
@@ -340,8 +339,8 @@ func TestMoveParentRowAcquiresSortedPullRequestLocksBeforeRowLocks(t *testing.T)
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, highHolder, moverPID, done); answeredEarly {
 		t.Fatalf("moveParentRow finished (moved %v, err %v) while source P was held", early.moved, early.err)
 	}
-	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID); held != 2 {
-		t.Fatalf("moveParentRow holds %d advisory lock(s) while waiting on higher P, want the shared one of its evidence and its lower P lock", held)
+	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID); held != 1 {
+		t.Fatalf("moveParentRow holds %d advisory lock(s) while waiting on higher P, want its lower P lock alone", held)
 	}
 	if holdsTransactionID(t, pool, moverPID) {
 		t.Fatal("moveParentRow holds a transaction id while waiting on higher P")

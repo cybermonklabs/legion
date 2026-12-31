@@ -42,14 +42,15 @@ const (
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
 	jobEmbedderKeepWarm
+	jobSocketAccessRefresh
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
 	jobOutboxPublisher
 	jobEmbeddingQueue
-	jobItemClaimMarks
 	jobKeyFill
 	jobSessionTuples
+	jobItemClaimMarks
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobSearchItemsWorker
@@ -137,14 +138,15 @@ var jobs = [...]struct {
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
+	jobSocketAccessRefresh:            {"socket access refresh", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
-	jobItemClaimMarks:                 {"pull request claim marks", workerRole, nil, nil},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
 	jobSessionTuples:                  {"session tuples", workerRole, nil, nil},
+	jobItemClaimMarks:                 {"pull request claim marks", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},

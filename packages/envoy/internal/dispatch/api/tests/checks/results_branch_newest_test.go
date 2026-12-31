@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -216,8 +217,9 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		var events int
 		err = rig.rig.Database.Pool.QueryRow(t.Context(), `
 			select count(*) from events where issue_key = $1 and type = 'result.superseded'
-				and payload->>'result_id' = $2 and payload->>'supersedes' = $3`,
-			rig.issue, pass.ID, fail.ID).Scan(&events)
+				and payload = jsonb_build_object('result_id', $2::text, 'supersedes', $3::text,
+					'check_block_id', 'c9', 'commit_sha', $4::text)`,
+			rig.issue, pass.ID, fail.ID, branchNewestC).Scan(&events)
 		if err != nil || events != 1 {
 			t.Fatalf("supersession wake events = %d, err=%v, want one after the original write and retry", events, err)
 		}
@@ -626,7 +628,6 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 	pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
 		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
 
-	annotator, backend := testserver.OneConnectionHandler(t, rig.rig.Deps)
 	reachedGitHub := make(chan struct{})
 	ctx := testwait.Context(t)
 	gate, releaseGitHub := context.WithCancel(ctx)
@@ -638,7 +639,7 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 	}
 	rig.rig.Github.Mu.Unlock()
 	pending := apitest.StartRequest(func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, annotator, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession",
+		return apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession",
 			apitest.SupersessionBody(fail.ID, "The repaired environment passed the same check."), "alice")
 	})
 	select {
@@ -649,14 +650,17 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation did not reach GitHub")
 	}
 
-	var held bool
-	if err := rig.rig.Database.Pool.QueryRow(ctx, `select exists (select from pg_locks l where l.granted and l.pid = $3 and `+apitest.IssueOwnerLockKey+`)`,
-		store.IssueOwner(rig.issue).LockKey(), int64(store.OwnerLockNamespace), backend).Scan(&held); err != nil {
-		t.Fatal(err)
-	}
-	if held {
-		t.Fatal("the annotation held the issue lock while waiting for GitHub")
-	}
+	beforeAnIdleHolderEnds := time.Now().Add(store.IdleTransactionTimeout / 2)
+	testwait.Eventually(t, "the issue's lock is free while the annotation waits for GitHub", func() bool {
+		free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !free && time.Now().After(beforeAnIdleHolderEnds) {
+			t.Fatal("the annotation held the issue lock while waiting for GitHub")
+		}
+		return free
+	})
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",
 		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
 	releaseGitHub()

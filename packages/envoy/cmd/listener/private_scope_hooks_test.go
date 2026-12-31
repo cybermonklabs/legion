@@ -69,7 +69,7 @@ func TestAHolderWithACachedRegistrationAndNoRevisionIsStillHidden(t *testing.T) 
 		named  []string
 		hidden bool
 	}{{[]string{"INFRA"}, true}, {[]string{"INFRA", "PRIV"}, false}} {
-		hold := &privateHold{named: row.named, source: listedCopy("PRIV")}
+		hold := &privateHold{allowed: row.named, source: listedCopy("PRIV")}
 		if hidden, err := hold.hidesHolder(sessions, rig.deps.known, holder, read); err != nil || hidden != row.hidden {
 			t.Errorf("a caller naming %v sees hidden %t (%v), want %t", row.named, hidden, err, row.hidden)
 		}

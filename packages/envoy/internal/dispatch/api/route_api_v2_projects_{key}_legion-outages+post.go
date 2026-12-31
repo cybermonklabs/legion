@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay:    core.ReplayKeptOrRecovered(s, (&server{Server: s}).replayOutage),
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectInputRefusal, core.TransactionPastBoundRefusal,
+			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectInputRefusal, graphMovedRefusal, core.TransactionPastBoundRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
 			{Condition: apicode.OutageIssueWithoutGrant, Code: apicode.IssueCreateScopeRequired},

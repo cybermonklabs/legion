@@ -6,11 +6,10 @@ import (
 )
 
 type repositoryLink struct {
-	rows             string
-	project          string
-	repository       string
-	held             string
-	index, migration string
+	rows       string
+	project    string
+	repository string
+	held       string
 }
 
 func (l repositoryLink) tableIndex() tableIndex {
@@ -34,6 +33,12 @@ func GitHubItemOfLink(url string) string {
 	return "substring(lower(" + url + `) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
 }
 
+// GitHubItemNamed is GitHubItemOfLink without the .git that can end the repository's name, so that every address of one
+// pull request or issue gives one text.
+func GitHubItemNamed(url string) string {
+	return "regexp_replace(" + GitHubItemOfLink(url) + `, '\.git(/(?:issues|pull)/[0-9]+)$', '\1')`
+}
+
 var (
 	repositoryOpenings = []repositoryLink{
 		{rows: "public.projects naming_project", project: "naming_project.key", repository: "naming_project.default_repo"},
@@ -41,22 +46,21 @@ var (
 		{rows: "public.spec_sources naming_spec", project: "naming_spec.project_key", repository: "lower(naming_spec.repo)"},
 		{
 			rows: "public.issues naming_issue", project: "naming_issue.project_key", repository: "lower(naming_issue.repo)",
-			held: "naming_issue.repo is not null", index: "issues_repo_project", migration: "20261227134623",
+			held: "naming_issue.repo is not null",
 		},
 	}
 	repositoryNamings = append(slices.Clone(repositoryOpenings),
 		repositoryLink{
 			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.repo)",
-			held: "naming_head.issue_key is not null", index: "pull_request_heads_repo_project", migration: "20261227134619",
+			held: "naming_head.issue_key is not null",
 		},
 		repositoryLink{
 			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.read_via)",
-			held:  "naming_head.issue_key is not null and naming_head.read_via is not null",
-			index: "pull_request_heads_read_via_project", migration: "20261227134620",
+			held: "naming_head.issue_key is not null and naming_head.read_via is not null",
 		},
 		repositoryLink{
 			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
-			held: "naming_delivery.issue_key is not null", index: "delivery_pull_requests_repo_project",
+			held: "naming_delivery.issue_key is not null",
 		},
 		repositoryLink{
 			rows: "public.pull_request_closes naming_close", project: issueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
@@ -66,7 +70,7 @@ var (
 		},
 		repositoryLink{
 			rows: "public.check_results naming_result", project: issueProject("naming_result.check_issue_key"), repository: "lower(naming_result.commit_repo)",
-			held: "naming_result.commit_repo is not null", index: "check_results_commit_repo_project", migration: "20261227134622",
+			held: "naming_result.commit_repo is not null",
 		},
 		repositoryLink{
 			rows: `public.merge_window_stack_lending naming_stack
@@ -121,13 +125,6 @@ func (l repositoryLink) pairs(repositories string) string {
 		where = l.where()
 	}
 	return "\n\t\tselect " + l.project + ", " + l.repository + " from " + l.rows + "\n\t\t" + where
-}
-
-// RepositoryOpeningSQL returns the CTE opening (project, repository): each project beside a repository that it holds as
-// its default repository, a source or an issue's repository. It reads repositories as RepositoryNamingSQL does.
-func RepositoryOpeningSQL(repositories string) string {
-	return "opening (project, repository) as (" +
-		armsOf(repositoryOpenings, func(l repositoryLink) string { return l.pairs(repositories) }) + "\n\t)"
 }
 
 // RepositoryNamingSQL returns the CTE naming (project, repository): each project beside a repository that it names by

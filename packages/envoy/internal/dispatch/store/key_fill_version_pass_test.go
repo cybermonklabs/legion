@@ -53,7 +53,7 @@ func TestTheVersionPassRunsBesideTheKeyFill(t *testing.T) {
 
 	everyBuildReads := func(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 	pass := func() versions.PassReport {
-		report, err := versions.Pass(ctx, store.Pool, everyBuildReads, versions.PassLimits{Documents: 4, Rows: 12, TextBytes: 1 << 20}, discardLog)
+		report, err := versions.Pass(ctx, store.Pool, everyBuildReads, ExecLockWait, versions.PassLimits{Documents: 4, Rows: 12, TextBytes: 1 << 20}, discardLog)
 		if err != nil || report.Failed != 0 {
 			t.Errorf("a call of the pass beside the fill ends with %v and %d failed documents %v", err, report.Failed, report.FailedArtifacts)
 		}

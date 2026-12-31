@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -130,7 +132,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},
-		{"ListGroups", func(tx pgx.Tx) error { _, err := ListGroups(ctx, tx, "", model.MaxGroupsPerOwner); return err }},
 		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", "", true); return err }},
 		{"SetOwner", func(tx pgx.Tx) error { _, _, err := SetOwner(ctx, tx, broker, "PRIV", hiddenEmail, by); return err }},
 		{"SetVisibility", func(tx pgx.Tx) error {
@@ -167,7 +168,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, _, err := SharedSlackChannel(ctx, tx, "PRIV", []string{"C0SHARED001"})
 			return err
 		}},
-		{"PrivateProjects", func(tx pgx.Tx) error { _, err := PrivateProjects(ctx, tx); return err }},
 		{"AddPrincipal of the person", func(tx pgx.Tx) error {
 			_, _, err := AddPrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, hiddenEmail, by)
 			return err

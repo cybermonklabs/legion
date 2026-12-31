@@ -43,7 +43,7 @@ const openRoleRules = withClosedRelations + `, reached as (
 const openRoleFaultsSQL = openRoleRules + `
 	select c.relname::text || ' lacks the policy that opens it' from pg_catalog.pg_class c
 	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
-		and ` + servesRequests + `
+		and ` + policyServesRequests + `
 		and has_any_column_privilege('dispatch_app', c.oid, 'SELECT, INSERT, UPDATE') and not exists (select from reached where reached.oid = c.oid and opens)
 	union all
 	select name || ' is closed, and ' || rule || ' names dispatch_open' from reached join closed using (oid) where by_name

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -13,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const valueLockOnLinkReads = `create function public.link_reads_take_the_lock() returns trigger language plpgsql as $$ begin
-		perform pg_advisory_xact_lock_shared(1397052244, hashtext('pull_request_items ' || new.repo || '#' || new.number));
+var valueLockOnLinkReads = `create function public.link_reads_take_the_lock() returns trigger language plpgsql as $$ begin
+		perform pg_advisory_xact_lock_shared(` + fmt.Sprint(store.ValueLockNamespace) + `, ` + store.ValueLockKey("pull_request_items", "new.repo || '#' || new.number") + `);
 		return new;
 	end $$;
 	create trigger link_reads_take_the_lock before insert on public.pull_request_link_reads for each row execute function public.link_reads_take_the_lock()`

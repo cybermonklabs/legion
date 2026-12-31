@@ -233,21 +233,8 @@ func (w *DriveWorld) startPersonalPair(t *testing.T) {
 
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	connections := store.NewGitHubConnections(w.Raw.Pool, apitest.TestSigningKey)
-	nonce := uuid.NewString()
-	if err := connections.StartLink(ctx, nonce, apitest.DrivePerson, apitest.DrivePrincipal, time.Hour); err != nil {
-		t.Fatalf("start the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	claim, err := connections.ClaimLink(ctx, nonce, apitest.DrivePerson, apitest.DrivePrincipal, time.Hour)
-	if err != nil {
-		t.Fatalf("claim the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	tokens := githuboauth.Tokens{AccessToken: "replaced-access-token-not-a-secret", RefreshToken: apitest.DriveRefreshToken, AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun}
-	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens, nil); err != nil {
-		t.Fatalf("complete the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	expired, err := w.Raw.Pool.Exec(ctx, `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
+	apitest.LinkGitHubAccount(t, w.Raw, apitest.DrivePerson, apitest.DrivePrincipal, "replaced-access-token-not-a-secret", apitest.DriveRefreshToken)
+	expired, err := w.Raw.Pool.Exec(context.Background(), `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
 		where issuer = $1 and subject = $2`, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 	if err != nil || expired.RowsAffected() != 1 {
 		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", apitest.DrivePerson, expired.RowsAffected(), err)

@@ -102,7 +102,7 @@ var batchCommitsLock = ciCommits + fmt.Sprintf(`select pg_advisory_xact_lock_sha
 	) named`, store.ValueLockNamespace, store.ValueLockKey("pull_request_item_heads", "head_sha"))
 
 func lockHeadRows(ctx context.Context, tx pgx.Tx, rows ciRows) error {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	store.QueueLockWait(batch, "current and former heads", ciCommits+`select 1 from pull_request_heads p join (
 			select h.repo, h.number from commits c
 				join pull_request_heads h on lower(h.repo) = c.repo and h.head_sha = c.head_sha
@@ -135,7 +135,7 @@ func lockHeadRows(ctx context.Context, tx pgx.Tx, rows ciRows) error {
 	store.QueueLockWait(batch, "stagings", ciCommits+`select 1 from commits c
 			join merge_bot_stagings p on p.sha = c.head_sha and lower(p.repo) = c.repo
 		order by p.repo, p.id for key share of p`, rows.kinds, rows.ids, rows.repos, rows.shas)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return fmt.Errorf("cievents: lock the pull requests of %d CI rows: %w", len(rows.kinds), err)
 	}
 	return nil

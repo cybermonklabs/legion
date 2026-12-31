@@ -82,10 +82,10 @@ const lockItemHeads = `
 	order by h.repo for no key update`
 
 func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
-	if !budget.reserve(maxAttributionCalls) {
+	if !budget.reserve(observedItemReadCalls) {
 		return nil
 	}
-	defer budget.settle(maxAttributionCalls, maxAttributionCalls)
+	defer budget.settle(observedItemReadCalls, observedItemReadCalls)
 	_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, itemSpelling(pull.Repo), pull.Number, now, false)
 	return err
 }
@@ -150,7 +150,7 @@ const (
 
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
-	if !head.itemWordsRefused && (evidence == nil || !evidence.whole || !strings.EqualFold(evidence.check.facts.Repo, head.Repo)) {
+	if !head.itemWordsRefused && !evidence.readWhole(head.Repo) {
 		return nil
 	}
 	settle := markItemClaims
@@ -179,7 +179,8 @@ func storeItemWords(ctx context.Context, tx pgx.Tx, repo string, number int, wor
 	tag, err := tx.Exec(ctx, `
 		update pull_request_items i
 		set own_inputs = $4::jsonb || jsonb_build_object('read_inputs_digest', h.read_inputs_digest),
-			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null
+			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null,
+			own_issue_keys = case when i.own_claims_unread or i.own_words_unread is true then i.own_issue_keys else '{}' end
 		from pull_request_heads h
 		where i.repo = $1 and i.number = $3 and h.repo = $2 and h.number = $3
 			and h.head_sha = $5 and h.base_ref = $6 and h.head_ref = $7 and h.title = $8 and h.event_at is not distinct from $9::timestamptz`,
@@ -276,9 +277,6 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
 	var written headWritten
 	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
 		spelling := itemSpelling(pull.Repo)

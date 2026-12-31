@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,7 +19,7 @@ func TestAStoreUnderALockBudgetGivesUpWithIt(t *testing.T) {
 	t.Parallel()
 	for _, held := range []struct{ name, statement string }{
 		{"the pull request's own lock", fmt.Sprintf(`select pg_advisory_xact_lock(%s) from (values (%d)) pr(number)`,
-			refs.PullRequestHeadLockKeyOf("'"+gadgetsRepo+"'"), lockedPullRequest)},
+			store.PullRequestHeadLockKeyOf("'"+gadgetsRepo+"'"), lockedPullRequest)},
 		{"the repository's correction lock", fmt.Sprintf(`select pg_advisory_xact_lock(hashtextextended('dispatch.repository-default-branch:' || lower('%s'), 0))`, gadgetsRepo)},
 		{"the delivery evidence lock", `select pg_advisory_xact_lock(hashtext('dispatch-delivery-evidence-deployment'), 0)`},
 		{"the lock on its number", storesHead.between},

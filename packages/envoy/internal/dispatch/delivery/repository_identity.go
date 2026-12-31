@@ -57,7 +57,8 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 		}
 		owner, name, err := refs.SplitGitHubRepo(full)
 		if err != nil {
-			return err
+			through, visited = full, visited+1
+			continue
 		}
 		token, readErr := r.github.RepositoryToken(readCtx, owner, name)
 		var repository githubapp.Repository

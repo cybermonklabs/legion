@@ -3,6 +3,7 @@ package eventidtest
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"strings"
 	"unicode"
@@ -26,7 +27,7 @@ func walkSQL(sql string, visitor *Visitor) error {
 	walker := sqlWalker{visitor: visitor}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
-		if err := walker.walkSQLValue(readTree(statement.stmt)); err != nil {
+		if err := walker.walkSQLValue(statement.stmt); err != nil {
 			return err
 		}
 	}
@@ -119,7 +120,11 @@ type sqlWalker struct {
 // readNestedSQL walks the nested text sql. An ordinary error leaves the caller free to choose its
 // fallback; a parserPanicError must be returned without retrying or reporting unreadable SQL.
 func (w *sqlWalker) readNestedSQL(sql string) error {
-	return walkSQL(sql, w.visitor)
+	walk := func() error { return walkSQL(sql, w.visitor) }
+	if w.visitor.NestedSQL == nil {
+		return walk()
+	}
+	return w.visitor.NestedSQL(sql, walk)
 }
 
 func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
@@ -133,18 +138,61 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 }
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
-func (w *sqlWalker) walkSQLValue(value treeValue) error {
-	for index, held := range value.values {
-		if value.names != nil {
-			if err := w.visitNode(value.names[index], held.raw); err != nil {
-				return err
-			}
-		}
-		if err := w.walkSQLValue(held); err != nil {
+func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
+	nodes, err := treeNodes(tree)
+	if err != nil {
+		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
+	}
+	for _, node := range nodes {
+		if err := w.visitNode(node.kind, node.body); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+type treeNode struct {
+	kind string
+	body json.RawMessage
+}
+
+func treeNodes(tree json.RawMessage) ([]treeNode, error) {
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(tree),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	var nodes []treeNode
+	var read func() error
+	read = func() error {
+		kind := decoder.PeekKind()
+		if kind != '{' && kind != '[' {
+			return decoder.SkipValue()
+		}
+		if _, err := decoder.ReadToken(); err != nil {
+			return err
+		}
+		for next := decoder.PeekKind(); next != '}' && next != ']'; next = decoder.PeekKind() {
+			if kind == '[' {
+				if err := read(); err != nil {
+					return err
+				}
+				continue
+			}
+			name, err := decoder.ReadToken()
+			if err != nil {
+				return err
+			}
+			at := len(nodes)
+			nodes = append(nodes, treeNode{kind: name.String()})
+			start := decoder.InputOffset()
+			if err := read(); err != nil {
+				return err
+			}
+			nodes[at].body = bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
+		}
+		_, err := decoder.ReadToken()
+		return err
+	}
+	err := read()
+	return nodes, err
 }
 
 // holdsWholeName reports whether text holds name with no ASCII letter, digit or underscore on
@@ -407,7 +455,7 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	outer, outerTree := w.integerVars, w.plpgsqlTree
 	w.integerVars, w.plpgsqlTree = vars, json.RawMessage(tree)
 	defer func() { w.integerVars, w.plpgsqlTree = outer, outerTree }()
-	return w.walkPLValue(readTree(json.RawMessage(tree)))
+	return w.walkPLValue(json.RawMessage(tree))
 }
 
 // plpgsqlFunction is what the walker reads of one routine of a parsed PL/pgSQL tree: its datums,
@@ -593,27 +641,33 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 	return pgquery.Scan(input)
 }
 
-func (w *sqlWalker) walkPLValue(value treeValue) error {
-	for index, held := range value.values {
-		var kind string
-		if value.names != nil {
-			kind = value.names[index]
+func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
+	if object, ok := objectFields(raw); ok {
+		for kind, body := range object {
+			var err error
+			switch kind {
+			case "PLpgSQL_stmt_dynexecute":
+				err = w.readDynamicField(body, "query", true)
+			case "PLpgSQL_stmt_dynfors":
+				err = w.readDynamicField(body, "query", false)
+			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
+				err = w.readDynamicField(body, "dynquery", false)
+			case "PLpgSQL_expr":
+				err = w.readPLExpression(body)
+			default:
+				err = w.walkPLValue(body)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		var err error
-		switch kind {
-		case "PLpgSQL_stmt_dynexecute":
-			err = w.readDynamicField(held.raw, "query", true)
-		case "PLpgSQL_stmt_dynfors":
-			err = w.readDynamicField(held.raw, "query", false)
-		case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-			err = w.readDynamicField(held.raw, "dynquery", false)
-		case "PLpgSQL_expr":
-			err = w.readPLExpression(held.raw)
-		default:
-			err = w.walkPLValue(held)
-		}
-		if err != nil {
-			return err
+		return nil
+	}
+	if list, ok := rawList(raw); ok {
+		for _, value := range list {
+			if err := w.walkPLValue(value); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -638,7 +692,7 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 	}
 	for field, value := range fields {
 		if field != name {
-			if err := w.walkPLValue(readTree(value)); err != nil {
+			if err := w.walkPLValue(value); err != nil {
 				return err
 			}
 		}
@@ -1083,18 +1137,15 @@ func formatSpecifierStandsAlone(template string, index int) bool {
 	return before && after
 }
 
-func functionName(raw json.RawMessage) (string, bool) {
-	parts, ok := rawList(raw)
-	if !ok || len(parts) == 0 {
-		return "", false
-	}
+func functionName(raw json.RawMessage) string {
+	parts, _ := rawList(raw)
 	name := ""
 	for _, part := range parts {
 		if name = rawStringValue(part); name == "" {
-			return "", false
+			return ""
 		}
 	}
-	return strings.ToLower(name), true
+	return strings.ToLower(name)
 }
 
 // functionIs reports whether a function name's parts are exactly want. The parser has already

@@ -5,6 +5,7 @@ package issues_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -666,6 +667,19 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
+var migrationsReadByHand = map[string]string{
+	"20261230134816_delivery_freshness_error_text.down.sql": "daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2",
+	"20261230134816_delivery_freshness_error_text.up.sql":   "079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a",
+}
+
+func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
+	sum := sha256.Sum256([]byte(sql))
+	if migrationsReadByHand[name] == hex.EncodeToString(sum[:]) {
+		return nil
+	}
+	return report.unresolved
+}
+
 func requireNoMigrationWritesAProjection(t *testing.T) {
 	t.Helper()
 	migrations := store.Migrations()
@@ -734,7 +748,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
 			actualDynamic = append(actualDynamic, name+": "+dyn.command)
 		}
-		for _, unresolved := range report.unresolved {
+		for _, unresolved := range unresolvedDynamicSQL(name, suspect.sql, report) {
 			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
 				continue
@@ -1345,7 +1359,7 @@ var (
 	searchReadFiles   = []string{searchCandidatesFile, searchBuiltinCandidatesFile}
 	judgedSearchReads = map[string]string{
 		"dispatch_search_items_policy":       "3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363",
-		"dispatch_search_items_statement":    "cb259d41d00c51f632a84fb792a83c0967696000598b2b96b63fbc1084a9b31f",
+		"dispatch_search_items_statement":    "daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
 		"dispatch_search_items":              "5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e",
 		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
 		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
@@ -1490,6 +1504,39 @@ func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 						t.Fatalf("changed operand was admitted: %+v", report.dynamicResolved)
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files run the definition that
+// delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body writes no projected
+// table. The guard can't read a definition from the catalog, so it holds each file to the text that was read.
+func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
+	t.Parallel()
+	for name := range migrationsReadByHand {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := string(body)
+			changed := strings.Replace(read, "  return null;", "  delete from comments;\n  return null;", 1)
+			if changed == read {
+				t.Fatal("the control puts no other text into the block")
+			}
+			for _, text := range []struct {
+				sql        string
+				unresolved int
+			}{{read, 0}, {changed, 1}} {
+				report, err := inspectSQLForProjectionWrites(text.sql)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := unresolvedDynamicSQL(name, text.sql, report); len(got) != text.unresolved {
+					t.Errorf("unresolved dynamic SQL %v, want %d for\n%s", got, text.unresolved, text.sql)
+				}
 			}
 		})
 	}

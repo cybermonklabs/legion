@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,8 +26,8 @@ func TestItemClaimMarksRawIdentityMoveKeepsBothItemsHeadProvenance(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/original", 17)
-	claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/moved", 18)
+	claimMarkExec(t, holder, store.PullRequestHeadLock, "acme/original", 17)
+	claimMarkExec(t, holder, store.PullRequestHeadLock, "acme/moved", 18)
 	claimMarkExec(t, database.Pool, `update pull_request_heads set repo = 'Acme/Moved.git', number = 18,
 		head_sha = 'moved-head', head_ref = 'moved-branch' where repo = 'Acme/Original.git' and number = 17`)
 	claimMarkExec(t, database.Pool, `delete from pull_request_heads where repo = 'Acme/Moved.git' and number = 18`)
@@ -93,7 +92,7 @@ func TestItemClaimMarksDeferredOwnHeadInsertDeleteRetainsCanonicalOwnKeys(t *tes
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	claimMarkExec(t, holder, refs.PullRequestHeadLock, gadgetsRepo, 905)
+	claimMarkExec(t, holder, store.PullRequestHeadLock, gadgetsRepo, 905)
 	claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source)
 		values ($1, 905, 'own-deferred', 'hidden-work', 'main', 'open', $2, 'title')`, gadgetsRepo, hiddenIssue)
 	claimMarkExec(t, rig.pool, `delete from pull_request_heads where repo = $1 and number = 905`, gadgetsRepo)
@@ -113,6 +112,16 @@ func (r *itemProtectionRig) spelledHead(t *testing.T, repo string, number int, s
 	t.Helper()
 	claimMarkExec(t, r.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
 		values ($1, $2, $3, 'work', 'main', 'open', $4, 'branch')`, repo, number, sha, issue)
+}
+
+func (r *itemProtectionRig) readWhole(t *testing.T, repo string, number int, issue string) {
+	t.Helper()
+	claimMarkExec(t, r.pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+		attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		values ($1, $2, 'Work', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'octocat', $3,
+			'{}', '{}', array[$3::text], '{}', '{}', '{}', '{}', $1)`, repo, number, issue)
+	storetest.StoreWholeRead(t, r.pool, repo, number)
 }
 
 func (r *itemProtectionRig) requireSpelledAdmission(t *testing.T, when, repo string, number int, outsider, member bool) {
@@ -168,7 +177,7 @@ func (r *itemProtectionRig) requireUnsettledWrite(t *testing.T, repo string, num
 	t.Helper()
 	r.requireSpelledAdmission(t, "before the write", repo, number, true, true)
 	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
-		claimMarkExec(t, tx, refs.PullRequestHeadLock, repo, number)
+		claimMarkExec(t, tx, store.PullRequestHeadLock, repo, number)
 		write(tx)
 		return nil
 	}); err != nil {
@@ -187,12 +196,13 @@ func (r *itemProtectionRig) requireUnsettledWrite(t *testing.T, repo string, num
 
 func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 	t.Parallel()
+	const privateLink = `insert into issue_external_links (issue_key, url, kind) values ('HIDE-1', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'url')`
 	for _, repo := range []string{"acme/readable", "Acme/Readable.git", "Acme/Readable.git.git"} {
 		for _, write := range []struct {
 			name, statement string
 			hides           bool
 		}{
-			{"a private link", `insert into issue_external_links (issue_key, url, kind) values ('HIDE-1', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'url')`, true},
+			{"a private link", privateLink, true},
 			{"a title that names a private issue", `update pull_request_heads set title = 'HIDE-1: work' where repo = $1 and number = $2`, true},
 			{"a branch that names a private issue", `update pull_request_heads set head_ref = 'legion/HIDE-1' where repo = $1 and number = $2`, true},
 			{"a title that names a readable issue", `update pull_request_heads set title = 'GDGT-501: work' where repo = $1 and number = $2`, false},
@@ -201,6 +211,9 @@ func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 				t.Parallel()
 				rig := newItemProtectionRig(t)
 				rig.spelledHead(t, repo, 19, "readable", rig.own)
+				if write.statement == privateLink {
+					rig.readWhole(t, repo, 19, rig.own)
+				}
 				rig.settle(t)
 				rig.requireUnsettledWrite(t, repo, 19, func(tx pgx.Tx) {
 					claimMarkExec(t, tx, write.statement, repo, 19)
@@ -218,12 +231,7 @@ func TestAnUnsettledWriteHidesAPullRequestThatWasReadable(t *testing.T) {
 			readable := func(t *testing.T, repo string, number int) {
 				t.Helper()
 				rig.spelledHead(t, repo, number, "readable", rig.own)
-				claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
-					attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-					attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-					values ($1, $2, 'Work', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'octocat', $3,
-						'{}', '{}', array[$3::text], '{}', '{}', '{}', '{}', $1)`, repo, number, rig.own)
-				storetest.StoreWholeRead(t, rig.pool, repo, number)
+				rig.readWhole(t, repo, number, rig.own)
 				var claimsUnread, wordsUnread bool
 				var cited []string
 				if err := rig.pool.QueryRow(rig.ctx, `select item_claims_unread, item_words_unread, cited_addresses
@@ -279,6 +287,7 @@ func TestALinkAHeadAndANamingCountForOneItem(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
 	rig.spelledHead(t, "Acme/Pair", 21, "bare", rig.own)
+	rig.readWhole(t, "Acme/Pair", 21, rig.own)
 	rig.spelledHead(t, "Acme/Pair.git.git", 21, "twice", rig.own)
 	rig.settle(t)
 	rig.link(t, hiddenIssue, "https://github.com/acme/pair.git/pull/21")

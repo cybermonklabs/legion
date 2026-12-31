@@ -30,8 +30,8 @@ const maxSites = 8
 // CreatedRoom marked is a take of its row at either end of an edge, as any other take of the row
 // is, and the records keep the class they recorded. An edge from a class to itself is not judged:
 // one statement takes the keys of one row in the order of their hashes, and the dependency locks
-// of several projects are taken in hash order on purpose (api/issue_parent.go). A statement that
-// takes several classes takes their keys in the order of their hashes, so it adds edges both ways
+// of several projects, or of several issue trees, are taken in hash order on purpose. A statement
+// that takes several classes takes their keys in the order of their hashes, so it adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
 // does not; a class it took orders the takes after it as any held class does.
 func NewGraph(records []Record) Graph {
@@ -436,7 +436,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
-// owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
+// owners' lock last (access.recordReachedProjects); a pull request's head write takes its
 // link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
@@ -481,7 +481,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // lock, and a write of the setting takes it exclusive first in its transaction
 // (api.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
-// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
+// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
+// of the wait graph takes the deployment's dependency lock and then, before its rank and owner
+// locks, the locks of the issue trees that it reads and changes.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -498,6 +500,7 @@ var Order = []string{
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
+	DependencyTree.Name,
 	PersonMarks.Name,
 	MachineLoginApprovals.Name,
 	AccessGroupName.Name,

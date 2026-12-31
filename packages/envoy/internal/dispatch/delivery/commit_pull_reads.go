@@ -241,8 +241,8 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 	})
 }
 
-func queueEndOfCommitPullReads(batch *pgx.Batch, repoFull, sha string) {
-	store.QueueExec(batch, "end the read holds of the commit", `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha)
+func queueEndOfCommitPullReads(batch *store.LockBatch, repoFull, sha string) {
+	batch.QueueExec("end the read holds of the commit", `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha)
 }
 
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {

@@ -301,7 +301,8 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 // other unstamped one, so a fleet of test binaries or devbox builds serves one build, and a fleet
 // that mixes stamped and unstamped processes does not. A step whose effect a process of another
 // build would undo or misread waits while this answers false: the check states settler's backlog
-// (api's checkStatesSettler.pass) and the move of the parent pull requests
+// (api's checkStatesSettler.pass), the file text extractor's backlog lane (api's
+// RunFileTextExtractor) and the move of the parent pull requests
 // (delivery.Reconcile.ReadParentPullRequests).
 func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool, error) {
 	live, err := Live(ctx, db)

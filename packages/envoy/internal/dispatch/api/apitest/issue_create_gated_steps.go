@@ -17,6 +17,7 @@ import (
 // HeldStatement holds one statement that contains its match, once Armed, from its end until Let.
 type HeldStatement struct {
 	match   string
+	When    func(context.Context, *pgx.Conn) bool
 	Armed   atomic.Bool
 	Reached chan struct{}
 	release chan struct{}
@@ -34,8 +35,8 @@ func NewHeldStatement(t *testing.T, match string) *HeldStatement {
 
 func (h *HeldStatement) Let() { h.once.Do(func() { close(h.release) }) }
 
-func (h *HeldStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, h.match) && h.Armed.CompareAndSwap(true, false) {
+func (h *HeldStatement) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, h.match) && (h.When == nil || h.When(ctx, conn)) && h.Armed.CompareAndSwap(true, false) {
 		return context.WithValue(ctx, heldStatementKey{}, true)
 	}
 	return ctx

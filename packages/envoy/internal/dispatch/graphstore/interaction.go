@@ -173,19 +173,17 @@ var QuestionRowLockSQL = `select 1 from going_requests where id = ` + store.Cano
 // that node to take. Frames and the sweep (api's lockGoingRun) and the backfill's passes over
 // frames and runs whose rows are gone (graphcensus' writeRunFrames and writeGoneRun) begin with
 // it. Each wait lifts the session's default statement_timeout for its statement alone and keeps
-// any bound the transaction set of its own (store.QueueLiftDefaultStatementTimeout), since a
+// any bound the transaction set of its own (store.QueueLockWait), since a
 // writer of the run ahead holds the rows through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	store.QueueLockWait(batch, "", QuestionRowLockSQL, run)
 	held := false
-	restore := store.QueueLiftDefaultStatementTimeout(batch)
-	batch.Queue(NodeRowLockSQL, KindInteraction, run).Exec(func(taken pgconn.CommandTag) error {
+	store.QueueLockWait(batch, "", NodeRowLockSQL, KindInteraction, run).Exec(func(taken pgconn.CommandTag) error {
 		held = taken.RowsAffected() == 1
 		return nil
 	})
-	restore()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return false, fmt.Errorf("lock the question and the interaction node of run %s: %w", run, err)
 	}
 	return held, nil

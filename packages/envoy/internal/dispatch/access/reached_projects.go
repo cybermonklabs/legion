@@ -14,7 +14,7 @@ func recordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if err := store.ExecLockWait(ctx, tx, store.SessionOwnersLock, people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`
@@ -30,12 +30,6 @@ func lostProjectSQL(join, who, projectAlias string) string {
 		left join people tied_person on tied_person.email = tied.login
 		where ` + who + `
 			and not coalesce(` + accessrule.PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
-}
-
-func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + accessrule.SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login ` + people + `
-		order by tied.login offset 0) as lost`
 }
 
 func insertReachedSQL(key, lost string) string {

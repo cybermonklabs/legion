@@ -1,9 +1,6 @@
 -- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.
--- Pull request item-claim metadata and retained protection records.
--- Keeps known claim issue keys and unread uncertainty on pull_request_heads and
--- delivery_pull_requests so raw writes, link edits and older builds maintain complete item claims
--- atomically, while retaining authenticated PR-kind and current/former head protection across
--- close, reopen and raw head deletion without changing pull_request_former_heads semantics.
+-- The issues that claim each pull request, and the commits it had. Both stay after its live head is deleted.
+-- Triggers keep them, so that they hold for a server of the release before and for a write by hand too.
 set local lock_timeout = '500ms';
 
 create table public.pull_request_items (
@@ -19,7 +16,7 @@ create table public.pull_request_items (
     item_words_unread boolean not null default false,
     -- The keys that the words name and no issue has. An issue that is created later finds the pull request by them.
     unfound_issue_keys text[] not null default '{}',
-    -- Each address that the words cite, in lower case. A link that is made or removed later finds the pull request by them.
+    -- Each GitHub issue that the words cite, as owner/name/issues/7. A link that is made or removed later finds the pull request by them.
     cited_addresses text[] not null default '{}',
     own_issue_keys text[] not null default '{}',
     own_claims_unread boolean not null default false,
@@ -129,7 +126,7 @@ begin
     );
     if v_left <> '{}' then
         v_left := v_left || (select c.unfound_issue_keys from public.pull_request_item_claims(v_repo, p_number) c);
-        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issues ' || nullif(value, '')) as key from (select distinct value from unnest(v_left) value) held order by value) named;
+        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issues') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_left) value order by key) named;
     end if;
     -- A new item takes its claims with its first keys. A later update of them would stamp every row about the pull request.
     -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
@@ -170,11 +167,27 @@ begin
             where held.repo = i.repo and held.number = i.number and held.head_sha = i.head_sha and held.read_via = through.read_via)
     on conflict do nothing;
     update public.pull_request_items i
-    set own_issue_keys = array(select distinct k.key from (
-            select unnest(i.own_issue_keys) as key
-            union all
-            select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
-        ) k order by k.key),
+    set own_issue_keys = case
+            -- The write that left these keys can be the one that read the pull request whole.
+            when not i.own_claims_unread and i.own_words_unread is not true
+                and not exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean, own_words_unread boolean) where w.own_unread or w.own_words_unread)
+                and exists (
+                    select from public.pull_request_items s
+                    join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
+                    where s.repo = v_repo and s.number = p_number and (s.own_inputs->>'version')::integer = 1
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'
+                    group by s.repo having not bool_or((h.head_sha is distinct from s.own_inputs->>'head_sha'
+            or h.base_ref is distinct from s.own_inputs->>'base_ref'
+            or h.head_ref is distinct from s.own_inputs->>'head_ref'
+            or h.title is distinct from s.own_inputs->>'title'
+            or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')))
+            then '{}'::text[]
+            else array(select distinct k.key from (
+                select unnest(i.own_issue_keys) as key
+                union all
+                select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
+            ) k order by k.key) end,
         own_claims_unread = i.own_claims_unread
             or exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread),
         own_words_unread = case
@@ -372,8 +385,10 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
 -- repository is known or not, and for a pull request from a fork. A citation can only hide a pull request, so a condition
 -- that attribution needs to choose one issue would open it here.
 select coalesce(array_agg(distinct l.issue_key order by l.issue_key), '{}'::text[])
-from unnest($2) cited(url)
-    join public.issue_external_links l on lower(l.url) = lower(cited.url)
+from unnest(array(select regexp_replace(substring(lower(cited.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from unnest($2) cited(url))) named(item)
+    join public.issue_external_links l on substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[
+        case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
+        regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')])
 $$;
 
 create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
@@ -437,7 +452,17 @@ with norm as (
     select b.issue_key
     from public.workflow_task_pull_requests b cross join norm n
     where b.repo = n.repo and b.number = p_number
-), decision as materialized (
+), cited as materialized (
+    select k.issue_key, bool_and(w.late) as late
+    from norm n
+    cross join (
+        select cited_issues, false as late from words
+        union all
+        select attribution_cited_issues, true from deliveries where unread
+    ) w
+    cross join lateral unnest(public.pull_request_item_cited_keys(n.repo, w.cited_issues)) k(issue_key)
+    group by k.issue_key
+), stored as materialized (
     select
         exists (select from heads) as has_heads,
         exists (select from heads) or exists (select from deliveries) or exists (select from kept where observed) as observed,
@@ -469,12 +494,14 @@ with norm as (
                     )
                 )
             else false
-        end as own_decided,
-        (
-            exists (select from heads where attribution_source in ('external_link', 'github_issue_link', 'task_binding'))
-            or (not exists (select from heads) and exists (select from deliveries where issue_key is not null))
-            or exists (select from linked)
-        ) as is_linked
+        end as own_decided
+), decision as materialized (
+    -- Its own words count only against a GitHub issue that the pull request cites.
+    select s.*, exists (select from linked)
+        or exists (select from heads where attribution_source in ('external_link', 'github_issue_link', 'task_binding'))
+        or not s.own_decided and (exists (select from cited)
+            or not s.has_heads and exists (select from deliveries where issue_key is not null)) as is_linked
+    from stored s
 ), claim_words as materialized (
     select * from words
     union all
@@ -500,10 +527,11 @@ with norm as (
     from heads h
     cross join decision dec
     cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
-    -- Until every word was read once, a push takes back no key that an older commit named.
+    -- GitHub cuts a long list of commits off. So until the head that stands was read whole, a push takes back no key that an
+    -- older commit named.
     cross join lateral unnest(
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-        || case when h.commits_current or not dec.words_read then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+        || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
     where not dec.words_present
     union
@@ -511,7 +539,7 @@ with norm as (
     from kept
     cross join decision dec
     cross join lateral unnest(kept.own_issue_keys) k(key)
-    where not dec.has_heads or not dec.words_read
+    where not dec.has_heads or not dec.words_present
 ), own_named (issue_key) as (
     select distinct i.key
     from raw_own r
@@ -523,18 +551,14 @@ with norm as (
     union
     select lk.issue_key from linked lk
     union
-    select k.issue_key
-    from claim_words w
-    cross join norm n
-    cross join decision dec
-    cross join lateral unnest(public.pull_request_item_cited_keys(n.repo, w.cited_issues)) k(issue_key)
-    where not dec.own_decided
+    select c.issue_key from cited c cross join decision dec
+    where not dec.own_decided and not (c.late and dec.has_heads and dec.words_read)
     union
     select issue_key from own_named
 )
 select
     coalesce((select array_agg(distinct issue_key order by issue_key) from claimed where issue_key is not null), '{}'::text[]) as issue_keys,
-    (not dec.own_decided and not dec.words_read and dec.observed and dec.is_linked)
+    (not dec.words_read and dec.observed and dec.is_linked)
         or (not dec.has_heads and dec.kept_unread) as unread,
     dec.own_decided or exists (select from own_named) as own_claimed,
     case when dec.words_read then not dec.has_heads and dec.kept_words_unread
@@ -542,12 +566,12 @@ select
     end as words_unread,
     array(select r.issue_key from raw_own r
         where not exists (select from public.issues i where i.key = r.issue_key) order by r.issue_key) as unfound_issue_keys,
-    array(select distinct lower(c.url) from (
+    array(select distinct regexp_replace(substring(lower(c.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from (
             select d.attribution_cited_issues as urls from deliveries d
             union all
             select array(select jsonb_array_elements_text(s.own_inputs->'inputs'->'CitedIssues')) from saved s
             where jsonb_typeof(s.own_inputs->'inputs'->'CitedIssues') = 'array'
-        ) cited cross join lateral unnest(cited.urls) c(url) order by 1) as cited_addresses
+        ) cited cross join lateral unnest(cited.urls) c(url) where substring(lower(c.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null order by 1) as cited_addresses
 from decision dec
 $$;
 
@@ -574,10 +598,13 @@ begin
     -- An issue or a link that is being stored finds the keys and the addresses that the item stores. It cannot find one that
     -- this transaction is about to store.
     if v_unstored <> '{}' or v_uncited <> '{}' then
-        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issues ' || nullif(value, '')) as key from (select distinct value from unnest(v_unstored) value) held order by value) named;
-        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issue_external_links ' || nullif(value, '')) as key from (select distinct value from unnest(v_uncited) value) held order by value) named;
+        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issues') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_unstored) value order by key) named;
+        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_uncited) value order by key) named;
         if exists (select from public.issues i where i.key = any(v_unstored))
-                or exists (select from public.issue_external_links l where lower(l.url) = any(v_uncited)) then
+                or exists (select from unnest(v_uncited) named(item)
+    join public.issue_external_links l on substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[
+        case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
+        regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')])) then
             select * into c from public.pull_request_item_claims(p_repo, p_number);
         end if;
     end if;
@@ -605,8 +632,8 @@ begin
             where not exists (select from public.pull_request_items i
                 where i.repo = claimed.repo and i.number = claimed.number and url = any(i.cited_addresses)))
     into v_unstored, v_uncited;
-    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issues ' || nullif(value, '')) as key from (select distinct value from unnest(v_unstored) value) held order by value) named;
-    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issue_external_links ' || nullif(value, '')) as key from (select distinct value from unnest(v_uncited) value) held order by value) named;
+    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issues') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_unstored) value order by key) named;
+    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_uncited) value order by key) named;
 end $$;
 
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
@@ -692,6 +719,20 @@ begin
                 and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
+        -- A list of commits that replaces another can be cut off. The keys that it lacks stay with the item until a whole read.
+        select coalesce(v_writes, '[]'::jsonb) || coalesce(jsonb_agg(jsonb_build_object('repo', dropped.repo, 'number', dropped.number, 'head_sha', '', 'own_issue_keys', dropped.keys)), '[]'::jsonb)
+        into v_writes
+        from (
+            select gone.repo, gone.number, array_agg(gone.key order by gone.key) as keys
+            from (
+                select regexp_replace(lower(o.repo), '\.git$', '') as repo, o.number, k.key
+                from old_rows o cross join lateral unnest(coalesce(o.commit_keys, '{}'::text[]) || coalesce(o.commit_trailer_keys, '{}'::text[])) k(key)
+                except
+                select regexp_replace(lower(n.repo), '\.git$', ''), n.number, k.key
+                from new_rows n cross join lateral unnest(coalesce(n.commit_keys, '{}'::text[]) || coalesce(n.commit_trailer_keys, '{}'::text[])) k(key)
+            ) gone
+            group by gone.repo, gone.number
+        ) dropped;
         select jsonb_agg(r.gone) into v_removed
         from (
             select apart.gone, bool_or(apart.gone is null) over (partition by apart.repo, apart.number, apart.same) as respelled
@@ -713,7 +754,7 @@ begin
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || case when h.commits_current or n.words_unread then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+                    || case when h.commits_current or not n.words_present then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
                 ) k(key)
                 order by k.key
             ),
@@ -729,6 +770,15 @@ begin
         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named
         cross join lateral (
             select named.repo, h.issue_key is not null and h.attribution_source in ('branch', 'title_body', 'title', 'commit_message') as own_decided,
+                exists (select from public.pull_request_items s
+                    where s.repo = named.repo and s.number = h.number and (s.own_inputs->>'version')::integer = 1
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'
+                        and not (h.head_sha is distinct from s.own_inputs->>'head_sha'
+            or h.base_ref is distinct from s.own_inputs->>'base_ref'
+            or h.head_ref is distinct from s.own_inputs->>'head_ref'
+            or h.title is distinct from s.own_inputs->>'title'
+            or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')) as words_present,
                 not exists (select from public.pull_request_items s
                     where s.repo = named.repo and s.number = h.number and (s.own_inputs->>'version')::integer = 1
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
@@ -830,6 +880,20 @@ begin
                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
                 attribution_head_repo, attribution_inputs_stale from old_rows
         ) d;
+        -- A list of commits that replaces another can be cut off. The keys that it lacks stay with the item until a whole read.
+        select coalesce(v_writes, '[]'::jsonb) || coalesce(jsonb_agg(jsonb_build_object('repo', dropped.repo, 'number', dropped.number, 'head_sha', '', 'own_issue_keys', dropped.keys)), '[]'::jsonb)
+        into v_writes
+        from (
+            select gone.repo, gone.number, array_agg(gone.key order by gone.key) as keys
+            from (
+                select regexp_replace(lower(o.repo), '\.git$', '') as repo, o.number, k.key
+                from old_rows o cross join lateral unnest(coalesce(o.attribution_commit_keys, '{}'::text[]) || coalesce(o.attribution_commit_trailer_keys, '{}'::text[])) k(key)
+                except
+                select regexp_replace(lower(n.repo), '\.git$', ''), n.number, k.key
+                from new_rows n cross join lateral unnest(coalesce(n.attribution_commit_keys, '{}'::text[]) || coalesce(n.attribution_commit_trailer_keys, '{}'::text[])) k(key)
+            ) gone
+            group by gone.repo, gone.number
+        ) dropped;
         select jsonb_agg(r.gone) into v_removed
         from (
             select apart.gone, bool_or(apart.gone is null) over (partition by apart.repo, apart.number, apart.same) as respelled
@@ -881,6 +945,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_custom_plan as $$
 declare
     v_urls text[];
+    v_cited text[];
     v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
@@ -894,6 +959,7 @@ begin
             (select issue_key, url from old_rows except select issue_key, url from new_rows)
         ) l;
     end if;
+    v_cited := array(select distinct regexp_replace(substring(lower(u.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from unnest(v_urls) u(url) where substring(lower(u.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null);
     with urls as materialized (
         select u.url, regexp_match(u.url, '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$') as part from unnest(v_urls) u(url)
     ), direct (repo, number) as (
@@ -903,7 +969,7 @@ begin
     ), affected (repo, number) as (
         select repo, number from direct where number > 0
         union
-        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
+        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_cited)
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -951,8 +1017,8 @@ begin
     with named as materialized (
         select public.item_search_hashes(array[key]) as hashes from unnest(v_keys) k(key)
     ), linked as materialized (
-        select distinct public.item_search_hashes(array[lower(l.url)]) as hashes
-        from public.issue_external_links l where l.issue_key = any(v_keys)
+        select distinct public.item_search_hashes(array[regexp_replace(substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1')]) as hashes
+        from public.issue_external_links l where l.issue_key = any(v_keys) and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
     ), affected (repo, number) as (
         select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h where h.issue_key = any(v_keys)
         union
@@ -1018,7 +1084,7 @@ language plpgsql volatile security definer set search_path = pg_catalog, public,
 begin
     if not exists (select from public.issues held where held.key = new.key) then
         perform set_config('lock_timeout', greatest(1, 2000 - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
-        perform pg_advisory_xact_lock(1397052244, hashtext('issues ' || nullif(new.key, '')));
+        perform pg_advisory_xact_lock(1397052244, ((hashtext('issues') & -1024) | (hashtext(nullif(new.key, '')) & 1023)));
     end if;
     return new;
 end $$;
@@ -1028,7 +1094,7 @@ language plpgsql volatile security definer set search_path = pg_catalog, public,
 begin
     if not exists (select from public.issue_external_links held where held.url = new.url) then
         perform set_config('lock_timeout', greatest(1, 2000 - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
-        perform pg_advisory_xact_lock(1397052244, hashtext('issue_external_links ' || nullif(lower(new.url), '')));
+        perform pg_advisory_xact_lock(1397052244, ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(regexp_replace(substring(lower(new.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1'), '')) & 1023)));
     end if;
     return new;
 end $$;

@@ -364,7 +364,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for range 4 {
-		event := core.OwnerEventForTest(core.IssueOwnerForTest(noise), "message.created", model.Actor{Kind: "user", ID: "bob"}, map[string]any{"body": "Unrelated progress."})
+		event := core.OwnerEventForTest(core.IssueOwnerForTest(noise), "message.created", model.Actor{Kind: "user", ID: "bob"}, model.MessageEventPayload{Message: model.Message{Body: "Unrelated progress."}})
 		if _, err := deps.Events.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append an unrelated event: %v", err)
 		}

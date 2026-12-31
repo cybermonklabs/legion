@@ -336,11 +336,11 @@ func TestAWriteBehindAnOpenTransactionThatNamesItsPullRequestEnds(t *testing.T) 
 func TestTheLocksAheadLeaveNoBoundBehind(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	for name, take := range map[string]func(*pgx.Batch){
-		"a head": func(batch *pgx.Batch) {
+	for name, take := range map[string]func(*store.LockBatch){
+		"a head": func(batch *store.LockBatch) {
 			queueCommitsAheadOfHead(ctx, batch, crossingHead(gadgetsRepo, 7, "GDGT-1", formerH0, formerHeadsAt(0)))
 		},
-		"a delivery": func(batch *pgx.Batch) { queueRowsAheadOfDeliveries(ctx, batch, []string{gadgetsRepo}, []int{7}) },
+		"a delivery": func(batch *store.LockBatch) { queueRowsAheadOfDeliveries(ctx, batch, []string{gadgetsRepo}, []int{7}) },
 	} {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
@@ -353,9 +353,9 @@ func TestTheLocksAheadLeaveNoBoundBehind(t *testing.T) {
 			}
 			return bounds
 		}
-		before, batch := bounds(), &pgx.Batch{}
+		before, batch := bounds(), &store.LockBatch{}
 		take(batch)
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		if err := store.SendBatch(ctx, tx, batch); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if after := bounds(); after != before {

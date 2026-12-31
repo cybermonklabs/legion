@@ -2,14 +2,63 @@ package access
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func sessionContentFunctionBody() string {
+	held := `(select listener.projects from public.route_roster_session_projects listener join public.route_roster roster on roster.id = listener.id where listener.id = true and roster.expires_at > now())`
+	open := ViewerFlag("$2", "open")
+	ownOnly := fmt.Sprintf(`(exists (
+				select 1 from public.session_owners tied
+				where tied.session_id = $1 and tied.login = %[1]s
+				offset 0)
+			and not exists (
+				select 1 from public.session_owners tied
+				where tied.session_id = $1 and tied.login is distinct from %[1]s
+				offset 0))`, ViewerPerson("$2"))
+	coversItsPerson := fmt.Sprintf(`not exists (
+				select 1 from public.projects seen
+				left join public.people viewer_person on viewer_person.email = %[1]s
+				where not (($2->'sees') ? seen.key) and %[2]s
+				offset 0)`,
+		ViewerPerson("$2"), accessrule.PersonSeesProjectSQLIn("public.", ViewerPerson("$2"), "viewer_person.member_kind", "seen"))
+	return fmt.Sprintf(`select coalesce(not exists (
+				select 1 from public.session_projects unseen
+				where unseen.session_id = $1 and not (($2->'sees') ? unseen.project_key)
+				offset 0)
+			and not exists (
+				select 1 from public.session_reached_projects reached
+				where reached.session_id = $1 and not (($2->'sees') ? reached.project_key)
+				offset 0)
+			and case when coalesce(%[2]s ? $1, false) then
+				(%[2]s->$1) <@ ($2->'sees')
+				and ((%[1]s
+						and exists (select 1 from public.session_projects_filled offset 0)
+						and (jsonb_array_length(%[2]s->$1) > 0
+							or exists (select 1 from public.session_projects acted where acted.session_id = $1 offset 0)))
+					or (not %[1]s and %[4]s))
+			else
+				(%[1]s
+					and exists (select 1 from public.session_projects_filled offset 0)
+					and exists (select 1 from public.session_owners tied where tied.session_id = $1 offset 0)
+					and not exists (
+						select 1 from public.session_owners tied
+						join public.projects hidden on hidden.visibility = 'private' and not (($2->'sees') ? hidden.key)
+						left join public.people tied_person on tied_person.email = tied.login
+						where tied.session_id = $1 and %[3]s
+						offset 0))
+				or (not %[1]s and %[4]s and %[5]s)
+			end, false)`,
+		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
+}
 
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 	ctx := context.Background()

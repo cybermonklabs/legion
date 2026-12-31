@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,7 +41,7 @@ const (
 			- (extract(epoch from clock_timestamp()) * 1000)::bigint)::text end, true)`
 )
 
-func (b *lockBudget) queueWait(batch *pgx.Batch, queue func()) {
+func (b *lockBudget) queueWait(batch *store.LockBatch, queue func()) {
 	if b == nil {
 		queue()
 		return
@@ -77,23 +76,6 @@ func (b *lockBudget) finishAttempt(before, elapsed time.Duration, err error) {
 	b.endWith(err)
 }
 
-func (b *lockBudget) wait(ctx context.Context, tx pgx.Tx, wait func() error) error {
-	if b == nil {
-		return wait()
-	}
-	began := time.Now()
-	defer func() { b.spend(time.Since(began)) }()
-	if _, err := tx.Exec(ctx, startLockBudget, max(store.AtLeastMilliseconds(b.remaining()), 1)); err != nil {
-		return err
-	}
-	if err := wait(); err != nil {
-		b.endWith(err)
-		return err
-	}
-	_, err := tx.Exec(ctx, restOfLockBudget)
-	return err
-}
-
 func (b *lockBudget) endWith(err error) {
 	if b != nil && store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		b.mu.Lock()
@@ -102,7 +84,7 @@ func (b *lockBudget) endWith(err error) {
 	}
 }
 
-func queueEndOfItemLocksBound(ctx context.Context, batch *pgx.Batch) {
+func queueEndOfItemLocksBound(ctx context.Context, batch *store.LockBatch) {
 	if lockBudgetOf(ctx) == nil {
 		batch.Queue(store.EndNewItemLocksBound)
 		return

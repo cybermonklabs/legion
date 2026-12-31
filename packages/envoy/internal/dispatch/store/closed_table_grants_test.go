@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const closedToRequests = `(c.relrowsecurity and not ` + servesRequests + `
+const closedToRequests = `(c.relrowsecurity and not ` + policyServesRequests + `
 	and exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polpermissive
 		and to_regrole('dispatch_app')::oid = any(rule.polroles)))`
 

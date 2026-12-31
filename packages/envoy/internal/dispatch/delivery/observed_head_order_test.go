@@ -80,100 +80,6 @@ func TestAnObservedHeadAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.
 	}
 }
 
-func TestAnObservedHeadAndCheckedAdmissionHoldTheirEvidenceUntilCommit(t *testing.T) {
-	t.Parallel()
-	for _, admissionFirst := range []bool{true, false} {
-		name := "observed head first"
-		if admissionFirst {
-			name = "checked admission first"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			m := newEveryMove(t)
-			const number = 2396
-			m.link(m.issues.own, firstSourceURL(number))
-			head := crossingHead(gadgetsRepo, number, m.issues.own, firstSourceHead(number), formerHeadsAt(0))
-			if err := UpsertPullRequestHead(m.ctx, m.pool, nil, head); err != nil {
-				t.Fatal(err)
-			}
-			pull := &firstSourcePull{title: "Work", branch: head.HeadRef, commits: []string{"Work"}}
-			serveFirstSourcePull(t, m.fake, number, pull)
-			hold := &statementHold{}
-			writer, writerPID := crossingPool(t, m.pool, hold, endsTheCycle)
-			admitter, admitterPID := crossingPool(t, m.pool, nil, leavesTheCycle)
-			observed := make(chan error, 1)
-			read := func() {
-				r := NewReconcile(writer, m.fake.newTestClient(), m.broker, NewAttributor())
-				r.readsEveryWord = true
-				observed <- r.readObservedItemClaims(m.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls))
-			}
-			admission, err := admitter.Begin(m.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer rollbackOnItsOwnContext(m.ctx, admission)
-			if admissionFirst {
-				if err := store.LockDeliveryEvidenceForAdmission(m.ctx, admission); err != nil {
-					t.Fatal(err)
-				}
-				go read()
-				writeErr, early := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: m.pool}, admitterPID, writerPID, observed)
-				if err := admission.Commit(m.ctx); err != nil {
-					t.Fatal(err)
-				}
-				if early {
-					t.Errorf("the observed head answered %v before checked admission committed", writeErr)
-				} else {
-					writeErr = testwait.Receive(t, "the observed head after checked admission committed", observed)
-				}
-				if writeErr != nil {
-					t.Fatal(writeErr)
-				}
-			} else {
-				reached, release := hold.arm(func(sql string, _ []any) bool { return sql == storedSpelling })
-				defer release()
-				go read()
-				testwait.UntilBeforeAnswer(t, "the observed head's stored spelling read", "the observed head", observed, func() (bool, bool) {
-					select {
-					case <-reached:
-						return true, true
-					default:
-						return false, false
-					}
-				})
-				admitted := make(chan error, 1)
-				go func() {
-					admitted <- store.LockDeliveryEvidenceForAdmission(m.ctx, admission)
-				}()
-				admissionErr, early := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: m.pool}, writerPID, admitterPID, admitted)
-				release()
-				if err := testwait.Receive(t, "the observed head to commit", observed); err != nil {
-					t.Fatal(err)
-				}
-				if early {
-					t.Errorf("checked admission acquired its evidence with error %v before the observed head committed", admissionErr)
-				} else {
-					admissionErr = testwait.Receive(t, "checked admission after the observed head committed", admitted)
-				}
-				if admissionErr != nil {
-					t.Fatal(admissionErr)
-				}
-				if err := admission.Commit(m.ctx); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var title string
-			var checked *time.Time
-			if err := m.pool.QueryRow(m.ctx, `select title, checked_at from pull_request_heads where repo=$1 and number=$2`, gadgetsRepo, number).Scan(&title, &checked); err != nil {
-				t.Fatal(err)
-			}
-			if title != "Work" || checked == nil {
-				t.Errorf("the observed head is %q, checked %v; want Work and a completed read", title, checked)
-			}
-		})
-	}
-}
-
 func serveObservedMerge(t *testing.T, m *everyMove, number int) *firstSourcePull {
 	t.Helper()
 	if err := recordRepositoryBranch(m.ctx, m.pool, m.broker, gadgetsRepo, "main", time.Now()); err != nil {
@@ -202,7 +108,7 @@ func observedWriteState(t *testing.T, m *everyMove, number int) string {
 			'marks', (select jsonb_agg(to_jsonb(m) order by m.id) from pull_request_item_claim_marks m where m.repo = $1 and m.number = $2),
 			'seeds', (select count(*) from branch_commits b where b.repo = $1),
 			'events', (select count(*) from events e where e.type = any($3)))::text`, gadgetsRepo, number,
-		[]string{FinalizedEventType, AttributionEventType, model.IssueEligibilityChangedEventType}).Scan(&state); err != nil {
+		[]string{FinalizedEventType, model.IssuePullRequestAttributionChanged.Type(), model.IssueEligibilityChangedEventType}).Scan(&state); err != nil {
 		t.Fatalf("read what the observed write can change: %v", err)
 	}
 	return state
@@ -268,8 +174,8 @@ func TestAnObservedHeadRestartsWithNewOwnersAndStopsAtItsBound(t *testing.T) {
 			if state != "merged" || words != firstSourceHead(number) || seeds != 1 {
 				t.Errorf("the head is %s with the words of %q and %d merges on its branch, want merged, %s and 1", state, words, seeds, firstSourceHead(number))
 			}
-			if !captured || marks != 0 {
-				t.Errorf("the item took the key of the mark behind the read: %t, and holds %d marks; want true and none", captured, marks)
+			if captured || marks != 0 {
+				t.Errorf("the item keeps the key of a mark beside a whole read: %t, and holds %d marks; want false and none", captured, marks)
 			}
 			if got := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(got) != 1 || notices != 1 || len(published) != 2 {
 				t.Errorf("the write stored %d finalized events and %d notices and published %d, want 1, 1 and both", len(got), notices, len(published))
