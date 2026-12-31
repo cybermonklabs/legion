@@ -5,6 +5,7 @@ package checks_test
 import (
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -483,5 +484,74 @@ func TestTheVerificationDecisionCountsNoReviewForWorkItDidNotAttest(t *testing.T
 	if !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) {
 		t.Fatalf("with second made to attest join: the gate answers %+v and the decision %+v; want the gate passing and the decision missing %+v",
 			gated, decided, want)
+	}
+}
+
+// TestTheVerificationDecisionCountsAReviewThatAlsoAttestsADelegatedTask decides #70 under a plan whose
+// review attests join and, in two of the cases, a task that a child issue does. The child closed as
+// verified before the review began, so the review is ready, and its attempt has join alone as input.
+func TestTheVerificationDecisionCountsAReviewThatAlsoAttestsADelegatedTask(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	for _, c := range []struct {
+		name    string
+		attests []string
+		owner   bool
+	}{
+		{"join alone", []string{"join"}, false},
+		{"join and the delegated task", []string{"join", "delegated"}, false},
+		{"join and the delegated task, in an owner's plan", []string{"join", "delegated"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newTaskVerificationRig(t, func(f testserver.TaskSettlementFixture) {
+				apitest.ActivateQualifiedNeedFixture(t, f.Database)
+				child := apitest.CreateAtCutIssue(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), "The delegated work", nil)
+				apitest.AsOfWrite(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": f.Issue.Key}, "alice")
+				apitest.AsOfWrite(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "done"}, "alice")
+				tag, err := f.Database.Pool.Exec(t.Context(), `update events set payload = payload || jsonb_build_object(
+					'close', jsonb_build_object('disposition', 'verified', 'request_id', $2::text, 'actor', actor))
+					where id = (select id from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1)`, child, uuid.NewString())
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("mark the child's close as verified: %v, %d rows", err, tag.RowsAffected())
+				}
+				review := reviewTask("review")
+				review["attests"] = c.attests
+				delegated := map[string]any{"id": "delegated", "role": "implementer", "merges": false, "child_issue": child}
+				tasks := []map[string]any{apitest.JoinedTask(), delegated, review, acceptTask()}
+				if !c.owner {
+					f.SetPlan(t, tasks...)
+					return
+				}
+				doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", ":::plan_task{#join}\nJoin the work.\n:::\n\n"+
+					":::plan_task{#delegated issue=\"dispatch://"+child+"\"}\nDo the delegated work.\n:::\n\n"+
+					":::plan_task{#review}\nReview the work.\n:::\n\n:::plan_task{#accept}\nAccept the work.\n:::\n")
+				apitest.WantStatus(t, "select the owner plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+					"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1, "tasks": tasks,
+				}), http.StatusOK)
+			})
+			r.join(t)
+			slot := apitest.TaskSlotIn(t, r.Workflow(t), "review")
+			take := apitest.TakeTaskBody(r.Team, uuid.NewString(), slot.ReadinessRevision)
+			if len(slot.DependencyInputs) != 0 {
+				take["dependency_inputs"] = slot.DependencyInputs
+			}
+			attempt := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the review", r.Call(t, http.MethodPost,
+				"/tasks/"+url.PathEscape(slot.Key)+"/take", r.Daemon, take), http.StatusOK)).Attempt
+			reviewer := r.Worker(t, "session-review")
+			r.ReportReview(t, attempt, r.ConfirmAt(t, attempt, reviewer, taskVerificationHead), reviewer, "pass")
+			r.accept(t)
+			for _, a := range r.Workflow(t).Attempts {
+				if a.ID == attempt {
+					t.Logf("review's inputs: %+v", a.Inputs)
+				}
+			}
+			gated, decided := r.gated(t), r.decided(t)
+			t.Logf("gate passes %t: %+v; missing %+v", gatePasses(gated), gated, decided.Missing)
+			if !gatePasses(gated) {
+				t.Fatalf("the merge gate does not pass: %+v", gated)
+			}
+			if !decided.Pass {
+				t.Fatalf("the gate passes and the decision fails: missing %+v", decided.Missing)
+			}
+		})
 	}
 }
