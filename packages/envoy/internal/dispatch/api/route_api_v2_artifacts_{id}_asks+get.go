@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 )
 
@@ -17,6 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" an issue's document is 400 ARTIFACT_LINKED, its asks being GET " +
 			"/api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listDocumentAsksV2,
+		Going:    goingapi.Declared{Label: "question"},
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       askroutes.IssueAsksV2Query{},
 		List:        core.V2AskList,

@@ -105,6 +105,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",

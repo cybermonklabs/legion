@@ -246,7 +246,14 @@ function proposed(row: PlanRow, field: string): unknown {
 }
 
 function fieldsOf(row: PlanRow): ReadonlySet<string> {
-  if (row.class === "document" || row.class === "claim" || row.class === "link") return new Set();
+  if (
+    row.class === "document" ||
+    row.class === "claim" ||
+    row.class === "link" ||
+    row.class === "call"
+  ) {
+    return new Set();
+  }
   if (row.class === "send" || row.class === "text") {
     return typeof valuesOf(row.after).body === "string" ? new Set(["body"]) : new Set();
   }

@@ -5,6 +5,7 @@ import { ApiError, isRefusal } from "../../../api/client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
 import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
+import type { ValueEdits } from "./call-values";
 import type { RunBusy, RunPhase } from "./PlanCard";
 import {
   approveHeld,
@@ -106,6 +107,8 @@ const NOTHING_CHANGED: ReadonlySet<number> = new Set();
 const NO_TICKS: Ticks = {};
 
 const NO_EDITS: RowEdits = {};
+
+const NO_VALUES: ValueEdits = {};
 
 const NOTHING_LOST: readonly NotKept[] = [];
 
@@ -285,6 +288,7 @@ export interface Run extends Phase {
   readonly changed: ReadonlySet<number>;
   readonly choices: Choices | undefined;
   readonly edit: (row: number, field: string, words: string) => void;
+  readonly editValue: (row: number, name: string, value: unknown) => void;
   readonly edits: RowEdits;
   readonly endBeforeNext: () => Promise<Ended | undefined>;
   readonly fresh: boolean;
@@ -306,6 +310,7 @@ export interface Run extends Phase {
   readonly toggle: (row: number, tick: boolean) => void;
   readonly undo: UndoAnswer | undefined;
   readonly undoRun: () => void;
+  readonly values: ValueEdits;
 }
 
 function subscribeOnline(listener: () => void): () => void {
@@ -477,11 +482,18 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const fits = choices !== undefined && plan !== undefined && choicesFit(choices, plan);
   const ticks = fits ? choices.ticks : NO_TICKS;
   const edits = fits ? choices.edits : NO_EDITS;
+  const values = fits ? choices.values : NO_VALUES;
   const choose = (change: (now: Choices) => Partial<Choices>) => {
     if (id === undefined || plan === undefined || local.busy === "approve") return;
     const now: Choices = fits
       ? choices
-      : { edits: NO_EDITS, notKept: NOTHING_LOST, on: choicePlan(plan), ticks: NO_TICKS };
+      : {
+          edits: NO_EDITS,
+          notKept: NOTHING_LOST,
+          on: choicePlan(plan),
+          ticks: NO_TICKS,
+          values: NO_VALUES,
+        };
     keepChoices(id, { ...now, ...change(now) });
   };
   const reread = () => {
@@ -542,7 +554,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const approve = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
-    if (approveHeld(rows, ticks, edits) !== undefined) return;
+    if (approveHeld(rows, ticks, edits, values) !== undefined) return;
     if (!readable) return;
     const shownPlan = plan;
     patchOf(id, () => ({
@@ -551,7 +563,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       note: undefined,
       stuck: undefined,
     }));
-    reviewChangePlan(writes, id, reviewOf(plan, ticks, edits)).then(
+    reviewChangePlan(writes, id, reviewOf(plan, ticks, edits, values)).then(
       (next) => {
         if (next !== null) {
           queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
@@ -647,6 +659,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     choices,
     edit: (at, field, words) =>
       choose((now) => ({ edits: { ...now.edits, [at]: { ...now.edits[at], [field]: words } } })),
+    editValue: (at, name, value) =>
+      choose((now) => ({ values: { ...now.values, [at]: { ...now.values[at], [name]: value } } })),
     edits,
     endBeforeNext,
     fresh,
@@ -673,5 +687,6 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     toggle: (at, tick) => choose((now) => ({ ticks: setTick(rows, now.ticks, at, tick) })),
     undo: undoShown(run, local.undo),
     undoRun,
+    values,
   };
 }

@@ -37,8 +37,7 @@ type API interface {
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
 	LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
-	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
-	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
+	RewriteBlocks(ctx context.Context, artifactID string, edits []BlockEdit) (BlockRewrite, error)
 	// kept for one release: stored-ask-state
 	KeepAskBlockInStep(ctx context.Context, ask asks.Ask, actor model.Actor) error
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor, precondition *model.EditPrecondition) (AskBlockText, error)

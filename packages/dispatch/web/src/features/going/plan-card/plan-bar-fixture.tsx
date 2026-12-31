@@ -379,4 +379,5 @@ export const message = planRow(1, {
   class: "send",
   fields: ["message"],
   tool: "dispatch_send_to_agent",
+  undoable: false,
 });

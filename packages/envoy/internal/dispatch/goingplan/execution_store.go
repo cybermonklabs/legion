@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
@@ -22,17 +23,18 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 		State  string       `json:"state"`
 		Change storedChange `json:"change"`
 		Shown  Observation  `json:"shown"`
+		Review *RowReview   `json:"review"`
 	}
 	rows := make([]saved, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
-		rows = append(rows, saved{row.Number, row.State, storedChange{row.Tool, row.Class, row.Arguments}, row.Observation})
+		rows = append(rows, saved{row.Number, row.State, storedChange{row.Tool, row.Class, row.Arguments}, row.Observation, row.Review})
 	}
 	body, err := json.Marshal(rows)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `update going_plan_rows n set state = r.state, change = r.change, shown = r.shown
-		from json_to_recordset($3::json) as r(row integer, state text, change json, shown json)
+	_, err = tx.Exec(ctx, `update going_plan_rows n set state = r.state, change = r.change, shown = r.shown, review = r.review
+		from json_to_recordset($3::json) as r(row integer, state text, change json, shown json, review jsonb)
 		where n.run_id = $1::uuid and n.plan = $2 and n.row = r.row`, plan.Run, plan.Number, body)
 	return err
 }
@@ -48,6 +50,9 @@ type Effect struct {
 	Sequence int                        `json:"sequence"`
 	Artifact string                     `json:"artifact,omitempty"`
 	Comment  string                     `json:"comment,omitempty"`
+	Undo     *goingapi.Call             `json:"undo,omitempty"`
+	Read     string                     `json:"read,omitempty"`
+	Compare  []string                   `json:"compare,omitempty"`
 }
 
 type Landing struct {
@@ -82,19 +87,45 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 		return err
 	}
 	tag, err := tx.Exec(ctx, `update going_plan_rows set state = $4
-		where run_id = $1::uuid and plan = $2 and row = $3 and state = 'approved'`, run, landing.Plan, landing.Row, state)
+		where run_id = $1::uuid and plan = $2 and row = $3 and state in ('approved', 'unknown')`, run, landing.Plan, landing.Row, state)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return errors.New("the plan row is no longer approved")
 	}
-	if _, err = tx.Exec(ctx, `update going_plans p set state = 'done'
+	if _, err = tx.Exec(ctx, `update going_plans p set state = case when exists (select from going_plan_rows w
+			where w.run_id = p.run_id and w.plan = p.plan and w.state = 'waiting') then 'waiting' else 'done' end
 		where p.run_id = $1::uuid and p.plan = $2 and p.state = 'approved'
 		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and r.state = 'approved')`, run, landing.Plan); err != nil {
 		return err
 	}
 	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, "")
+}
+
+// MarkSent records, before a call whose route keeps no answer under a request key is sent, that
+// its outcome is unknown until its landing is kept. A crash between the route's write and the
+// landing then leaves the row unknown, never approved, so the call is not sent again. The caller
+// commits it before sending and holds the live run lock.
+func MarkSent(ctx context.Context, tx pgx.Tx, run string, plan, row int) error {
+	tag, err := tx.Exec(ctx, `update going_plan_rows set state = 'unknown'
+		where run_id = $1::uuid and plan = $2 and row = $3 and state = 'approved'`, run, plan, row)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = errors.New("the plan row is no longer approved")
+	}
+	return err
+}
+
+// ReturnSent puts a row MarkSent marked back to approved once its route has refused the call in
+// words that say nothing was written, so it may be sent again.
+func ReturnSent(ctx context.Context, tx pgx.Tx, run string, plan, row int) error {
+	tag, err := tx.Exec(ctx, `update going_plan_rows set state = 'approved'
+		where run_id = $1::uuid and plan = $2 and row = $3 and state = 'unknown'
+		and not exists (select from going_plan_landings l where l.run_id = $1::uuid and l.plan = $2 and l.row = $3)`, run, plan, row)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = errors.New("the plan row is not waiting for its outcome")
+	}
+	return err
 }
 
 // KeepReversal stores what an Undo did to one change and announces it. Reason

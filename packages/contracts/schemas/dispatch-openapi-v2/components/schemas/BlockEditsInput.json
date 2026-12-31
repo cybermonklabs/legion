@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "edits": {
+      "description": "The top-level blocks to replace, each named once, in any order.",
+      "items": {
+        "$ref": "#/components/schemas/BlockEditInput"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "version": {
+      "description": "The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 DOCUMENT_VERSION_MOVED.",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "edits"
+  ],
+  "type": "object"
+}

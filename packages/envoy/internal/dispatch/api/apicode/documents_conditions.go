@@ -120,6 +120,15 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
+	// ReadVersionPassed is a block edit that names a version of the document other than the one
+	// its live text stands at, or that names any version while its live text has not settled into
+	// one.
+	ReadVersionPassed = Condition{"read version passed"}
+	// TextLeftEmpty is a block edit after which the document would hold no text.
+	TextLeftEmpty = Condition{"text left empty"}
+	// AskBlockInBlockEdit is an ask block in the markdown of a block edit, which would open an ask
+	// to people.
+	AskBlockInBlockEdit = Condition{"ask block in a block edit"}
 	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
 	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}

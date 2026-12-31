@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  GET /api/v1/going/catalogue and GET /api/v2/going-actions are gone, with the hand-written table of
+  dispatch tools they served. The command bar reads the catalogue the server builds from its route
+  declarations instead.
+time: 2026-12-30T08:19:32Z
+custom:
+    Issue: INFRA-1588

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -52,7 +51,7 @@ func TestUndoTriesAgainAReversalThatDispatchRefusedOnceNothingRefusesIt(t *testi
 				bob("make the ferry work wait on the harbour work", blocked, map[string]any{"needs_add": []string{blocker}})
 				path := w.CarryOutAll(t, "rename the pier work and let the ferry work stop waiting",
 					apitest.E4Rename(t, renamed, "Renamed pier work"),
-					agentwire.PlanChange{Tool: "dispatch_issue_blocker_remove", Arguments: apitest.CommandJSON(t, map[string]any{"issue": blocked, "blocked_by": []string{blocker}})})
+					apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+blocked, map[string]any{"needs_remove": []string{blocker}}))
 				if obstacle == "loop" {
 					bob("make the harbour work wait on the ferry work", blocker, map[string]any{"needs_add": []string{blocked}})
 				} else {
@@ -154,7 +153,7 @@ func TestUndoKeepsAStatusThatOnlyTheIssuesArchitectMayPutBack(t *testing.T) {
 		"/api/v2/issues/"+issue, map[string]any{"labels_add": []string{"legion"}}, ""), http.StatusOK)
 	path := w.CarryOutAll(t, "rename the pier work and move the ferry work back to todo",
 		apitest.E4Rename(t, renamed, "Renamed pier work"),
-		agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"}))
 
 	words := "kept; Dispatch refused to reverse it: " + issue + " stays todo: only the issue architect's proven session can move it to testing."
 	for range 2 {

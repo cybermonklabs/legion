@@ -22,7 +22,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	AuthorizeStoredSuccess: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []byte) bool {
 		return (&server{Server: apiMoveServer}).authorizeStoredAgentTokenV1(arg0, arg1, arg2)
 	},
-	GoingExempt:       core.GoingWriteNoToolYet,
 	CreatesCredential: true,
 	Successor:         core.SuccessorIs(http.MethodPatch, "/me/agent-tokens/{id}"),
 	WriteClass:        core.ScopeSessionForAPI,

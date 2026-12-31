@@ -18,6 +18,7 @@ import { type FirstLine, followUpLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
 import type { EndAction } from "../run-states";
+import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
 import { rowEditors } from "./plan-edits";
 import {
@@ -349,7 +350,11 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   if (notKept.length === 0) return undefined;
   const said = notKept.map((one) => {
     const name = choiceName(one);
-    return one.untick ? `you had unticked ${name}` : editedWords(one, name);
+    if (one.untick) return `you had unticked ${name}`;
+    if (one.values !== undefined) {
+      return `you had changed ${Object.keys(one.values).map(valueName).join(", ")} in ${name}`;
+    }
+    return editedWords(one, name);
   });
   return `Not kept: ${said.join("; ")}.`;
 }
@@ -604,6 +609,7 @@ export function restingModel(
     changed: live.changed,
     corrections: turns.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended: live.ended,
     enter: live.approve,
@@ -637,6 +643,7 @@ export function restingModel(
     toggle: live.toggle,
     undo: live.undo,
     undoRun: live.undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     waitsForChanges: false,
     words: turns[0] ?? run?.words ?? "",
@@ -1479,6 +1486,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     changed: live.changed,
     corrections: said.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended,
     enter: enterOnPlan,
@@ -1537,6 +1545,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     toggle: live.toggle,
     undo: live.undo,
     undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     waitsForChanges: kept,
     words: said[0] ?? asked,

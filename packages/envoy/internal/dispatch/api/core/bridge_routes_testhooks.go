@@ -19,6 +19,8 @@ import (
 
 var AnswerNotModifiedForTest = AnswerNotModified
 
+func ApiRouteRefForTest(v *ApiRoute) *RouteRef { return &v.Ref }
+
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
 
 func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -42,6 +43,10 @@ var ErrStaleFixFindingForTest = errStaleFixFinding
 type ForwardMergesResponseForTest = forwardMergesResponse
 
 var HasLiveResumeForTest = hasLiveResume
+
+func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
+
+func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }
 
 const IntentPastBoundFormatForTest = intentPastBoundFormat
 
@@ -150,7 +155,7 @@ var RunDeliveryResumeOnForTest = runDeliveryResumeOn
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
-var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
+var ServerFetchHolderLivenessForTest = (*server).fetchHolderLiveness
 
 var ServerQueueUndeliveredForTest = (*server).queueUndelivered
 
