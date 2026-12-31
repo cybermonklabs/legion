@@ -4,7 +4,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
+import type { Actor, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
@@ -18,6 +18,7 @@ import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
 import {
   acceptedParts,
+  capabilitiesForTarget,
   duplicateText,
   endedByDeleteText,
   failedSendWords,
@@ -31,23 +32,6 @@ import {
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
-
-export function capabilitiesForTarget(
-  target: string | null | undefined,
-  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
-): readonly string[] | undefined {
-  if (target === null || target === undefined || agents === undefined) return undefined;
-  if (target.startsWith("session:")) {
-    const held = agents.find((agent) => `session:${agent.session_id}` === target);
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  if (target.startsWith("role:")) {
-    const role = target.slice("role:".length);
-    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  return undefined;
-}
 
 export type RetryCapabilities =
   | { readonly judged: readonly string[] | undefined }

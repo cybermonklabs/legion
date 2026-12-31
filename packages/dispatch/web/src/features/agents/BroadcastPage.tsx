@@ -31,13 +31,13 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import {
+  capabilitiesForTarget,
   capabilityLabel,
   deliveryMode,
   MODE_LABELS,
   strandedRetryGuidance,
 } from "../conversation/delivery";
 import {
-  capabilitiesForTarget,
   DeliveryRetry,
   DeliveryStatus,
   takenAsUserTurn,

@@ -82,6 +82,7 @@ import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadDocument, threadOwner } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 
 export interface ThreadTurn {
@@ -413,8 +414,8 @@ function CommentThreadBody({
   });
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   const replies = useMemo(
-    () => (comments.data?.replies ?? []).map(commentTurn),
-    [comments.data?.replies]
+    () => (comments.data?.replies ?? []).map((reply) => commentTurn(reply, thread.thread_id)),
+    [comments.data?.replies, thread.thread_id]
   );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
@@ -457,7 +458,7 @@ function CommentThreadBody({
       turnActions={turnActions}
       {...issueThreadTurns(
         thread,
-        commentTurn(root),
+        commentTurn(root, thread.thread_id),
         replies,
         markNewest,
         openAtFirstUnread,
@@ -485,7 +486,9 @@ function issueThreadTurns(
   };
 }
 
-function commentTurn(comment: CommentWithTrees): ThreadTurn {
+function commentTurn(comment: CommentWithTrees, threadId: string): ThreadTurn {
+  const suggestion = comment.suggestion === null ? null : <TurnSuggestion comment={comment} />;
+  const failures = threadMentionFailures(comment, { reads: [commentQuery(threadId).queryKey] });
   return {
     author: comment.author,
     body: comment.body,
@@ -497,7 +500,18 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
     kind: "comment",
     questionDocument: comment.question_document,
     tree: comment.body_tree,
-    ...(comment.suggestion === null ? {} : { note: <TurnSuggestion comment={comment} /> }),
+    ...(failures === null
+      ? suggestion === null
+        ? {}
+        : { note: suggestion }
+      : {
+          note: (
+            <>
+              {suggestion}
+              {failures}
+            </>
+          ),
+        }),
   };
 }
 
