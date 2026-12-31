@@ -36,7 +36,7 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 			"state=open&include=thread":                        {16.5, 0},
 			"state=open&include=thread&waiting_on=me":          {16.5, 0},
 		},
-		"GET /api/v2/asks/{id}":                {"include=thread": {178380 + 13.5 - 153, 169215 - 153}},
+		"GET /api/v2/asks/{id}":                {"include=thread": {178380 + 13.5 - 153, 169215 - 153}, "": {13.5, 0}},
 		"GET /api/v2/comments/{id}":            {"": {135420 + 6 - 5, 82140 - 5}, "include=blocks": {6, 0}},
 		"GET /api/v2/issues/{key}/ask-threads": {"include=thread": {16450, 7125}},
 		"GET /api/v2/issues/{key}/asks":        {"limit=200": {16450, 7125}, "": {7, 0}, "include=thread": {16450 + 7 - 392, 7125 - 392}},

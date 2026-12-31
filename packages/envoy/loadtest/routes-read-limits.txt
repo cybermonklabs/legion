@@ -13,7 +13,7 @@
 #   - A list's line with neither limit nor include=thread reads the server's page of 50, as its callers do.
 #   - An Inbox line is the read that its caller sends: the web app the whole Inbox, the command its unread items. The
 #     reads of one project's Inbox are reads of that project's open asks.
-#   - An ask's line reads its thread too.
+#   - An ask's line reads its thread too, except the line of the reads that were counted at /api/v2 without it.
 # Largest paths from the asks census (reads on the baseline day): 153 for the ask, 5 for the comment, 392 for the issue's ask list.
 # Each requests_per_day is the line's share of the baseline day; a weight of 8640 is 1 request/s at 10x.
 # A route (a "# route=" block) whose rate at 10x gives at least 1,000 requests in 30 minutes, 4,800 requests/day or more,
@@ -53,12 +53,14 @@
 16.5 cli person GET /api/v2/asks?state=open&include=thread&waiting_on=me
 
 # route=GET /api/v2/asks/{id}
-# requests_per_day=9192
-9192 agent agent GET /api/v2/asks/{ask_id}?include=thread
+# requests_per_day=9178.5
+9178.5 agent agent GET /api/v2/asks/{ask_id}?include=thread
 # requests_per_day=169062
 169062 browser person GET /api/v2/asks/{ask_id}?include=thread trees
 # requests_per_day=153
 153 browser person GET /api/v2/asks/{largest_ask_id}?include=thread trees
+# requests_per_day=13.5
+13.5 agent agent GET /api/v2/asks/{ask_id}
 
 # route=GET /api/v2/comments/{id}
 # requests_per_day=53286
