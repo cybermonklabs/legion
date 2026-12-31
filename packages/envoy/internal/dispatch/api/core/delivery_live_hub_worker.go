@@ -517,7 +517,7 @@ func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	if sub.needsVerdict {
 		sub.needsVerdict = false
 		if g.known {
-			sub.conn.Send(g.freshnessFrameLocked(g.sent, g.missesLocked(sub.conn)))
+			sub.conn.Send(g.freshnessFrameLocked(g.sent, g.missesLocked(sub.conn, sub.epoch)))
 		}
 	}
 	return sent

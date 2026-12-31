@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -438,6 +440,44 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee: the outsiders hold the three views
+// while VAULT is public, and VAULT turns private to the listed member while the check of the open
+// views stands still, so each view asks what its reader sees at its own next read. A P0 of HUB's has
+// the timeline and the measures read, and never the pipeline, which goes on as the reader of before.
+// The last error, which names VAULT's issue, then comes with neither of the two answers.
+func TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	held, stands := make(chan struct{}), atomic.Bool{}
+	observe := (*core.DeliveryHubObserveForTest(world.hub.Hub))
+	(*core.DeliveryHubObserveForTest(world.hub.Hub)) = func(note core.DeliveryHubNoteForTest) {
+		observe(note)
+		if stands.Load() && testserver.NoteIs("access check begin")(note) {
+			<-held
+		}
+	}
+	testcleanup.Add(t, func() { close(held) })
+	_, outsiders := world.openAll(t)
+	for _, page := range outsiders {
+		clear(page.frames)
+	}
+
+	stands.Store(true)
+	epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+	world.makeVault(t, model.ProjectPrivate)
+	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
+	world.file(t, "HUB", "Quince outage", map[string]any{"priority": 0})
+	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), "HUB's next P0")
+	world.hub.Clock.Advance(core.ViewQuietForTest)
+	for _, page := range outsiders {
+		for _, frame := range page.takeUntil(t, "views with HUB's next P0 and the freshness of each", func(page *outsiderPage) bool {
+			return showsP0("Quince outage")(page) && page.frames[""] >= 2
+		}) {
+			requireNothingOfVault(t, "a frame to "+page.who+" whose other views were not checked yet", frame.sent, world.vaultMarkers)
+		}
 	}
 }
 

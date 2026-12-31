@@ -110,11 +110,11 @@ func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked boo
 		EqualStringPointers(verdict.lastError, g.sent.lastError) {
 		return false
 	}
-	checked := checkedSubs{epoch: h.Server.SocketAccess.Epoch()}
+	epoch := h.Server.SocketAccess.Epoch()
 	owed := map[*deliverySub]bool{}
 	for _, subs := range g.conns {
 		for _, sub := range subs {
-			if verdict.lastError != nil && sub.checksSight() && sub.epoch != checked.epoch {
+			if verdict.lastError != nil && sub.checksSight() && sub.epoch != epoch {
 				owed[sub] = true
 			}
 		}
@@ -124,21 +124,20 @@ func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked boo
 	}
 	g.sent = verdict
 	for conn, subs := range g.conns {
-		misses := g.missesLocked(conn)
 		for _, sub := range subs {
 			if owed[sub] {
-				misses, sub.needsVerdict = true, true
+				sub.needsVerdict = true
 				h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
 			}
 		}
-		conn.Send(g.freshnessFrameLocked(verdict, misses))
+		conn.Send(g.freshnessFrameLocked(verdict, g.missesLocked(conn, epoch)))
 	}
 	return false
 }
 
-func (g *hubGeneration) missesLocked(conn deliveryLiveConn) bool {
+func (g *hubGeneration) missesLocked(conn deliveryLiveConn, epoch <-chan struct{}) bool {
 	for _, sub := range g.conns[conn] {
-		if !sub.view.missesProject {
+		if !sub.view.missesProject && (!sub.checksSight() || sub.epoch == epoch) {
 			return false
 		}
 	}
