@@ -41,6 +41,7 @@ func newProgram(table []migrationRow) *clikit.Program {
 	addRoleClaim(program, role)
 	addConfigView(program, config)
 	addConfigCheck(program, config)
+	addMCPServe(program, root)
 	addSlackMessageSend(program, message)
 
 	program.Before = func(args []string) (*cobra.Command, error) {

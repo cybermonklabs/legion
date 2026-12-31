@@ -18,7 +18,7 @@ const (
 )
 
 // serverPackages may be imported by a server, which links no cobra.
-var serverPackages = []string{"github.com/sjawhar/envoy/clikit/problem"}
+var serverPackages = []string{"github.com/sjawhar/envoy/clikit/problem", "github.com/sjawhar/envoy/envoytools"}
 
 // TestEnvoyLinksNoNATSClient builds envoy as the release builds it, with CGO_ENABLED=0, and reads
 // the packages of its function table. The control is a binary that calls nats.Connect, built the
