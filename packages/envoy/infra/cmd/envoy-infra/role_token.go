@@ -10,13 +10,13 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 const (
@@ -67,8 +67,8 @@ func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if strings.TrimSpace(*audience) == "" || utf8.RuneCountInString(*audience) > 1000 {
-		stderrf(stderr, "envoy-infra aws-role-token: --audience requires a nonempty value of at most 1000 characters\n")
+	if err := core.CheckAWSRoleTokenAudience("--audience", *audience); err != nil {
+		stderrf(stderr, "envoy-infra aws-role-token: %v\n", err)
 		return 2
 	}
 	uid := -1

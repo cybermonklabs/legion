@@ -80,6 +80,7 @@ go_library(
         "permissions.go",
         "protected.go",
         "pyfmt.go",
+        "role_token_audience.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/core",
     visibility = ["//visibility:public"],

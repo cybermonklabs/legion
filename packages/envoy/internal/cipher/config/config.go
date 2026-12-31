@@ -1820,7 +1820,9 @@ func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 	return registrars, nil
 }
 
-func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
+// ParseSessionAccountPairs parses BROKER_SESSION_ACCOUNT_PAIRS.
+func ParseSessionAccountPairs(value string) ([][2]string, error) {
+	const setting = "BROKER_SESSION_ACCOUNT_PAIRS"
 	var pairs [][2]string
 	seen := map[[2]string]string{}
 	for _, text := range strings.Fields(value) {
@@ -1846,7 +1848,9 @@ func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 	return pairs, nil
 }
 
-func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover, error) {
+// ParseSessionHandovers parses BROKER_SESSION_HANDOVERS.
+func ParseSessionHandovers(value string) ([]oauthstore.SessionHandover, error) {
+	const setting = "BROKER_SESSION_HANDOVERS"
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil
@@ -1965,7 +1969,9 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 
 var slackChainKeyName = regexp.MustCompile(`^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$`)
 
-func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
+// ParseKMSAppSecrets parses BROKER_KMS_APP_SECRETS.
+func ParseKMSAppSecrets(value string) (map[string]string, error) {
+	const setting = "BROKER_KMS_APP_SECRETS"
 	var bindings map[string]string
 	for _, text := range strings.Fields(value) {
 		name, version, ok := strings.Cut(text, "=")
@@ -2294,7 +2300,47 @@ func parsePersonContainers(containers, domain string, pods bool) ([]policy.Conta
 	return kinds, domain, nil
 }
 
-func parsePersonPods(cfg *Config, getenv func(string) string) error {
+func parseDirectoryAccount(value string, serviceAccounts map[string]string) (string, error) {
+	account := strings.TrimSpace(value)
+	if account == "" {
+		return "", nil
+	}
+	if !secrets.ValidServiceAccountEmail(account) {
+		return "", fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", account)
+	}
+	if secrets.IsServiceAgent(account) {
+		return "", fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", account)
+	}
+	for _, name := range slices.Sorted(maps.Keys(serviceAccounts)) {
+		if serviceAccounts[name] == account {
+			return "", fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: the directory account is bound to a secret, and a grant of that secret would release the token the group read uses; name a reader account no secret binds", account, name)
+		}
+	}
+	return account, nil
+}
+
+// ValidatePersonPodSettings checks the person pod settings available before deployment.
+// Its errors name the setting and omit the supplied values.
+func ValidatePersonPodSettings(getenv func(string) string, issuers boot.Settings, serviceAccounts map[string]string) error {
+	directory, err := parseDirectoryAccount(getenv("BROKER_DIRECTORY_ACCOUNT"), serviceAccounts)
+	if err != nil {
+		return errors.New("BROKER_DIRECTORY_ACCOUNT needs a user-managed account separate from secret minting accounts")
+	}
+	cfg := Config{
+		DirectoryAccount:    directory,
+		Identity:            issuers,
+		PolicyConfiguration: policy.Configuration{ServiceAccounts: serviceAccounts},
+	}
+	if setting, err := parsePersonPods(&cfg, getenv); err != nil {
+		return fmt.Errorf("%s is invalid for the person pod roster", setting)
+	}
+	if _, _, err := parsePersonContainers("", getenv("BROKER_PERSON_DOMAIN"), len(cfg.PersonRosters) > 0); err != nil {
+		return errors.New("BROKER_PERSON_DOMAIN needs one lowercase domain name when BROKER_PERSON_ROSTER_GROUPS lists namespaces and must be unset otherwise")
+	}
+	return nil
+}
+
+func parsePersonPods(cfg *Config, getenv func(string) string) (string, error) {
 	const (
 		issuerSetting  = "BROKER_PERSON_POD_ISSUER"
 		apiSetting     = "BROKER_PERSON_POD_API"
@@ -2302,20 +2348,20 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	)
 	rosters, err := podperson.ParseRosters(getenv(podperson.RosterSetting))
 	if err != nil {
-		return err
+		return podperson.RosterSetting, err
 	}
 	const attestedSetting = "BROKER_PERSON_POD_ATTESTED_AFTER"
-	for entry := range strings.FieldsSeq(getenv("BROKER_PERSON_POD_ATTESTED_AFTER")) {
+	for entry := range strings.FieldsSeq(getenv(attestedSetting)) {
 		namespace, stamp, ok := strings.Cut(entry, "=")
 		if !ok || rosters[namespace] == "" {
-			return fmt.Errorf("%s entry %q must name a namespace in %s with namespace=RFC3339", attestedSetting, entry, podperson.RosterSetting)
+			return attestedSetting, fmt.Errorf("%s entry %q must name a namespace in %s with namespace=RFC3339", attestedSetting, entry, podperson.RosterSetting)
 		}
 		cutoff, err := time.Parse(time.RFC3339, stamp)
 		if err != nil || cutoff.IsZero() {
-			return fmt.Errorf("%s needs an RFC3339 cutoff for %s, got %q", attestedSetting, namespace, stamp)
+			return attestedSetting, fmt.Errorf("%s needs an RFC3339 cutoff for %s, got %q", attestedSetting, namespace, stamp)
 		}
 		if _, duplicate := cfg.PersonPodAttestedAfter[namespace]; duplicate {
-			return fmt.Errorf("%s names %s more than once", attestedSetting, namespace)
+			return attestedSetting, fmt.Errorf("%s names %s more than once", attestedSetting, namespace)
 		}
 		if cfg.PersonPodAttestedAfter == nil {
 			cfg.PersonPodAttestedAfter = make(map[string]time.Time)
@@ -2328,40 +2374,40 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	if len(rosters) == 0 {
 		for _, set := range []struct{ name, value string }{{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account}} {
 			if set.value != "" {
-				return fmt.Errorf("%s is set and %s names no namespace: it serves a person's pods alone, so set both or neither", set.name, podperson.RosterSetting)
+				return set.name, fmt.Errorf("%s is set and %s names no namespace: it serves a person's pods alone, so set both or neither", set.name, podperson.RosterSetting)
 			}
 		}
-		return nil
+		return "", nil
 	}
 	for _, need := range []struct{ name, value string }{
 		{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account}, {"BROKER_DIRECTORY_ACCOUNT", cfg.DirectoryAccount},
 	} {
 		if need.value == "" {
-			return fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with, and admits its person only through the roster group the directory account reads", podperson.RosterSetting, need.name)
+			return need.name, fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with, and admits its person only through the roster group the directory account reads", podperson.RosterSetting, need.name)
 		}
 	}
 	if strings.Contains(issuer, ",") {
-		return fmt.Errorf("%s must name one issuer of BROKER_K8S_OIDC_ISSUER, got %q", issuerSetting, issuer)
+		return issuerSetting, fmt.Errorf("%s must name one issuer of BROKER_K8S_OIDC_ISSUER, got %q", issuerSetting, issuer)
 	}
 	if _, err := cfg.Identity.PodEntryIssuers(issuerSetting, issuer, issuer); err != nil {
-		return err
+		return issuerSetting, err
 	}
 	if parsed, err := url.Parse(api); err != nil || !signInIssuerOK(api) || strings.TrimRight(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("%s must be an absolute https URL with no path, or http to a loopback host", apiSetting)
+		return apiSetting, fmt.Errorf("%s must be an absolute https URL with no path, or http to a loopback host", apiSetting)
 	}
 	switch {
 	case !secrets.ValidServiceAccountEmail(account):
-		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
+		return accountSetting, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
 	case secrets.IsServiceAgent(account):
-		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
+		return accountSetting, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
 		if cfg.PolicyConfiguration.ServiceAccounts[name] == account {
-			return fmt.Errorf("%s names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: a grant of that secret would release the token the broker reads every person's pod with; name an account no secret binds", accountSetting, account, name)
+			return accountSetting, fmt.Errorf("%s names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: a grant of that secret would release the token the broker reads every person's pod with; name an account no secret binds", accountSetting, account, name)
 		}
 	}
 	cfg.PersonRosters, cfg.PersonPodIssuer, cfg.PersonPodAPI, cfg.PersonPodAccount = rosters, issuer, strings.TrimRight(api, "/"), account
-	return nil
+	return "", nil
 }
 
 func mappedAccountRefusal(cfg *Config) error {
@@ -3366,13 +3412,13 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.HoldRequiresDeadline && cfg.ProjectAccessURL == "" {
 		return Config{}, errors.New("BROKER_HOLD_REQUIRES_DEADLINE is true and BROKER_PROJECT_ACCESS_URL is not set: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, so with no URL it holds nobody; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_HOLD_REQUIRES_DEADLINE")
 	}
-	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
+	if cfg.SessionAccountPairs, err = ParseSessionAccountPairs(getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
 		return Config{}, err
 	}
-	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
+	if cfg.SessionHandovers, err = ParseSessionHandovers(getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
-	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
+	if cfg.KMSAppSecrets, err = ParseKMSAppSecrets(getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
 	}
 	if cfg.TailscaleFederationSecret, err = parseTailscaleFederationSecret("BROKER_TAILSCALE_FEDERATION_SECRET", strings.TrimSpace(getenv("BROKER_TAILSCALE_FEDERATION_SECRET"))); err != nil {
@@ -3395,18 +3441,8 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("BROKER_DIRECTORY_URL must be an absolute https URL, or http to a loopback host")
 		}
 	}
-	if cfg.DirectoryAccount = strings.TrimSpace(getenv("BROKER_DIRECTORY_ACCOUNT")); cfg.DirectoryAccount != "" {
-		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
-			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
-		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
-			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
-		}
-		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
-			if cfg.PolicyConfiguration.ServiceAccounts[name] == cfg.DirectoryAccount {
-				return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: the directory account is bound to a secret, and a grant of that secret would release the token the group read uses; name a reader account no secret binds", cfg.DirectoryAccount, name)
-			}
-		}
+	if cfg.DirectoryAccount, err = parseDirectoryAccount(getenv("BROKER_DIRECTORY_ACCOUNT"), cfg.PolicyConfiguration.ServiceAccounts); err != nil {
+		return Config{}, err
 	}
 	if cfg.Identity, err = boot.LoadWithServiceBindings(getenv, policyInputs.ServiceBindings); err != nil {
 		return Config{}, err
@@ -3563,7 +3599,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := mappedAccountRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
-	if err := parsePersonPods(&cfg, getenv); err != nil {
+	if _, err := parsePersonPods(&cfg, getenv); err != nil {
 		return Config{}, err
 	}
 	if err := personPodAccountRefusal(&cfg); err != nil {

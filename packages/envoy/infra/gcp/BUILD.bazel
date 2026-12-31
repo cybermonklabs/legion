@@ -37,6 +37,7 @@ go_library(
         "natshub_protected.go",
         "networkpolicy.go",
         "secretsbroker.go",
+        "secretsbroker_backup_probe.go",
         "secretsbroker_cloud.go",
         "secretsbroker_kube.go",
         "secretsbroker_monitoring.go",
@@ -60,7 +61,6 @@ go_library(
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secrets",
@@ -212,6 +212,7 @@ go_test(
         "production_render_test.go",
         "secret_key_test.go",
         "secretsbroker_adoption_test.go",
+        "secretsbroker_backup_probe_test.go",
         "secretsbroker_construct_test.go",
         "secretsbroker_monitoring_test.go",
         "secretsbroker_producers_test.go",
@@ -227,16 +228,20 @@ go_test(
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
+        "@promtool_linux_amd64//:promtool",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-        }],
-        "command": "envoy-dispatch",
-    })},  # keep
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+            "command": "envoy-dispatch",
+        }),
+        "PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)",
+    },  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [

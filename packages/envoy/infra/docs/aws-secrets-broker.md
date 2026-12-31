@@ -23,7 +23,9 @@ Use an explicit `aws` provider and an explicit `command` provider, and pin `imag
 - The component creates Aurora when `existingDatabase` is unset.
   To use an existing cluster, supply its native Relational Database Service (RDS) writer `endpoint`, `masterSecretArn`, `masterUsername`, `securityGroupId` and `clusterResourceId`.
   The bootstrap uses the master login, then the broker and dump task use Identity and Access Management (IAM) authentication as `agent_secrets_broker` and `agent_secrets_backup`.
-  Set `databaseClientImage` to the digest of a PostgreSQL client image for the bootstrap. The dump task uses the component's pinned PostgreSQL image.
+  `databaseClientImage` selects the bootstrap image, which must provide `psql`.
+  `backupClientImage` selects the scheduled dump image, which must be pinned by digest and provide `pg_dump` and `pg_restore` from the server's PostgreSQL major version or later.
+  Each setting defaults independently to the component's pinned PostgreSQL 17 image. Set `backupClientImage` when the server runs PostgreSQL 18 or later.
 
 Keep the existing Pulumi component name, `namePrefix`, `iamPath` and provider registration during an upgrade.
 The `adopt` option supplies aliases for a stack that previously registered the same children without a component parent.
@@ -251,7 +253,7 @@ The `metricNamespace` and `environment` identify the new time series.
 | --- | --- |
 | `unservable-secrets` and existing `policy-refused` | Make a trial secret with a valid value but an invalid required owner or tier tag. Check the old transition log alarm and the new gauge alarm while the secret remains unservable. Fix the tag and observe recovery. |
 | `refusal-rate` | Send at least five refused calls per minute for three consecutive minutes to the API or Airlock. Use signed trial calls for a missing secret or account, and confirm an occasional single refusal does not alert. |
-| `stale-policy` | In a disposable trial, deny one replica's secret namespace refresh while it can still reach PostgreSQL. The alarm opens after a reporting replica stays at or above 600 seconds of policy age for three periods, even while another is fresh. It clears when every reporting replica is fresh. Missing samples also alert. |
+| `stale-policy` | In a disposable trial, deny one replica's secret namespace refresh while it can still reach PostgreSQL. The alarm opens after three breaching periods. A period breaches when any reporting replica has a policy age of at least 600 seconds, has not validated its policy, or when no replica reports a policy sample. It clears when at least one replica reports and every reporting replica is fresh. |
 | `broker-unavailable` | Scale the trial service to zero for 15 minutes and observe the alarm and its recovery after restoring the desired count. In Tailnet mode the existing `no-running-task` alarm should also fire when enabled. |
 | Existing `broker-unhealthy-targets` and `broker-no-healthy-targets` | Take readiness away from a registered trial target and observe the first alarm. Take away every healthy target, or remove all registrations, and observe the second. Returning a ready task should clear both. |
 | `broker-5xx` | During a controlled dependency failure, make a request return 5xx while `/healthz` still answers. In load-balanced mode observe the target group's 5xx alarm. In Tailnet mode observe the broker's `FailedRequests` alarm. Restore the dependency and confirm the alarm clears. |

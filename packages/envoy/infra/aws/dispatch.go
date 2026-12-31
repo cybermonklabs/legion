@@ -417,8 +417,8 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 				return dispatchSettings{}, core.InputErrorf(field.name, "%s is required with airlock", field.name)
 			}
 		}
-		if strings.TrimSpace(a.Audience) == "" {
-			return dispatchSettings{}, core.InputErrorf("airlock.audience", "airlock.audience must name the broker's machine token audience")
+		if err := core.CheckAWSRoleTokenAudience("airlock.audience", strings.TrimSpace(a.Audience)); err != nil {
+			return dispatchSettings{}, err
 		}
 		if a.ProxySecurityGroupId != nil && args.VpcId == nil {
 			return dispatchSettings{}, core.InputErrorf("airlock.proxySecurityGroupId", "airlock.proxySecurityGroupId requires vpcId and subnetIds in the Airlock's VPC")

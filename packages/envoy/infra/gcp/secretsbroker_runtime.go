@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"maps"
@@ -13,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -23,10 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
-	cipherpolicy "github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const googleBrokerNATSPath = "/var/run/secrets/envoy-nats-auth"
@@ -256,27 +251,21 @@ func (s googleBrokerSettings) validateLegacyRuntimeSettings(env map[string]strin
 	if err != nil {
 		return core.InputErrorf("runtimeEnvironment", "%v", err)
 	}
-	bound := map[string]bool{}
-	for _, entry := range strings.Fields(getenv("BROKER_KMS_APP_SECRETS")) {
-		name, version, _ := strings.Cut(entry, "=")
-		_, err := cipherpolicy.NameToSlug(name)
-		if err != nil || !secrets.ValidKMSKeyVersion(version) || bound[name] {
-			return core.InputErrorf("runtimeEnvironment", "BROKER_KMS_APP_SECRETS needs one full Cloud KMS key version per broker secret")
-		}
-		bound[name] = true
-	}
-	for _, setting := range []string{"BROKER_DIRECTORY_ACCOUNT", "BROKER_PERSON_POD_ACCOUNT"} {
-		if raw := getenv(setting); raw != "" {
-			if !secrets.ValidServiceAccountEmail(raw) || secrets.IsServiceAgent(raw) || slices.Contains(slices.Collect(maps.Values(policy.Configuration.ServiceAccounts)), raw) {
-				return core.InputErrorf("runtimeEnvironment", "%s needs a user-managed account separate from secret minting accounts", setting)
-			}
-		}
+	if _, err := config.ParseKMSAppSecrets(getenv("BROKER_KMS_APP_SECRETS")); err != nil {
+		return core.InputErrorf("runtimeEnvironment", "BROKER_KMS_APP_SECRETS needs one full Cloud KMS key version per broker secret")
 	}
 	if key := getenv("BROKER_SLACK_CHAIN_KMS_KEY"); key != "" && !googleBrokerCryptoKey.MatchString(key) {
 		return core.InputErrorf("runtimeEnvironment", "BROKER_SLACK_CHAIN_KMS_KEY needs a full Cloud KMS CryptoKey name")
 	}
-	if err := checkGoogleBrokerPersonSettings(getenv, issuers); err != nil {
-		return err
+	if err := config.ValidatePersonPodSettings(getenv, issuers, policy.Configuration.ServiceAccounts); err != nil {
+		return core.InputErrorf("runtimeEnvironment", "%v", err)
+	}
+	const personAPI = "BROKER_PERSON_POD_API"
+	if raw := strings.TrimSpace(getenv(personAPI)); raw != "" {
+		api, err := url.Parse(raw)
+		if err != nil || api.Scheme != "https" || api.Hostname() == "" || api.User != nil || api.ForceQuery {
+			return core.InputErrorf("runtimeEnvironment", "%s needs an HTTPS origin without credentials or a query", personAPI)
+		}
 	}
 	upstreams, err := config.ParsePrivateUpstreams(getenv("BROKER_PROXY_PRIVATE_UPSTREAM"))
 	if err != nil {
@@ -296,59 +285,11 @@ func (s googleBrokerSettings) validateLegacyRuntimeSettings(env map[string]strin
 			}
 		}
 	}
-	for _, pair := range strings.Fields(getenv("BROKER_SESSION_ACCOUNT_PAIRS")) {
-		from, to, found := strings.Cut(pair, "=")
-		if !found {
-			return core.InputErrorf("runtimeEnvironment", "BROKER_SESSION_ACCOUNT_PAIRS needs source and target accounts")
-		}
-		for _, account := range []string{from, to} {
-			if _, err := boot.ParsePodAccount("BROKER_SESSION_ACCOUNT_PAIRS", pair, account); err != nil {
-				return core.InputErrorf("runtimeEnvironment", "%v", err)
-			}
-		}
+	if _, err := config.ParseSessionAccountPairs(getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
+		return core.InputErrorf("runtimeEnvironment", "BROKER_SESSION_ACCOUNT_PAIRS needs distinct Kubernetes accounts, with each pair listed once")
 	}
-	if raw := strings.TrimSpace(getenv("BROKER_SESSION_HANDOVERS")); raw != "" {
-		var entries []json.RawMessage
-		if !strings.HasPrefix(raw, "[") || json.Unmarshal([]byte(raw), &entries) != nil {
-			return core.InputErrorf("runtimeEnvironment", "BROKER_SESSION_HANDOVERS needs a JSON array")
-		}
-	}
-	return nil
-}
-
-func checkGoogleBrokerPersonSettings(getenv func(string) string, issuers boot.Settings) error {
-	rosters, err := podperson.ParseRosters(getenv(podperson.RosterSetting))
-	if err != nil {
-		return core.InputErrorf("runtimeEnvironment", "%v", err)
-	}
-	for _, key := range []string{"BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_POD_API", "BROKER_PERSON_POD_ACCOUNT"} {
-		if (getenv(key) == "") != (len(rosters) == 0) {
-			return core.InputErrorf("runtimeEnvironment", "set %s and the person pod roster together", key)
-		}
-	}
-	personDomain := getenv("BROKER_PERSON_DOMAIN")
-	_, validDomain := oidc.WorkspaceDomainALabel(personDomain)
-	if len(rosters) > 0 && !validDomain || len(rosters) == 0 && personDomain != "" {
-		return core.InputErrorf("runtimeEnvironment", "set the person pod roster and its lowercase domain together")
-	}
-	if len(rosters) != 0 {
-		issuer := getenv("BROKER_PERSON_POD_ISSUER")
-		if _, err := issuers.PodEntryIssuers("BROKER_PERSON_POD_ISSUER", issuer, issuer); err != nil || strings.Contains(issuer, ",") {
-			return core.InputErrorf("runtimeEnvironment", "BROKER_PERSON_POD_ISSUER must name one configured Kubernetes issuer")
-		}
-		api, err := url.Parse(getenv("BROKER_PERSON_POD_API"))
-		if err != nil || api.Scheme != "https" || api.Hostname() == "" || api.User != nil || strings.TrimRight(api.Path, "/") != "" || api.RawQuery != "" || api.ForceQuery || api.Fragment != "" || getenv("BROKER_DIRECTORY_ACCOUNT") == "" {
-			return core.InputErrorf("runtimeEnvironment", "person pods need the cluster API HTTPS origin and a directory account")
-		}
-	}
-	seen := map[string]bool{}
-	for _, entry := range strings.Fields(getenv("BROKER_PERSON_POD_ATTESTED_AFTER")) {
-		namespace, raw, _ := strings.Cut(entry, "=")
-		cutoff, err := time.Parse(time.RFC3339, raw)
-		if err != nil || cutoff.IsZero() || rosters[namespace] == "" || seen[namespace] {
-			return core.InputErrorf("runtimeEnvironment", "BROKER_PERSON_POD_ATTESTED_AFTER needs one RFC3339 cutoff per listed namespace")
-		}
-		seen[namespace] = true
+	if _, err := config.ParseSessionHandovers(getenv("BROKER_SESSION_HANDOVERS")); err != nil {
+		return core.InputErrorf("runtimeEnvironment", "BROKER_SESSION_HANDOVERS needs a JSON list with session, from and to strings, and a registrar for each handover to a pod account")
 	}
 	return nil
 }

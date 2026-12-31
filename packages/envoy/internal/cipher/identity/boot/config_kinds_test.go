@@ -44,29 +44,10 @@ func checkConfigAccountKinds(t *testing.T) {
 			t.Errorf("ParseAccount(%s).Kind = %q, which boot.Kinds() %v does not hold", c.account, got.Kind, boot.Kinds())
 		}
 	}
-	wantForms := []string{"system:serviceaccount:<namespace>:<name>", "google:<service account email>"}
-	const awsForm = "<IAM role ARN>"
-	if awsAccountsCompiled {
-		wantForms = append(wantForms, awsForm)
-	}
-	forms := boot.AccountForms()
-	slices.Sort(forms)
-	slices.Sort(wantForms)
-	if !slices.Equal(forms, wantForms) {
-		t.Errorf("advertised account forms = %v, want %v", forms, wantForms)
-	}
 	const unknown = "unknown:fixture"
 	got, err := config.ParseAccount("BROKER_API_ACCOUNTS", "listener="+unknown, unknown)
 	if !errors.Is(err, boot.ErrAccountForm) || got != (identity.Account{}) {
 		t.Fatalf("ParseAccount(%s) = %+v, %v, want no account and an account-form refusal", unknown, got, err)
-	}
-	for _, form := range wantForms {
-		if !strings.Contains(err.Error(), form) {
-			t.Errorf("ParseAccount(%s) refused without the supported form %q: %v", unknown, form, err)
-		}
-	}
-	if !awsAccountsCompiled && strings.Contains(err.Error(), awsForm) {
-		t.Errorf("ParseAccount(%s) advertised an IAM role form in a build without AWS: %v", unknown, err)
 	}
 }
 

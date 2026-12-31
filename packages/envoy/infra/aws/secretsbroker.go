@@ -56,6 +56,7 @@ type SecretsBrokerArgs struct {
 	DatabaseStorageAwsManagedKey      bool                       `pulumi:"databaseStorageAwsManagedKey,optional"`
 	BootstrapSql                      string                     `pulumi:"bootstrapSql,optional"`
 	DatabaseClientImage               string                     `pulumi:"databaseClientImage,optional"`
+	BackupClientImage                 string                     `pulumi:"backupClientImage,optional"`
 	TaskSecurityGroupDescription      string                     `pulumi:"taskSecurityGroupDescription,optional"`
 	DatabaseSecurityGroupDescription  string                     `pulumi:"databaseSecurityGroupDescription,optional"`
 	BackupScheduleBoundaryDescription string                     `pulumi:"backupScheduleBoundaryDescription,optional"`
@@ -185,7 +186,7 @@ type brokerSettings struct {
 	name, iamPath, base, secretsPrefix, environment  string
 	metricNamespace, backupMetricNamespace, schedule string
 	metadataSid, bootstrapSQL, albDescription        string
-	databaseClientImage                              string
+	databaseClientImage, backupClientImage           string
 	taskGroupDescription, dbGroupDescription         string
 	scheduleBoundaryDescription                      string
 	storageAwsManagedKey                             bool
@@ -221,6 +222,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return fail("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running broker", args.Image)
+	}
+	if args.BackupClientImage != "" && !dispatchImageShape.MatchString(args.BackupClientImage) {
+		return fail("backupClientImage", "backupClientImage must be pinned by digest as <repository>@sha256:<64 lowercase hex digits>")
 	}
 	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
 	if err != nil {
@@ -370,6 +374,7 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		metadataSid:           cmp.Or(args.KmsMetadataReadsSid, "MetadataReads"),
 		bootstrapSQL:          cmp.Or(args.BootstrapSql, defaultBrokerBootstrapSQL),
 		databaseClientImage:   cmp.Or(args.DatabaseClientImage, brokerPostgresImage),
+		backupClientImage:     cmp.Or(args.BackupClientImage, brokerPostgresImage),
 		albDescription:        cmp.Or(args.AlbSecurityGroupDescription, "Internal load balancer of the secrets broker "+base),
 		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The task of the secrets broker "+base),
 		dbGroupDescription:    cmp.Or(args.DatabaseSecurityGroupDescription, "The database of the secrets broker "+base+": admits its task alone"),

@@ -246,13 +246,13 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 		}
 	}
 	for _, pair := range []struct {
-		url, audience string
-		present       bool
-		value         string
+		url, audience     string
+		present, outbound bool
+		value             string
 	}{
-		{"awsOidcIssuer", "awsOidcAudience", a.AwsOidcIssuer != nil, a.AwsOidcAudience},
-		{"projectAccessUrl", "projectAccessAudience", a.ProjectAccessUrl != nil, a.ProjectAccessAudience},
-		{"envoyUrl", "envoyAudience", a.EnvoyUrl != nil, a.EnvoyAudience},
+		{"awsOidcIssuer", "awsOidcAudience", a.AwsOidcIssuer != nil, false, a.AwsOidcAudience},
+		{"projectAccessUrl", "projectAccessAudience", a.ProjectAccessUrl != nil, true, a.ProjectAccessAudience},
+		{"envoyUrl", "envoyAudience", a.EnvoyUrl != nil, true, a.EnvoyAudience},
 	} {
 		if pair.present && pair.value == "" {
 			return core.InputErrorf(pair.audience, "%s is required with %s", pair.audience, pair.url)
@@ -262,6 +262,11 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 		}
 		if strings.ContainsFunc(pair.value, unicode.IsSpace) || strings.ContainsFunc(pair.value, unicode.IsControl) {
 			return core.InputErrorf(pair.audience, "%s must name one audience", pair.audience)
+		}
+		if pair.outbound && pair.present {
+			if err := core.CheckAWSRoleTokenAudience(pair.audience, pair.value); err != nil {
+				return err
+			}
 		}
 	}
 	if a.PodTokenAudience != "" && a.EksOidcIssuerUrl == nil {

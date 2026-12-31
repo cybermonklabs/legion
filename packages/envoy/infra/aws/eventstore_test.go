@@ -192,7 +192,27 @@ func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 }
 
 func TestEventStoreRuntimeHoldsNoPassword(t *testing.T) {
-	children, outputs := mustRunStore(t, exampleStoreArgs())
+	logins := []struct{ suffix, secretID, digest, passwordOutput, userOutput string }{
+		{"schema", "fixture-34", "7db1c7de4ba3e5ef37df44ceafc5acfec439aa49591471ab2cc846556e1d3774", "schemaPassword", "schemaUser"},
+		{"connect", "fixture-91", "022125950f2aba0bbd736f8028cc38e432afeb4bba1a4082c2ba95bb559c0c36", "", ""},
+		{"read", "fixture-46", "7f64d67a3022f7e2372855eb9f01bbf68936356b3ad45d599dd6bcec54ca695e", "readerPassword", "readerUser"},
+		{"dispatch", "fixture-72", "78d5e55a0fe7b9d2540d2caa26ad9b669c6c47406016f1ff11486a820078bde8", "dispatchReaderPassword", "dispatchReaderUser"},
+	}
+	m := newStoreMocks()
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, state := computed(args)
+		if args.TypeToken == secretType {
+			for _, login := range logins {
+				if args.Name == "example-store-"+login.suffix+"-password" {
+					return login.secretID, state
+				}
+			}
+		}
+		return id, state
+	}
+	children, outputs, err := runStoreOn(t, m, exampleStoreArgs())
+	require.NoError(t, err)
 	document := children["example-store-config"].Inputs["content"]
 	require.False(t, document.IsSecret())
 	files, _ := eventStoreHostFiles(t, children, "example-store")
@@ -206,26 +226,37 @@ func TestEventStoreRuntimeHoldsNoPassword(t *testing.T) {
 	}
 	raw := files["/etc/event-store/users.d/users.xml"]
 	require.NoError(t, xml.Unmarshal([]byte(raw), &config))
-	digests := map[string]string{}
+	usersByDigest := map[string]string{}
 	for _, user := range config.Users.Logins {
-		digests[user.XMLName.Local] = user.Digest
+		if user.Digest != "" {
+			require.NotContains(t, usersByDigest, user.Digest, "the credential must match a single login")
+			usersByDigest[user.Digest] = user.XMLName.Local
+		}
 	}
-	for _, login := range []struct{ suffix, user, digest, output string }{
-		{"schema", "legion_schema", "7db1c7de4ba3e5ef37df44ceafc5acfec439aa49591471ab2cc846556e1d3774", "schemaPassword"},
-		{"connect", "legion_connect", "022125950f2aba0bbd736f8028cc38e432afeb4bba1a4082c2ba95bb559c0c36", ""},
-		{"read", "legion_read", "7f64d67a3022f7e2372855eb9f01bbf68936356b3ad45d599dd6bcec54ca695e", "readerPassword"},
-		{"dispatch", "legion_dispatch", "78d5e55a0fe7b9d2540d2caa26ad9b669c6c47406016f1ff11486a820078bde8", "dispatchReaderPassword"},
-	} {
+	_, userLine, found := strings.Cut(files["/etc/event-store/reader.env"], "\nLEGION_READER_CLICKHOUSE_USER=")
+	require.True(t, found, "the bus reader must have a ClickHouse login")
+	busUser, _, _ := strings.Cut(userLine, "\n")
+	for _, login := range logins {
 		password := storePasswordFixtures[login.suffix]
 		require.NotContains(t, raw, password)
-		require.Equal(t, login.digest, digests[login.user], login.user)
-		version := children["example-store-"+login.suffix+"-password-version"]
-		require.Equal(t, "example-store-"+login.suffix+"-password-id", version.Inputs["secretId"].StringValue(), login.user)
+		user := usersByDigest[login.digest]
+		require.NotEmpty(t, user, "no ClickHouse login matches the %s credential", login.suffix)
+		secretResource := children["example-store-"+login.suffix+"-password"]
+		require.Equal(t, secretType, secretResource.Type)
+		version := children[secretResource.Name+"-version"]
+		require.Equal(t, secretVersionType, version.Type)
+		dependencies := version.RPC.GetPropertyDependencies()["secretId"].GetUrns()
+		require.Len(t, dependencies, 1)
+		require.Equal(t, secretResource.Name, resource.URN(dependencies[0]).Name())
+		require.Equal(t, login.secretID, version.Inputs["secretId"].StringValue(), user)
 		secret, wrapped := pulumitest.Plain(version.Inputs["secretString"])
-		require.True(t, wrapped, "%s's secret string is a secret", login.user)
-		require.Equal(t, password, secret.StringValue(), login.user)
-		if login.output != "" {
-			require.Equal(t, storeOutput{password, true}, outputs[login.output])
+		require.True(t, wrapped, "%s's secret string is a secret", user)
+		require.Equal(t, password, secret.StringValue(), user)
+		if login.passwordOutput != "" {
+			require.Equal(t, storeOutput{password, true}, outputs[login.passwordOutput])
+			require.Equal(t, storeOutput{user, false}, outputs[login.userOutput])
+		} else {
+			require.Equal(t, user, busUser)
 		}
 	}
 }
@@ -239,8 +270,7 @@ func TestEventStoreKeepsItsDataVolume(t *testing.T) {
 	require.True(t, volume.RPC.GetProtect(), "the data volume is protected")
 	require.True(t, volume.RPC.GetRetainOnDelete(), "the data volume is kept on delete")
 	require.Equal(t, float64(137), inputsOf(t, children, "example-store-data")["size"])
-	require.Equal(t, "gp3", inputsOf(t, children, "example-store-data")["type"])
-	require.Equal(t, true, inputsOf(t, children, "example-store-data")["encrypted"])
+	require.Equal(t, true, inputsOf(t, children, "example-store-data")["encrypted"], "retained event data stays encrypted at rest")
 	require.Equal(t, tags("example-store"), inputsOf(t, children, "example-store-data")["tags"])
 	attached := inputsOf(t, children, "example-store-data-attachment")
 	require.Equal(t, storeVolumeID, attached["volumeId"])

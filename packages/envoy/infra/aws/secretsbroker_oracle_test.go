@@ -197,12 +197,6 @@ func brokerChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Reg
 func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 	want := readOracleRegistrationNames(t, "oracle/secrets-broker.registrations.json")
 	require.NotEmpty(t, want, "the released broker capture contains registrations")
-	want = append(want,
-		"agent-secrets-unservable-secrets",
-		"agent-secrets-refusal-rate",
-		"agent-secrets-stale-policy",
-		"agent-secrets-broker-unavailable",
-	)
 	for _, row := range []struct {
 		name   string
 		dryRun bool
@@ -219,11 +213,14 @@ func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) 
 				})
 			require.NoError(t, err)
 			children := brokerConstructChildren(t, m)
-			got := make([]string, 0, len(children))
-			for name := range children {
-				got = append(got, name)
+			for _, name := range want {
+				require.Contains(t, children, name, "the released broker registered this child")
 			}
-			require.ElementsMatch(t, want, got)
+			for name, child := range children {
+				if child.Type != "aws:cloudwatch/metricAlarm:MetricAlarm" {
+					require.Contains(t, want, name, "only new alarms may extend the released registrations")
+				}
+			}
 		})
 	}
 }

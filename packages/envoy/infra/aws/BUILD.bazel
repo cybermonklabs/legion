@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -96,6 +96,12 @@ go_library(
     ],
 )
 
+_EVENTSTORE_APPLY_TESTS = {
+    "eventstore_apply_rollback_test": "TestEventStoreFailedApplyRestoresRuntime",
+    "eventstore_interrupted_apply_test": "TestEventStoreInterruptedApplyPreservesRollbackFiles",
+    "eventstore_backup_timer_recovery_test": "TestEventStoreRollbackResumesTheBackupTimer",
+}
+
 go_test(
     name = "aws_test",
     size = "small",  # keep
@@ -126,6 +132,7 @@ go_test(
         "oncetask_test.go",
         "providerversion_test.go",
         "rdsbundle_test.go",
+        "role_token_audience_test.go",
         "secretsbroker_defaults_test.go",
         "secretsbroker_oracle_test.go",
         "secretsbroker_rollout_test.go",
@@ -139,12 +146,17 @@ go_test(
         "webhooklistener_identity_test.go",
         "webhooklistener_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_EVENTSTORE_APPLY_TESTS.values()),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/infra:go.mod",  # keep
     ],
     deadline = 60,  # keep
     embed = [":aws"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
@@ -177,6 +189,21 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "aws_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        shared = True,
+    )
+    for name, case in _EVENTSTORE_APPLY_TESTS.items()
+]
 
 # keep
 go_tagged_test(

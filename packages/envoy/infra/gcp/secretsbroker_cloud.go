@@ -72,11 +72,15 @@ func (f googleBrokerSecretManagerFile) secretResource() pulumi.StringOutput {
 }
 
 func (s googleBrokerSettings) principal(sa *corev1.ServiceAccount) pulumi.StringOutput {
+	return s.principalFor(sa, "serviceAccount")
+}
+
+func (s googleBrokerSettings) principalFor(sa *corev1.ServiceAccount, serviceAccountKey string) pulumi.StringOutput {
 	pool := fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s.svc.id.goog", s.ProjectNumber, s.Project)
 	if s.WorkloadPrincipalByUID {
 		return pulumi.Sprintf("%s/kubernetes.serviceaccount.uid/%s", pool, sa.Metadata.Uid().Elem())
 	}
-	return pulumi.String(pool + "/subject/ns/" + s.Namespace + "/sa/" + s.physical("serviceAccount")).ToStringOutput()
+	return pulumi.String(pool + "/subject/ns/" + s.Namespace + "/sa/" + s.physical(serviceAccountKey)).ToStringOutput()
 }
 
 func registerGoogleBrokerKey(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings) (pulumi.StringOutput, []pulumi.Resource, error) {
