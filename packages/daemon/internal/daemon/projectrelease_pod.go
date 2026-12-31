@@ -238,7 +238,7 @@ func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *release
 		if left <= 0 {
 			r.log.Error("project release: enqueue the ask to the pod's roles; it could not be written by the bound, so no role of the pod is asked and the release leaves the pod",
 				"release", run.id, "sandbox", pod.sandbox.Name, "error", err)
-			return false, fmt.Errorf("%s: %w", releaseAskUnwritten, err)
+			return false, nil
 		}
 		pause := min(wait, left)
 		r.log.Warn("project release: enqueue the ask to the pod's roles; writing it again",
