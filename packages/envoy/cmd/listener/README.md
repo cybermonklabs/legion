@@ -775,10 +775,11 @@ A relay restart that is cut between its delete and its create leaves the session
 Before that delete this build stores where the consumer stopped, marked as a restart's (`docs/architecture.md`).
 The session's next relay restart, on this pod or on the pod that holds the lease next, finds no consumer and makes it from that marked record at once, so the messages stored meanwhile arrive within the take-over's bounds.
 Once its create lands, the pod that makes it takes the mark back.
-So does the pod that wrote it, on its next restart of the session, and so does another pod's next restart that makes the consumer again; a deregistration replaces the mark unless a later record came first.
+So does the pod that wrote it, on its next restart of the session, and so does another pod's next restart that makes the consumer again; a deregistration replaces the mark, or a later mark it reads once more, but no later record without a mark.
 A pod whose create from the mark failed takes the mark back later only for a consumer made after the mark, since an older one can be the consumer the marking pod has yet to delete.
 Until then, or where that write fails, a later create of that session can start there again and repeat messages; the session drops a repeat by id while its delivery ledger still holds that id.
 A registration meanwhile also creates the consumer no later than there, whatever resume point it sends.
+The rule that a consumer be made after the mark compares two servers' clocks, so a skew between them can take the mark back too early, and a consumer made after the mark is still deleted by the marking pod where something else removed the one it read; if the marking pod then stops before its create, the session waits for its next registration.
 An older build stores nothing before the delete of a restart, so the session gets no messages until its next registration, up to 90 s, which creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.

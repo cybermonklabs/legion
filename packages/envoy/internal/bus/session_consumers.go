@@ -472,28 +472,33 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 //
 // In the fixed naming mode, a consumer it finds gone it creates at the start that a failed restart
 // of this listener left pending, or, with none pending, at the floor plus 1 of a resume record that
-// any restart marked for this stream (SessionResumeRecord.Restart). The case it serves is a
-// restart cut between its record and its create, on this listener or on another that held the
-// session before, as a pod that stopped or lost its lease leaves it: the pod that holds the lease
-// next then delivers from that floor at once rather than waiting for the session to register
-// again. A mark that another listener's live restart wrote, or that a finished restart left
-// because its put-back failed, names a floor of the same session, so a create from it can repeat
-// messages the session already holds and loses none. A create from a mark that lands takes the
-// record back empty, unless a later record was written, and so does this listener's next keep or
-// create of the session's consumer after such a create failed, where that consumer was made after
-// the mark was stored: an older one can be the consumer the marking restart has yet to delete, so
-// the mark is left to that restart. The listener that wrote the mark puts the record back as it
-// found it on its next keep or create of the session's consumer; another listener's next restart
-// that makes the consumer again writes its own mark over it and then takes the record back empty;
-// a deregistration's delete writes its own record over it, if no later record was written. A
-// record that a delete wrote, or none, leaves the consumer to the session's next
-// registration, and the restart answers ErrSessionConsumerNotFound. A read of the record that
-// fails fails the restart, which creates nothing. A restart that found the consumer gone says
-// FoundGone where a start was pending, which an earlier restart here left when it read the floor
-// and then failed, its record, its delete or its create, or where its read of the record failed
-// or found a mark, beside the error of that read or of its create too, so its caller can count
-// the session as without a consumer from that find on; ErrSessionConsumerNotFound is that find
-// itself and says no more.
+// any restart marked for this stream (SessionResumeRecord.Restart). The case it serves is a restart
+// cut between its record and its create, on this listener or on another that held the session
+// before, as a pod that stopped or lost its lease leaves it: the pod that holds the lease next then
+// delivers from that floor at once rather than waiting for the session to register again. A mark
+// that another listener's live restart wrote, or that a finished restart left because its put-back
+// failed, names a floor of the same session, so a create from it can repeat messages the session
+// already holds and loses none. A create from a mark that lands takes the record back empty, unless
+// a later record was written, and so does this listener's next keep or create of the session's
+// consumer after such a create failed, where that consumer was made after the mark was stored: an
+// older one can be the consumer the marking restart has yet to delete, so the mark is left to that
+// restart. On a clustered server the stream leader's clock stamps the mark and the meta leader's
+// clock stamps the consumer's creation, so a skew between them larger than the time from that
+// creation to the mark takes the mark back too early; and a consumer made after the mark is still
+// the one the marking restart deletes where something else removed the consumer that restart read.
+// In both cases, where the marking restart then stops between its delete and its create, the
+// session waits for its next registration. The listener that wrote the mark puts the record back as
+// it found it on its next keep or create of the session's consumer; another listener's next restart
+// that makes the consumer again writes its own mark over it and then takes the record back empty; a
+// deregistration's delete writes its own record over it, or over a later mark it reads once more,
+// and over no later record without a mark. A record that a delete wrote, or none, leaves the
+// consumer to the session's next registration, and the restart answers ErrSessionConsumerNotFound.
+// A read of the record that fails fails the restart, which creates nothing. A restart that found
+// the consumer gone says FoundGone where a start was pending, which an earlier restart here left
+// when it read the floor and then failed, its record, its delete or its create, or where its read
+// of the record failed or found a mark, beside the error of that read or of its create too, so its
+// caller can count the session as without a consumer from that find on; ErrSessionConsumerNotFound
+// is that find itself and says no more.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
