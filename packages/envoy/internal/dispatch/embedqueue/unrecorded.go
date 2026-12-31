@@ -71,7 +71,9 @@ func recordKeptFailures(ctx context.Context, deps Deps, rows []pendingRow) (rest
 		retryRows(ctx, deps, permanent, true)
 	}
 	if len(transient) != 0 {
-		retryRows(ctx, deps, transient, false)
+		if _, blocked := retryRows(ctx, deps, transient, false); blocked {
+			return nil
+		}
 	}
 	return rest
 }
