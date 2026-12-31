@@ -31,6 +31,9 @@ func TestHeaderDifferencesLetsOnlyTheValueOfANamedHeaderDiffer(t *testing.T) {
 		{"no time in the other answer", headers(first, `"a"`), headers("", `"a"`), []string{`answers the header Dispatch-As-Of ["2026-12-31T17:00:00Z"], and the other answer []`}},
 		{"two times and two tags", headers(first, `"a"`), headers(second, `"b"`), []string{`answers the header Etag ["\"a\""], and the other answer ["\"b\""]`}},
 		{"a line more of a header", http.Header{"Vary": {"Cookie"}}, http.Header{"Vary": {"Cookie", "Dispatch-Trees"}}, []string{`answers the header Vary ["Cookie"], and the other answer ["Cookie" "Dispatch-Trees"]`}},
+		{"a header in one line and in two", http.Header{"Vary": {"Cookie, Dispatch-Trees"}}, http.Header{"Vary": {"Cookie", "Dispatch-Trees"}}, nil},
+		{"a member less in one line than in more", http.Header{"Vary": {"Cookie, Authorization"}}, http.Header{"Vary": {"Cookie", "Dispatch-Trees", "Authorization"}}, []string{`answers the header Vary ["Cookie, Authorization"], and the other answer ["Cookie" "Dispatch-Trees" "Authorization"]`}},
+		{"an empty time and no time", http.Header{contracts.DispatchAsOfHeader: {""}}, http.Header{}, []string{`answers the header Dispatch-As-Of [""], and the other answer []`}},
 	} {
 		if got := HeaderDifferences(row.answer, row.other, contracts.DispatchAsOfHeader); !slices.Equal(got, row.want) {
 			t.Errorf("%s: got %q, want %q", row.name, got, row.want)

@@ -107,15 +107,19 @@ func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *stri
 }
 
 // HeaderDifferences says how the headers of an answer are not those of another. Both answers hold each
-// header that anyValue names or neither does, and only its value may differ.
+// header that anyValue names or neither does, and only its value may differ. The lines of a header are
+// one list, so an answer may give it in one line or in more.
 func HeaderDifferences(answer, other http.Header, anyValue ...string) []string {
 	var differences []string
 	names := slices.Concat(slices.Collect(maps.Keys(answer)), slices.Collect(maps.Keys(other)))
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
 		got, want := answer[name], other[name]
-		free := slices.ContainsFunc(anyValue, func(held string) bool { return http.CanonicalHeaderKey(held) == name })
-		if free && len(got) > 0 && len(want) > 0 || slices.Equal(got, want) {
+		same := strings.Join(got, ", ") == strings.Join(want, ", ")
+		if slices.ContainsFunc(anyValue, func(held string) bool { return http.CanonicalHeaderKey(held) == name }) {
+			same = len(got) > 0 && len(want) > 0
+		}
+		if same {
 			continue
 		}
 		differences = append(differences, fmt.Sprintf("answers the header %s %q, and the other answer %q", name, got, want))
