@@ -145,11 +145,7 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 	var todo *intake.IssueHint
 	var replay []intake.IssueHint
 	for i, raw := range events {
-		var head struct {
-			ID   int64  `json:"id"`
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, fmt.Errorf("read event %d of %d of %s for the stops after its todo at %d: %w", i+1, len(events), recorded.Key, move, err)
 		}
@@ -188,10 +184,7 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 	var stoppedBy string
 	var move *intake.DispatchIssue
 	for i, raw := range events {
-		var head struct {
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return false, fmt.Errorf("read event %d of %d of %s for the stops before its todo at %d: %w", i+1, len(events), recorded.Key, seq, err)
 		}
@@ -402,6 +395,19 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 		return nil, events, read, nil
 	}
 	fold := canReadFold(recorded, listed.Status)
+	if !record.InWorkflow(recorded) && workflow.ParkCarried(recorded, listed) && !record.VerificationParked(recorded) {
+		if !read {
+			var err error
+			if events, err = w.listedEvents(ctx, recorded, recorded.LastDispatchSeq); err != nil {
+				return nil, nil, false, err
+			}
+			read = true
+		}
+		park, _, err := intake.NewestParkUpTo(events, recorded.DispatchStatus, listed.Seq)
+		if err != nil || park != nil {
+			return park, events, read, err
+		}
+	}
 	if !record.InWorkflow(recorded) && !fold {
 		closing, err := w.closeRequestPending(ctx, recorded)
 		if err != nil {
@@ -443,15 +449,25 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 		}
 		read = true
 	}
-	change, err := intake.NewestStatusChange(events, listed.Seq)
-	return change, events, read, err
+	if !intake.TaskIssueParked(listed.Status) || !record.InWorkflow(recorded) {
+		change, err := intake.NewestStatusChange(events, listed.Seq)
+		return change, events, read, err
+	}
+	park, _, err := intake.NewestParkUpTo(events, recorded.DispatchStatus, listed.Seq)
+	if err != nil || park != nil || !intake.TaskIssueParked(recorded.DispatchStatus) {
+		return park, events, read, err
+	}
+	log, err := w.listedEvents(ctx, recorded, 0)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	park, _, err = intake.NewestParkUpTo(log, "", listed.Seq)
+	return park, events, read, err
 }
 
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
 	for i, raw := range events {
-		var head struct {
-			Seq int64 `json:"seq"`
-		}
+		var head dispatch.Event
 		if json.Unmarshal(raw, &head) == nil && head.Seq > upTo {
 			events = events[:i]
 			break
