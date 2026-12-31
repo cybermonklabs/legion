@@ -564,7 +564,7 @@ export function getInbox(options: ApiOptions = {}) {
 }
 
 export function search(query: string, options: ApiOptions = {}) {
-  return get("/api/v1/search", { query: { q: query } }, options);
+  return get("/api/v2/search-results", { query: { q: query } }, options);
 }
 
 export function listMyAnswers(
@@ -952,10 +952,10 @@ export function listMyDefinitions(
 
 export function getReaderWords(
   login: string,
-  query: Omit<Query<"/api/v1/words", "get">, "reader"> = {},
+  query: Omit<Query<"/api/v2/words", "get">, "reader"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
+  return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
 export function getEventLog(
@@ -1334,6 +1334,10 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 
 export function quiesceDocuments(options: ApiOptions = {}) {
   return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+export function forgetDatabase(options: ApiOptions = {}) {
+  return postHook("/api/v1/database/_test/forget", {}, { as: "agent", ...options });
 }
 
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {

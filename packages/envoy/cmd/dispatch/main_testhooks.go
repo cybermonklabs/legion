@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -69,6 +70,7 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
+	built.TestHooks.ListenerRosterUncached = boot.ListenerRosterUncached
 	if testHooksOff {
 		return
 	}
@@ -76,6 +78,24 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+}
+
+// processIDTestHook gives the forget hook this process's serving registration ID, by which each
+// process acknowledges a forget call.
+func processIDTestHook(registered func() string, built *routes.AppContextOptions) {
+	if testHooksOff {
+		return
+	}
+	built.TestHooks.ProcessID = registered
+}
+
+// registrationTestHooks makes the registration notify the test hooks' fanout at its
+// deregistration. Only the test hooks listen there, so a process without them sends nothing.
+func registrationTestHooks(registration *processes.Registration) {
+	if testHooksOff {
+		return
+	}
+	registration.AnnounceDeregistration()
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -111,6 +131,8 @@ func repairTestHooks(deps *core.Deps) {
 	}
 	deps.TestHooks.Enabled = true
 }
+
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
 
 func logOutsideTurns() {
 	if testHooksOff {
