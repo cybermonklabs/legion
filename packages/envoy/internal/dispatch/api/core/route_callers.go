@@ -366,6 +366,10 @@ type Caller struct {
 	// a writer that is no daemon of the issue names it: "a step record", "a plan"
 	// (refuseNotTheDaemon).
 	Record string
+	// NativeSessionID makes a callerNamedSession route read the session id of its path in the form
+	// Envoy routes (native.ValidNativeSessionID), which holds / and no :, since a check-in names its
+	// session in that form; every other such route reads RequestSessionID's form.
+	NativeSessionID bool
 }
 
 func CallerRuleRefusalCode(rule Caller) apicode.Code {

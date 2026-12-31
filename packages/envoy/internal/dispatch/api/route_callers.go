@@ -63,6 +63,8 @@ func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 				core.CallerRuleRefusalCode(rule).Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
 		case facts.Record && rule.Record == "":
 			refused = append(refused, name+": its caller rule is "+kind+" and names no Record, the record its refusal names")
+		case rule.NativeSessionID && rule.Kind != core.CallerNamedSessionForAPI:
+			refused = append(refused, name+": its caller rule is "+kind+" and names NativeSessionID, which only the gate of a callerNamedSession rule reads")
 		}
 	}
 	for _, route := range routes {

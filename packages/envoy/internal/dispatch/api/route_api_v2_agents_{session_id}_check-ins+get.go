@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI, NativeSessionID: true}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI, Read: core.ReadNoHistory,
 		Description: "The check-ins that name the session the path names and are not removed, the oldest first: each one's " +
 			"issue_key, thread_id and thread_url (dispatch://<issue_key>/comment/<thread_id>), state (active or paused), " +

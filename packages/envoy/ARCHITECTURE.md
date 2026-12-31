@@ -1065,7 +1065,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An issue has at most one check-in that is not removed (`check_ins_one_per_issue`), and any reader of the issue reads it, and a person turns it on, changes it and removes it, at `/api/v2/issues/{key}/check-in`.
   A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
   A thread whose first comment is deleted takes no answer, so it takes no check-in, and the delete of that comment removes the check-in of its thread in the same write.
-  An older server deletes the comment and leaves the check-in, so a thread deleted during a rollback keeps an active check-in after the next upgrade until its owner removes it.
+  An older server deletes the comment and leaves the check-in, so after the next upgrade a thread deleted during a rollback keeps its check-in in the state it had, active or paused, until its owner removes it.
   The session reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each reminder (`POST /api/v2/check-ins/{id}/reminders`), and the record starts the next interval; no plugin makes these calls, so no session is reminded by itself.
   Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
   The reminder stores the person's prompt as its `text`, and `GET /api/v2/issues/{key}/check-in` answers that text alone.

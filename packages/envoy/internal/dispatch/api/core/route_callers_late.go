@@ -141,15 +141,15 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.RefuseCaller(w, r, rule)
 			return
 		}
-		addressed := r.PathValue("session_id")
-		if !native.ValidNativeSessionID(addressed) {
-			s.WriteHandlerError(w, r, Errorf(apicode.InvalidSessionID,
-				"session_id %q is not a session id Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
-				addressed, native.NativeSessionIDMaxBytes))
+		addressed, err := RequestSessionID(r)
+		if rule.NativeSessionID {
+			addressed, err = requestNativeSessionID(r)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		acting := caller
-		var err error
 		switch {
 		case CredentialProvesSession(caller):
 		case reads:
@@ -167,6 +167,16 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		next(w, r)
 	}
+}
+
+func requestNativeSessionID(r *http.Request) (string, error) {
+	session := r.PathValue("session_id")
+	if !native.ValidNativeSessionID(session) {
+		return "", Errorf(apicode.InvalidSessionID,
+			"session_id %q is not a session id Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
+			session, native.NativeSessionIDMaxBytes)
+	}
+	return session, nil
 }
 
 func ActsForAnySession(caller model.Actor, human bool) bool {

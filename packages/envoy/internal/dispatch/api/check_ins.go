@@ -177,6 +177,7 @@ func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) 
 }
 
 func requireVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, credential []byte) error {
+	defer core.AuthTimeOf(ctx).Span()()
 	var found int
 	err := q.QueryRow(ctx, `select 1 from public.issues i where i.key = $1 and `+
 		access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2")), issueKey, credential).Scan(&found)
