@@ -329,6 +329,10 @@ func TestResultsRulesSelectWorkflowsAndJobsInEventMode(t *testing.T) {
 	runAmbiguousResultCasesEvent(t, "workflow and job selection")
 }
 
+func TestResultsRulesSelectJobsAndAppsInEventMode(t *testing.T) {
+	runAmbiguousResultCasesEvent(t, "job and app selection")
+}
+
 func TestResultsRulesReadLateAndMissingDeliveriesInEventMode(t *testing.T) {
 	runAmbiguousResultCasesEvent(t, "late and missing deliveries")
 }
@@ -689,6 +693,11 @@ func runAmbiguousResultCasesEvent(t *testing.T, group string) {
 			t.Parallel()
 			requireCIEvent(t, scene.read(t), "fail", "failure", scene.head, ambiguousResultOfEvent(latest))
 		})
+		heads.run(t, "read initial heads")
+	})
+
+	runGroup("job and app selection", func(t *testing.T, rows *ambiguousRowsEvent, heads *ambiguousHeadCasesEvent) {
+		addHead := heads.add
 
 		addHead("dispatch results reads the pass of a re-run whose copy a third attempt made, a partial re-run of another job", func(t *testing.T) {
 			scene := ambiguousSceneOfEvent(rows, rulesRepoEvent, 22)
