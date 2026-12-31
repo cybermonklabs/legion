@@ -42,6 +42,14 @@ func TestAConditionalInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing
 }
 
 func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
+	start := time.Now()
+	phase := start
+	trace := func(step string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("placement timings: %s phase=%s total=%s", step, now.Sub(phase), now.Sub(start))
+		phase = now
+	}
 	ctx := context.Background()
 	database := storetest.Open(t)
 	markdown := ":::requirement{#r1}\nRule.\n:::\n"
@@ -58,6 +66,7 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	}
 	const margin = 32
 	versioned := NewPgVersioned(database)
+	trace("seed and drain")
 	fill := maxUpdateItems - margin - loadDocument(t, versioned, document).Doc.StructCount()
 	if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
 		FillItemsForTest(transaction, "stored", fill)
@@ -65,9 +74,11 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	trace("fill stored history")
 	if folded, err := versioned.Compact(ctx, document, 1); err != nil || folded == 0 {
 		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
 	}
+	trace("compact stored history")
 	loaded := loadDocument(t, versioned, document)
 	if count := loaded.Doc.StructCount(); count != maxUpdateItems-margin {
 		t.Fatalf("the stored document holds %d items, want %d", count, maxUpdateItems-margin)
@@ -81,6 +92,7 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 		t.Fatal(err)
 	}
 	loaded = LoadedDocument{}
+	trace("reload and validate fixture")
 
 	service := newTestServiceOnTo(t, database, nil)
 	service.settle = time.Hour
@@ -117,7 +129,9 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	}
 	index := len(ops)
 	ops = append(ops, model.EditOp{Op: "insert", After: "Rule.", Markdown: "## H\n\n" + strings.Repeat("More.\n\n", margin)})
+	trace("setup and precondition")
 	_, err = joinedApplyOps(service, document, ops, actor, precondition)
+	trace("refused placement")
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation "+strconv.Itoa(index)+":") {
 		t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation %d", err, err, index)
@@ -131,17 +145,20 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	retry[index].After = "block:r1"
 
 	liveTree(t, service, document)
+	trace("open the room")
 	_, err = joinedApplyOps(service, document, retry, actor, precondition)
 	rebuildRefused(t, service, document, "the named retry beside a room open here", err, roomOpenHere, closeThenEdit, history)
 	unchanged("the retry refused for the open room")
 	if err := service.Evict(ctx, document); err != nil {
 		t.Fatalf("close the document's room: %v", err)
 	}
+	trace("refuse the open retry and evict")
 
 	outcome, err := joinedApplyOps(service, document, retry, actor, precondition)
 	if err != nil || !outcome.Changed || outcome.Applied != len(retry) {
 		t.Fatalf("the named retry with no room open: changed %t, applied %d, error %v; want all %d operations applied", outcome.Changed, outcome.Applied, err, len(retry))
 	}
+	trace("accept the closed retry")
 	requireRebuiltEditHistory(t, service, document, history, replaced, saved)
 
 	loaded = loadDocument(t, versioned, document)
@@ -162,4 +179,5 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	if conditional && (strings.Contains(text, "| delete ") || !strings.Contains(text, "| retain ")) {
 		t.Fatalf("the rebuilt document reads %q, want the table's delete row gone and its retain row kept", text)
 	}
+	trace("check the rebuilt history")
 }

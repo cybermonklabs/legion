@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -50,6 +51,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		t.Fatalf("copy the spec's loadable history: %v", err)
 	}
 	base := writer.StateVector()
+	historyStart := time.Now()
+	baseStructs := writer.StructCount()
+	var parsing, transactions, appending, encoding time.Duration
 	loaded = LoadedDocument{}
 	tree, err := treeOf(writer)
 	if err != nil {
@@ -58,23 +62,32 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	fragment := writer.GetXmlFragment(fragmentName)
 	write := func(markdown string) {
 		t.Helper()
+		phase := time.Now()
 		next, err := pmdoc.ParseForWrite(markdown, tree)
+		parsing += time.Since(phase)
 		if err != nil {
 			t.Fatalf("parse a version over the spec's preceding tree: %v", err)
 		}
 		var update []byte
+		phase = time.Now()
 		stop := writer.OnUpdate(func(changed []byte, _ any) { update = append([]byte(nil), changed...) })
 		err = writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) })
 		stop()
+		transactions += time.Since(phase)
 		if err != nil {
 			t.Fatalf("write a version over the spec's preceding tree: %v", err)
 		}
+		phase = time.Now()
 		appendUpdates(t, versioned, issue.spec, update)
+		appending += time.Since(phase)
 		tree = next
 	}
 	items := func() uint64 {
 		t.Helper()
+		phase := time.Now()
 		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, base))
+		encoding += time.Since(phase)
+		t.Logf("history count: wire=%d stored growth=%d", count, writer.StructCount()-baseStructs)
 		if !ok {
 			t.Fatal("the spec's added history names more than its writer's one client")
 		}
@@ -107,6 +120,8 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if count := items(); count > maxUpdateItems-margin || count+itemsPerParagraph <= maxUpdateItems-margin {
 		t.Fatalf("the history after %d full versions and %d partial paragraphs holds %d added items, want within one paragraph's %d items below %d", versions, partialParagraphs, count, itemsPerParagraph, maxUpdateItems-margin)
 	}
+	t.Logf("history timings: total=%s turns=%d parse=%s transact=%s append=%s count=%s",
+		time.Since(historyStart), versions+2, parsing, transactions, appending, encoding)
 	writer, tree, fragment = nil, nil, nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
