@@ -4409,9 +4409,23 @@ function expectDismissMarkCut(
 // If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
   page,
+  browserName,
 }) => {
+  // PROBE (scratch commit, INFRA-9347 TableScrollFlake): seven landings, each logged whole.
   test.setTimeout(240_000);
   await seedDismissLandingThreads();
+  const probeFile =
+    process.env.TEST_UNDECLARED_OUTPUTS_DIR === undefined
+      ? undefined
+      : `${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/tsf-probe.jsonl`;
+  const probeWrite = async (record: unknown) => {
+    const line = JSON.stringify(record);
+    console.log(`TSFPROBE ${line}`);
+    if (probeFile !== undefined) {
+      const { appendFileSync } = await import("node:fs");
+      appendFileSync(probeFile, `${line}\n`);
+    }
+  };
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const readerSight = () =>
     page.evaluate(() => {
@@ -4438,12 +4452,70 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
         top: own?.top ?? Number.NaN,
       };
     }, id);
+  const geometry = (ids: readonly string[]) =>
+    page.evaluate((ids) => {
+      const rowOf = (id: string) => {
+        const row = document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`);
+        if (row === null) return { id, gone: true };
+        const own = row.getBoundingClientRect();
+        const mark = row.querySelector('[role="checkbox"]')?.getBoundingClientRect();
+        const style = getComputedStyle(row);
+        return {
+          bottom: own.bottom,
+          height: own.height,
+          held: row.getAttribute("data-inbox-row-held"),
+          heldHeight: row.style.height,
+          id,
+          markBottom: mark?.bottom,
+          markHeight: mark?.height,
+          marginTop: style.marginTop,
+          text: (row.textContent ?? "").slice(0, 90),
+          top: own.top,
+        };
+      };
+      const box = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
+      const barNode = document.querySelector<HTMLElement>('[role="toolbar"][aria-label="Selected rows"]');
+      const barRect = barNode?.getBoundingClientRect();
+      return {
+        active:
+          document.activeElement?.getAttribute("data-inbox-row") ??
+          document.activeElement?.getAttribute("aria-label") ??
+          document.activeElement?.tagName,
+        bar:
+          barNode === null || barRect === undefined
+            ? null
+            : {
+                atTop: barNode.closest("[data-bar-at-top]") !== null || barNode.hasAttribute("data-bar-at-top"),
+                bottom: barRect.bottom,
+                position: getComputedStyle(barNode).position,
+                top: barRect.top,
+              },
+        boxClient: box?.clientHeight,
+        boxScroll: box?.scrollHeight,
+        boxScrollTop: box?.scrollTop,
+        docClient: document.documentElement.clientHeight,
+        docScroll: document.documentElement.scrollHeight,
+        dpr: window.devicePixelRatio,
+        innerHeight: window.innerHeight,
+        rows: ids.map(rowOf),
+        rowsCount: document.querySelectorAll("[data-inbox-row]").length,
+        scrollPaddingBottom: getComputedStyle(document.documentElement).scrollPaddingBottom,
+        scrollY: window.scrollY,
+        vv: window.visualViewport === null ? null : [window.visualViewport.height, window.visualViewport.offsetTop],
+      };
+    }, ids);
   const landings: { ok: boolean; text: string }[] = [];
-  for (const size of [
+  const sizes = [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
-  ]) {
-    const where = `Inbox at ${size.width}x${size.height}`;
+    { height: 664, width: 390 },
+    { height: 664, width: 390 },
+    { height: 664, width: 390 },
+    { height: 664, width: 390 },
+    { height: 664, width: 390 },
+  ];
+  for (const [round, size] of sizes.entries()) {
+    const where = `Inbox at ${size.width}x${size.height} round ${round}`;
     await page.setViewportSize(size);
     await page.goto("/?group=none");
     await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
@@ -4453,6 +4525,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     const upper = ids[12] ?? "";
     const lower = ids[13] ?? "";
     const after = ids[14] ?? "";
+    const near = ids.slice(10, 17);
     for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
     await expect(bar).toBeVisible();
     const view = await readerSight();
@@ -4472,9 +4545,89 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
-    expectDismissMarkCut(await checkboxRect(upper), before.bottom, 0.3, where);
+    const markBefore = await checkboxRect(upper);
+    const geoBefore = await geometry(near);
+    const markOk = (() => {
+      const markCut = markBefore.bottom - before.bottom;
+      return (
+        markCut > 0 &&
+        markCut < markBefore.height &&
+        Math.abs(markCut - markBefore.height * 0.3) <= 1
+      );
+    })();
     const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
+    await page.evaluate(
+      ({ after, lower, upper }) => {
+        const log: unknown[] = [];
+        (window as unknown as { __tsf: unknown[] }).__tsf = log;
+        const t0 = performance.now();
+        const rectOf = (id: string) => {
+          const row = document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`);
+          if (row === null) return null;
+          const own = row.getBoundingClientRect();
+          return [own.top, own.height, row.hasAttribute("data-inbox-row-held") ? row.style.height : 0];
+        };
+        let last = "";
+        const snap = (what: string, extra?: unknown, always = true) => {
+          const state = {
+            active: document.activeElement?.getAttribute("data-inbox-row") ?? document.activeElement?.tagName,
+            after: rectOf(after),
+            bar: document.querySelector('[role="toolbar"][aria-label="Selected rows"]') !== null,
+            docScroll: document.documentElement.scrollHeight,
+            lower: rectOf(lower),
+            upper: rectOf(upper),
+            y: window.scrollY,
+          };
+          const key = JSON.stringify(state);
+          if (!always && key === last) return;
+          last = key;
+          log.push({ t: Math.round((performance.now() - t0) * 10) / 10, what, ...state, extra });
+        };
+        const scrollBy = window.scrollBy.bind(window);
+        window.scrollBy = ((...args: unknown[]) => {
+          snap("scrollBy:pre", args);
+          (scrollBy as (...a: unknown[]) => void)(...args);
+          snap("scrollBy:post", args);
+        }) as typeof window.scrollBy;
+        const scrollTo = window.scrollTo.bind(window);
+        window.scrollTo = ((...args: unknown[]) => {
+          snap("scrollTo:pre", args);
+          (scrollTo as (...a: unknown[]) => void)(...args);
+          snap("scrollTo:post", args);
+        }) as typeof window.scrollTo;
+        const into = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = function (this: Element, ...args: unknown[]) {
+          snap("scrollIntoView:pre", [this.getAttribute("data-inbox-row") ?? this.tagName, args]);
+          (into as (...a: unknown[]) => void).apply(this, args);
+          snap("scrollIntoView:post");
+        };
+        const topSetter = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+        if (topSetter?.set !== undefined && topSetter.get !== undefined) {
+          const set = topSetter.set;
+          const get = topSetter.get;
+          Object.defineProperty(Element.prototype, "scrollTop", {
+            configurable: true,
+            get() {
+              return get.call(this);
+            },
+            set(value: number) {
+              snap("scrollTop:pre", [(this as Element).tagName, (this as Element).getAttribute("data-testid"), value]);
+              set.call(this, value);
+              snap("scrollTop:post");
+            },
+          });
+        }
+        window.addEventListener("scroll", () => snap("scroll"), { capture: true, passive: true });
+        const watch = () => {
+          snap("frame", undefined, false);
+          if (performance.now() - t0 < 6000) requestAnimationFrame(watch);
+        };
+        requestAnimationFrame(watch);
+        snap("armed");
+      },
+      { after, lower, upper }
+    );
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
     await page.keyboard.press("Enter");
     await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0, { timeout: 15_000 });
@@ -4492,17 +4645,41 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page);
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
-    // One read is the answer: both rows have gone, the focus has landed and the scroll has held
-    // still, so nothing moves the focus or the rows after this.
     const now = await readerSight();
-    // Read in the same settled moment as the sight above, so it is where the press left it.
     const landed = await rowRect(page, after);
+    const geoNow = await geometry(near);
+    const timeline = await page.evaluate(() => (window as unknown as { __tsf: unknown[] }).__tsf);
     const scrolled = Math.round(now.scroll - before.scroll);
+    const least = placed.top + (landed.bottom - landed.top) - before.bottom;
+    const ok =
+      markOk &&
+      landed.top >= now.top - 1 &&
+      landed.bottom <= now.bottom + 1 &&
+      Math.abs(scrolled) <= cut + 1;
+    await probeWrite({
+      after,
+      before,
+      browserName,
+      cut,
+      geoBefore,
+      geoNow,
+      landed,
+      least,
+      lower,
+      markBefore,
+      markOk,
+      now,
+      ok,
+      placed,
+      rawScrolled: now.scroll - before.scroll,
+      round,
+      scrolled,
+      size,
+      timeline,
+      upper,
+    });
     landings.push({
-      ok:
-        landed.top >= now.top - 1 &&
-        landed.bottom <= now.bottom + 1 &&
-        Math.abs(scrolled) <= cut + 1,
+      ok,
       text:
         `${where}: the row marked last was cut by ${Math.round(cut * 10) / 10} px, ` +
         `the rows scrolled ${scrolled} px, and the row now at the place stands at top ` +
