@@ -29,6 +29,9 @@ const (
 	editTo            = "edit:to:"
 	moveSure          = 0.1
 	movesAsked        = 3
+	movesShown        = 4
+	moveClear         = 2
+	editMove          = "edit:move"
 	doChange          = "change"
 	doRemove          = "remove"
 	doMove            = "move"
@@ -322,15 +325,51 @@ func moveOf(asks chooser, called string, found answers, hows, to map[string]stri
 	if err != nil {
 		return 0, 0, false, err
 	}
-	best := moveSure
+	var moves []move
 	for _, n := range slices.Sorted(maps.Keys(chances)) {
 		for _, place := range offered[n] {
-			if odds := chances[n] * likelihoodOf(places[editTo+strconv.Itoa(n)], place); odds > best {
-				best, from, gap, moving = odds, n, placeAt(place, len(blocks)), true
+			if odds := chances[n] * likelihoodOf(places[editTo+strconv.Itoa(n)], place); odds > 0 {
+				moves = append(moves, move{from: n, place: place, odds: odds})
 			}
 		}
 	}
-	return from, gap, moving, nil
+	slices.SortStableFunc(moves, func(a, b move) int { return cmp.Compare(b.odds, a.odds) })
+	if len(moves) == 0 || moves[0].odds <= moveSure {
+		return 0, 0, false, nil
+	}
+	chosen := moves[0]
+	if len(moves) > 1 && moves[0].odds < moveClear*moves[1].odds {
+		if chosen, err = pickMove(asks, called, moves[:min(len(moves), movesShown)], to, blocks); err != nil {
+			return 0, 0, false, err
+		}
+	}
+	return chosen.from, placeAt(chosen.place, len(blocks)), true, nil
+}
+
+type move struct {
+	from  int
+	place string
+	odds  float64
+}
+
+func (m move) option() string { return editBlockOf + strconv.Itoa(m.from) + ":" + m.place }
+
+func pickMove(asks chooser, called string, moves []move, to map[string]string, blocks []block) (move, error) {
+	options := map[string]string{}
+	for _, m := range moves {
+		where := to[m.place]
+		options[m.option()] = "Block " + strconv.Itoa(m.from+1) + ", " + shownBlock(blocks[m.from]) + sectionWords(blocks, m.from) +
+			", goes " + strings.ToLower(where[:1]) + where[1:]
+	}
+	found, err := asks.decide(map[string]agentloop.Question{editMove: choice(options, "%sThe person moves words of %s. Which of "+
+		"these moves does `request` ask for?", askedOn, called)})
+	if err != nil {
+		return move{}, err
+	}
+	if at := slices.IndexFunc(moves, func(m move) bool { return m.option() == found[editMove].Choice }); at >= 0 {
+		return moves[at], nil
+	}
+	return moves[0], nil
 }
 
 func movedBlocks(answer agentloop.Decision, blocks int) map[int]float64 {
