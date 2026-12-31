@@ -159,6 +159,7 @@ go_test(
         "ordinary_grade_producer_record_test.go",
         "ordinary_grade_reads_test.go",
         "ordinary_grade_resume_test.go",
+        "ordinary_grade_roster_rate_test.go",
         "ordinary_grade_roster_test.go",
         "ordinary_grade_schedule_caps_test.go",
         "ordinary_grade_transport_test.go",
