@@ -249,15 +249,27 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 		name          string
 		history, read int
 		slowWarning   bool
+		handout       bool
 	}{
 		{name: "control: every read answers"},
 		{name: "the listing cannot read the root's event log", history: 1},
 		{name: "the issue worker cannot read the stored todo back", read: 1},
 		{name: "the issue worker cannot read the stored todo back and warns slowly", read: 1, slowWarning: true},
+		{name: "control: a root that had a handout, every read answers", handout: true},
+		{name: "a root that had a handout: the listing cannot read its event log", history: 1, handout: true},
+		{name: "a root that had a handout: the issue worker cannot read the stored todo back", read: 1, handout: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newBacklogStopRig(t, false)
+			if tc.handout {
+				seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.StartHandout(ctx, tx, backlogStopRoot)
+				})
+				if handed := readIssue(t, rig.w.pool, backlogStopRoot); handed == nil || handed.HandoutSeq == 0 {
+					t.Fatalf("premise: %s after its handout = %+v, want a handout recorded", backlogStopRoot, handed)
+				}
+			}
 			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
 			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
 			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
@@ -299,6 +311,56 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 			if late := readIssue(t, rig.w.pool, backlogStopRoot); late.StoppedBy != "" || late.Generation != stopped.Generation+1 {
 				t.Fatalf("%s after the late notifications stands at generation %d, stopped by %q; want generation %d with no stop",
 					backlogStopRoot, late.Generation, late.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+// TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent: xpRoot is the root of its own
+// tree and its record names a parent (ACME-2, newXPRig), so a listing takes it through the child
+// block of reconcileTaskAdmission, not the root block, which wants no parent on either side. A listing
+// that reads it at todo past a later edit, while the stop holds, must leave the person's todo to its
+// own event (listingHoldsStoppedTodo): the root resumes once, at its next generation, re-admitted by
+// that todo, and the late notifications change nothing. The control takes the notifications with no
+// listing before them.
+func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		listed bool
+	}{
+		{name: "control: the notifications with no listing before them"},
+		{name: "the listing reads the root at todo past a later edit first", listed: true},
+	} {
+		listed := tc.listed
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newXPRig(t, xpShape{})
+			r.stop(r.notice(), false)
+			todo := r.todo()
+			edit := r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": "retitled in Dispatch", "status": "todo",
+				"rank": "Y", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"title"}, "parent": xpParent})
+			edit.Lifecycle = false
+			if listed {
+				summaries, err := r.board.ListIssues(t.Context(), "LEGION", nil)
+				if err != nil {
+					t.Fatalf("the listing of %s: %v", xpRoot, err)
+				}
+				if err := r.w.reconcileTaskAdmission(t.Context(), summaries, false); err != nil {
+					t.Fatalf("the listing of %s at %d: %v", xpRoot, edit.Revision, err)
+				}
+				(&gcRig{t: t, queue: r.queue}).settle()
+				r.pass()
+			}
+			r.read(todo)
+			r.read(edit)
+			got := r.issue()
+			readmission := got.Readmitted()
+			if got.StoppedBy != "" || got.Generation != r.stopped.Generation+1 || readmission == nil || readmission.Seq != todo.Revision {
+				t.Fatalf("%s, a root with the parent %s in its record, after its person's todo at %d and an edit at %d (listing first: %t) stands at %s/%s, "+
+					"cursor %d, generation %d (stopped at %d), stopped by %q, re-admitted by %+v; want it resumed once by its own todo, at generation %d",
+					xpRoot, xpParent, todo.Revision, edit.Revision, listed, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, r.stopped.Generation,
+					got.StoppedBy, readmission, r.stopped.Generation+1)
 			}
 		})
 	}
