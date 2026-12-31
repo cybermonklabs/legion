@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -435,7 +436,93 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err := call.firstRead.once(ctx, pool, call.Writer, &read); err != nil {
 		return IssueWriteResult{}, err
 	}
-	verifiedRead, err := s.readCloseBeforeWrite(ctx, pool, &call, read)
+	key, p0 := call.Key, read.p0()
+	readsChecks := read.ordinaryClose()
+	if readsChecks {
+		if err := probeEqualMove(ctx, pool, call); err != nil {
+			return IssueWriteResult{}, err
+		}
+		if err := refuseP0BeforeSettlement(ctx, pool, call.Writer, key, p0); err != nil {
+			return IssueWriteResult{}, err
+		}
+		if !call.Close.needsManagingParent() {
+			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, read); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		if call.Close != nil {
+			settleCtx := call.Outliving
+			if call.closeRetry.ctx != nil {
+				settleCtx = ctx
+			}
+			s.SettleIssueBeforeClose(settleCtx, key)
+		}
+	}
+	facts := newGitHubFacts()
+	if call.CloseRead != nil {
+		facts = call.CloseRead.Facts
+	}
+	return docs.UnderTransactionSchema(requestCtx, func(schemaCtx context.Context) (IssueWriteResult, error) {
+		readingClose = true
+		var verifiedRead *verifiedCloseCheckRead
+		if readsChecks {
+			readCtx := requestCtx
+			if call.closeRetry != nil && call.closeRetry.ctx != nil {
+				readCtx = call.closeRetry.ctx
+			}
+			var err error
+			if verifiedRead, err = s.readChecksOfClose(WithGitHubFacts(readCtx, facts), &call, read); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		return s.writeIssueTransaction(schemaCtx, call, read, verifiedRead, &readingClose)
+	})
+}
+
+func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, write issueWriteRead) (*verifiedCloseCheckRead, error) {
+	if call.Close != nil {
+		call.Close.cancelled, call.Close.Record = false, nil
+		read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+		if err != nil || !read.readsExactBranches() {
+			return read, err
+		}
+		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+			return nil, err
+		}
+		if call.closeRetry.ctx == nil {
+			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
+		}
+		return read, nil
+	}
+	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
+		return nil, nil
+	}
+	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, write.repo, write.repoProvided, write.parent, write.parentProvided)
+	if err != nil {
+		return nil, err
+	}
+	read, err := s.ReadCloseChecks(ctx, call.Key, edit, false)
+	if err != nil {
+		return nil, err
+	}
+	call.CloseRead = read
+	if read != nil && read.Refusal == nil {
+		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if s.AfterCloseSettlement != nil {
+			s.AfterCloseSettlement(ctx, call.Key)
+		}
+	}
+	return nil, nil
+}
+
+func (s *Server) writeIssueTransaction(
+	ctx context.Context, call IssueWriteCall, read issueWriteRead, verifiedRead *verifiedCloseCheckRead, readingClose *bool,
+) (_ IssueWriteResult, attemptErr error) {
+	requestCtx := ctx
+	if call.closeRetry != nil && call.closeRetry.ctx != nil {
+		ctx = call.closeRetry.ctx
+	}
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -443,12 +530,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	var tx pgx.Tx
 	exact := verifiedRead.readsExactBranches()
 	if exact {
-		if err := s.confirmVerifiedCloseExactBranches(ctx, verifiedRead); err != nil {
-			return IssueWriteResult{}, err
-		}
-		if call.closeRetry.ctx == nil {
-			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
-		}
 		tx, err = pool.BeginTxWithAcquireBound(requestCtx, call.closeRetry.ctx, options)
 		if errors.Is(err, store.ErrAcquireWait) {
 			return IssueWriteResult{}, errCloseLocksContended
@@ -459,9 +540,10 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
-	readingClose = false
+	*readingClose = false
 	ctx = requestCtx
 	defer tx.Rollback(ctx)
+	tx = docs.FenceTransactionSchema(ctx, tx)
 	var oldLockTimeout string
 	takingCloseLocks := exact
 	if exact {
@@ -507,48 +589,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	return s.PrepareIssueWrite(ctx, call, read, opened, &loneIssueWrite{server: s}, func(apply PreparedIssueWrite) (IssueWriteResult, error) {
 		return apply()
 	})
-}
-
-func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *IssueWriteCall, read issueWriteRead) (*verifiedCloseCheckRead, error) {
-	if !read.ordinaryClose() {
-		return nil, nil
-	}
-	if err := probeEqualMove(ctx, q, *call); err != nil {
-		return nil, err
-	}
-	if err := refuseP0BeforeSettlement(ctx, q, call.Writer, call.Key, read.p0()); err != nil {
-		return nil, err
-	}
-	if !call.Close.needsManagingParent() {
-		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, *call, read); err != nil {
-			return nil, err
-		}
-	}
-	if call.Close != nil {
-		settleCtx := call.Outliving
-		if call.closeRetry.ctx != nil {
-			settleCtx = ctx
-		}
-		s.SettleIssueBeforeClose(settleCtx, call.Key)
-		return s.ReadVerifiedCloseChecks(ctx, call.Key)
-	}
-	if call.CloseRead != nil {
-		return nil, nil
-	}
-	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, read.repo, read.repoProvided, read.parent, read.parentProvided)
-	if err != nil {
-		return nil, err
-	}
-	if call.CloseRead, err = s.ReadCloseChecks(ctx, call.Key, edit, false); err != nil {
-		return nil, err
-	}
-	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
-		s.SettleIssueBeforeClose(call.Outliving, call.Key)
-		if s.AfterCloseSettlement != nil {
-			s.AfterCloseSettlement(ctx, call.Key)
-		}
-	}
-	return nil, nil
 }
 
 func (s *Server) PrepareIssueWrite(
