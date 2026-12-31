@@ -826,6 +826,7 @@ func tenthLayout() *layout {
 	sizes := append([]int{tenthLargest}, apportion(tenthIssues-tenthLargest, productionSizes[1:])...)
 	l, roles, largest := groupedLayout("tenth", groupedProjects(sizes), scaleGroups(tenthIssues, tenthTrees), "priority-", productionSwapEvery)
 	l.corpus.Profile = Tenth.String()
+	l.derivedInBatches = true
 	l.nameTrees(roles, largest)
 	return l
 }

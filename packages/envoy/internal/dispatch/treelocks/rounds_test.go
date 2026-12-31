@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -357,7 +358,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.execOn(w.tx, `set local lock_timeout = '1ms'`)
 			w.lock(Write{Exclusive: []string{"LEG-1"}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
-			if ended, ok := errors.AsType[*pgconn.PgError](got.err); !ok || ended.Code != "55P03" {
+			if !store.ReadSQLState(got.err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("answer = %+v, %v, want 55P03", got.trees, got.err)
 			}
 		},

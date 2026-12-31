@@ -232,7 +232,7 @@ func (fill keyFill) faulted(err error) string {
 		return ""
 	}
 	reason := "the key fill cannot run its step " + cmp.Or(fill.progress, fill.table) + ": SQLSTATE " + fault.Code
-	if strings.HasPrefix(fault.Code, "42") {
+	if state.SyntaxErrorOrAccessRuleViolation() {
 		return reason + ": " + fault.Message
 	}
 	if fault.ConstraintName != "" {

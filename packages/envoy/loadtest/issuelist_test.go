@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -1277,11 +1278,14 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 	if err := bindIssueList(corpus, "the test's corpus", mix); err != nil {
 		t.Fatal(err)
 	}
-	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	const readers = 4
+	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, readers)
 	tokens, err := mintTokens(ctx, a)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var reads errgroup.Group
+	reads.SetLimit(readers)
 	for _, aggregate := range mix.Routes {
 		requests := []route{aggregate}
 		if aggregate.cycle != nil {
@@ -1295,20 +1299,22 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 			if rt.Identity == identityToken {
 				as = who{token: tokens[issuelistseed.Login(0)]}
 			}
-			path := rt.render(seedIssue{}, "", nil, "")
-			res := rt.call(ctx, a, path, as, "")
-			var page struct {
-				Total *int64 `json:"total"`
-			}
-			if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
-				t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
-				continue
-			}
-			if want := count(rt.Caller); *page.Total != want {
-				t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
-			}
+			path, want := rt.render(seedIssue{}, "", nil, ""), count(rt.Caller)
+			reads.Go(func() error {
+				res := rt.call(ctx, a, path, as, "")
+				var page struct {
+					Total *int64 `json:"total"`
+				}
+				if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
+					t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
+				} else if *page.Total != want {
+					t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
+				}
+				return nil
+			})
 		}
 	}
+	_ = reads.Wait()
 }
 
 // TestTheIssueListMixRefusesAWrongWordByItsLine: a form's line takes an encoding of identity or

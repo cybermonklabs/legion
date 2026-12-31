@@ -483,7 +483,7 @@ func TestSessionLockSenderTracesRealServerFailures(t *testing.T) {
 	t.Parallel()
 	s := openEmptyTestStore(t)
 	if _, err := s.Pool.Exec(t.Context(), `create function session_lock_execution_failure() returns integer language plpgsql as $$
-		begin raise exception using errcode = 'P0001', message = 'first session lock failure'; end $$`); err != nil {
+		begin raise exception using errcode = 'raise_exception', message = 'first session lock failure'; end $$`); err != nil {
 		t.Fatal(err)
 	}
 	const lockSQL = `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`
