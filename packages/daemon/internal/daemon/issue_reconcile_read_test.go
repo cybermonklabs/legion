@@ -880,7 +880,7 @@ func listingOfP1(t *testing.T, key string) (*issueReconcileRig, *listingThenHook
 
 type hookedRecords struct {
 	record.Store
-	afterSlots, beforeConfirm func()
+	beforeIssues, afterSlots, beforeConfirm func()
 }
 
 func runOnce(hook *func()) {
@@ -888,6 +888,11 @@ func runOnce(hook *func()) {
 		*hook = nil
 		run()
 	}
+}
+
+func (h *hookedRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+	runOnce(&h.beforeIssues)
+	return h.Store.Issues(ctx, tx)
 }
 
 func (h *hookedRecords) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
@@ -1136,5 +1141,167 @@ func TestOrdinaryAdmissionKeepsAnExistingRecoveryHold(t *testing.T) {
 	rig.finishCatchUp(t, held)
 	if got := readIssue(t, rig.w.pool, held); got == nil || got.Generation != 1 || got.Title != rename.Title || got.LastDispatchSeq != rename.Seq {
 		t.Fatalf("%s after catch-up = %+v, want generation 1 at revision %d with title %q", held, got, rename.Seq, rename.Title)
+	}
+}
+
+func TestReplayDoesNotReadmitAFirstTodoWithdrawnDuringTheHold(t *testing.T) {
+	t.Parallel()
+	const key = "CAPTURE-970"
+	rig := newNativeIssueReconcileRig(t)
+	backlog := dispatch.IssueSummary{
+		Key: key, Title: key, Status: "backlog", HandedOver: true, Rank: "C", ResolvedRepo: "acme/widgets", LastSeq: 1,
+	}
+	rig.client.mu.Lock()
+	rig.client.listed = append(rig.client.listed, backlog)
+	rig.client.mu.Unlock()
+	rig.client.seedHistory(backlog)
+
+	todo := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+	given := rig.giveUp(t, todo, 11)
+	rig.leaveUnread(t)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+	rig.settleNativeAdmission(t)
+	if got := readIssue(t, rig.w.pool, key); got != nil || !rig.w.admission.HoldsIssue(key) {
+		t.Fatalf("%s after the first Todo read: record %+v, held=%t; want only a hold", key, got, rig.w.admission.HoldsIssue(key))
+	}
+	if replay := rig.replayOf(t, given, true); replay.Replayed[0].Outcome != intake.ReplayFailed || replay.Remaining != 1 {
+		t.Fatalf("replay during the hold answered %+v, want the first Todo still open", replay)
+	}
+
+	takenBack := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+	rig.giveUp(t, takenBack, 12)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+	rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
+		summary.Title = "The consumer caught up after the withdrawal"
+	}))
+	rig.finishCatchUp(t, key)
+	if got := readIssue(t, rig.w.pool, key); got != nil {
+		t.Fatalf("%s after the held withdrawal: record %+v, want it unrecorded before replay", key, got)
+	}
+
+	replay := rig.replayOf(t, given, true)
+	if replay.Replayed[0].Outcome == intake.ReplayFailed || rig.giveUpRecord(t, given.ID).ClosedAt.IsZero() {
+		t.Fatalf("replay after catch-up answered %+v, want the old Todo settled", replay)
+	}
+	if got := readIssue(t, rig.w.pool, key); got != nil {
+		t.Fatalf("replay restored %s's first Todo at revision %d despite its withdrawal at %d: %+v", key, todo.Seq, takenBack.Seq, got)
+	}
+}
+
+func TestOrdinaryAdmissionReadsKeepTheirWakeWhenRetried(t *testing.T) {
+	t.Parallel()
+	t.Run("the worker has checked the running root's history", func(t *testing.T) {
+		rig := newNativeIssueReconcileRig(t)
+		rig.leaveUnread(t)
+		todo := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+		hint := intake.IssueHint{Issue: todo.Key, Revision: todo.Seq, Reload: true}
+		done := make(chan error, 1)
+		if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+			t.Fatal("the issue worker refused the ordinary reload")
+		}
+		if err := testwait.Receive(t, "the issue worker's ordinary reload", done); err != nil {
+			t.Fatalf("the worker could not check the root's history: %v", err)
+		}
+
+		rig.w.reconcileOwed(t.Context())
+		rig.settleNativeAdmission(t)
+		if got := readIssue(t, rig.w.pool, todo.Key); got == nil || got.LastDispatchSeq != todo.Seq || rig.w.admission.HoldsIssue(todo.Key) {
+			t.Fatalf("the history-checked read of %s has record %+v and held=%t, want revision %d without a hold",
+				todo.Key, got, rig.w.admission.HoldsIssue(todo.Key), todo.Seq)
+		}
+	})
+	t.Run("the listing must retry an unreadable stop history", func(t *testing.T) {
+		rig := newNativeIssueReconcileRig(t)
+		backlog := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+		rig.consume(t, backlog)
+		if got := readIssue(t, rig.w.pool, backlog.Key); got == nil || got.StoppedBy != backlog.Key {
+			t.Fatalf("after its Backlog move %s has record %+v, want its stop recorded", backlog.Key, got)
+		}
+		rig.client.move(t, backlog.Key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+		rig.client.mu.Lock()
+		rig.client.logErrs = map[string]error{backlog.Key: errors.New("the fixture cannot read the stopped root's history")}
+		rig.client.mu.Unlock()
+		rig.w.wakeTaskAdmission(backlog.Key)
+		rig.w.reconcileOwed(t.Context())
+		if !rig.w.taskIssues.owesRetry() {
+			t.Fatal("failing the stopped root's listing did not owe a retry")
+		}
+
+		rig.w.taskIssues.retry(t.Context())
+		rig.w.issueReconcileMu.Lock()
+		catchUp, owed := rig.w.issueReconcileOwed.issues[backlog.Key]
+		rig.w.issueReconcileMu.Unlock()
+		if !owed || catchUp {
+			t.Fatalf("after retrying the failed ordinary read of %s: owed=%t, catch-up=%t; want an ordinary read",
+				backlog.Key, owed, catchUp)
+		}
+	})
+}
+
+func TestAReleaseDuringAnUnlabelledListingRecordsTheStop(t *testing.T) {
+	t.Parallel()
+	const key = "CAPTURE-970"
+	rig := newNativeIssueReconcileRig(t)
+	first := dispatch.IssueSummary{
+		Key: key, Title: key, Status: "todo", HandedOver: true, Rank: "C", ResolvedRepo: "acme/widgets", LastSeq: 1,
+	}
+	rig.client.mu.Lock()
+	rig.client.listed = append(rig.client.listed, first)
+	rig.client.mu.Unlock()
+	rig.client.seedHistory(first)
+	ctx := t.Context()
+	rig.leaveUnread(t)
+	rig.w.reconcileIssues(ctx, issueReconcileOnGiveUp, []string{key})
+	if got := readIssue(t, rig.w.pool, key); got != nil || !rig.w.admission.HoldsIssue(key) {
+		t.Fatalf("the first Todo read of %s has record %+v and held=%t, want only a hold", key, got, rig.w.admission.HoldsIssue(key))
+	}
+
+	edited := rig.client.move(t, key, "title", func(summary *dispatch.IssueSummary) { summary.Title = "A newer event takes the Todo" })
+	rig.deliver(t, "newer-todo", edited)
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.LastDispatchSeq != edited.Seq || !rig.w.admission.HoldsIssue(key) {
+		t.Fatalf("the newer Todo event for %s has record %+v and held=%t, want the admission and the original hold",
+			key, got, rig.w.admission.HoldsIssue(key))
+	}
+	unlabelled := rig.client.move(t, key, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+	rig.giveUp(t, unlabelled, 12)
+	hooks := &hookedRecords{Store: rig.w.records, beforeIssues: func() { rig.release(t) }}
+	rig.w.records = hooks
+	rig.w.reconcileIssues(ctx, issueReconcileOnGiveUp, []string{key})
+	rig.settleNativeAdmission(t)
+	if hooks.beforeIssues != nil || rig.w.admission.HoldsIssue(key) {
+		t.Fatal("the hold was not released after the listing refreshed it and before it read the issue record")
+	}
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.StoppedBy != key || got.LastDispatchSeq != unlabelled.Seq {
+		t.Fatalf("%s after its label was removed at revision %d = %+v, want its own stop recorded at that revision", key, unlabelled.Seq, got)
+	}
+}
+
+func TestAHeldReopeningIsReadAgainAfterTheCloseCommits(t *testing.T) {
+	t.Parallel()
+	rig := newNativeIssueReconcileRig(t)
+	key := reconcileRunning
+	closed := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus })
+	todo := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+	rig.giveUp(t, todo, 12)
+	rig.leaveUnread(t)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.LastDispatchSeq >= closed.Seq || !rig.w.admission.HoldsIssue(key) {
+		t.Fatalf("the reopening read of %s has record %+v and held=%t, want the pre-close record plus the reopening hold",
+			key, got, rig.w.admission.HoldsIssue(key))
+	}
+
+	_, _, closeID := rig.envelopeOf(t, closed)
+	rig.deliver(t, closeID, closed)
+	if got := readIssue(t, rig.w.pool, key); got == nil || !got.Readmittable() || got.LastDispatchSeq != closed.Seq {
+		t.Fatalf("%s after the earlier close committed = %+v, want a readmittable root at revision %d", key, got, closed.Seq)
+	}
+	rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
+		summary.Title = "The consumer caught up after the close"
+	}))
+	rig.finishCatchUp(t, key)
+	rig.w.reconcileOwed(t.Context())
+	rig.settleNativeAdmission(t)
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.Generation != 2 || got.ReadmittedSeq != todo.Seq {
+		t.Fatalf("%s after catch-up and its owed reads = %+v, want generation 2 at authorized Todo revision %d", key, got, todo.Seq)
 	}
 }
