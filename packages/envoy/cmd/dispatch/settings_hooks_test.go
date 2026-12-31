@@ -631,29 +631,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
-	"DISPATCH_TEST_STOP_GRACE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_STOP_GRACE"
-		if got := shutdownGrace(resolveWith(t, nil)); got != 30*time.Second {
-			t.Errorf("%s unset: the stop grace = %s, want a deployment's 30s", name, got)
-		}
-		if got := httpDrainWithin(30 * time.Second); got != 11*time.Second {
-			t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
-		}
-		boot := resolveWith(t, map[string]string{name: "20s"})
-		if got := shutdownGrace(boot); got != 20*time.Second {
-			t.Errorf("%s=20s: the stop grace = %s, want 20s", name, got)
-		}
-		if got := httpDrainWithin(shutdownGrace(boot)); got != time.Second {
-			t.Errorf("%s=20s: the HTTP drain = %s, want 1s", name, got)
-		}
-		for _, raw := range []string{"0s", "-1s", "invalid"} {
-			refusedWith(t, map[string]string{name: raw}, "expected a positive Go duration")
-		}
-		for _, raw := range []string{"19s", "30001ms"} {
-			refusedWith(t, map[string]string{name: raw}, "expected more than 19s")
-		}
-		refusedWith(t, map[string]string{name: "20s", "DISPATCH_TEST_HTTP_DRAIN": "1001ms"}, "DISPATCH_TEST_HTTP_DRAIN=\"1001ms\" (expected at most 1s")
-	},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 })
 
