@@ -599,7 +599,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
   A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head in the read's own result frame, retaining 40-digit heads and the same reader and budget.
   Where a read lists a commit or a changed working copy, the daemon reads `origin`'s branches, tags and notes of the pod's repository as they stand (`workspace.NewOriginTips`).
-  It then reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`).
+  Where `origin` names such a commit and the read has room for more heads, the daemon reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`): the merged heads and the origin tips share the request's limit of 100 heads.
   A read of `origin` that fails leaves the read's count as it is, except where only the read of its notes failed: the branches and tags it read are still weighed.
 
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
