@@ -3,13 +3,11 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,52 +107,13 @@ func warnTakeoverUnrecorded(logger *logging.Logger, now time.Time, role, claiman
 		slog.String("error", err.Error()))
 }
 
-const keptFrameMark = ":frame:"
-
-func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
-	return bus.KeptMsgID(dedupeKey, role) + keptFrameMark + strconv.FormatUint(seq, 10)
-}
-
-func markedKeptMsgID(msgID, role, mark string) (key string, seq uint64, ok bool) {
-	key, rest, kept := bus.CutKeptMsgID(msgID, role)
-	number, marked := strings.CutPrefix(rest, mark)
-	if !kept || !marked {
-		return "", 0, false
-	}
-	seq, err := strconv.ParseUint(number, 10, 64)
-	if err != nil {
-		return "", 0, false
-	}
-	return key, seq, true
-}
-
-func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
-	key, seq, ok = markedKeptMsgID(msgID, role, keptFrameMark)
-	if key == "" {
-		return "", 0, false
-	}
-	return key, seq, ok
-}
-
 func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
-	sum := sha256.Sum256([]byte(dedupeKey + keptFrameMark + strconv.FormatUint(seq, 10)))
-	prefix := contracts.TakeoverKeyPrefix
-	if strings.HasPrefix(dedupeKey, bus.PublishDedupePrefix) {
-		prefix = bus.PublishDedupePrefix
-		if source == "dispatch" {
-			prefix += "takeover."
-		}
-	}
-	return prefix + hex.EncodeToString(sum[:16])
+	return bus.TakenFrameDedupeKey(dedupeKey, source, seq)
 }
 
-func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
-	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
-}
-
-func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
-	key, seq, ok := takenFrameOf(msgID, role)
-	if !ok || !takenFrameKeyIs(item.DedupeKey, key, seq) {
+func takenFrameOriginal(item contracts.Envelope, stored bus.StoredMessage, role string) contracts.Envelope {
+	key, _, ok := bus.KeptFrameOriginal(stored, item, role)
+	if !ok || key == "" {
 		return item
 	}
 	original := item
@@ -610,7 +569,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			item := frame.Envelope()
 			keep := takenFrameKeep(message.Keep, item, message.Time)
 			_, err := keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role(), item, message.Sequence, keep)
-			if copyTooLarge(err) {
+			if copyTooLarge(err) || errors.Is(err, bus.ErrInvalidKeptIdentity) {
 				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role(), origin: keep.Origin, subject: message.Subject, sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
@@ -627,7 +586,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenDirectCopy:
 			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
 			if copyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, subject: message.Subject, addressed: addressedSubject(message), sequence: message.Sequence, item: frame.Envelope(), refusal: err}
+				item := frame.Envelope()
+				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, subject: message.Subject, addressed: addressedSubject(message, item), sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -773,20 +733,65 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 	return frame, kind
 }
 
-func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
+type takenRolePublication struct {
+	subject string
+	item    contracts.Envelope
+	keep    bus.Keep
+}
+
+func takenCopyIdentity(role, key string, seq uint64) *bus.KeptCopyIdentity {
+	return &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
+}
+
+func buildTakenRoleCopy(role string, item contracts.Envelope, seq uint64, keep bus.Keep) takenRolePublication {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
 	kept.HolderEpoch = nil
-	msgID := takenFrameMsgID(key, role, seq)
-	subject := (keptLane{role: role, keepFor: keep.For}).subject()
+	keep.WriterCopy = takenCopyIdentity(role, key, seq)
 	if keep.Since.IsZero() && item.KeptAt != nil {
 		keep.Since = time.UnixMilli(*item.KeptAt)
 	}
 	keep.Receipt = bus.KeptReceipt{}
-	keep.OriginDropped = originDropReport(cfg, path, keep.Origin)
+	return takenRolePublication{subject: (keptLane{role: role, keepFor: keep.For}).subject(), item: kept, keep: keep}
+}
+
+func roleCopyAdmissionTooLarge(client *bus.Client, role string, item contracts.Envelope, keep bus.Keep) error {
+	if !client.UsesKeyedMessageIDs() {
+		return nil
+	}
+	if keep.Origin == "" {
+		keep.Origin = item.Topic
+	}
+	if keep.For == 0 {
+		keep.Key = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	}
+	keep.For = bus.KeptRoleWindowMax - time.Minute
+	keep = takenFrameKeep(keep, item, time.UnixMilli(math.MaxInt64))
+	copy := buildTakenRoleCopy(role, item, math.MaxUint64, keep)
+	return client.KeyedKeptCopyTooLarge(copy.subject, copy.item, copy.keep.WriterCopy.LogicalID(), copy.keep)
+}
+
+func keptRoleAdmissionTooLarge(client *bus.Client, role string, item contracts.Envelope, keep bus.Keep) error {
+	if !client.UsesKeyedMessageIDs() {
+		return nil
+	}
+	forward := (roleForward{item: item}).forwarded()
+	at := int64(math.MaxInt64)
+	if !keep.Since.IsZero() {
+		at = keep.Since.UnixMilli()
+	} else if item.KeptAt != nil {
+		at = *item.KeptAt
+	}
+	forward.KeptAt = &at
+	return roleCopyAdmissionTooLarge(client, role, forward, keep)
+}
+
+func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
+	copy := buildTakenRoleCopy(role, item, seq, keep)
+	copy.keep.OriginDropped = originDropReport(cfg, path, copy.keep.Origin)
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
+		return cfg.keepPublish(ctx, copy.subject, copy.item, copy.keep.WriterCopy.LogicalID(), copy.keep)
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
@@ -801,29 +806,25 @@ func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) 
 	return keep
 }
 
-const withdrawnFrameKeyPrefix = "withdrawn."
-
 func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contracts.Envelope {
 	mark := forwarded
-	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, "", seq)
+	mark.DedupeKey = bus.WithdrawnCopyPrefix + takenFrameDedupeKey(key, "", seq)
 	mark.Payload = ""
 	mark.HolderEpoch = nil
 	return mark
 }
 
-func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
-	if !strings.HasPrefix(dedupeKey, withdrawnFrameKeyPrefix) {
-		return false
-	}
-	key, seq, ok := takenFrameOf(msgID, role)
-	return ok && takenFrameKeyIs(strings.TrimPrefix(dedupeKey, withdrawnFrameKeyPrefix), key, seq)
+func isWithdrawnFrame(item contracts.Envelope, stored bus.StoredMessage, role string) bool {
+	return bus.WithdrawnKeptFrame(stored, item, role)
 }
 
 func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {
 	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
 	mark := withdrawnFrame(forwarded, key, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	msgID := takenFrameMsgID(key, role, seq)
+	keep.WriterCopy = takenCopyIdentity(role, key, seq)
+	msgID := keep.WriterCopy.LogicalID()
+	keep.Receipt = bus.KeptReceipt{}
 	keep.OriginDropped = originDropReport(cfg, originCopyLate, keep.Origin)
 	faults := cfg.takeoverFaults.faults()
 	if faults.beforeWithdraw != nil {
@@ -903,14 +904,11 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	if err != nil {
 		return true, nil
 	}
-	var rawKey []byte
-	_ = roleframe.EachTopLevelField(frame.Data, func(key, value []byte) {
-		if roleframe.KeyNames(key, "dedupe_key") {
-			rawKey = value
-		}
-	})
-	dedupeKey, err := roleframe.FieldText("dedupe_key", rawKey)
-	return err == nil && isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
+	item := frame.Envelope()
+	if bus.InvalidKeptIdentity(stored, item, role) {
+		return false, fmt.Errorf("role %s's kept copy at %d has invalid identity metadata", role, seq)
+	}
+	return isWithdrawnFrame(item, stored, role), nil
 }
 
 type roleFrameResult struct {
@@ -956,7 +954,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 	if !uncopied {
 		keep := takenFrameKeep(bus.KeepOf(msg.Subject, msg.Header), item, msg.StoredAt)
 		stored, err = relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, keep)
-		uncopied = originCopyTooLarge(err)
+		uncopied = retainedCopyRefused(err)
 		if uncopied {
 			err = endedOriginCopy{path: originCopyRelay, role: role, origin: keep.Origin, subject: msg.Subject, sequence: msg.StreamSeq, delivered: msg.Delivered, item: item, refusal: err}.end(ctx, m.cfg)
 		}

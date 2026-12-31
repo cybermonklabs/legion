@@ -183,14 +183,23 @@ func TestAnEventUnderAMentionsKeyIsAnsweredWithTheMentionThatIsStored(t *testing
 
 func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 	t.Parallel()
-	for name, item := range map[string]contracts.Envelope{"a comment": passPost(passRole), "an event": passEvent(passRole)} {
+	for name, sent := range map[string]struct {
+		item    contracts.Envelope
+		mention string
+		ago     time.Duration
+	}{
+		"a comment": {passPost(passRole), "4709", 0},
+		"an event":  {passEvent(passRole), "4709", 0},
+		"a comment whose mention was stored late": {passPost(passRole), bus.DispatchPostEventID(deliveredPost), 2 * lateFrameAge},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPassRig(t)
 			rig.claimed(t, passHolder, passRole, "INFRA")
-			subject := contracts.LegacyAgentSubject(passHolder)
+			subject, item := contracts.LegacyAgentSubject(passHolder), sent.item
 			mention := item
-			mention.EventID, mention.SourceEventID, mention.Topic = id.New(), "4709", subject
+			mention.EventID, mention.SourceEventID, mention.Topic = id.New(), sent.mention, subject
+			mention.IssuedAt = time.Now().Add(-sent.ago).UnixMilli()
 			mention.DedupeKey = contracts.AgentSendDedupeKey(passHolder, id.New())
 			item.MentionDedupeKeys = map[string]string{passHolder: mention.DedupeKey}
 			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), subject, mention, bus.ForwardMsgID(mention.DedupeKey, subject)); err != nil {
@@ -198,6 +207,9 @@ func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 			}
 			rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, name+" for the role", mention.EventID)
 			rig.one(t, subject)
+			if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
+				t.Fatalf("the role's kept lane holds %+v, want nothing: its holder has the comment", kept)
+			}
 		})
 	}
 	const mentionedRole = "legion-infra-infra-10-reviewer"

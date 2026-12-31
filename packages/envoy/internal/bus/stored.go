@@ -984,6 +984,7 @@ func (message *storedAnswer) stored() StoredMessage {
 		}
 	}
 	stored.Keep = KeepOf(message.Subject, header)
+	recoverOmittedKeepKey(&stored, header)
 	return stored
 }
 

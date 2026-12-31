@@ -411,42 +411,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	return answer
 }
 
-// keep stores item on the role's kept lane (bus.KeptRoleSubject) with one JetStream publish,
-// under the id every writer of that lane keeps this message under (bus.KeptMsgID, the dedupe key
-// and the role) for its first keep, or that id with the keep's attempt for a keep the expiry pass
-// makes again (bus.KeptAttemptMsgID, keepAttempt), so the stream holds one copy of each keep
-// however often the outbox retries it and whether the listener kept a copy of it too. The
-// listener reads the attempt back from that id when the copy's hour ends and names it in the
-// expiry notice it sends (cmd/listener/role_keep.go, keptCopyExpiry). The envelope is stored with
-// its topic the role's and its dedupe key the original's, which is what the listener's own keep
-// stores and what the drain's
-// forward to the next holder reads (keepRoleMessage, walkKeptRole), and with the comment's
-// settled mentions by session on it (contracts.Envelope.MentionDedupeKeys, settledKeys), which
-// the holder that claims the role next is keyed by wherever the copy reaches it from: that
-// holder is unknown here, and one stored key would show the comment a second time to every
-// mentioned session but the one it names - a session whose mention was delivered among them,
-// whose host claimed that mention's key and no other. The stream's acknowledgement is the
-// answer: acknowledged, the route is reached; anything else leaves the item pending for the
-// outbox's own retry, which the MsgId makes idempotent at the stream.
-//
-// The map names the mentions of the comment that had settled when the keep was decided
-// (decideRoleIntentCopy), which may be a part of them or none at all.
-//
-// Acknowledged, the copy is handed to a holder that claimed the role while the keep was in
-// flight, before that answer is given (handOverKept), so the route's own answer stays the keep's
-// and the handover is behind it; the handover is given the time of this publish, which is the
-// copy's own age and what its forward carries (contracts.Envelope.KeptAt). The answer is the
-// stream's acknowledgement, or the error of a handover that failed on a connection that no
-// longer answers a probe (handOverKept), which wraps errHandoverProbeFailed and
-// bus.ErrUnavailable, or of one that was cut short, by ctx's end among others (handOverKept). The
-// publish is made on the batch's own goroutine, which issues every send of a window without waiting
-// for any of them (sendChains), so the wait for the acknowledgement and the handover behind it run
-// on a goroutine of their own, and the record of what those handovers delivered is shared between
-// them (handed, keptHandovers).
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	identity := &bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: f.keptFor, Attempt: max(1, f.keepAttempt)}
+	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, identity.LogicalID(), identity))
 	if refusal != nil {
 		return failedAnswer(refusal)
 	}
@@ -860,12 +829,11 @@ func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, subject string, s
 // moves no cursor, so the copies this batch has already delivered to that holder are still on
 // the lane in front of this one and would otherwise hold it back. The cursor is read first - a
 // lane no walk has written one for has none, and its first copy is the first past it
-// (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// which is this one when the lane holds nothing else unreached. The copies carry no header of
-// their own here, so the one found is this copy when its bus.MsgIDKey is item's, which a caller's
-// copy under the same raw key is not: every writer of the lane stores the envelope as its sender
-// sent it, under that key (keep, keepRoleMessage). A copy no read can decode is not this one
-// either - the lane takes the raw role publishes the listener kept as well, and this copy was
+// (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two
+// is compared with this copy by its envelope's bus.MsgIDKey, so a caller's copy under the same
+// raw key cannot stand in for this publisher's copy, regardless of its physical storage ID. A copy no
+// read can decode is not this one either - the lane takes the raw role publishes the listener
+// kept as well, and this copy was
 // decoded to be sent - so it is a lane this copy does not lead rather than a failure, and it is
 // the drain that passes such a copy over and logs it, once (walkKeptRole).
 //
