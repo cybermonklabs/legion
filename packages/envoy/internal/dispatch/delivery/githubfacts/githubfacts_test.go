@@ -28,8 +28,6 @@ const (
 	gitHubCheckRuns = `{"check_runs":[{"id":1,"name":"from-github","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":2}}]}`
 )
 
-// gitHub is GitHub as the proxy reads it: the App installed on every repository, and every read
-// the proxy forwards recorded.
 type gitHub struct {
 	mu    sync.Mutex
 	reads []string
@@ -77,7 +75,6 @@ func newGitHub(t *testing.T) (*githubapp.Client, *gitHub) {
 	return client, fake
 }
 
-// poll is a dashboard's read of path through the GitHub proxy, as the server mounts it.
 func poll(t *testing.T, client *githubapp.Client, pool *store.Pool, path string) string {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -102,8 +99,6 @@ func wantGitHubReads(t *testing.T, fake *gitHub, want int, why string) {
 	}
 }
 
-// storeHead writes acme/web#number's head row as the delivery intake writes it from a pull_request
-// event whose attribution read every source (Intake.recordPullRequestHead).
 func storeHead(t *testing.T, pool *store.Pool, number int, sha, state, title string, at time.Time) {
 	t.Helper()
 	checked := time.Now()
@@ -135,7 +130,7 @@ func TestAPollOfAPullRequestWhoseEventsAreStoredMakesNoGitHubCall(t *testing.T) 
 	wantGitHubReads(t, fake, 0, "the store holds every answer")
 }
 
-func TestAMergedPullRequestOfAReleaseBeforeFactsAtMakesNoGitHubCall(t *testing.T) {
+func TestAMergedPullRequestOfAnOldRowMakesNoGitHubCall(t *testing.T) {
 	database := storetest.Open(t)
 	client, fake := newGitHub(t)
 	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title, event_at, checked_at)
@@ -146,6 +141,48 @@ func TestAMergedPullRequestOfAReleaseBeforeFactsAtMakesNoGitHubCall(t *testing.T
 		wantAnswer(t, "the merged pull request", poll(t, client, database.Pool, "repos/Acme/Web/pulls/712"), pullAnswer(headSHA, true, "closed", "Landed long ago"))
 	}
 	wantGitHubReads(t, fake, 0, "a merge is final")
+}
+
+func storeClosedHeadWithoutFacts(t *testing.T, pool *store.Pool, number int, title string, at time.Time, read bool) {
+	t.Helper()
+	var checked *time.Time
+	if read {
+		checked = &at
+	}
+	if _, err := pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title, event_at, checked_at)
+		values ('acme/web', $1, $2, 'closed', $3, $4, $5)`, number, headSHA, title, at, checked); err != nil {
+		t.Fatalf("store the closed head of acme/web#%d without facts_at: %v", number, err)
+	}
+}
+
+func TestAClosedPullRequestOfAnOldRowMakesNoGitHubCall(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		number int
+		read   bool
+	}{
+		{"unread", 715, false},
+		{"read", 716, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			client, fake := newGitHub(t)
+			at := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+			storeClosedHeadWithoutFacts(t, database.Pool, row.number, "Dropped long ago", at, row.read)
+			path := fmt.Sprintf("repos/Acme/Web/pulls/%d", row.number)
+			var answers []string
+			for range 3 {
+				answers = append(answers, poll(t, client, database.Pool, path))
+			}
+			wantGitHubReads(t, fake, 0, "no pass reads a closed row again, so each poll would ask GitHub")
+			for _, answer := range answers {
+				wantAnswer(t, "the closed pull request", answer, pullAnswer(headSHA, false, "closed", "Dropped long ago"))
+			}
+			storeHead(t, database.Pool, row.number, headSHA, "open", "Taken up again", at.Add(time.Minute))
+			wantAnswer(t, "the poll after the reopening", poll(t, client, database.Pool, path), pullAnswer(headSHA, false, "open", "Taken up again"))
+			wantGitHubReads(t, fake, 0, "the event's write is the next poll's answer")
+		})
+	}
 }
 
 func TestAPullRequestEventChangesTheNextPollsAnswer(t *testing.T) {
@@ -162,9 +199,9 @@ func TestAPullRequestEventChangesTheNextPollsAnswer(t *testing.T) {
 	wantGitHubReads(t, fake, 0, "each event's write is the next poll's answer")
 }
 
-// A pull request with no head row, a row no complete write stamped, or an open or closed row a
-// release before facts_at stamped (read time set, facts_at null) is no answer: the proxy reads it
-// from GitHub, once.
+// A pull request with no head row, an open or merged row no complete write stamped, an open row a
+// release before facts_at stamped (read time set, facts_at null), and a closed row whose facts_at is
+// not its read time are no answer: the proxy reads each from GitHub, once.
 func TestAPullRequestTheStoreCannotStandBehindIsReadFromGitHub(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title)
@@ -175,11 +212,12 @@ func TestAPullRequestTheStoreCannotStandBehindIsReadFromGitHub(t *testing.T) {
 		values ('acme/web', 711, $1, 'open', 'Stamped by the release before', now(), now())`, headSHA); err != nil {
 		t.Fatalf("store a head as the release before stamps one: %v", err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title, event_at, checked_at)
-		values ('acme/web', 713, $1, 'closed', 'May be open again', now(), now()), ('acme/web', 714, $1, 'merged', 'Unread', now(), null)`, headSHA); err != nil {
-		t.Fatalf("store a closed head of the release before and an unread merged one: %v", err)
+	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, title, event_at, checked_at, facts_at)
+		values ('acme/web', 713, $1, 'closed', 'Stamped by a refused read', now(), now(), now() - interval '1 hour'),
+			('acme/web', 718, $1, 'closed', 'Left unread', now(), null, now()), ('acme/web', 714, $1, 'merged', 'Unread', now(), null, null)`, headSHA); err != nil {
+		t.Fatalf("store two closed heads whose facts are not their last read's and an unread merged one: %v", err)
 	}
-	for _, number := range []int{705, 706, 711, 713, 714} {
+	for _, number := range []int{705, 706, 711, 713, 714, 718} {
 		if _, ok, err := (githubfacts.Store{DB: database.Pool}).PullRequest(t.Context(), "acme/web", number); err != nil || ok {
 			t.Fatalf("PullRequest(acme/web#%d) = %t, %v; want no answer", number, ok, err)
 		}
@@ -189,8 +227,6 @@ func TestAPullRequestTheStoreCannotStandBehindIsReadFromGitHub(t *testing.T) {
 	}
 }
 
-// ciRecordRuns is a whole head of acme/web at headSHA: two runs of a GitHub Actions suite and one
-// of another App's.
 func ciRecordRuns() []cieventstest.Run {
 	return []cieventstest.Run{
 		{Repo: "acme/web", SHA: headSHA, Name: "build", ID: 3, SuiteID: 6, Conclusion: "success"},
@@ -229,7 +265,6 @@ func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
 	client, fake := newGitHub(t)
 	wantAnswer(t, "the first poll", poll(t, client, database.Pool, checksPath), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`]}`)
 
-	// A re-run of lint in a suite of its own, delivered whole.
 	writer.Head(cieventstest.Run{Repo: "acme/web", SHA: headSHA, Name: "lint", ID: 11, SuiteID: 12, Conclusion: "success"})
 	rerun := `{"id":11,"name":"lint","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":12}}`
 	wantAnswer(t, "the check runs after the re-run", poll(t, client, database.Pool, checksPath), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`,`+rerun+`]}`)
@@ -237,8 +272,6 @@ func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
 		`{"total_count":2,"workflow_runs":[`+ciWorkflow+`,{"check_suite_id":12,"event":"pull_request","path":".github/workflows/ci.yaml"}]}`)
 	wantGitHubReads(t, fake, 0, "each delivery's write is the next poll's answer")
 
-	// A run that starts in a suite the record does not hold leaves the head short of whole: the next
-	// poll reads GitHub instead of answering what the record held before.
 	writer.Runs(cieventstest.Run{Repo: "acme/web", SHA: headSHA, Name: "deploy", ID: 20, SuiteID: 21, Status: "in_progress"})
 	wantAnswer(t, "the poll after the head left whole", poll(t, client, database.Pool, checksPath), gitHubCheckRuns)
 	wantGitHubReads(t, fake, 1, "a head short of whole is no answer")
@@ -284,9 +317,6 @@ func TestAPullRequestStampedByARefusedReadIsNoAnswer(t *testing.T) {
 	if _, ok, err := store.PullRequest(t.Context(), "acme/web", 709); err != nil || ok {
 		t.Fatalf("PullRequest after the refusal = %t, %v; want no answer", ok, err)
 	}
-	// A delayed copy of the event the row holds, of its own second and head and state, keeps the
-	// row's read time (delivery.UpsertPullRequestHead), so it proves no facts past the refusal,
-	// whether it carries no read time of its own or one equal to the refusal's.
 	for _, copied := range []*time.Time{nil, &refused} {
 		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
 			Repo: "acme/web", Number: 709, HeadSHA: headSHA, HeadRef: "feature", BaseRef: "main", State: "open",

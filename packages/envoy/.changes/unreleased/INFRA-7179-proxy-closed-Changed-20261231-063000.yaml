@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The dashboard's GitHub proxy answers a pull request that was closed without a merge from its stored
+  row, also where a release before `pull_request_heads.facts_at` wrote the row. Before, a page with a
+  link to such a pull request read it from GitHub every 30 seconds.
+time: 2026-12-31T06:30:00Z
+custom:
+  Issue: INFRA-7179
