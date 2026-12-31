@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/slackpost"
 )
 
 const (
@@ -462,8 +463,9 @@ func TestBroadcastKeysEachRecipientAndSendsToTheRest(t *testing.T) {
 		listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
 	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
 	result, err := open(t, r).Broadcast(t.Context(), envoyops.BroadcastInput{InvocationID: invocation, Message: message("hello")})
-	if err != nil {
-		t.Fatalf("Broadcast: %v", err)
+	var incomplete *envoyops.BroadcastError
+	if !errors.As(err, &incomplete) || len(incomplete.Result.Failed) != 1 {
+		t.Fatalf("Broadcast: %v; want a *BroadcastError with the failed step", err)
 	}
 	keys := map[string]string{}
 	for _, recipient := range []string{sessionB, sessionC} {
@@ -619,6 +621,70 @@ func TestAKeptOrTakenWriteReturnsTheListenersAnswer(t *testing.T) {
 			}
 			if tc.code == "KEPT" && value != "e-1" {
 				t.Errorf("a kept result's value has event_id %q; want e-1", value)
+			}
+		})
+	}
+}
+
+func TestABroadcastEncodesItsStepsAndItsProblem(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Pages(false, []listenerwire.SessionInfo{{SessionID: sessionB}, {SessionID: sessionC}})
+	sent := `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`
+	r.Listener.Script(http.MethodPost, "/v1/messages/send",
+		listenerclienttest.Answer{Body: sent},
+		listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
+	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	result, err := open(t, r).Broadcast(t.Context(), envoyops.BroadcastInput{InvocationID: invocation, Message: message("hello")})
+	if err == nil {
+		t.Fatal("Broadcast with a failed step returned no error")
+	}
+	keyB := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionB)).String()
+	keyC := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionC)).String()
+	failed := `{"type":"","title":"","detail":"Busy.","status":503,"code":"SERVER_REFUSED","applied":"unknown","retryable":true,"idempotency_key":"` + keyC + `",` +
+		`"hint":"The message may have landed. Send it again with the same idempotency key and inputs: the listener does not deliver one key twice."}`
+	want := `{"invocation_id":"` + invocation + `","total":2,"sent":[{"session_id":"` + sessionB + `","key":"` + keyB + `","answer":` + sent + `}],` +
+		`"failed":[{"session_id":"` + sessionC + `","key":"` + keyC + `","applied":"unknown","problem":` + failed + `}]}`
+	got, err2 := json.Marshal(result)
+	if err2 != nil || string(got) != want {
+		t.Errorf("json.Marshal(result) =\n%s\nwant\n%s", got, want)
+	}
+	steps, err3 := json.Marshal(envoyops.Problem(err))
+	wantSteps := `{"type":"","title":"","detail":"The broadcast sent to 1 of 2 sessions; these failed: ` + sessionC + `: SERVER_REFUSED.","code":"BROADCAST_INCOMPLETE","applied":"unknown","invocation_id":"` + invocation + `",` +
+		`"hint":"A message may have landed. Send the broadcast again with the same invocation id and inputs: each recipient keeps its key, so none gets a message twice.",` +
+		`"steps":[{"step":"` + sessionB + `","applied":"yes","key":"` + keyB + `"},{"step":"` + sessionC + `","applied":"unknown","key":"` + keyC + `"}]}`
+	if err3 != nil || string(steps) != wantSteps {
+		t.Errorf("Problem(err) =\n%s\nwant\n%s", steps, wantSteps)
+	}
+	empty, _ := json.Marshal(envoyops.BroadcastResult{InvocationID: invocation})
+	if want := `{"invocation_id":"` + invocation + `","total":0,"sent":[],"failed":[]}`; string(empty) != want {
+		t.Errorf("an empty result = %s, want %s", empty, want)
+	}
+}
+
+func TestProblemMapsEachErrorOfTheOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"own", &envoyops.Error{Code: envoyops.CodeNoSession, Detail: "this process names no Envoy session", Applied: "no"},
+			`{"type":"","title":"","detail":"This process names no Envoy session.","code":"NO_SESSION","applied":"no"}`},
+		{"listener refusal", &listenerclient.Error{Code: "FORBIDDEN", Detail: "the credential does not prove the source session", Status: 403, Applied: "no", Expected: []string{"source_session"}, RequestID: "r-1"},
+			`{"type":"","title":"","detail":"The credential does not prove the source session.","status":403,"code":"FORBIDDEN","applied":"no","request_id":"r-1","hint":"The listener expects: source_session."}`},
+		{"socket lost write", &agentsocket.Error{Code: "OUTCOME_UNKNOWN", Detail: "the socket connection closed after the request", Applied: "unknown"},
+			`{"type":"","title":"","detail":"The socket connection closed after the request.","code":"OUTCOME_UNKNOWN","applied":"unknown","hint":"The agent socket may have applied the change, and it is not sent again. Read the session's state before you repeat it."}`},
+		{"slack may have posted", &slackpost.Error{Code: slackpost.PosterTimeout, Outcome: slackpost.MayHavePosted, Detail: "the poster did not answer in time"},
+			`{"type":"","title":"","detail":"The poster did not answer in time.","code":"POSTER_TIMEOUT","applied":"unknown","hint":"The post may have landed, and posting again may post it twice. Look in the channel before you post again."}`},
+		{"slack refused", &slackpost.Error{Code: slackpost.SlackRefused, Outcome: slackpost.NotPosted, Detail: "Slack refused the post", SlackError: "channel_not_found"},
+			`{"type":"","title":"","detail":"Slack refused the post.","code":"SLACK_REFUSED","applied":"no","problems":["Slack answered channel_not_found."]}`},
+		{"other", errors.New("boom"), `{"type":"","title":"","detail":"Boom.","code":"FAILED"}`},
+		{"one page only", &listenerclient.Error{Code: "ALL_NEEDS_ONE_PAGE", Detail: "the session list needs another page and the listener gave no next link to follow", Applied: "no"},
+			`{"type":"","title":"","detail":"The session list needs another page and the listener gave no next link to follow.","code":"ALL_NEEDS_ONE_PAGE","applied":"no","hint":"This listener answers one page only. Narrow the selectors (machine, dir, title) until one page of 1000 holds every session, or read one page with a limit."}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(envoyops.Problem(tc.err))
+			if err != nil || string(got) != tc.want {
+				t.Errorf("Problem =\n%s\nwant\n%s", got, tc.want)
 			}
 		})
 	}

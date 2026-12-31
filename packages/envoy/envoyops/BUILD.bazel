@@ -8,9 +8,11 @@ go_library(
     deps = [
         "//packages/envoy/agentsession",
         "//packages/envoy/agentsocket",
+        "//packages/envoy/clikit/problem",
         "//packages/envoy/envoysettings",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/slackpost",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -27,6 +29,7 @@ go_test(
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerclient/listenerclienttest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/slackpost",
         "@com_github_google_uuid//:uuid",
     ],
 )

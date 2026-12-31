@@ -31,6 +31,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -40,9 +41,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsocket"
+	"github.com/sjawhar/envoy/clikit/problem"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/slackpost"
 )
 
 // Config is what the caller gives: its environment, its ancestry and how to reach the listener.
@@ -480,12 +483,35 @@ func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (listener
 	return client.AllSessions(ctx, query)
 }
 
-// BroadcastStep is the write to one recipient: Answer when it was sent, else Err.
+// BroadcastStep is the write to one recipient: Answer when it was sent, else Err. Its JSON is
+// {"session_id","key","answer"} for a sent step, answer being the listener's bytes as they came,
+// and {"session_id","key","applied","problem"} for a failed one, problem being Problem(Err).
 type BroadcastStep struct {
 	Session string
 	Key     string
 	Answer  *listenerclient.Result[listenerwire.SendResponse]
 	Err     error
+}
+
+// MarshalJSON encodes the step as its type's comment says.
+func (s BroadcastStep) MarshalJSON() ([]byte, error) {
+	if s.Err == nil {
+		answer := json.RawMessage("null")
+		if s.Answer != nil && json.Valid(s.Answer.Raw) {
+			answer = s.Answer.Raw
+		}
+		return json.Marshal(struct {
+			Session string          `json:"session_id"`
+			Key     string          `json:"key"`
+			Answer  json.RawMessage `json:"answer"`
+		}{s.Session, s.Key, answer})
+	}
+	return json.Marshal(struct {
+		Session string          `json:"session_id"`
+		Key     string          `json:"key"`
+		Applied string          `json:"applied"`
+		Problem problem.Problem `json:"problem"`
+	}{s.Session, s.Key, s.Applied(), Problem(s.Err)})
 }
 
 // Applied says whether the step's write took effect: yes for a sent step, else its error's
@@ -509,16 +535,41 @@ func (s BroadcastStep) Applied() string {
 }
 
 // BroadcastResult is a broadcast's outcome: the invocation id, the total of the listing it sent
-// to, and each recipient's step, sent or failed.
+// to, and each recipient's step, sent or failed. Its JSON is {"invocation_id","total","sent",
+// "failed"}, with an empty list for no step.
 type BroadcastResult struct {
-	InvocationID string
-	Total        int
-	Sent         []BroadcastStep
-	Failed       []BroadcastStep
+	InvocationID string          `json:"invocation_id"`
+	Total        int             `json:"total"`
+	Sent         []BroadcastStep `json:"sent"`
+	Failed       []BroadcastStep `json:"failed"`
+}
+
+// MarshalJSON encodes the result as its type's comment says.
+func (r BroadcastResult) MarshalJSON() ([]byte, error) {
+	type plain BroadcastResult
+	out := plain(r)
+	if out.Sent == nil {
+		out.Sent = []BroadcastStep{}
+	}
+	if out.Failed == nil {
+		out.Failed = []BroadcastStep{}
+	}
+	return json.Marshal(out)
+}
+
+// BroadcastError is a broadcast that wrote and whose writes did not all succeed: Result holds
+// every step. Problem gives its steps, each {step: session id, applied, key}.
+type BroadcastError struct {
+	Result BroadcastResult
+}
+
+func (e *BroadcastError) Error() string {
+	return fmt.Sprintf("the broadcast sent to %d of %d sessions", len(e.Result.Sent), len(e.Result.Sent)+len(e.Result.Failed))
 }
 
 // Broadcast reads the recipients again and sends to each. A failure before the first write is
-// the error; a failed write is a step in Failed, and the others still go.
+// the error; a failed write is a step in Failed, the others still go, and the error is a
+// *BroadcastError holding the same result.
 func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult, error) {
 	invocation := in.InvocationID
 	if invocation == "" {
@@ -565,6 +616,9 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 		}
 		step.Answer = &answer
 		result.Sent = append(result.Sent, step)
+	}
+	if len(result.Failed) > 0 {
+		return result, &BroadcastError{Result: result}
 	}
 	return result, nil
 }
@@ -829,3 +883,86 @@ const (
 	CodeGoHarnessWithoutSocket = "GO_HARNESS_WITHOUT_SOCKET"
 	CodeInvalidRequest         = "INVALID_REQUEST"
 )
+
+// Problem is the one problem for an error of an operation: *Error, *listenerclient.Error,
+// *agentsocket.Error, *slackpost.Error or *BroadcastError, with code, detail, status, applied,
+// retryable, the key or invocation id to send again, the request id, the expected fields or the
+// resend instruction as a hint, and a broadcast's steps. Another error is FAILED with its text.
+func Problem(err error) problem.Problem {
+	var own *Error
+	var listener *listenerclient.Error
+	var socket *agentsocket.Error
+	var slack *slackpost.Error
+	var broadcast *BroadcastError
+	var p problem.Problem
+	switch {
+	case errors.As(err, &broadcast):
+		return broadcastProblem(broadcast.Result)
+	case errors.As(err, &own):
+		p = problem.Problem{Code: own.Code, Detail: sentence(own.Detail), Applied: problem.Applied(own.Applied), IdempotencyKey: own.Key}
+	case errors.As(err, &listener):
+		p = problem.Problem{Code: listener.Code, Detail: sentence(listener.Detail), Status: listener.Status, Applied: problem.Applied(listener.Applied), IdempotencyKey: listener.IdempotencyKey, RequestID: listener.RequestID}
+		if listener.Retryable {
+			retryable := true
+			p.Retryable = &retryable
+		}
+		switch {
+		case listener.Applied == listenerclient.AppliedUnknown:
+			p.Hint = "The message may have landed. Send it again with the same idempotency key and inputs: the listener does not deliver one key twice."
+		case listener.Code == "ALL_NEEDS_ONE_PAGE":
+			p.Hint = "This listener answers one page only. Narrow the selectors (machine, dir, title) until one page of 1000 holds every session, or read one page with a limit."
+		case len(listener.Expected) > 0:
+			p.Hint = "The listener expects: " + strings.Join(listener.Expected, ", ") + "."
+		}
+	case errors.As(err, &socket):
+		p = problem.Problem{Code: socket.Code, Detail: sentence(socket.Detail), Status: socket.Status, Applied: problem.Applied(socket.Applied)}
+		if socket.Applied == listenerclient.AppliedUnknown {
+			p.Hint = "The agent socket may have applied the change, and it is not sent again. Read the session's state before you repeat it."
+		}
+	case errors.As(err, &slack):
+		p = problem.Problem{Code: string(slack.Code), Detail: sentence(slack.Detail), Applied: problem.AppliedNo}
+		if slack.SlackError != "" {
+			p.Problems = []string{"Slack answered " + slack.SlackError + "."}
+		}
+		if slack.MayHavePosted() {
+			p.Applied = problem.AppliedUnknown
+			p.Hint = "The post may have landed, and posting again may post it twice. Look in the channel before you post again."
+		}
+	default:
+		p = problem.Problem{Code: "FAILED", Detail: sentence(err.Error())}
+	}
+	return p
+}
+
+func broadcastProblem(result BroadcastResult) problem.Problem {
+	p := problem.Problem{Code: "BROADCAST_INCOMPLETE", InvocationID: result.InvocationID}
+	var failures []string
+	for _, step := range result.Sent {
+		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: problem.AppliedYes, Key: step.Key})
+	}
+	for _, step := range result.Failed {
+		applied := problem.Applied(step.Applied())
+		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: applied, Key: step.Key})
+		failures = append(failures, step.Session+": "+Problem(step.Err).Code)
+		if applied == problem.AppliedUnknown {
+			p.Applied = problem.AppliedUnknown
+		}
+	}
+	p.Detail = fmt.Sprintf("The broadcast sent to %d of %d sessions; these failed: %s.", len(result.Sent), len(result.Sent)+len(result.Failed), strings.Join(failures, "; "))
+	if p.Applied == problem.AppliedUnknown {
+		p.Hint = "A message may have landed. Send the broadcast again with the same invocation id and inputs: each recipient keeps its key, so none gets a message twice."
+	}
+	return p
+}
+
+func sentence(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return text
+	}
+	text = strings.ToUpper(text[:1]) + text[1:]
+	if !strings.HasSuffix(text, ".") {
+		text += "."
+	}
+	return text
+}
