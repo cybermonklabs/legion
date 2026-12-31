@@ -196,7 +196,7 @@ func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTa
 		stored[table.name] = i
 		rows := `select '[]' as row_text from only ` + table.name
 		if len(columns) > 0 {
-			rows = `select row_to_json(kept.*)::text as row_text from (select ` + strings.Join(columns, ", ") + ` from only ` + table.name + `) kept`
+			rows = `select row_to_json(kept)::text as row_text from (select ` + strings.Join(columns, ", ") + ` from only ` + table.name + `) kept`
 		}
 		batch.Queue(`select count(*), coalesce(md5(string_agg(row_text, chr(10) order by row_text collate "C")), '') from (` + rows + `) as rows`).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&fingerprint[i].Rows, &fingerprint[i].Digest)
