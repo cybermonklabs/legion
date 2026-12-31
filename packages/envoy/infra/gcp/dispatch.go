@@ -158,6 +158,7 @@ type DispatchArgs struct {
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
@@ -767,6 +768,7 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
+	forwardMergeManualResults                   bool
 	issueCreateOutageProjects                   []string
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
@@ -1095,6 +1097,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
+		{"forwardMergeManualResults", args.ForwardMergeManualResults},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
@@ -2122,6 +2125,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
+	s.forwardMergeManualResults = args.ForwardMergeManualResults
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}

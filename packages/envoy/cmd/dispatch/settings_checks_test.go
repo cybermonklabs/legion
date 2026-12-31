@@ -40,4 +40,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_REVIEWER_APP_ID set: %d warnings that it is no longer read in %v, want one", warned, logged.Records())
 		}
 	},
+	"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": func(t *testing.T) {
+		for name, env := range map[string]map[string]string{"unset": nil, "empty": {"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": ""},
+			"off": {"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": "off"}} {
+			if boot := resolveWith(t, env); boot.ForwardMergeManualResults {
+				t.Errorf("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS %s: ForwardMergeManualResults true, want the gate's reuse kept", name)
+			}
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": "on"}); !boot.ForwardMergeManualResults {
+			t.Error("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on: ForwardMergeManualResults false")
+		}
+		for _, value := range []string{"yes", "true", "1", "ON"} {
+			refusedWith(t, map[string]string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": value}, `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS="`+value+`"`)
+		}
+	},
 })

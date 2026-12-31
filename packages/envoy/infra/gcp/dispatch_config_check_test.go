@@ -69,6 +69,9 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			{"outside-task architect session", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 				a.RequireOutsideTaskArchitectSession = true
 			}), []string{"DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION"}},
+			{"forward-merge manual results", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+				a.ForwardMergeManualResults = true
+			}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
 			{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 				a.MergeWindowImage = dispatchMergeWindowImage
 				a.MergeWindowRepos = []string{"owner-a/repo-a"}

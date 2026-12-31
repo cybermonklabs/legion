@@ -1138,6 +1138,11 @@ Set it after every daemon that takes outside tasks sends `architect_session` wit
 While the input is false, a proven daemon may omit the field only under the named run's active native plan grant and a proven current architect.
 `clusterOnly` refuses the input because that mode runs no Dispatch.
 
+`forwardMergeManualResults`, `false` by default, renders `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on` on the Dispatch container when true.
+While it is false, the merge gate counts a manual check's pass at the commit before a merge of `main` for the merge commit.
+While it is true, such a check has no result at the merge commit until its decider records a new result or a carry.
+`clusterOnly` refuses the input because that mode runs no Dispatch.
+
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and

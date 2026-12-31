@@ -771,6 +771,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.requireOutsideTaskArchitectSession {
 		appEnv = append(appEnv, valueEnv("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", "on"))
 	}
+	if s.forwardMergeManualResults {
+		appEnv = append(appEnv, valueEnv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "on"))
+	}
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}

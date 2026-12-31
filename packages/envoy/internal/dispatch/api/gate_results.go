@@ -144,6 +144,12 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
+	manualResults := g.s.Deps.ForwardMergeManualResults
+	if !manualResults && known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+		if err := g.carryManualChecks(ctx, issueKey, repo, base, head, taskResult.forwardFrom, atHead, applicable); err != nil {
+			return mergebot.IssueResults{}, err
+		}
+	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
 	if len(results.NoBranchNoResult) > 0 {
 		pullHeads, err := g.pullHeadsOf(ctx, row)
@@ -174,7 +180,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		admit := len(taskResult.carried) > 0 && results.AcceptancePassed && len(results.Failing) == 0
 		priorApproval := taskResult.snapshot != nil && taskResult.sourceReceipt != "" &&
 			taskResult.snapshot.HasJoinedApproval(taskResult.snapshot.Pull(repo, number), taskResult.sourceReceipt)
-		if !admit && awaitsManualResults(taskResult, head, atHead, applicable, results.Failing) {
+		if !admit && manualResults && awaitsManualResults(taskResult, head, atHead, applicable, results.Failing) {
 			admit, taskResult.awaiting, taskResult.joinedProof = true, true, nil
 		}
 		if !admit && !priorApproval {
@@ -256,6 +262,110 @@ func awaitsManualResults(evidence taskGateResult, head string, checks []displaym
 		}
 	}
 	return true
+}
+
+func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, head, from string, checks []displaymodel.CheckBlock, applicable []string) error {
+	missing := make(map[string]int)
+	observed := make(map[string]bool)
+	for i, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge || check.CICheck != "" ||
+			check.PassStands.Answer != model.PassStandsNo || check.PassStands.Reason != model.PassSubjectReasonNoResult ||
+			!slices.Contains(applicable, check.BlockID) {
+			continue
+		}
+		missing[check.BlockID] = i
+		for _, result := range check.Results {
+			if result.CommitSHA != head && commitid.Valid(result.CommitSHA) && result.Retracted == nil &&
+				manualResultInRepository(check, result, repo) {
+				observed[result.CommitSHA] = true
+			}
+		}
+	}
+	for prior := head; prior != from && len(missing) > 0 && len(observed) > 0; {
+		if len(observed) == 1 && observed[from] {
+			prior = from
+		} else {
+			var err error
+			prior, err = g.forwardTaskParent(ctx, repo, base, prior)
+			if err != nil {
+				return err
+			}
+		}
+		if !observed[prior] {
+			continue
+		}
+		delete(observed, prior)
+		previous, _, err := g.s.readIssueChecks(ctx, issue, prior, false, &core.CiGate{}, nil)
+		if err != nil {
+			return err
+		}
+		for _, old := range previous.Checks {
+			i, needsCarry := missing[old.BlockID]
+			if !needsCarry {
+				continue
+			}
+			check := &checks[i]
+			if old.ArtifactID != check.ArtifactID || old.Version != check.Version || old.SHA256 != check.SHA256 ||
+				!slices.ContainsFunc(old.Results, func(result displaymodel.CheckResult) bool {
+					return manualResultInRepository(old, result, repo) && slices.Contains(old.PassStands.Results, result.ID)
+				}) {
+				continue
+			}
+			check.PassStands = old.PassStands
+			delete(missing, old.BlockID)
+		}
+	}
+	return nil
+}
+
+func manualResultInRepository(check displaymodel.CheckBlock, result displaymodel.CheckResult, repo string) bool {
+	resultRepo := check.Repo
+	if result.CommitRepo != nil {
+		resultRepo = *result.CommitRepo
+	}
+	return !result.CIAbsent && strings.EqualFold(resultRepo, repo)
+}
+
+func (g *GateReader) forwardTaskParent(ctx context.Context, repo, base, head string) (string, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return "", fmt.Errorf("read the forward parent: %q is not a repository", repo)
+	}
+	token, err := g.contentsToken(ctx, owner, name, repo)
+	if err != nil {
+		return "", err
+	}
+	github := g.s.Deps.GitHub
+	commit, err := github.GitCommit(ctx, token, owner, name, head)
+	if err != nil {
+		return "", err
+	}
+	if len(commit.Parents) != 2 {
+		return "", fmt.Errorf("the forward merge %s in %s does not have two parents", head, repo)
+	}
+	if commit.Parents[0] == base {
+		return commit.Parents[1], nil
+	}
+	if commit.Parents[1] == base {
+		return commit.Parents[0], nil
+	}
+	var topic string
+	for _, parent := range commit.Parents {
+		common, err := github.MergeBase(ctx, token, owner, name, base, parent)
+		if err != nil {
+			return "", err
+		}
+		if common != parent {
+			if topic != "" {
+				return "", fmt.Errorf("neither parent of %s in %s is on the protected base", head, repo)
+			}
+			topic = parent
+		}
+	}
+	if topic == "" {
+		return "", fmt.Errorf("both parents of %s in %s are on the protected base", head, repo)
+	}
+	return topic, nil
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *core.GateOpenHeads) (delivery.AttributedHead, error) {
