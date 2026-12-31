@@ -14,12 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygws "github.com/reearth/ygo/provider/websocket"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -145,242 +147,147 @@ func roomSyncRise(t *testing.T, registry *metrics.Registry, act func()) map[stri
 	return rose
 }
 
-// Every channel a room sends to the other processes counts each notification at its send, one row
-// for each channel of room sync's handlers, each driven by its own send path: a room's own append
-// sends its head and its bare twin at its commit, and so does a joined write's append at the
-// ledger's commit, and the stamp of the block-id backfill and of a settlement at the commit of its
-// own transaction; a removal
-// sends its channel at the joined transaction's commit, and on a transaction no ledger knows, as
-// api's removal and a pre-mortem's retirement make it, once its writer counts what the
-// announcement handed it after the commit; the awareness relay, a room query and its answer each
-// send through the NOTIFY sender. A joined append that rolls back adds nothing, and neither does a
-// removal that rolls back. dispatch_issue_open_changed is a channel rooms listen on and never send
-// (a trigger sends it): closing an issue moves no channel. A channel added to the handlers without
-// a row here fails the test.
-func TestRoomSyncSendsCountEachChannel(t *testing.T) {
+func TestOnlyAwarenessCountsRoomSyncSends(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	registryA, registryB := metrics.New(), metrics.New()
-	taskA := newMeteredService(t, database, registryA)
-	taskB := newMeteredService(t, storetest.SecondProcess(t, database), registryB)
-	wantInitial := map[string]int64{
-		documentHeadChannel: 0, documentChangedChannel: 0, documentAwarenessChannel: 0,
-		documentRemovedChannel: 0, documentQueryChannel: 0, documentAnswerChannel: 0,
-	}
-	for _, registry := range []*metrics.Registry{registryA, registryB} {
-		if initial := roomSyncSends(t, registry); !maps.Equal(initial, wantInitial) {
-			t.Fatalf("the initial room-sync scrape is %v, want each sending channel at zero: %v", initial, wantInitial)
+	registry := metrics.New()
+	service := newMeteredService(t, database, registry)
+	seedServiceText(t, service, artifactID, "First.\n")
+	requireSends := func(want int64, what string) {
+		t.Helper()
+		if sends := roomSyncSends(t, registry); !maps.Equal(sends, map[string]int64{documentAwarenessChannel: want}) {
+			t.Fatalf("%s the room-sync sends read %v, want %d on %s alone", what, sends, want, documentAwarenessChannel)
 		}
 	}
-	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
-	seedServiceText(t, taskA, artifactID, "First.\n\nSecond.\n")
-	runRoomSync(t, newRoomSync(taskA))
-	runRoomSync(t, newRoomSync(taskB))
-	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load task B's room: %v", err)
+	requireSends(0, "after a joined write")
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := AnnounceDocumentRemoved(ctx, ledgerFrom(ctx).tx, artifactID)
+		return err
+	}); err != nil {
+		t.Fatalf("announce the document's removal: %v", err)
 	}
-	waitForLandedAppends(t, taskA, artifactID)
-	waitForLandedAppends(t, taskB, artifactID)
+	requireSends(0, "after a removal")
+	if err := service.notifyPostgresAwareness(testwait.Context(t), "{}"); err != nil {
+		t.Fatalf("send awareness on PostgreSQL: %v", err)
+	}
+	requireSends(1, "after one awareness send")
+}
 
-	pair := map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}
-	announced := func(rose map[string]int64) map[string]int64 {
-		kept := maps.Clone(rose)
-		maps.DeleteFunc(kept, func(channel string, _ int64) bool {
-			return channel != documentHeadChannel && channel != documentChangedChannel
-		})
-		return kept
-	}
-	rows := map[string]func(t *testing.T){
-		documentHeadChannel + " and " + documentChangedChannel: func(t *testing.T) {
-			rose := roomSyncRise(t, registryB, func() {
-				editAsPeer(t, taskB, artifactID, appendBlocks(t, "A browser's paragraph.\n"))
-				waitForLandedAppends(t, taskB, artifactID)
-			})
-			if !maps.Equal(rose, pair) {
-				t.Errorf("a room's own append raised %v, want %v", rose, pair)
-			}
-			rose = roomSyncRise(t, registryA, func() {
-				if _, err := joinedApplyOps(taskA, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "A joined write's paragraph."}},
-					model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
-					t.Fatalf("a joined write: %v", err)
-				}
-			})
-			if got := announced(rose); !maps.Equal(got, pair) {
-				t.Errorf("a joined write's append raised %v at its commit, want %v", got, pair)
-			}
-			rose = roomSyncRise(t, registryA, func() {
-				refused := errors.New("the write rolls back")
-				if err := joinedWrite(taskA, func(ctx context.Context) error {
-					if _, err := taskA.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Rolled back."}},
-						model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
-						return err
-					}
-					return refused
-				}); !errors.Is(err, refused) {
-					t.Fatalf("the write that rolls back answered %v, want its own refusal", err)
-				}
-			})
-			if got := announced(rose); len(got) != 0 {
-				t.Errorf("an append that rolled back raised %v, want no announcement", got)
-			}
-			unidentified := createIssueDocument(t, database, 3, "Unidentified.")
-			seedUnidentifiedProofDocument(t, database, unidentified, "Unidentified.")
-			rose = roomSyncRise(t, registryA, func() {
-				if report := taskA.backfillBlockIDs(context.Background(), unidentified); report.Err != nil || report.Stamped == 0 {
-					t.Fatalf("backfill the unidentified document's block ids = %+v, want a stamp", report)
-				}
-			})
-			if got := announced(rose); !maps.Equal(got, pair) {
-				t.Errorf("the block-id backfill's stamp raised %v at its commit, want %v", got, pair)
-			}
-			settled := createIssueDocument(t, database, 4, "Unidentified too.")
-			seedUnidentifiedProofDocument(t, database, settled, "Unidentified too.")
-			rose = roomSyncRise(t, registryA, func() { settleCurrentGeneration(t, taskA, settled) })
-			if got := announced(rose); !maps.Equal(got, pair) {
-				t.Errorf("a settlement's stamp raised %v at its commit, want %v", got, pair)
-			}
-		},
-		documentRemovedChannel: func(t *testing.T) {
-			removed := createIssueDocument(t, database, 2, "# Removed")
-			removal := map[string]int64{documentRemovedChannel: 1}
-			rose := roomSyncRise(t, registryA, func() {
-				var sent RoomSignals
-				if err := joinedWrite(taskA, func(ctx context.Context) error {
-					var err error
-					sent, err = AnnounceDocumentRemoved(ctx, ledgerFrom(ctx).tx, removed)
-					return err
-				}); err != nil {
-					t.Fatalf("a joined removal: %v", err)
-				}
-				taskA.PublishRoomSignals(sent)
-			})
-			if !maps.Equal(rose, removal) {
-				t.Errorf("a joined removal raised %v at its commit, want %v", rose, removal)
-			}
-			ctx := context.Background()
-			for _, commits := range []bool{true, false} {
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin a removal no ledger knows: %v", err)
-				}
-				testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-				var sent RoomSignals
-				rose := roomSyncRise(t, registryA, func() {
-					if sent, err = AnnounceDocumentRemoved(ctx, tx, removed); err != nil {
-						t.Fatalf("a removal no ledger knows: %v", err)
-					}
-				})
-				if len(rose) != 0 {
-					t.Errorf("the announcement of a removal no ledger knows raised %v before its transaction ended, want nothing", rose)
-				}
-				rose = roomSyncRise(t, registryA, func() {
-					if !commits {
-						if err := tx.Rollback(ctx); err != nil {
-							t.Fatalf("roll the removal back: %v", err)
-						}
-						return
-					}
-					if err := tx.Commit(ctx); err != nil {
-						t.Fatalf("commit the removal: %v", err)
-					}
-					taskA.PublishRoomSignals(sent)
-				})
-				want := map[string]int64{}
-				if commits {
-					want = removal
-				}
-				if !maps.Equal(rose, want) {
-					t.Errorf("a removal no ledger knows (committed %t) raised %v once its transaction ended, want %v", commits, rose, want)
-				}
-			}
-		},
-		documentAwarenessChannel: func(t *testing.T) {
-			rose := roomSyncRise(t, registryA, func() {
-				if err := taskA.notifyAwareness(context.Background(), artifactID, "{}"); err != nil {
-					t.Fatalf("send an awareness notification: %v", err)
-				}
-			})
-			if want := map[string]int64{documentAwarenessChannel: 1}; !maps.Equal(rose, want) {
-				t.Errorf("an awareness send raised %v, want %v", rose, want)
-			}
-		},
-		documentQueryChannel + " and " + documentAnswerChannel: func(t *testing.T) {
-			beforeB := roomSyncSends(t, registryB)
-			rose := roomSyncRise(t, registryA, func() {
-				answers := askLegacyRoom(t, processPair{database: database, artifactID: artifactID, taskA: taskA, taskB: taskB}, roomQueryFlush)
-				if len(answers) != 1 {
-					t.Fatalf("the legacy flush answers = %+v, want task B's one answer", answers)
-				}
-			})
-			if len(rose) != 0 {
-				t.Errorf("answering an older build's query raised A's sends %v, want none", rose)
-			}
-			testwait.Until(t, "task B's answer to raise its "+documentAnswerChannel+" count", func() (int64, bool) {
-				answered := roomSyncSends(t, registryB)[documentAnswerChannel] - beforeB[documentAnswerChannel]
-				return answered, answered >= 1
-			})
-		},
-		issueOpenChangedChannel: func(t *testing.T) {
-			before := []map[string]int64{roomSyncSends(t, registryA), roomSyncSends(t, registryB)}
-			if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
-				t.Fatalf("close the document's issue: %v", err)
-			}
-			heard := func(service *Service) bool {
-				state := service.lockExistingState(artifactID)
-				if state == nil {
-					return true
-				}
-				defer service.unlockState(artifactID, state)
-				return state.closed
-			}
-			testwait.Until(t, "the rooms to hear the close", func() (string, bool) {
-				closed := heard(taskA) && heard(taskB)
-				return fmt.Sprintf("both rooms closed: %t", closed), closed
-			})
-			if after := []map[string]int64{roomSyncSends(t, registryA), roomSyncSends(t, registryB)}; !maps.Equal(after[0], before[0]) || !maps.Equal(after[1], before[1]) {
-				t.Errorf("closing the issue moved the room-sync sends from %v to %v, want no channel moved", before, after)
-			}
-		},
-	}
-	handled := []string{documentAnswerChannel}
-	for _, handler := range newRoomSync(taskA).handlers() {
-		for _, channel := range handler.channels {
-			handled = append(handled, channel.name)
-		}
-	}
-	var covered []string
-	for row := range rows {
-		covered = append(covered, strings.Split(row, " and ")...)
-	}
-	if slices.Sort(handled); !slices.Equal(handled, slices.Sorted(slices.Values(covered))) {
-		t.Fatalf("room sync handles the channels %q and the rows cover %q: each channel needs its row", handled, slices.Sorted(slices.Values(covered)))
-	}
-	for _, name := range []string{
-		documentHeadChannel + " and " + documentChangedChannel, documentRemovedChannel, documentAwarenessChannel,
-		documentQueryChannel + " and " + documentAnswerChannel, issueOpenChangedChannel,
+func TestFailedPostgresAwarenessCountsEveryUnsentPayload(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		query     bool
+		connected bool
+		before    int
+		wantDrops int64
+	}{
+		{name: "query", query: true, wantDrops: 1},
+		{name: "whole state batch", wantDrops: 3},
+		{name: "state batch after one send", before: 1, wantDrops: 2},
+		{name: "outage answer after one send", connected: true, before: 1, wantDrops: 2},
 	} {
-		t.Run(name, rows[name])
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const room = "00000000-0000-0000-0000-000000000008"
+			database, registry := storetest.Open(t), metrics.New()
+			gate := storetest.NewStatementGate()
+			service := newMeteredService(t, storetest.TracedStore(t, database, gate), registry)
+			var published chan string
+			if row.connected {
+				published = make(chan string, 3)
+				service.roomBus = roombus.New(awarenessPublications{Transport: roombus.None(), published: published}, service.processID, roombus.Options{})
+				service.awarenessRelay.hearOutage(room)
+			}
+			notifications := 0
+			gate.Arm(func(data pgx.TraceQueryStartData) bool {
+				if !strings.Contains(data.SQL, "pg_notify") {
+					return false
+				}
+				notifications++
+				return notifications == row.before+1
+			}, func(_ context.Context, connection *pgx.Conn) {
+				var ended bool
+				if err := database.Pool.QueryRow(testwait.Context(t), `select pg_terminate_backend($1, 1000)`, connection.PgConn().PID()).Scan(&ended); err != nil || !ended {
+					t.Fatalf("end the connection about to send awareness: ended %t, error %v", ended, err)
+				}
+			})
+
+			if row.query {
+				service.awarenessRelay.ask(room)
+			} else {
+				batch := make(map[uint64]awarenessEntry)
+				for _, client := range []uint64{1, 2, 3} {
+					batch[client] = awarenessEntry{
+						client: client, clock: 1,
+						raw: relayStateEntry(client, 1, `{"name":"`+strings.Repeat("x", 5_000)+`"}`),
+					}
+				}
+				service.awarenessRelay.send(room, batch)
+			}
+			if sends := roomSyncSends(t, registry); !maps.Equal(sends, map[string]int64{documentAwarenessChannel: int64(row.before)}) {
+				t.Errorf("after the notify connection ended, sends read %v, want %d on the awareness channel", sends, row.before)
+			}
+			dropped := sampleOf(t, registry, roomSyncDropsCounter, roomSyncDropsCounter, `{channel="dispatch_doc_awareness"}`)
+			if dropped != float64(row.wantDrops) {
+				t.Errorf("after the notify connection ended, drops read %v, want %d unsent payloads", dropped, row.wantDrops)
+			}
+			if row.connected {
+				service.roomBus.Flush(testwait.Context(t))
+				var clients []uint64
+				for range 3 {
+					_, carried := relayedOf(t, testwait.Receive(t, "each state to reach the bus despite the Postgres failure", published))
+					clients = append(clients, carried...)
+				}
+				if !slices.Equal(clients, []uint64{1, 2, 3}) {
+					t.Errorf("the bus carried clients %v, want each of 1, 2 and 3", clients)
+				}
+			}
+		})
 	}
 }
 
-// A prune, a rebuild, a history delete and a retirement count their notifications once the
-// transaction that announces them has committed: a prune in each of its two transactions, the others
-// in one. Where Postgres refuses the commit it delivers no notification, and none is counted. The
-// refusal passes over a write of the row's owner alone, since a prune takes its document in a commit
-// of its own before it announces anything.
-func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
+func TestAwarenessThatCannotWaitForPostgresCountsTheWholeBatch(t *testing.T) {
+	t.Parallel()
+	database, registry := storetest.Open(t), metrics.New()
+	service := newMeteredService(t, database, registry)
+	relay := service.awarenessRelay
+	relay.postgres <- struct{}{}
+	defer func() { <-relay.postgres }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := relay.deliver(ctx, outageRoom, "first", "second", "third"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a canceled batch waiting for its Postgres turn returned %v, want context.Canceled", err)
+	}
+	if dropped := sampleOf(t, registry, roomSyncDropsCounter, roomSyncDropsCounter, `{channel="dispatch_doc_awareness"}`); dropped != 3 {
+		t.Errorf("a canceled batch waiting for its Postgres turn counted %v drops, want all 3 payloads", dropped)
+	}
+	if sends := roomSyncSends(t, registry); !maps.Equal(sends, map[string]int64{documentAwarenessChannel: 0}) {
+		t.Errorf("a canceled batch waiting for its Postgres turn counted sends %v, want none", sends)
+	}
+}
+
+func TestAReplacedHistorySendsOnlyCommittedBusSignals(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	registry := metrics.New()
 	stored := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
-	service := newMeteredService(t, database, registry, func(deps *Deps) { deps.Persistence = stored })
+	rooms := docstest.NewSignalRecorder()
+	service := newMeteredService(t, database, registry, func(deps *Deps) {
+		deps.Persistence, deps.Rooms = stored, rooms
+	})
+	sent := func() []roombus.Signal {
+		t.Helper()
+		fence := roombus.Signal{Room: uuid.NewString(), Change: roombus.ChangeHead}
+		service.roomBus.PublishSignal(fence)
+		return rooms.TakeBefore(t, fence)
+	}
 	const refusal, none, first, second = "the test refuses this commit", "none", "the first", "the second"
-	announced := map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}
 	type outcome struct {
 		refused string
-		want    map[string]int64
+		want    []roombus.Change
 	}
 	for _, statement := range []string{
 		`create table refused_commits (artifact_id uuid primary key, step text not null)`,
@@ -413,7 +320,7 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	}{
 		{"prune", func(artifactID string) error {
 			return service.persistence.PruneAfter(ctx, artifactID, 1, nil)
-		}, []outcome{{none, map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}}, {first, nil}, {second, announced}}},
+		}, []outcome{{none, []roombus.Change{roombus.ChangeHead, roombus.ChangeHead}}, {first, nil}, {second, []roombus.Change{roombus.ChangeHead}}}},
 		{"rebuild", func(artifactID string) error {
 			stored.invalid = true
 			replacement := "Rebuilt.\n"
@@ -421,16 +328,16 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 				_, _, err := service.RebuildDocument(ctx, artifactID, &replacement, alice, nil)
 				return err
 			})
-		}, []outcome{{none, announced}, {first, nil}}},
+		}, []outcome{{none, []roombus.Change{roombus.ChangeHead}}, {first, nil}}},
 		{"history delete", func(artifactID string) error {
 			return service.persistence.Delete(ctx, artifactID)
-		}, []outcome{{none, announced}, {first, nil}}},
+		}, []outcome{{none, []roombus.Change{roombus.ChangeHead}}, {first, nil}}},
 		{"retirement", func(artifactID string) error {
 			return joinedWrite(service, func(ctx context.Context) error {
 				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
 				return err
 			})
-		}, []outcome{{none, map[string]int64{documentRemovedChannel: 1}}, {first, nil}}},
+		}, []outcome{{none, []roombus.Change{roombus.ChangeRetired}}, {first, nil}}},
 	} {
 		for _, commit := range sender.outcomes {
 			number++
@@ -450,8 +357,22 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 			if commit.refused != none && (err == nil || !strings.Contains(err.Error(), refusal)) {
 				t.Fatalf("the %s with %s commit refused answered %v, want %q", sender.name, commit.refused, err, refusal)
 			}
-			if !maps.Equal(rose, commit.want) {
-				t.Errorf("the %s (commit refused: %s) raised %v, want %v", sender.name, commit.refused, rose, commit.want)
+			if len(rose) != 0 {
+				t.Errorf("the %s (commit refused: %s) raised PostgreSQL sends %v, want none", sender.name, commit.refused, rose)
+			}
+			var want []roombus.Signal
+			if len(commit.want) > 0 {
+				generation, head := docRoomStateRow(t, database, artifactID)
+				for _, change := range commit.want {
+					signal := roombus.Signal{Room: artifactID, Sender: service.processID, Change: change}
+					if change == roombus.ChangeHead {
+						signal = sentHead(service, artifactID, generation, head)
+					}
+					want = append(want, signal)
+				}
+			}
+			if got := sent(); !slices.Equal(got, want) {
+				t.Errorf("the %s (commit refused: %s) sent %+v on the bus, want %+v", sender.name, commit.refused, got, want)
 			}
 		}
 	}

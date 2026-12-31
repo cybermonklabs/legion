@@ -214,6 +214,23 @@ func TestAFollowedWakeWaitsForTheListOfPrivateProjects(t *testing.T) {
 	}
 }
 
+func TestAMessageThatCannotBeCutIsNotHeldForAWake(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	known := openKnownSessionsOn(t, harness.client.Conn, time.Now)
+	registerScoped(t, known, "person:bob@example.com", []string{"INFRA"}, wakeOutsider)
+	putWakeFollower(t, harness, wakeOutsider, issueWild, true)
+	rig := startFollowedWakeRig(t, harness, known, unreadPrivateList(harness))
+	acks := watchHarnessAcks(t)
+	item := listenerTestEnvelope(infraEvent, "cannot-be-cut")
+	item.Source, item.Payload = "dispatch", `{"type":"comment.created","issue_key":"INFRA-1","actor":{"kind":"user","id":"alice"},"payload":{"x":1,"X":2}}`
+	run := startEnvelopeDeliveryThrough(t, harness, rig.handler, wakeOutsider, item)
+	if answer := acks.answer(t, run.consumer, run.seq, 1); !answer.acknowledged() {
+		t.Errorf("with no list the handler sent %s, want an acknowledgement: no list makes the message one that can be cut", answer)
+	}
+	rig.requireWoken(t, infraEvent)
+}
+
 func TestTheLastDeliveryWithNoListWakesNoUnjudgedSessionAndSaysSo(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

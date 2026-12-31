@@ -663,7 +663,10 @@ export function specSourceBody(project: string, repo: string, branch: string) {
 
 export function prioritiesBody() {
   return {
-    priorities: [
+    limit: 200,
+    offset: 0,
+    total: 1,
+    items: [
       {
         id: "ship-the-daemon",
         title: "Ship the daemon",

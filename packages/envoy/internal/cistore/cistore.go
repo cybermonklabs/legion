@@ -15,6 +15,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"hash"
@@ -117,6 +119,20 @@ type CIOKRun struct {
 // carry updated_at instead of observed_at. The retired updated_at becomes
 // observed_at.
 func (check *Check) UnmarshalJSON(data []byte) error {
+	return check.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, which every decode of a
+// record goes through (encoding/json is built on encoding/json/v2, which takes this method before
+// UnmarshalJSON). A check holds its run's link, so a record at its 384 KiB bound is mostly checks;
+// through UnmarshalJSON the decoder scanned each check whole to hand it over as bytes, and the
+// method then parsed those bytes again. Here the check is parsed once, from the decoder, under the
+// options of the decode it is part of.
+func (check *Check) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	return check.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+}
+
+func (check *Check) decodeWire(decode func(wire any) error) error {
 	type checkAlias Check
 	*check = Check{}
 	wire := struct {
@@ -124,7 +140,7 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 		ObservedAt *string `json:"observed_at"`
 		UpdatedAt  string  `json:"updated_at"`
 	}{checkAlias: (*checkAlias)(check)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return err
 	}
 	if wire.ObservedAt != nil {
@@ -311,7 +327,19 @@ func (state *State) UnmarshalJSON(data []byte) error {
 	return err
 }
 
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, as Check's is: a
+// json.Unmarshal of a whole record into a State no longer scans the record once to hand it over as
+// bytes before parsing it.
+func (state *State) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	_, err := state.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+	return err
+}
+
 func (state *State) decodeJSON(data []byte) (bool, error) {
+	return state.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+func (state *State) decodeWire(decode func(wire any) error) (bool, error) {
 	type stateAlias State
 	*state = State{}
 	wire := struct {
@@ -320,14 +348,20 @@ func (state *State) decodeJSON(data []byte) (bool, error) {
 		Kind      json.RawMessage `json:"kind"`
 		Packed    *packedRuns     `json:"packed_runs"`
 	}{stateAlias: (*stateAlias)(state)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return false, err
 	}
-	if (wire.Resettled || state.SettledEmitted) && state.EmittedCount == 0 {
-		state.EmittedCount = 1
-	}
+	state.settledCount(wire.Resettled)
 	state.restoreRuns(wire.Packed)
 	return len(wire.Kind) != 0, nil
+}
+
+// settledCount is decodeWire's rule for a decoded state: a record that emitted a settlement, by the
+// retired resettled marker (resettled) or by SettledEmitted, emitted at least one.
+func (state *State) settledCount(resettled bool) {
+	if (resettled || state.SettledEmitted) && state.EmittedCount == 0 {
+		state.EmittedCount = 1
+	}
 }
 
 const retiredHeadKind = "head"
@@ -538,6 +572,7 @@ type Store struct {
 	ttl            time.Duration
 	maxAge         atomic.Int64
 	pendingJobs    sync.Map
+	written        writtenRecords
 	direct         directReads
 
 	storeTestHooks
@@ -654,7 +689,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
-		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce)},
+		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce), unasked: map[directQuestion]*directAsk{}},
 		combiners:      map[string]*keyCombiner{},
 		commits:        map[string]map[string]struct{}{},
 		rewatched:      make(chan struct{}),
@@ -1412,7 +1447,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: s.decodeRecord, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -1745,10 +1780,12 @@ const mergeBotRunMarked = "merge bot run marked"
 // It finds those records in the copy while the copy follows its bucket. Otherwise, before the first
 // read completes as well, it asks the stream's leader for them (headsOfCommit): the copy can then
 // lack a record of the commit, and a delivery answered as if there were none gets a 200, which
-// GitHub never redelivers. The request has RecordWait, for directReadsAtOnce events at a time. Its
-// failure is the answered error, which the webhook route answers 503 before it tells any session,
-// and the redelivery sweep asks for the delivery again. Where the leader cannot read one record of
-// the commit, the request still gives the others, and they take the observation.
+// GitHub never redelivers. One request answers each event of the commit that waited when it was sent,
+// and directReadsAtOnce requests run at a time. An event that waits is answered from the copy once the
+// copy follows, and it waits no longer than RecordWait. The request's failure is the answered error,
+// which the webhook route answers 503 before it tells any session, and the redelivery sweep asks for
+// the delivery again. Where the leader cannot read one record of the commit, the request still gives
+// the others, and they take the observation.
 //
 // A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
 // every observation it has not seen: that is the record's own outcome, and the write goes on to
@@ -2919,8 +2956,8 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 			return State{}, 0, false, err
 		}
 		var refused error
-		if len(buf) > max(maxRecordBytes, len(entry.Value())) {
-			past := fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, boundsRefusal(key, len(buf), 0))
+		if limit := s.recordBytes(); len(buf) > max(limit, len(entry.Value())) {
+			past := fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, boundsRefusal(key, len(buf), 0, limit))
 			var stored State
 			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 				return State{}, 0, false, err
@@ -2931,7 +2968,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 			if !state.Overflowed {
 				state, refused = stored, past
 			}
-			if buf, err = encodeOverflowed(&state); err != nil {
+			if buf, err = encodeOverflowed(&state, limit); err != nil {
 				return State{}, 0, false, err
 			}
 		}
