@@ -83,7 +83,11 @@ export function useAskSnoozeState(
     !client
       .getQueryCache()
       .findAll({ queryKey: inboxKey })
-      .some(({ queryKey }) => queryKey.length > inboxKey.length);
+      .some(
+        (query) =>
+          query.queryKey.length > inboxKey.length &&
+          (query.getObserversCount() > 0 || !query.state.isInvalidated)
+      );
   useQueries({
     queries: [
       {
