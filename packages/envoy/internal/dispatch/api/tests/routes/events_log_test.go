@@ -551,7 +551,7 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 		{"an id that no event has", head, []int64{head + 1}, core.MaxEventReplay, []model.Event{}},
 	} {
 		before := len(recorder.Statements())
-		ahead, aheadLog, err := core.ServerReadEventsAheadForTest(reader, t.Context(), row.after, row.ids, row.limit)
+		ahead, aheadLog, err := core.ServerReadEventsAheadForTest(reader, t.Context(), t.Context(), row.after, row.ids, row.limit)
 		if err != nil {
 			t.Errorf("read %s ahead: %v", row.name, err)
 			continue

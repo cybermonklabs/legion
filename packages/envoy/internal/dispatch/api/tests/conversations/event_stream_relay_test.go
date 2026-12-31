@@ -515,8 +515,6 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 		}
 		return 0
 	}
-	// The ordered feed waits before each of its reads, so each statement that a turn sends after its
-	// ordered read is its read ahead's.
 	requireAhead := func(turn string, rows ...int) {
 		t.Helper()
 		before := map[string]int64{}

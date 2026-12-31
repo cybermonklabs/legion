@@ -105,7 +105,8 @@ type RelayedEvent struct {
 // ReadLog answers at most limit events with IDs above after and at most through, in ID order: page
 // as the ordered feed hands them on, and stored as their writers stored them.
 // ReadAhead answers, as stored, in ID order and from one statement, at most limit committed events
-// with IDs above after, and each committed event whose ID is in ids.
+// with IDs above after, and each committed event whose ID is in ids. Past its context's end it
+// returns only once PostgreSQL has ended its statement, or the relay's lifetime has ended.
 // Each also answers the identity of the log it read, from the statement that read the events (OnLog),
 // and does so where it finds none.
 // PageLimit is the most the relay asks either for. Encode is the frame an event is sent as, Log the
@@ -144,6 +145,8 @@ type EventStreamRelay struct {
 	starting   chan struct{}
 	startsRead int
 	generation *relayGeneration
+	// A read ahead can outlast the generation that began it, and only one may run.
+	readingAhead bool
 }
 
 type relayGeneration struct {
@@ -152,9 +155,8 @@ type relayGeneration struct {
 	stream *Stream[RelayedEvent]
 	wake   chan struct{}
 
-	committed    *Stream[model.Event]
-	ahead        *readAheadState
-	readingAhead bool
+	committed *Stream[model.Event]
+	ahead     *readAheadState
 
 	log         string
 	cursor      int64
@@ -451,10 +453,9 @@ func (r *EventStreamRelay) page(ctx context.Context, after, through int64) (page
 func (r *EventStreamRelay) publish(g *relayGeneration, page []RelayedEvent, stored []model.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	handing := g.committed.SubscriberCount() > 0
 	for index, event := range page {
 		g.stream.Publish(event)
-		if handing && !g.ahead.has(event.Event.ID) {
+		if g.committed.SubscriberCount() > 0 && !g.ahead.has(event.Event.ID) {
 			r.counts.ordered.Inc()
 			g.committed.Publish(stored[index])
 		}
@@ -475,6 +476,7 @@ func (r *EventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) 
 	if !EventLogWasReset(cursor, at, maxID, cursorAt) {
 		return false, true
 	}
+	r.deps.Horizon().Reset()
 	r.endReset(g)
 	return true, true
 }

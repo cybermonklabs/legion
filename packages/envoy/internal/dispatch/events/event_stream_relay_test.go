@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -565,6 +566,53 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	}
 
 	requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t, fake, database, relay, dials, subscription, refilled, "the reset")
+}
+
+func TestAnObservationBegunBeforeAResetTheRelayFoundIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	database := openRelayLog(t)
+	gated := &gatedHorizonDB{Pool: database.Pool, observed: make(chan struct{}), release: make(chan struct{})}
+	horizon := NewHorizon(gated)
+	deps := newRelayDeps(t, database)
+	deps.Horizon = func() *Horizon { return horizon }
+	relay, _, fake := newCountedRelay(t, deps)
+	reads := reportRelayReads(relay)
+	subscription, _, _ := subscribeRelay(t, relay)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
+
+	gated.armed.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := horizon.Safe(t.Context())
+		done <- err
+	}()
+	letGo := sync.OnceFunc(func() { close(gated.release) })
+	testcleanup.Add(t, letGo)
+	testwait.Receive(t, "an observation of the old log to read it", gated.observed)
+	resetEventLog(t.Context(), t, database)
+	commitHorizonEvent(t.Context(), t, database)
+	untilOn(t, fake, database, "the subscription to end at the reset", func() bool {
+		select {
+		case event, open := <-subscription:
+			if open {
+				t.Fatalf("the relay published event %d across the reset", event.Event.ID)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	letGo()
+	if err := testwait.Receive(t, "the held observation's caller to answer", done); err != nil {
+		t.Fatalf("observe across the reset: %v", err)
+	}
+	log, err := eventLogIdentity(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if safe, of := horizon.ProvenLog(); of != log {
+		t.Errorf("the horizon proves event %d of the log %q after the relay found the reset, want one of the log %q", safe, of, log)
+	}
 }
 
 func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, dials *relaytest.ListenerDials, subscription <-chan RelayedEvent, refilled int64, what string) {

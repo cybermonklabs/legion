@@ -744,22 +744,25 @@ The three share one module, which pins their dependency versions, and one image;
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
 - The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
-  Only while such a reader subscribes, the relay reads above the horizon after a notification, one bounded statement at a time.
+  Only while such a reader subscribes, the relay reads above the horizon after a notification, and again when one of the limits below had cut a read short and the ordered feed has since made room.
   These statements run beside the ordered feed's own, and one starts only while the shared pool has another free connection.
-  A request that takes that connection in the same moment can make the ordered feed wait for the read ahead, for at most 500 ms.
-  If the read ahead's statement fails, the pool can clean its connection before it gives it back, as after any failed statement, and that can take 3 s more (`store.AbortedStatementBound`).
   One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
+  A late one stays in PostgreSQL until its cancel arrives, so that wait begins only once the driver has ended it and cleaned its connection up (`readEventsAhead`), and one read ahead runs at a time.
+  The driver gives that at most 15 s: a statement that the cancel never reached then runs on to its role's `statement_timeout`, and only then can a second one run beside it.
+  A request that takes the other free connection in the same moment can make the ordered feed wait for the read ahead's connection, for the 500 ms and that cleanup.
   The ordered feed later hands on what the read ahead did not, so each event comes at most once.
   The relay remembers at most 10,000 events that it handed on ahead, open gaps included, and at most 1,000 of these gaps.
   While a write stays open past one of these limits, the events beyond it come with the ordered feed.
   The start of the relay waits for the horizon, so the first subscriber of either feed waits for the writes that are open then.
   A read ahead begins only after the ordered feed's read has succeeded, so an ordered read that keeps failing holds back both feeds.
   Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
+  That payload also holds fields for the server alone, such as `result_sources`, `event_projects` and each reference's `project`, so its reader passes no payload on, or only what `EventAnswerPayload` leaves of it.
   The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
 
 - An event ID names two events once a reset of the log has restarted the IDs, so the relay and the safe horizon know the log by an identity: a hash of the file numbers of `public.events` and `public.events_id_seq` (`store.StorageIdentity`).
   Each supported reset, a truncate that restarts the IDs or a delete with `alter sequence ... restart`, gives the sequence a new file; `RaiseIDs` keeps both files.
+  That delete and its restart belong in one transaction: between two commits the log is empty and still the same log, so `/auth/whoami` can hand out a position of the old one.
   An observation of the horizon, a page of the ordered feed and a read ahead each read the identity in the statement that reads their events, so both are of one log.
   An observation of a new log forgets what the horizon held.
   A relay belongs to the log it began on: it checks the identity of each read before it hands an event on, and ends both feeds when it finds another.

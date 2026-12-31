@@ -215,10 +215,8 @@ func EventsAfterIDSQL(prefix, condition string) string {
 	`
 }
 
-// The relay reads for all its subscribers at once: its context holds no viewer, so page and stored
-// hold each event and each recorded plan whole, and each subscriber projects its own copy.
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after, through int64, limit int) (page, stored []model.Event, log string, err error) {
-	stored, planViewer, err := s.readStoredEvents(ctx, eventLogRows, &log, events.OnLog(EventsAfterIDSQL(NoRecordVisibility, "")), after, through, limit)
+	stored, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, eventLogRows, &log, events.OnLog(EventsAfterIDSQL(NoRecordVisibility, "")), after, through, limit)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -229,8 +227,27 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 	return page, stored, log, nil
 }
 
-func (s *Server) readEventsAhead(ctx context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
-	found, _, err = s.readStoredEvents(ctx, plainEventRows, &log, events.OnLog(`with picked as materialized (
+// Past ctx's end, pgx cancels the statement in the background, and PostgreSQL runs it until that
+// cancel arrives. readEventsAhead waits for that end, so that its caller's next try runs beside no
+// statement of the last one. The wait has pgx's bound of 15 s, and ends with lifetime.
+func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
+	conn, err := s.Deps.Store.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	driver := conn.Conn().PgConn()
+	defer func() {
+		closed := driver.IsClosed()
+		conn.Release()
+		if !closed {
+			return
+		}
+		select {
+		case <-driver.CleanupDone():
+		case <-lifetime.Done():
+		}
+	}()
+	found, _, err = readStoredEvents(ctx, conn, plainEventRows, &log, events.OnLog(`with picked as materialized (
 		(select e.id from events e where e.id > $1 order by e.id limit $2)
 		union all
 		select e.id from events e where e.id = any($3::bigint[])
@@ -258,8 +275,8 @@ const (
 	eventLogRows
 )
 
-func (s *Server) readStoredEvents(ctx context.Context, kind eventRows, log *string, query string, arguments ...any) ([]model.Event, *model.Viewer, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
+func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log *string, query string, arguments ...any) ([]model.Event, *model.Viewer, error) {
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -335,7 +352,7 @@ func (s *Server) readStoredEvents(ctx context.Context, kind eventRows, log *stri
 }
 
 func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
-	events, planViewer, err := s.readStoredEvents(ctx, kind, nil, query, arguments...)
+	events, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, kind, nil, query, arguments...)
 	if err != nil {
 		return nil, err
 	}

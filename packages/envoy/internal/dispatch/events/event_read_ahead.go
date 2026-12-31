@@ -57,7 +57,9 @@ type CommittedSubscription struct {
 // from other rows, such as the deletion of a post whose body the event still holds, from those rows.
 // The feed checks no reader. Before a person sees anything of an event, the consumer checks that this
 // person may see the event and each project that its references name. The access by which a person
-// may see a recorded plan also decides what that person sees of it.
+// may see a recorded plan also decides what that person sees of it. The stored payload also holds
+// fields for the server alone, such as result_sources, event_projects and each reference's project:
+// pass no payload on, or only what the API's EventAnswerPayload leaves of it.
 // A reset of the log, or a statement that rewrites its table into a new file, ends the subscription
 // at the relay's next look at the log. A reset that leaves the log empty brings about no look, so
 // the subscription then stands until the next commit.
@@ -152,8 +154,8 @@ func (r *EventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, wo
 	}
 	g.ahead.pass(g.cursor)
 	g.ahead.owed = g.ahead.owed || woken || g.ahead.hasNewRoom(g.cursor)
-	if g.ahead.owed && !g.readingAhead {
-		g.readingAhead = r.running.Go(func() { r.readAheadWhileOwed(ctx, g) })
+	if g.ahead.owed && !r.readingAhead {
+		r.readingAhead = r.running.Go(func() { r.readAheadWhileOwed(ctx, g) })
 	}
 }
 
@@ -172,7 +174,7 @@ func (r *EventStreamRelay) readAheadWhileOwed(ctx context.Context, g *relayGener
 		_ = timers.Sleep(ctx, wait)
 		r.mu.Lock()
 	}
-	g.readingAhead = false
+	r.readingAhead = false
 }
 
 func leavesAConnection(pool *store.Pool) bool {
@@ -200,7 +202,7 @@ func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGene
 	if err == nil {
 		err = knownEventLog(log)
 	}
-	late := errors.Is(readCtx.Err(), context.DeadlineExceeded)
+	late := errors.Is(cmp.Or(err, readCtx.Err()), context.DeadlineExceeded)
 	cancel()
 	if err != nil && !late && ctx.Err() == nil {
 		slog.Warn("dispatch: the event stream relay could not read ahead of the event log's safe horizon; retrying", "error", err)
@@ -233,8 +235,11 @@ func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGene
 		r.counts.held.Inc()
 	}
 	r.counts.gapsDropped.Add(dropped)
-	r.counts.ahead.Add(int64(len(taken)))
 	for _, event := range taken {
+		if g.committed.SubscriberCount() == 0 {
+			break
+		}
+		r.counts.ahead.Inc()
 		g.committed.Publish(event)
 	}
 	return true
@@ -257,7 +262,7 @@ type readAheadCounts struct {
 func (r *EventStreamRelay) Count(registry *metrics.Registry) {
 	r.counts = readAheadCounts{
 		turns: registry.NewCounter(readAheadTurnsMetric,
-			"Turns of the event stream relay's read ahead of the safe horizon, which runs beside its ordered read while a list feed subscribes: one after a notification, one more after each full page and one for each new try of a statement with no answer"),
+			"Turns of the event stream relay's read ahead of the safe horizon, which runs beside its ordered read while a list feed subscribes: one after a notification, one once the ordered feed has made room that a limit had cut off, one more after each full page and one for each new try of a statement with no answer"),
 		statements: registry.NewCounter(readAheadStatementsMetric,
 			"Statements the event stream relay began to read ahead of the safe horizon, at most one a turn, failed and timed-out ones included"),
 		timeouts: registry.NewCounter(readAheadTimeoutsMetric,

@@ -3,7 +3,6 @@
 package events
 
 import (
-	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -66,18 +65,6 @@ func (r *EventStreamRelay) AroundPageForTest(around func() (ended func())) { r.a
 // AfterReadForTest runs after once each read has ended, with the horizon and the gap it left.
 func (r *EventStreamRelay) AfterReadForTest(after func(safe int64, gap Gap)) { r.afterRead = after }
 
-// SetOpenGapLimitForTest sets how many open gaps the read ahead keeps; 0 is production's limit. It
-// can be called while the relay runs, and holds for each event that commits after it returns: the
-// oldest open gaps past a lower limit are dropped before it does.
-func (r *EventStreamRelay) SetOpenGapLimitForTest(limit int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.gapLimit = limit
-	if g := r.generation; g != nil && g.ahead != nil {
-		r.counts.gapsDropped.Add(g.ahead.trimGaps(cmp.Or(limit, readAheadGapLimit)))
-	}
-}
-
 // WindowForTest is how long the relay coalesces notifications before it reads.
 func (r *EventStreamRelay) WindowForTest() time.Duration { return r.window() }
 
@@ -101,8 +88,8 @@ func (r *EventStreamRelay) EndHeldForTest() bool {
 }
 
 // RelayStateForTest is what the relay is doing: whether a start is under way and how many starts
-// have read the log, whether a generation runs and, where one does, its subscribers, the last
-// event it published and whether its read ahead runs.
+// have read the log, whether a read ahead runs, whether a generation runs and, where one does, its
+// subscribers and the last event it published.
 type RelayStateForTest struct {
 	Starting     bool
 	StartsRead   int
@@ -116,10 +103,9 @@ type RelayStateForTest struct {
 func (r *EventStreamRelay) StateForTest() RelayStateForTest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	state := RelayStateForTest{Starting: r.starting != nil, StartsRead: r.startsRead}
+	state := RelayStateForTest{Starting: r.starting != nil, StartsRead: r.startsRead, ReadingAhead: r.readingAhead}
 	if g := r.generation; g != nil {
 		state.Running, state.Subscribers, state.Published = true, g.stream.SubscriberCount(), g.cursor
-		state.ReadingAhead = g.readingAhead
 	}
 	return state
 }
