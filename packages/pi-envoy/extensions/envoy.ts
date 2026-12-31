@@ -9023,7 +9023,7 @@ function installReconcile(
     const left = rolesLeftBefore(role, leaves, openNote(host, branch, holdsOwnRole()));
     let owed = left;
     appendRoleNote(
-      { asked: { role, since, ...(leaves === undefined ? {} : { leaves }) }, left: [...left] },
+      { asked: { role, since }, left: [...left] },
       { sessionID: host, askedBy: registrationState.clientInstanceID }
     );
     try {
@@ -9287,7 +9287,6 @@ function installRoleClaimBridge(
 ) {
   const {
     markLegionManagedSession,
-    noteLegionRole,
     requireInbound,
     followNew,
     dropFollow,
@@ -9324,7 +9323,6 @@ function installRoleClaimBridge(
     markLegionManagedSession(targetSessionID);
     requireInbound();
     requireSessionRoleFor(targetSessionID, role);
-    noteLegionRole(targetSessionID, role);
     if (registrationState.establishedFor() !== targetSessionID) {
       await establishForBridge(context);
     }
