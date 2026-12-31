@@ -17,5 +17,5 @@ depends_on:
   envoy: build
   envoy-eventline: build
   envoy-listener: build
-paths: [packages/envoy/internal/dispatch/outbox, packages/envoy/internal/dispatch/rolesend]
+paths: [packages/envoy/internal/dispatch/outbox, packages/envoy/internal/dispatch/rolesend, packages/envoy/cmd/dispatch/boot_config_outbox.go]
 ---

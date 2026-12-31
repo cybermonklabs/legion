@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -32,6 +34,10 @@ type deliveryBootConfig struct {
 	MergeWindowApprovalCheck       mergewindow.ApprovalCheck
 	ReconcileAtStart               bool
 	MergeBotFast                   bool
+	IntakeTakeDeadline             clock.Deadline
+	DeliveryReconcileInterval      time.Duration
+	DeliveryReconcilePassDeadline  clock.Deadline
+	ParentPullRequestReadEvery     time.Duration
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

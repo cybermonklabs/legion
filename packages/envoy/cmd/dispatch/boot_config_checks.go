@@ -1,8 +1,16 @@
 package main
 
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
+)
+
 type checksBootConfig struct {
-	VerdictAppID       string
-	CIReconcileAtStart bool
+	VerdictAppID            string
+	CIReconcileAtStart      bool
+	CIReconcileInterval     time.Duration
+	CIReconcilePassDeadline clock.Deadline
 }
 
 func collectBootChecksFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
