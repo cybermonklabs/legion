@@ -411,7 +411,11 @@ html[data-issue-page-drawn] {
     min-width: var(--bar-control-target);
   }
 
-  :is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after {
+  :is(
+    [data-control="control-row"]
+      :is(button, a[href]):not(:where([data-control="chip"][data-design-focus])),
+    [data-list-group-toggle]
+  )::after {
     content: "";
     position: absolute;
     left: 50%;
