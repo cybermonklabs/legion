@@ -860,24 +860,28 @@ export class AgentStreamPublisher {
         }
       },
       coversAsync: (row) => {
-        const proved = (read: AgentStreamHistoryRead<M, Body>) =>
-          this.#covered(
-            this.#walkCoverage(read.messages, read.positionOf, undefined, (key) =>
-              this.#heldAfterCut(key, row)
-            ),
-            read.messages
-          )(row);
+        const proved = (read: AgentStreamHistoryRead<M, Body>): number | undefined => {
+          const walk = this.#walkCoverage(read.messages, read.positionOf, undefined, (key) =>
+            this.#heldAfterCut(key, row)
+          );
+          return this.#covered(walk, read.messages)(row)
+            ? walk.found.get(row.key)?.last
+            : undefined;
+        };
         try {
           const transcript = source.read();
           if (!(transcript instanceof Promise))
-            return transcript !== undefined && proved(transcript);
+            return transcript !== undefined && proved(transcript) !== undefined;
           return transcript
-            .then(
-              async (read) =>
-                read !== undefined &&
-                proved(read) &&
-                (await read.withMessageBodies(async () => true)) === true
-            )
+            .then(async (read) => {
+              const last = read === undefined ? undefined : proved(read);
+              const raw = last === undefined ? undefined : read?.messages[last];
+              if (read === undefined || raw === undefined) return false;
+              const supplied = await read.withMessageBodies(
+                async (materialize) => readSlot(await materialize(raw), row.at)?.key === row.key
+              );
+              return supplied === true;
+            })
             .catch(() => false);
         } catch {
           return false;

@@ -640,6 +640,56 @@ test("T4 direct refusal waits for an async source witness before cutting", async
   expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["old", "refused"]);
 });
 
+test("T4 an async source witness reads the refused row's body before the cut, and keeps the ring if it cannot", async () => {
+  const old = row("old", 1, "older source row");
+  const refused = row("refused", 2, "r".repeat(6_000));
+  const newest = row("newest", 3, "tail");
+  for (const supplied of [true, false]) {
+    const failures: string[] = [];
+    const asked: string[] = [];
+    const stream = new agentStream.AgentStreamPublisher({
+      failed: (_error, work) => {
+        failures.push(work);
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+      ringBytes: 5_000,
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    stream.attachHistory(
+      SESSION,
+      {
+        read: async () => ({
+          messages: [old, refused, newest],
+          withMessageBodies: (use) =>
+            use(async (message) => {
+              asked.push(message.streamId);
+              return supplied || message !== refused ? message : null;
+            }),
+        }),
+      },
+      () => false,
+      SECRET
+    );
+    stream.noteViewer();
+    journal(stream, old);
+    journal(stream, refused);
+    journal(stream, newest);
+    await setImmediate();
+    const replay = stream.replay(SESSION);
+    expect(asked, `supplied: ${supplied}`).toEqual(["refused"]);
+    if (supplied) {
+      expect(ids(replay.frames)).toEqual(["newest"]);
+      expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["old", "refused"]);
+      expect(failures).toEqual([]);
+    } else {
+      expect(ids(replay.frames)).toEqual(["old", "newest"]);
+      expect(replay.earlier).toBeNull();
+      expect(failures).toEqual(["row-over-budget"]);
+    }
+  }
+});
+
 test("T14 a stored re-encode sheds oldest supersedes before cutting the message", () => {
   const stream = publisher(4 * historyBytes);
   stream.noteViewer();
