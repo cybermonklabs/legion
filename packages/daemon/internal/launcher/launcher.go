@@ -1310,7 +1310,10 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	sweepErr := m.endScope(active.generation)
+	var sweepErr error
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != -1 {
+		sweepErr = m.endScope(active.generation)
+	}
 	if sweepErr != nil && m.namespaced && m.letGoOfEnded(active.space, cmd.ProcessState) {
 		sweepErr = m.endScope(active.generation) // That leaves the commands.
 	}
