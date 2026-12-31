@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The pod part of the role prompts (`roles/pod.md`) no longer says that no
+  fourth round starts after the third return of a pull request. The joint repair
+  plan still follows the third return, and Legion sets no limit on further rounds
+  and sends no count notice.
+time: 2026-12-31T07:06:54Z
+custom:
+  Issue: INFRA-3570
