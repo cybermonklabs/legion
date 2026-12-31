@@ -33,7 +33,7 @@ const TARGETS: readonly ProbeTarget[] = [
     document: 1,
     form: "function",
     name: "paintInlineMarkdown",
-    parameters: 6,
+    parameters: 5,
     scope: 3,
     source: `${refs}/paint-inline-markdown.ts`,
   },
