@@ -401,7 +401,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_send_to_agent", state: "reply-in-its-conversation",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate,
-			apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusCreated}, nil)},
+			apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusBadRequest, CallCode: "MESSAGE_INPUT", Writable: true}, nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},
