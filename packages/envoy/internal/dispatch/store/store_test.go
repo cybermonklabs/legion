@@ -238,7 +238,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// The first migrate of an empty database, which starts from the baseline where the set holds one,
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
-	assertRecordsEveryVersion(t, store)
+	want := embeddedVersionInventory(t)
+	assertRecordsEveryVersion(t, store, want)
 	read, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read of the unapplied migrations: %v", err)
@@ -609,7 +610,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		where connamespace = current_schema()::regnamespace
 	`, []string{"artifacts_issue_key_slug_key"})
 
-	assertRecordsEveryVersion(t, store)
+	assertRecordsEveryVersion(t, store, want)
 }
 
 // Dispatch's set hands its identifiers out the way the repository requires: its numbered
@@ -1199,19 +1200,24 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 	}
 }
 
-// assertRecordsEveryVersion checks that schema_migrations holds exactly the versions of the
-// embedded set.
-func assertRecordsEveryVersion(t *testing.T, store *Store) {
+func embeddedVersionInventory(t *testing.T) []int {
 	t.Helper()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	recorded := recordedVersions(t, store)
 	want := make([]int, len(migrations))
 	for i, migration := range migrations {
 		want[i] = migration.Version
 	}
+	return want
+}
+
+// assertRecordsEveryVersion checks that schema_migrations holds exactly the versions of the
+// embedded set.
+func assertRecordsEveryVersion(t *testing.T, store *Store, want []int) {
+	t.Helper()
+	recorded := recordedVersions(t, store)
 	if !reflect.DeepEqual(recorded, want) {
 		t.Errorf("recorded versions = %v, want every embedded version %v", recorded, want)
 	}

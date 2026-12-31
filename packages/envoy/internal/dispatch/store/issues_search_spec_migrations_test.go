@@ -639,10 +639,15 @@ func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing
 	conn := connectForTest(t, ctx, store)
 	ran := make(chan error, 1)
 	text := readMigrationText(t, downCommitsInItsDo)
+	pid := int32(conn.PgConn().PID())
 	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
-	if err, early := awaitBlockedBy(t, store, gate.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
-		t.Fatalf("the down file answered before it went on past the locked issue: %v", err)
-	}
+	testwait.UntilBeforeAnswer(t, "the rollback to wait behind the held advisory gate", "the down file", ran, func() (bool, bool) {
+		var waiting bool
+		if err := gate.QueryRow(ctx, `select pg_backend_pid() = any(pg_blocking_pids($1))`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("inspect the rollback's advisory lock wait: %v", err)
+		}
+		return waiting, waiting
+	})
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
