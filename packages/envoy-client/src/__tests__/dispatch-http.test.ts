@@ -3157,8 +3157,8 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("is sent again, and the next answer resolves it", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v1/issues/DSP-1/handoffs"),
-      jsonResponse([{ phase: "implement" }]),
+      noRoute("GET", "/api/v2/issues/DSP-1/handoffs"),
+      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1 }),
     ]);
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3168,7 +3168,9 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: wait.sleep }
     );
 
-    expect(await client.listHandoffs("DSP-1")).toEqual([{ phase: "implement" }] as never);
+    expect(await client.listHandoffs("DSP-1")).toEqual([
+      { id: "handoff-1", phase: "implement" },
+    ] as never);
     expect(requests).toHaveLength(2);
     expect(wait.waits).toHaveLength(1);
     expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
@@ -3215,7 +3217,7 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 4 }, () => noRoute("GET", "/api/v1/issues/DSP-1/handoffs"))
+      Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/issues/DSP-1/handoffs"))
     );
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3241,9 +3243,9 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("sends a POST again with the same body", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("POST", "/api/v1/issues/DSP-1/handoffs/implement"),
+      noRoute("POST", "/api/v2/issues/DSP-1/handoffs"),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/handoffs/{phase}", {
+        routeAnswer("POST /api/v2/issues/{key}/handoffs", {
           phase: "implement",
         }),
         201
@@ -3262,14 +3264,15 @@ describe("a request a Dispatch process answers with no route", () => {
     expect(requestBody(requests[1] as RecordedRequest)).toEqual({
       actor,
       body: "{}",
+      phase: "implement",
     });
     expect(requests[1]?.init.body).toBe(requests[0]?.init.body);
   });
 
   test("rejects at once with the abort, and is not sent again, when aborted during the wait", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v1/issues/DSP-1/handoffs"),
-      jsonResponse([{ phase: "implement" }]),
+      noRoute("GET", "/api/v2/issues/DSP-1/handoffs"),
+      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1 }),
     ]);
     const controller = new AbortController();
     const reason = new Error("a newer read replaced this one");
