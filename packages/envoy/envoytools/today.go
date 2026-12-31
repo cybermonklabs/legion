@@ -106,7 +106,7 @@ func messageText(tool string, a arguments, p problem.Problem) string {
 		target := a.text("session_id")
 		resend := "Sending it again with idempotency_key " + p.IdempotencyKey + fmt.Sprintf(" within %d hours is the safe resend: ", duplicateWindowHours) +
 			"Envoy drops it as a repeat if the first copy arrived (a recipient that restarted in between can rarely see it twice)."
-		if !sendKey.MatchString(p.IdempotencyKey) || strings.Contains(strings.TrimSpace(target), ".") {
+		if !(sendKey.MatchString(p.IdempotencyKey) || grantKey.MatchString(p.IdempotencyKey)) || strings.Contains(strings.TrimSpace(target), ".") {
 			resend = "Envoy cannot recognise a resend under idempotency_key " + p.IdempotencyKey + " as a repeat " +
 				"(the key is not a lower-case UUID, or the session id holds a dot): ask the recipient whether it arrived before sending it again."
 		}

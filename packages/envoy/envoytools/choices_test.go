@@ -22,6 +22,61 @@ func openWith(t *testing.T, r *envoyopstest.Rig, choices envoytools.Choices) *mc
 	return connect(t, envoytools.Options{Config: r.Config(), Choices: choices})
 }
 
+func callWithoutArguments(t *testing.T, options envoytools.Options, name string) (string, bool) {
+	t.Helper()
+	server, err := envoytools.NewServer(options)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	serverEnd, clientEnd := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(t.Context(), serverEnd, nil); err != nil {
+		t.Fatalf("server Connect: %v", err)
+	}
+	conn, err := clientEnd.Connect(t.Context())
+	if err != nil {
+		t.Fatalf("client end Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	exchange := func(id, method, params string) *jsonrpc.Response {
+		requestID, err := jsonrpc.MakeID(id)
+		if err != nil {
+			t.Fatalf("MakeID: %v", err)
+		}
+		if err := conn.Write(t.Context(), &jsonrpc.Request{ID: requestID, Method: method, Params: json.RawMessage(params)}); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		for {
+			message, err := conn.Read(t.Context())
+			if err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
+			if response, ok := message.(*jsonrpc.Response); ok && response.ID == requestID {
+				return response
+			}
+		}
+	}
+	if response := exchange("1", "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"envoytools-test","version":"1"}}`); response.Error != nil {
+		t.Fatalf("initialize: %v", response.Error)
+	}
+	if err := conn.Write(t.Context(), &jsonrpc.Request{Method: "notifications/initialized", Params: json.RawMessage(`{}`)}); err != nil {
+		t.Fatalf("notifications/initialized: %v", err)
+	}
+	response := exchange("2", "tools/call", `{"name":"`+name+`"}`)
+	if response.Error != nil {
+		t.Fatalf("%s without arguments: protocol error %v", name, response.Error)
+	}
+	var result struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil || len(result.Content) != 1 {
+		t.Fatalf("%s without arguments: result %s (%v), want one text", name, response.Result, err)
+	}
+	return result.Content[0].Text, result.IsError
+}
+
 func listed(t *testing.T, session *mcp.ClientSession) []string {
 	t.Helper()
 	tools, err := session.ListTools(t.Context(), nil)
@@ -331,12 +386,11 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 	t.Run("absent or null arguments", func(t *testing.T) {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
-		today := openWith(t, r, envoytools.Choices{TodaysErrorTexts: true})
-		result, err := today.CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_sessions"})
-		if err != nil || !result.IsError || len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != todaysAbsentArguments {
-			t.Errorf("alternative, absent arguments: %v, %v; want today's error result\n%s", result, err, todaysAbsentArguments)
+		alternative := envoytools.Options{Config: r.Config(), Choices: envoytools.Choices{TodaysErrorTexts: true}}
+		if text, failed := callWithoutArguments(t, alternative, "envoy_sessions"); !failed || text != todaysAbsentArguments {
+			t.Errorf("alternative, absent arguments: %q (error %t); want today's error result\n%s", text, failed, todaysAbsentArguments)
 		}
-		_, err = today.CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_sessions", Arguments: json.RawMessage("null")})
+		_, err := connect(t, alternative).CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_sessions", Arguments: json.RawMessage("null")})
 		var wire *jsonrpc.Error
 		if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInternalError || wire.Message != todaysNullArguments {
 			t.Errorf("alternative, null arguments: %v; want today's -32603\n%s", err, todaysNullArguments)
@@ -344,9 +398,10 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 		if contacts := r.Listener.Requests(); len(contacts) != 0 {
 			t.Errorf("the alternative's refused calls made listener requests: %v", contacts)
 		}
-		changed := open(t, r)
-		succeed(t, changed, "envoy_sessions", nil)
-		if got, want := fail(t, changed, "envoy_sessions", json.RawMessage("null")), "envoy_sessions was not called: 1 problem\n- arguments must be an object, not null"; got != want {
+		if text, failed := callWithoutArguments(t, envoytools.Options{Config: r.Config()}, "envoy_sessions"); failed {
+			t.Errorf("change, absent arguments: %q; want them read as {}", text)
+		}
+		if got, want := fail(t, open(t, r), "envoy_sessions", json.RawMessage("null")), "envoy_sessions was not called: 1 problem\n- arguments must be an object, not null"; got != want {
 			t.Errorf("change, null arguments: %q, want %q", got, want)
 		}
 		if reads := r.Requests("/v1/sessions"); len(reads) != 1 {
@@ -356,15 +411,21 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 		socket := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		socket.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
 		for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
-			session := openWith(t, socket, choices)
-			for _, args := range []any{nil, json.RawMessage("null")} {
-				_, _ = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_unsubscribe", Arguments: args})
+			options := envoytools.Options{Config: socket.Config(), Choices: choices}
+			text, failed := callWithoutArguments(t, options, "envoy_unsubscribe")
+			switch {
+			case !failed:
+				t.Errorf("%+v: envoy_unsubscribe without arguments gave %q, want a refusal", choices, text)
+			case choices.TodaysErrorTexts && text != todaysAbsentArguments:
+				t.Errorf("alternative: envoy_unsubscribe without arguments gave %q, want today's\n%s", text, todaysAbsentArguments)
+			case !choices.TodaysErrorTexts:
+				problemLines(t, text, "envoy_unsubscribe", [][]string{{"arguments", "{}"}})
 			}
+			_, _ = connect(t, options).CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_unsubscribe", Arguments: json.RawMessage("null")})
 			if writes := socket.SocketRequests("/unsubscribe"); len(writes) != 0 {
 				t.Errorf("%+v: envoy_unsubscribe with absent or null arguments wrote %d times, want none", choices, len(writes))
 			}
 		}
-		problemLines(t, fail(t, openWith(t, socket, envoytools.Choices{}), "envoy_unsubscribe", nil), "envoy_unsubscribe", [][]string{{"arguments", "{}"}})
 		succeed(t, openWith(t, socket, envoytools.Choices{}), "envoy_unsubscribe", map[string]any{})
 		if writes := socket.SocketRequests("/unsubscribe"); len(writes) != 1 {
 			t.Errorf("control: envoy_unsubscribe with {} wrote %d times, want one", len(writes))
@@ -419,9 +480,22 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 			t.Errorf("change: %q, want the problem with its applied line", changed)
 		}
 
-		for _, tc := range []struct{ name, target, key string }{
-			{"a key that is not a UUID", sessionB, "ABC"},
-			{"a dotted reply address", listenerclienttest.TaskAlias(sessionB, "task"), ""},
+		safe := func(key string) string {
+			return "Sending it again with idempotency_key " + key + " within 72 hours is the safe resend: Envoy drops it as a repeat if the first copy arrived " +
+				"(a recipient that restarted in between can rarely see it twice)."
+		}
+		unsafe := func(key string) string {
+			return "Envoy cannot recognise a resend under idempotency_key " + key + " as a repeat (the key is not a lower-case UUID, or the session id holds a dot): " +
+				"ask the recipient whether it arrived before sending it again."
+		}
+		for _, tc := range []struct {
+			name, target, key string
+			want              func(string) string
+		}{
+			{"a key that is not a UUID", sessionB, "ABC", unsafe},
+			{"a dotted session id", sessionB + ".task", "", unsafe},
+			{"a reply address, which holds no dot", listenerclienttest.TaskAlias(sessionB, "task"), "", safe},
+			{"a key of 32 hexadecimal digits", sessionB, "6041bc1025cc00a518507a9545f61e00", safe},
 		} {
 			lost := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			lost.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true})
@@ -432,12 +506,11 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 			got := fail(t, openWith(t, lost, envoytools.Choices{TodaysErrorTexts: true}), "envoy_send", args)
 			sends := lost.Requests("/v1/messages/send")
 			if len(sends) == 0 {
-				t.Fatalf("%s: no send reached the listener: UNKNOWN", tc.name)
+				t.Errorf("%s: no send reached the listener (%q): UNKNOWN", tc.name, got)
+				continue
 			}
 			key, _ := decoded(t, sends[0].Body)["idempotency_key"].(string)
-			want := "Envoy cannot recognise a resend under idempotency_key " + key + " as a repeat (the key is not a lower-case UUID, or the session id holds a dot): " +
-				"ask the recipient whether it arrived before sending it again."
-			if !strings.HasPrefix(got, "The send to "+tc.target+" is not confirmed delivered. ") || !strings.HasSuffix(got, " It may or may not have arrived. "+want) {
+			if want := tc.want(key); !strings.HasPrefix(got, "The send to "+tc.target+" is not confirmed delivered. ") || !strings.HasSuffix(got, " It may or may not have arrived. "+want) {
 				t.Errorf("alternative, %s:\n%s\nwant today's message that ends %q", tc.name, got, want)
 			}
 		}

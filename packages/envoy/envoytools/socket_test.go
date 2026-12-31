@@ -176,7 +176,7 @@ func TestAReconnectToAnotherSessionRefusesEveryCall(t *testing.T) {
 
 func TestAReconnectDuringAnInboxReadReturnsNoneOfTheOtherSessionsMessages(t *testing.T) {
 	turn := `,"turn_mode":"assigned"`
-	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, turn), socketSession(sessionB, turn))
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, turn), socketSession(sessionA, turn), socketSession(sessionB, turn))
 	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionC + `","text":"for B"}]}`})
 	session := open(t, r)
 	cut, _ := call(t, session, "envoy_inbox", nil)
@@ -215,7 +215,7 @@ func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 		})
 	}
 	t.Run("two concurrent first writes", func(t *testing.T) {
-		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""), socketSession(sessionB, ""))
+		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""), socketSession(sessionA, ""), socketSession(sessionA, ""), socketSession(sessionB, ""))
 		r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
 		session := open(t, r)
 		var wait sync.WaitGroup
