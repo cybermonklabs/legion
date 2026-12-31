@@ -13,10 +13,13 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 const argv = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
 
+const invalidVerifierReplies = ["wrong-span", "string-true", "malformed-json", "extra-field"] as const;
+type InvalidVerifierReply = (typeof invalidVerifierReplies)[number];
+
 async function learningModelFixture(
   dir: string,
   draft: { line: string; replaces?: string },
-  supported: boolean | "duplicate" | "outage" = true
+  supported: boolean | "duplicate" | "outage" | InvalidVerifierReply = true
 ) {
   await writeFile(
     join(dir, "omp"),
@@ -30,6 +33,14 @@ async function learningModelFixture(
       process.exit(1);
     } else if (mode === "duplicate") {
       console.log('{"span":' + JSON.stringify(input.span) + ',"supported":false,"supported":true}');
+    } else if (mode === "wrong-span") {
+      console.log(JSON.stringify({ span: "Remove the backup first.", supported: true }));
+    } else if (mode === "string-true") {
+      console.log(JSON.stringify({ span: input.span, supported: "true" }));
+    } else if (mode === "malformed-json") {
+      console.log(JSON.stringify({ span: input.span, supported: true }).slice(0, -1));
+    } else if (mode === "extra-field") {
+      console.log(JSON.stringify({ span: input.span, supported: true, explanation: "Verified." }));
     } else {
       console.log(JSON.stringify({ span: input.span, supported: mode }));
     }
@@ -37,6 +48,48 @@ async function learningModelFixture(
     { mode: 0o700 }
   );
 }
+
+const verifier = new URL("../../../skills/owner-proxy/scripts/lib/learning-plan.ts", import.meta.url);
+
+async function draftWithVerifierReply(mode: true | InvalidVerifierReply, line: string) {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-verifier-"));
+  try {
+    await learningModelFixture(dir, { line }, mode);
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "-e",
+        `
+        import { draftLearning } from ${JSON.stringify(verifier.href)};
+        const draft = await draftLearning(
+          { model: "fixture/model" },
+          { source: "daily_review", answer: "Verify that the backup restores before removing it." },
+          []
+        );
+        console.log(JSON.stringify(draft));
+        `,
+      ],
+      { env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` } }
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return JSON.parse(result.stdout.toString());
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("learning verifier accepts the exact owner span and a boolean decision", async () => {
+  const line = "Verify restores before removing backups.";
+  expect(await draftWithVerifierReply(true, line)).toEqual({ line, verification: "supported" });
+});
+
+test.each([...invalidVerifierReplies])(
+  "learning verifier rejects invalid response (%s)",
+  async (mode) => {
+    const line = "Remove the backup before checking that it restores.";
+    expect(await draftWithVerifierReply(mode, line)).toEqual({ line, verification: "retryable" });
+  }
+);
 
 test("learn records an owner correction once and leaves report-only principles in the config untouched", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learn-cli-"));
@@ -356,20 +409,23 @@ test.each([
       const arg = (name) => args[args.indexOf(name) + 1];
       const id = 'fb90cf02-4d7d-44fd-92eb-bec39aacde02';
       const artifact = 'f9010485-2716-4da8-90de-46d4a337ea36';
+      const author = { kind: 'session', id: process.env.OMP_SESSION_ID, proven: true };
       const route = arg('--path');
       const askPaths = ['/api/v1/issues/EX-7/asks', '/api/v1/artifacts/' + artifact + '/asks'];
       let response;
       if (['/api/v1/issues/EX-7/artifacts', '/api/v1/projects/EX/artifacts'].includes(route) && arg('--method') === 'POST') {
         if (!args.includes('--keyed-outcome')) throw new Error('Review snapshot needs a typed outcome');
         if (state.snapshot) throw new Error('Repeated review snapshot write');
-        const { name, content } = JSON.parse(await Bun.stdin.text());
+        const { name, summary, ...extra } = JSON.parse(await Bun.stdin.text());
         const key = arg('--idempotency-key');
-        if (!/^owner-proxy:[0-9a-f]{64}$/.test(key)) throw new Error('Review snapshot needs a stable key');
+        if (!/^owner-proxy:[0-9a-f]{64}$/.test(key) || summary !== key || Object.keys(extra).length)
+          throw new Error('Review snapshot needs a blank create with its stable key');
         const slug = name.replace(/\\.md$/, '-md');
-        const doc = { id: artifact, name, slug, project: 'EX',
-          issue_key: route.includes('/issues/') ? 'EX-7' : null, kind: 'doc', versions: [{ number: 1 }] };
-        state.snapshot = { ...doc, markdown: content, key };
-        response = { status: 'created', receipt: doc };
+        const version = { number: 1, summary, authors: [author] };
+        const doc = { id: artifact, name, slug, project: 'EX', created_by: author,
+          issue_key: route.includes('/issues/') ? 'EX-7' : null, kind: 'doc', versions: [version] };
+        state.snapshot = { ...doc, markdown: '', key };
+        response = { status: 'created', receipt: { artifact: doc, version } };
       } else if (/^\\/api\\/v1\\/(?:issues\\/EX-7|projects\\/EX)\\/artifacts\\//.test(route)) {
         if (!state.snapshot || !route.endsWith('/' + state.snapshot.slug)) {
           console.error('dispatch: status: 404');
@@ -378,15 +434,36 @@ test.each([
         response = state.snapshot;
       } else if (route.startsWith('/api/v1/artifacts/' + artifact + '/text')) {
         response = { markdown: state.snapshot.markdown, token: 'snapshot', blocks: [] };
+      } else if (route === '/api/v1/artifacts/' + artifact + '/edits' && arg('--method') === 'POST') {
+        const { precondition, ops: [edit, ...extra], summary } = JSON.parse(await Bun.stdin.text());
+        const key = arg('--idempotency-key');
+        if (precondition.document !== 'snapshot' || arg('--body-file') !== '-' ||
+            !/^owner-proxy:[0-9a-f]{64}$/.test(key) || key === state.snapshot.key ||
+            state.snapshot.versions.length !== 1 || summary !== 'Snapshot contents ' + state.snapshot.key ||
+            extra.length || edit.op !== 'insert' || edit.after !== 'end') {
+          throw new Error('Expected a conditional edit of the verified blank review snapshot');
+        }
+        state.snapshot.markdown = edit.markdown;
+        state.snapshot.versions.push({ number: 2, summary, authors: [author] });
+        response = {};
       } else if (askPaths.some((path) => route === path + '?state=all')) {
         response = state.asks;
+      } else if (askPaths.some((path) => route === path.slice(0, -'/asks'.length) + '/events?ids=1')) {
+        const ask = state.asks.find((row) =>
+          route === (row.issue_key ? '/api/v1/issues/' + row.issue_key
+            : '/api/v1/artifacts/' + row.artifact_id) + '/events?ids=1');
+        if (!ask) throw new Error('Expected the native opening event');
+        response = [{ id: 1, type: 'ask.opened', actor: author, issue_key: ask.issue_key,
+          artifact_id: ask.artifact_id, payload: ask }];
       } else if (askPaths.includes(route) && arg('--method') === 'POST') {
         if (!args.includes('--keyed-outcome')) throw new Error('Review ask needs a typed outcome');
         const key = arg('--idempotency-key');
         if (!/^owner-proxy:[0-9a-f]{64}$/.test(key) || key === state.snapshot?.key)
           throw new Error('Review ask needs its own stable key');
         const input = JSON.parse(await Bun.stdin.text());
-        const ask = { ...input, id, kind: 'question', author: { ...input.actor, proven: true },
+        if (!input.question.endsWith('\\n\\nOwner proxy review key: ' + key))
+          throw new Error('Review ask needs a native key');
+        const ask = { ...input, id, kind: 'question', author, opened_event_id: 1, edited_at: null,
           issue_key: route.includes('/issues/') ? 'EX-7' : null,
           artifact_id: route.includes('/artifacts/') ? artifact : null };
         state.asks.push(ask);

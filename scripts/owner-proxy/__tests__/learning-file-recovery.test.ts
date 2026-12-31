@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 import { t7AnswerRegressions } from "./fixtures/t7-answer-regressions.ts";
 import { t7KeyedRegressions } from "./fixtures/t7-keyed-attribution.ts";
-import { t7PriorRegressions } from "./fixtures/t7-prior-regressions.ts";
 
 const lib = (file: string) =>
   new URL(`../../../skills/owner-proxy/scripts/lib/${file}.ts`, import.meta.url).pathname;
@@ -389,19 +388,14 @@ async function runFileScenario(scenario: (typeof cases)[number]) {
   }
 }
 
-const learningRegressions = [
-  ...cases.map((scenario) => ({
-    name: `principles file restart preserves the expected text after ${scenario.name}`,
-    run: () => runFileScenario(scenario),
-    timeout: 30_000,
-    concurrent: false,
-  })),
-  ...t7AnswerRegressions.map((row) => ({ ...row, timeout: 30_000, concurrent: false })),
-  ...t7KeyedRegressions.map((row) => ({ ...row, timeout: 30_000, concurrent: false })),
-  ...t7PriorRegressions.map((row) => ({ ...row, concurrent: true })),
-];
+for (const scenario of cases) {
+  test(
+    `principles file restart preserves the expected text after ${scenario.name}`,
+    () => runFileScenario(scenario),
+    30_000
+  );
+}
 
-for (const { name, run, timeout, concurrent } of learningRegressions) {
-  const register = concurrent ? test.concurrent : test;
-  register(name, run, timeout);
+for (const { name, run } of [...t7AnswerRegressions, ...t7KeyedRegressions]) {
+  test(name, run, 30_000);
 }

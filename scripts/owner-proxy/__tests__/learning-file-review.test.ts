@@ -72,21 +72,23 @@ test.each([
           assert.equal(cmd[0], 'dispatch');
           const arg = (name) => cmd[cmd.indexOf(name) + 1];
           const response = (async () => {
-            if (cmd[1] === 'doc-edit') {
-              const doc = docs.get(arg('--ref').split('/').at(-1));
+            assert.equal(cmd[1], 'api');
+            const path = arg('--path');
+            if (path.endsWith('/edits') && arg('--method') === 'POST') {
+              const doc = [...docs.values()].find((candidate) => path === '/api/v1/artifacts/' + candidate.id + '/edits');
               assert(doc);
-              assert.equal(arg('--precondition-json'), JSON.stringify({ document: 'snapshot' }));
+              const { precondition, ops: [edit], summary } = JSON.parse(await options.stdin.text());
+              const key = arg('--idempotency-key');
+              assert.match(key, /^owner-proxy:[0-9a-f]{64}$/);
+              assert.notEqual(key, doc.versions[0].summary);
+              assert.deepEqual(precondition, { document: 'snapshot' });
               assert.equal(doc.markdown, '');
-              const [edit] = JSON.parse(await options.stdin.text());
               assert.equal(edit.op, 'insert');
               doc.markdown = edit.markdown;
-              const summary = arg('--summary');
               assert.equal(summary, 'Snapshot contents ' + doc.versions[0].summary);
               doc.versions.push({ number: 2, summary, authors: [writer] });
               return { body: {} };
             }
-            assert.equal(cmd[1], 'api');
-            const path = arg('--path');
             if (path === '/api/v1/projects/SMOKE/artifacts' && arg('--method') === 'POST') {
               assert(cmd.includes('--keyed-outcome'));
               const { name, summary, content } = JSON.parse(await options.stdin.text());

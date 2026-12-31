@@ -53,6 +53,10 @@ const scenarios = [
   ["snapshot keeps an in-flight outcome distinct from a committed create", "snapshot-in-flight"],
   ["review ask keeps an in-flight outcome distinct from a committed create", "ask-in-flight"],
   ["snapshot rejects a foreign document with the expected name and text", "snapshot-foreign"],
+  [
+    "snapshot population stays bound to the verified artifact when its slug changes",
+    "snapshot-stale-slug",
+  ],
   ["snapshot committed readback rejects the wrong checkpoint key", "snapshot-key-mismatch"],
   ["snapshot committed readback rejects a token-bearing writer", "snapshot-token-mismatch"],
   [
@@ -135,6 +139,9 @@ async function fixture(scenario: Scenario, directory: string) {
   const expectedSnapshotKey = `owner-proxy:${createHash("sha256")
     .update(JSON.stringify(["learning-snapshot", issue, name]))
     .digest("hex")}`;
+  const expectedPopulateKey = `owner-proxy:${createHash("sha256")
+    .update(JSON.stringify(["learning-snapshot-populate", expectedSnapshotKey, document]))
+    .digest("hex")}`;
   const askRestart = scenario === "ask-before-post" || scenario === "ask-foreign";
   const actor = { kind: "session", id: session, proven: true };
   const tokenAct = { session, session_proven: true, token_id: "foreign-token" };
@@ -154,8 +161,11 @@ async function fixture(scenario: Scenario, directory: string) {
         ? "missing"
         : "exact";
   let snapshotMarkdown = "";
+  let replacementMarkdown = "";
   let populateSummary: string | undefined;
   let populateCalls = 0;
+  const staleSlug = scenario === "snapshot-stale-slug";
+  const replacement = "760abf6c-00be-4906-9dad-ace2acba69d5";
   let snapshotSent = false;
   let askSent = false;
   const creates: { route: string; key: string; optedIn: boolean }[] = [];
@@ -225,15 +235,27 @@ async function fixture(scenario: Scenario, directory: string) {
     const arg = (key: string) => cmd[cmd.indexOf(key) + 1];
     const route = arg("--path");
     const response = (async () => {
-      if (cmd[1] === "doc-edit") {
+      if (route === `/api/v1/artifacts/${document}/edits`) {
         populateCalls++;
-        assert.equal(arg("--ref"), ref);
+        assert.equal(arg("--method"), "POST");
+        assert.equal(arg("--idempotency-key"), expectedPopulateKey);
+        assert.notEqual(arg("--idempotency-key"), expectedSnapshotKey);
+        assert.equal(arg("--body-file"), "-");
+        const payload = JSON.parse(await stdin.text());
+        populateSummary = `Snapshot contents ${expectedSnapshotKey}`;
+        assert.deepEqual(payload, {
+          precondition: { document: "revision" },
+          ops: [{ op: "insert", after: "end", markdown: snapshotText }],
+          summary: populateSummary,
+        });
+        snapshotMarkdown = payload.ops[0].markdown;
+        return encoded({});
+      }
+      if (staleSlug && cmd[1] === "doc-edit" && arg("--ref") === ref) {
+        populateCalls++;
         assert.equal(arg("--precondition-json"), JSON.stringify({ document: "revision" }));
-        populateSummary = arg("--summary");
-        assert.equal(populateSummary, `Snapshot contents ${expectedSnapshotKey}`);
-        const edits = JSON.parse(await stdin.text());
-        assert.deepEqual(edits, [{ op: "insert", after: "end", markdown: snapshotText }]);
-        snapshotMarkdown = snapshotText;
+        const [edit] = JSON.parse(await stdin.text());
+        replacementMarkdown = edit.markdown;
         return encoded({});
       }
       assert.deepEqual(cmd.slice(0, 2), ["dispatch", "api"]);
@@ -290,6 +312,19 @@ async function fixture(scenario: Scenario, directory: string) {
         if ((!snapshotSent && scenario !== "snapshot-foreign") || visibility === "missing")
           return encoded({}, 404);
         if (visibility === "unavailable") return encoded({}, 503);
+        if (staleSlug && populateCalls) {
+          const foreign = { ...actor, id: "another-session" };
+          return encoded({
+            id: replacement,
+            name,
+            slug,
+            issue_key: issue,
+            project,
+            kind: "doc",
+            created_by: foreign,
+            versions: [{ number: 1, summary: "Another snapshot", authors: [foreign] }],
+          });
+        }
         const writer = scenario === "snapshot-foreign"
           ? { ...actor, id: "another-session" }
           : visibility === "decoy" && scenario === "snapshot-token-mismatch"
@@ -325,6 +360,9 @@ async function fixture(scenario: Scenario, directory: string) {
           kind: "doc",
           versions: [{ number: 2, summary: `Review owner principle ${answer.id}` }],
         });
+      }
+      if (route === `/api/v1/artifacts/${replacement}/text?blocks=true`) {
+        return encoded({ markdown: replacementMarkdown, token: "revision", blocks: [] });
       }
       if (route === `/api/v1/artifacts/${document}/text?blocks=true`) {
         const markdown = snapshotCase
@@ -473,6 +511,15 @@ async function fixture(scenario: Scenario, directory: string) {
     assert.equal((await updates()).length, 0);
     assert.deepEqual(creates.map(({ route }) => route), [collection]);
     assert.equal(populateCalls, 0);
+    return;
+  }
+  if (staleSlug) {
+    await assert.rejects(learn(), /attributable review snapshot/);
+    assert.equal(replacementMarkdown, "", "conditional population must leave the other document blank");
+    assert.equal(snapshotMarkdown, snapshotText);
+    assert.deepEqual(creates.map(({ route }) => route), [collection]);
+    assert.equal(populateCalls, 1);
+    assert.equal((await updates()).length, 0);
     return;
   }
   if (askRestart) {

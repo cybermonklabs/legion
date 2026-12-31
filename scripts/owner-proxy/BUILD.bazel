@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":t7-shards.bzl", "T7_TEST_FILES", "owner_proxy_learning_tests")
 
 _DATA = glob(
     ["**"],
@@ -18,12 +19,14 @@ _CHECK_DATA = glob(["**"]) + [
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob(["**/*.test.ts"], exclude = T7_TEST_FILES),
     bun_args = ["scripts/owner-proxy/"],
     data = _DATA,
     directory = "",
     script = None,
 )
+
+owner_proxy_learning_tests(data = _DATA)
 
 bun_script_test(
     name = "lint",

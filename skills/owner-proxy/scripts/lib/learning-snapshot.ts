@@ -1,4 +1,4 @@
-import { captureCommand, dispatchCreateKey } from "./commands.ts";
+import { captureKeyedDispatchCreate, dispatchCreateKey } from "./commands.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import {
@@ -146,23 +146,15 @@ export async function ensureSnapshot(
     await stop();
     await remember("populate");
     await stop();
-    await captureCommand(
-      [
-        "dispatch",
-        "doc-edit",
-        "--ref",
-        ref,
-        "--precondition-json",
-        JSON.stringify({ document: snapshot.token }),
-        "--ops-json-file",
-        "-",
-        "--summary",
-        summary,
-      ],
+    await captureKeyedDispatchCreate(
+      `/api/v1/artifacts/${snapshot.id}/edits`,
+      dispatchCreateKey("learning-snapshot-populate", write.key, snapshot.id),
       {
-        stdin: JSON.stringify([{ op: "insert", after: "end", markdown: content }]),
-        timeoutMs: 30_000,
-      }
+        precondition: { document: snapshot.token },
+        ops: [{ op: "insert", after: "end", markdown: content }],
+        summary,
+      },
+      { timeoutMs: 30_000 }
     );
     const populated = await readSnapshot(await learningDispatchGet(route), snapshot.id);
     if (populated.token !== undefined)
