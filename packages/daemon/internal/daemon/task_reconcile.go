@@ -222,6 +222,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
 	}
+	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot))
+}
+
+func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot) error {
+	var err error
 	var foldErr error
 	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil {
 		recorded, err := q.work.recordOf(ctx, snapshot.Issue)
@@ -241,7 +246,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		var scan missedStopScan
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
-				return q.releaseBeforeResume(ctx, snapshot, err)
+				return err
 			}
 		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
@@ -293,7 +298,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				applied = hint.Event
 			}
 			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan); err != nil {
-				return q.releaseBeforeResume(ctx, snapshot, err)
+				return err
 			}
 		}
 		if hint.ParentChanged {
