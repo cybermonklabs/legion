@@ -294,7 +294,7 @@ func (cfg listenerDeliveryHandlerConfig) reaches(ctx context.Context, sessionID,
 	if err != nil {
 		return false, fmt.Errorf("read the session's topics: %w", err)
 	}
-	return len(store.MatchingTopics(interest.Topics, subject)) != 0, nil
+	return len(store.MatchingTopics(interest.Topics, contracts.PublicForm(subject))) != 0, nil
 }
 
 type waitingHandOut struct {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
@@ -980,6 +981,26 @@ func TestAnEdgesItemIsStoredFromTheStreamAndForItsOwnSessionAlone(t *testing.T) 
 	if strings.Contains(held[0].Key, edgeSession) || strings.Contains(held[0].Key, item.EventID) {
 		t.Fatalf("the key %s names what it holds", held[0].Key)
 	}
+
+	const record = "private.INFRA.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded"
+	bustest.CarryPrivateRecords(t, rig.harness.client.JS())
+	request := bus.EdgeWaitingRequest{Session: edgeSession, StreamID: streamID,
+		Sequence: rig.publish(t, recordItem(t, record, "INFRA", "INFRA-1", "plan.recorded", "edge-record"), record)}
+	follow := func(topic string) {
+		t.Helper()
+		if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: edgeSession, MachineID: edgeMachine}, []string{topic}); err != nil {
+			t.Fatalf("let the edge's session follow %s: %v", topic, err)
+		}
+	}
+	follow("notifications.dispatch.record.PRIV.>")
+	if err := keep(machine, request); err == nil {
+		t.Fatal("a private record that the edge's session does not follow was stored")
+	}
+	follow("notifications.dispatch.record.>")
+	if err := keep(machine, request); err != nil {
+		t.Fatalf("a private record that the edge's session follows was not stored: %v", err)
+	}
+	rig.requireHeld(t, 2, "after the private record that the edge's session follows")
 }
 
 func TestAnItemOfASessionThatEndedStopsWaiting(t *testing.T) {
