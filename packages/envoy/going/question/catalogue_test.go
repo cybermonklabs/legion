@@ -106,7 +106,7 @@ func TestACatalogueReadOfEachRecordSaysHowManyItReadOfHowManyItsReadsHold(t *tes
 	for n := 1; n <= 8; n++ {
 		listed = append(listed, fmt.Sprintf(`{"key":"P%d","name":"Project %d"}`, n, n))
 	}
-	run.reads["/api/v2/projects"] = `{"items":[` + strings.Join(listed, ",") + `],"total":8}`
+	run.reads["/api/v2/projects?limit=200&offset=0"] = `{"items":[` + strings.Join(listed, ",") + `],"total":8}`
 	keys := []string{"P1", "P2", "P3", "P4", "P5"}
 	for _, key := range keys {
 		run.reads["/api/v2/projects/"+key+"/access"] = fmt.Sprintf(`{"project":%q,"visibility":"public","owner":"ana@example.com"}`, key)
@@ -224,5 +224,61 @@ func TestACatalogueListThatChangesAtEveryReadIsSaidToBePart(t *testing.T) {
 	}
 	if facts := factsOf(run); !strings.Contains(facts, "changed each time Dispatch read it") {
 		t.Errorf("a list that changed at every reading is not said to be part:\n%.2000s", facts)
+	}
+}
+
+type projectsFirstReads struct {
+	catalogue goingapi.Catalogue
+	chosen    []string
+}
+
+func (r *projectsFirstReads) Catalogue() goingapi.Catalogue { return r.catalogue }
+
+func (r *projectsFirstReads) Groups(covered string) map[string]string {
+	return map[string]string{NoRead: covered, "projects": "The projects and who may see them."}
+}
+
+func (r *projectsFirstReads) Choose(_ context.Context, _ ReadSource, _ agentloop.Decision, _ string, left []string) (string, error) {
+	for _, name := range []string{"list_projects", accessRead} {
+		if !slices.Contains(left, name) {
+			r.chosen = append(r.chosen, name)
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+func (r *projectsFirstReads) Fill(_ context.Context, _ ReadSource, name string, _ bool) ([]goingapi.Call, string, []string, error) {
+	if name == accessRead {
+		return []goingapi.Call{{Path: "/api/v2/projects/FERRY/access"}}, "", nil, nil
+	}
+	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]string{"limit": "50"}}}, "", nil, nil
+}
+
+func TestACatalogueReadThatTheAnswerMadeAlreadyIsNeverMadeAgain(t *testing.T) {
+	for _, level := range []string{"fast", "standard"} {
+		run := ferryRun("FERRY is owned by ana@example.com.")
+		run.picks = map[string]string{pickReadGroup: "projects"}
+		run.reads["/api/v2/projects?limit=50"] = run.reads["/api/v2/projects?limit=200&offset=0"]
+		run.reads["/api/v2/projects/FERRY/access"] = `{"project":"FERRY","owner":"ana@example.com","visibility":"private","people":["bo@example.com"]}`
+		reads := &projectsFirstReads{catalogue: eachCatalogue(t)}
+		if _, err := Answer(t.Context(), run, Request{Words: "who owns this project and who may see it", Project: "FERRY", Now: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Reads: reads, Level: level}); err != nil {
+			t.Fatal(err)
+		}
+		var projects, access int
+		for _, path := range run.steps {
+			switch {
+			case path == "/api/v2/projects" || strings.HasPrefix(path, "/api/v2/projects?"):
+				projects++
+			case path == "/api/v2/projects/FERRY/access":
+				access++
+			}
+		}
+		if projects != 1 || access != 1 {
+			t.Errorf("level %s read the list of projects %d times and the access of FERRY %d times (choices %v), want each once", level, projects, access, reads.chosen)
+		}
+		if facts := factsOf(run); !strings.Contains(facts, "bo@example.com") {
+			t.Errorf("level %s does not give the writer who may see FERRY:\n%.1500s", level, facts)
+		}
 	}
 }
