@@ -73,6 +73,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 		}
 		input.Body = &text
 	}
+	input.Error = core.LineFeedsOf(input.Error)
 	if err := replyInputRefusal(input, body); err != nil {
 		return nil, err
 	}

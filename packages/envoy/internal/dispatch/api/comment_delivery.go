@@ -928,9 +928,9 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			select exists (
 				select from comment_deliveries
 				where comment_id = $1 and target = coalesce($2, target) and attempt = $3::bigint
-				  and (reply_id is not null or $4 and state = 'failed')
+				  and (reply_id is not null or state = 'failed' and error = $4)
 			)
-		`, comment.ID, input.Target, input.Attempt, input.Error != nil).Scan(&stored)
+		`, comment.ID, input.Target, input.Attempt, input.Error).Scan(&stored)
 		if err == nil && !stored {
 			err = core.DeletedPostError(refs.ItemComment)
 		}

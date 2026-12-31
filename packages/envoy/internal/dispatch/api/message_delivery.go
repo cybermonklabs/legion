@@ -987,9 +987,9 @@ func deletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message mod
 	if err := q.QueryRow(ctx, `
 		select exists (
 			select from message_deliveries
-			where message_id = $1 and attempt = $2::bigint and (reply_id is not null or $3 and state = 'failed')
+			where message_id = $1 and attempt = $2::bigint and (reply_id is not null or state = 'failed' and error = $3)
 		)
-	`, message.ID, input.Attempt, input.Error != nil).Scan(&stored); err != nil {
+	`, message.ID, input.Attempt, input.Error).Scan(&stored); err != nil {
 		return err
 	}
 	return core.WithdrawnMessageRefusal(!stored)
