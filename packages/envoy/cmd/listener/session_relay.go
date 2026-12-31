@@ -163,7 +163,6 @@ const (
 	relayCheck  relayEvent = 0
 	relayResume relayEvent = 1 << iota
 	relayRestart
-	relayLook
 )
 
 type relayNotice struct {
@@ -638,12 +637,18 @@ type relayRun struct {
 	receiptBinding    uint64
 	proofFloorRead    time.Time
 	requeueRepeats    int
-	clampedFront      uint64
+	clamped           *clampedStart
 	exitMu            sync.Mutex
 	exiting           bool
 	standingMu        sync.Mutex
 	standing          *standingConsumer
 	lookOwed          bool
+}
+
+type clampedStart struct {
+	made  time.Time
+	keyed bool
+	key   *session.ExpiryKey
 }
 
 type standingConsumer struct {
@@ -1003,9 +1008,6 @@ func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard ui
 	if epochChanged {
 		event |= relayRestart
 	}
-	if floor.pastEnd {
-		event |= relayLook
-	}
 	m.enqueue(sessionID, event, heard, floor)
 }
 
@@ -1226,8 +1228,9 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		return
 	}
 	entry, revision, err := m.sessions.GetRevision(sessionID)
-	epochChanged := false
+	epochChanged, endDoubted := false, false
 	if run != nil && err == nil {
+		endDoubted = entry.EndDoubt != "" && entry.EndDoubt != run.entry.EndDoubt
 		epochChanged = entry.Epoch != run.entry.Epoch
 		if epochChanged {
 			event |= relayRestart
@@ -1259,7 +1262,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.start(sessionID, entry, revision, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
 		m.floorOffered(run, notice.floor)
-		if event&relayLook != 0 {
+		if endDoubted {
 			m.lookAtEnd(run)
 		}
 		if !run.wake(notice.woke) && run.owes(notice.woke) {
@@ -1785,7 +1788,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		run.missingUntil = time.Time{}
 	}
 	if start.Clamped {
-		run.clampedFront = max(start.FirstSeq, 2) - 1
+		run.clamped = &clampedStart{made: start.CreatedAt}
 	}
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
@@ -2586,20 +2589,26 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 	}
 	run.requeueRepeats = 0
-	front := session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: cmp.Or(run.clampedFront, start.FirstSeq-1)}
+	front := &session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: start.FirstSeq - 1}
+	if clamped := run.clamped; clamped != nil {
+		if !clamped.keyed {
+			clamped.key, clamped.keyed = m.clampedKey(sessionID, streamID, start.FirstSeq, clamped.made), true
+		}
+		front = clamped.key
+	}
 	owesFront := func() bool {
-		if run.clampedFront != 0 {
-			return !m.frontConfirmed(sessionID, streamID, front.Sequence)
+		if run.clamped != nil {
+			return front == nil || !m.gapConfirmed(sessionID, *front)
 		}
 		return start.Gap && m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil)
 	}
 	gap := owesFront()
 	var gone *session.ExpiryKey
 	if gap {
-		gone = &front
+		gone = front
 	}
 	var notice *expiryNotice
-	if gap {
+	if gone != nil {
 		entry, _ := m.sessions.Get(sessionID)
 		notice = &expiryNotice{key: *gone, confirms: entry.ConfirmsGap, front: true}
 	}
@@ -2738,7 +2747,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			return relayRetry
 		}
 		run.sentFrame = true
-		run.clampedFront = 0
+		run.clamped = nil
 		if notice != nil {
 			if told := *notice; !told.confirms {
 				m.runs.Go(func() { m.expiryTold(context.WithoutCancel(ctx), sessionID, told.key) })

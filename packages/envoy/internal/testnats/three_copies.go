@@ -57,8 +57,10 @@ type ThreeCopies struct {
 	url string
 
 	mu         sync.Mutex
+	replicas   int
 	last       uint64
 	answeredIn time.Duration
+	step       time.Duration
 	laterFrom  uint64
 	laterAt    time.Time
 	reading    func()
@@ -67,7 +69,7 @@ type ThreeCopies struct {
 // StartThreeCopies stands in for stream at target. A client reaches it through URL.
 func StartThreeCopies(t testing.TB, target, stream string) *ThreeCopies {
 	t.Helper()
-	c := &ThreeCopies{laterFrom: math.MaxUint64}
+	c := &ThreeCopies{replicas: 3, laterFrom: math.MaxUint64}
 	c.url = ChangeAnswersOn(t, target, "$JS.API.STREAM.INFO."+stream, c.state)
 	c.url = ChangeAnswersOn(t, c.url, "$JS.API.STREAM.MSG.GET."+stream, c.message)
 	return c
@@ -76,11 +78,25 @@ func StartThreeCopies(t testing.TB, target, stream string) *ThreeCopies {
 // URL is where a client meets the stream of three copies.
 func (c *ThreeCopies) URL() string { return c.url }
 
+// CountOneCopy answers from now on about a stream of one copy, whose end is the only one there is.
+func (c *ThreeCopies) CountOneCopy() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.replicas = 1
+}
+
 // NameEnd names last as the stream's last sequence, in answers dated answeredIn from now.
 func (c *ThreeCopies) NameEnd(last uint64, answeredIn time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.last, c.answeredIn = last, answeredIn
+	c.last, c.answeredIn, c.step = last, answeredIn, 0
+}
+
+// NameEndLaterEachTime names last as NameEnd does, each answer dated step later than the one before it.
+func (c *ThreeCopies) NameEndLaterEachTime(last uint64, step time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.last, c.answeredIn, c.step = last, 0, step
 }
 
 // NameTrueEnd names the server's own end, in answers later than those of a NameEnd with no delay.
@@ -109,7 +125,7 @@ func (c *ThreeCopies) state(_ []byte, answer map[string]any) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	config["num_replicas"] = 3
+	config["num_replicas"] = c.replicas
 	cluster["leader_since"] = answer["ts"]
 	if c.last != 0 {
 		state["last_seq"] = c.last
@@ -117,6 +133,7 @@ func (c *ThreeCopies) state(_ []byte, answer map[string]any) error {
 	text, _ := answer["ts"].(string)
 	at, err := time.Parse(time.RFC3339Nano, text)
 	answer["ts"] = at.Add(c.answeredIn).Format(time.RFC3339Nano)
+	c.answeredIn += c.step
 	return err
 }
 

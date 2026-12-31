@@ -73,6 +73,7 @@ type sessionDeliveryOutcome struct {
 	creating   bool
 	made       bool
 	wasStopped bool
+	pastEnd    bool
 	warnings   []string
 }
 
@@ -889,8 +890,10 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if create == nil {
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
 		if !start.Created {
-			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered,
-				pastEnd: max(startSeq, start.AckFloor+1, start.PriorDelivered+1) > lastSeq+1}
+			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
+			if outcome.pastEnd = max(startSeq, start.AckFloor+1, start.PriorDelivered+1) > lastSeq+1; outcome.pastEnd {
+				m.consumers.DoubtEnd(ctx, body.SessionID, start)
+			}
 		}
 		if kept.start > 0 {
 			outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))

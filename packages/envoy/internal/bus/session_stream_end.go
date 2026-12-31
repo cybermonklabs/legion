@@ -23,6 +23,15 @@ type sessionEnd struct {
 	end    OldEnd
 	lost   bool
 	handed uint64
+	apart  time.Duration
+}
+
+func firstEnd(place StreamPlace, read sessionStreamState) sessionEnd {
+	first := sessionEnd{end: OldEnd{Quiet: sessionEndQuiet}, handed: place.Handed, apart: serverClocksApart}
+	if read.copies == 1 {
+		first.apart = 0
+	}
+	return first
 }
 
 type judgedStream struct {
@@ -38,18 +47,44 @@ func (j judgedStream) reached(start uint64) bool { return start <= j.lowest+1 }
 // position (SessionConsumerStart.Unsettled), and for one whose session registered while its relay
 // ran. handed is the last message that the consumer handed out since the restart. A later one than
 // before starts the quiet time again, and proves nothing: a stream that lost messages can have grown
-// past the position. lost says that the stream lost messages, so that the session's next restart
-// creates the consumer again; with neither value set, the end covers the position.
+// past the position. What the consumer before start's was handed says nothing of one that start
+// created. lost says that the stream lost messages, so that the session's next restart creates the
+// consumer again; with neither value set, the end covers the position.
 func (s *SessionConsumers) SettleEnd(ctx context.Context, sessionID string, start SessionConsumerStart, handed uint64) (lost, unsettled bool, err error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return false, true, err
 	}
-	judged, err := s.judgeEnd(ctx, endOf{sessionID: sessionID}, state, StreamPlace{Start: start.StartSeq, Handed: max(start.AckFloor, start.PriorDelivered, handed)})
+	s.forgetFormerEnd(sessionID, start.CreatedAt)
+	judged, err := s.judgeEnd(ctx, endOf{sessionID: sessionID}, state, start.placeAfter(handed))
 	if errors.Is(err, ErrOldStreamEnd) {
 		return false, true, nil
 	}
 	return judged.lost, err != nil, err
+}
+
+// DoubtEnd remembers NATS's answer about the stream for the standing consumer that a registration
+// found as start, where that answer ends the stream before the consumer's position. A later question
+// (SettleEnd) then judges from this answer on. It decides nothing itself, and an answer that does not
+// come leaves the first one to that question.
+func (s *SessionConsumers) DoubtEnd(ctx context.Context, sessionID string, start SessionConsumerStart) {
+	state, err := s.streamState(ctx)
+	if err != nil {
+		return
+	}
+	s.forgetFormerEnd(sessionID, start.CreatedAt)
+	of, place := endOf{sessionID: sessionID}, start.placeAfter(0)
+	if place.Handed > state.lastSeq && !s.unsettledEnd(sessionID) {
+		_, _ = s.askEnd(ctx, of, firstEnd(place, state), place, state)
+	}
+}
+
+func (start SessionConsumerStart) placeAfter(handed uint64) StreamPlace {
+	place := StreamPlace{Start: start.AckFloor + 1, Handed: max(start.AckFloor, handed)}
+	if !start.Created {
+		place.Handed = max(place.Handed, start.PriorDelivered)
+	}
+	return place
 }
 
 // LostClientPosition reports whether the stream lost the message at seq, the last one that sessionID's
@@ -98,16 +133,19 @@ func (s *SessionConsumers) judgeEnd(ctx context.Context, of endOf, read sessionS
 			return judged, err
 		}
 	}
+	first := read
 	if place.Handed > read.lastSeq {
 		var err error
-		if read, err = s.rereadEnd(ctx, of.sessionID, read, place.Handed); err != nil {
+		if first, read, err = s.rereadEnd(ctx, of.sessionID, read, place.Handed); err != nil {
 			return judgedStream{}, err
 		}
 	}
 	if place.Handed <= read.lastSeq {
 		return judgedStream{state: read, lowest: read.lastSeq}, nil
 	}
-	return s.askEnd(ctx, of, sessionEnd{end: OldEnd{Quiet: sessionEndQuiet}, handed: place.Handed}, place, read)
+	judged, err := s.askEnd(ctx, of, firstEnd(place, first), place, first)
+	judged.state = read
+	return judged, err
 }
 
 func (s *SessionConsumers) askEnd(ctx context.Context, of endOf, was sessionEnd, place StreamPlace, read sessionStreamState) (judgedStream, error) {
@@ -152,7 +190,7 @@ func (s *SessionConsumers) rememberEnd(of endOf, was, known sessionEnd, now time
 	if !s.ends[of].end.answered.Equal(was.end.answered) {
 		return
 	}
-	maps.DeleteFunc(s.ends, func(_ endOf, end sessionEnd) bool { return now.Sub(end.end.answered) > sessionEndKept })
+	maps.DeleteFunc(s.ends, func(_ endOf, end sessionEnd) bool { return now.Sub(end.end.moved) > sessionEndKept })
 	if !known.end.Unsettled() {
 		delete(s.ends, of)
 		return
@@ -169,7 +207,19 @@ func (s *SessionConsumers) forgetEnd(of endOf) {
 	delete(s.ends, of)
 }
 
-func (s *SessionConsumers) rereadEnd(ctx context.Context, sessionID string, read sessionStreamState, handed uint64) (sessionStreamState, error) {
+func (s *SessionConsumers) forgetFormerEnd(sessionID string, created time.Time) bool {
+	s.endsMu.Lock()
+	defer s.endsMu.Unlock()
+	of := endOf{sessionID: sessionID}
+	known, held := s.ends[of]
+	if !held || !created.After(known.end.answered.Add(known.apart)) {
+		return false
+	}
+	delete(s.ends, of)
+	return true
+}
+
+func (s *SessionConsumers) rereadEnd(ctx context.Context, sessionID string, read sessionStreamState, handed uint64) (first, last sessionStreamState, err error) {
 	clk := s.client.ownClock()
 	began := clk.Now()
 	end := began.Add(s.pastEndWaitWithin(ctx))
@@ -177,7 +227,11 @@ func (s *SessionConsumers) rereadEnd(ctx context.Context, sessionID string, read
 	for {
 		newer, err := s.streamState(ctx)
 		if err != nil {
-			return sessionStreamState{}, err
+			return first, last, err
+		}
+		if first.at.IsZero() {
+			first = newer
+			first.lastSeq = min(read.lastSeq, newer.lastSeq)
 		}
 		if handed <= newer.lastSeq {
 			s.logger.Info("session consumer position past one stream read, caught up by a later read",
@@ -186,14 +240,14 @@ func (s *SessionConsumers) rereadEnd(ctx context.Context, sessionID string, read
 				slog.Uint64("stream_last_seq", read.lastSeq),
 				slog.Uint64("caught_up_last_seq", newer.lastSeq),
 				slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()))
-			return newer, nil
+			return first, newer, nil
 		}
 		left := end.Sub(clk.Now())
 		if left <= 0 {
-			return newer, nil
+			return first, newer, nil
 		}
 		if err := clk.Sleep(ctx, min(pause, left)); err != nil {
-			return sessionStreamState{}, namedOn(ctx, s.client.Connection(), err)
+			return first, last, namedOn(ctx, s.client.Connection(), err)
 		}
 		pause = min(2*pause, pastEndRereadMost)
 	}

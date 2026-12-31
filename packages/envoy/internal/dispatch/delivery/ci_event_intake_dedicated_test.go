@@ -171,24 +171,28 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	}
 }
 
-func TestADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
+func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 	t.Parallel()
 	subjects := map[string]string{cievidence.CopiesStream: cievidence.CopiesSubjects, cievidence.ReceiptsStream: cievidence.ReceiptsSubjects}
 	for _, lane := range dedicatedCILanes {
-		if subjects[lane.stream] == "" {
-			continue
-		}
 		t.Run(lane.stream, func(t *testing.T) {
 			t.Parallel()
 			r := newCIRig(t, cievents.Default(), ciRigOptions{})
 			ctx := t.Context()
-			makeDedicatedTestStream(t, r.js, lane.stream, subjects[lane.stream])
-			makeDedicatedTestConsumer(t, r.js, lane.stream, lane.durable, subjects[lane.stream])
+			subject, dedicated := subjects[lane.stream]
+			var want error
+			if dedicated {
+				want = bus.ErrNotFromLeader
+				makeDedicatedTestStream(t, r.js, lane.stream, subject)
+				makeDedicatedTestConsumer(t, r.js, lane.stream, lane.durable, subject)
+			}
 			var leaderless atomic.Bool
 			url := testnats.ChangeAnswersOn(t, r.url, "$JS.API.STREAM.INFO."+lane.stream, func(_ []byte, answer map[string]any) error {
 				if leaderless.Load() {
 					answer["cluster"] = map[string]any{"name": "envoy-nats"}
-					answer["created"] = time.Now().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+					if dedicated {
+						answer["created"] = time.Now().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+					}
 				}
 				return nil
 			})
@@ -199,8 +203,8 @@ func TestADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 			t.Cleanup(client.Close)
 			intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
 			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.heldCount, intake.replayer.Attempts)
-			if err := intake.watch(ctx); err != nil {
-				t.Fatalf("control: the watch on the leader's answer: %v", err)
+			if err := errors.Join(intake.ensureCIDurable(ctx), intake.watch(ctx)); err != nil {
+				t.Fatalf("control: the bind and the watch on the leader's answer: %v", err)
 			}
 			before, err := readCIPosition(ctx, r.pool, lane.positionKey, false)
 			if err != nil || !before.stored {
@@ -210,8 +214,8 @@ func TestADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 			for what, call := range map[string]func(context.Context) error{
 				"watch": func(ctx context.Context) error { return intake.watch(ctx) }, "bind": intake.ensureCIDurable,
 			} {
-				if err := call(ctx); !errors.Is(err, bus.ErrNotFromLeader) {
-					t.Errorf("the %s on an answer that names no leader = %v, want %v", what, err, bus.ErrNotFromLeader)
+				if err := call(ctx); !errors.Is(err, want) {
+					t.Errorf("the %s on an answer that names no leader = %v, want %v", what, err, want)
 				}
 			}
 			leaderless.Store(false)

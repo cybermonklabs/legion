@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -720,6 +721,17 @@ func TestACIIntakeAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 	}
 }
 
+type countedTries struct {
+	DurableLeases
+	tries atomic.Int64
+}
+
+func (l *countedTries) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	tag, err := l.DurableLeases.Exec(ctx, sql, arguments...)
+	l.tries.Add(1)
+	return tag, err
+}
+
 func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -728,10 +740,13 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 	r.moveNotificationsPosition(fetched)
 	copies := r.throughThreeCopies()
 	quick, slow := r.tuning, newCIIntakeTuning()
-	slow.fetchWait, slow.bindEvery, slow.log = quick.fetchWait, 2*time.Second, quick.log
+	slow.fetchWait, slow.bindEvery, slow.log = quick.fetchWait, 4*time.Second, quick.log
 	r.tuning = slow
 	first, firstClient := r.newLane(cievidence.NotificationsDurable)
 	r.tuning = quick
+	second, secondClient := r.newLane(cievidence.NotificationsDurable)
+	tried := &countedTries{DurableLeases: second.leases}
+	second.leases = tried
 	applied := calls.count()
 	r.run(first, firstClient)
 	testwait.Until(t, "the first process to read the end before its position", func() (int, bool) {
@@ -743,8 +758,11 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 	for i := 0; last <= fetched; i++ {
 		last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("since-%d", i), repairOfARead)
 	}
-	second, secondClient := r.newLane(cievidence.NotificationsDurable)
 	r.run(second, secondClient)
+	testwait.Eventually(t, "the second process to try for the hold", func() bool { return tried.tries.Load() > 0 })
+	if info := r.laneDurable(cievidence.NotificationsDurable); info != nil {
+		t.Fatalf("control: the first process created the durable %+v before the second one tried for the hold", info)
+	}
 	created := testwait.Until(t, "one of the two processes to create the durable", func() (*natsgo.ConsumerInfo, bool) {
 		info := r.laneDurable(cievidence.NotificationsDurable)
 		return info, info != nil

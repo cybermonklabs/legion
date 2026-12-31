@@ -65,6 +65,17 @@ func refusedProbes(server *testnats.Server) int {
 	return refused
 }
 
+func awaitRefusedProbes(t *testing.T, server *testnats.Server, want int) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the server to refuse the probe %d times", want), func() bool {
+		refused := refusedProbes(server)
+		if refused > want {
+			t.Fatalf("the server refused the probe %d times, want %d:\n%s", refused, want, server.Log())
+		}
+		return refused == want
+	})
+}
+
 func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)
@@ -156,16 +167,12 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("the dispatch user's delivery answered %t, %v; want no grant", holds, err)
 		}
 	}
-	if refused := refusedProbes(server); refused != 1 {
-		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
-	}
+	awaitRefusedProbes(t, server, 1)
 	clock.advance(noGrantBackoff)
 	if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 		t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 	}
-	if refused := refusedProbes(server); refused != 2 {
-		t.Fatalf("the ask after the episode was refused %d times in all, want twice: it asks the server again", refused)
-	}
+	awaitRefusedProbes(t, server, 2)
 
 	listener := delivery(listenerURL)
 	wire := watchTakeoverWire(t, listenerURL)

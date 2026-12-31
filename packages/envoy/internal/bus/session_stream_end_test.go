@@ -1,21 +1,28 @@
 package bus
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type oldEndRig struct {
+	mode      consumernames.Mode
 	owner     *Client
 	consumers *SessionConsumers
 	copies    *testnats.ThreeCopies
@@ -27,7 +34,7 @@ type oldEndRig struct {
 	made      *jetstream.ConsumerInfo
 }
 
-func newOldEndRig(t *testing.T, mode consumernames.Mode, acked int) *oldEndRig {
+func newOldEndRig(t *testing.T, mode consumernames.Mode, acked int, apart ...int) *oldEndRig {
 	t.Helper()
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -44,7 +51,7 @@ func newOldEndRig(t *testing.T, mode consumernames.Mode, acked int) *oldEndRig {
 		}
 	}
 	const session = "ses_old_end"
-	r := &oldEndRig{owner: owner, copies: testnats.StartThreeCopies(t, uri, Stream), logs: captureLogs(), session: session, filters: []string{contracts.LegacyAgentSubject(session)}}
+	r := &oldEndRig{mode: mode, owner: owner, copies: testnats.StartThreeCopies(t, uri, Stream), logs: captureLogs(), session: session, filters: []string{contracts.LegacyAgentSubject(session)}}
 	r.consumers, err = ConnectSessionConsumers([]string{r.copies.URL()}, 0, r.logs.logger, answered(t, WithConsumerNames(mode))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
@@ -63,7 +70,7 @@ func newOldEndRig(t *testing.T, mode consumernames.Mode, acked int) *oldEndRig {
 	pull := pullSessionNamed(t, r.consumers, session, start.Name)
 	for i, seq := range r.stored {
 		msg := requireNext(t, pull, seq, "a message stored for the session")
-		if i < acked {
+		if i < acked || slices.Contains(apart, i) {
 			if err := msg.Ack(); err != nil {
 				t.Fatalf("ack %d: %v", seq, err)
 			}
@@ -71,11 +78,43 @@ func newOldEndRig(t *testing.T, mode consumernames.Mode, acked int) *oldEndRig {
 	}
 	pull.Stop()
 	waitForAckFloor(t, r.consumers, session, r.stored[acked-1])
-	waitUntil(t, "the ended pull to leave no request", func() (bool, string) {
-		r.made = consumerInfo(t, r.consumers, session)
-		return r.made.NumWaiting == 0, "a pull request still waits"
-	})
+	r.made = r.awaitIdle(t, len(r.stored)-acked-len(apart))
 	return r
+}
+
+func (r *oldEndRig) awaitIdle(t *testing.T, unacked int) (info *jetstream.ConsumerInfo) {
+	t.Helper()
+	waitUntil(t, "the ended pull to leave no request and no ack on its way", func() (bool, string) {
+		info = consumerInfo(t, r.consumers, r.session)
+		return info.NumWaiting == 0 && info.NumAckPending == unacked, fmt.Sprintf("%d pull requests wait, and %d messages have no ack", info.NumWaiting, info.NumAckPending)
+	})
+	return info
+}
+
+func (r *oldEndRig) another(t *testing.T) *oldEndRig {
+	t.Helper()
+	other := *r
+	consumers, err := ConnectSessionConsumers([]string{r.copies.URL()}, 0, r.logs.logger, answered(t, WithConsumerNames(r.mode))...)
+	if err != nil {
+		t.Fatalf("connect another listener's session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.ackWait, consumers.pastEndWait = r.consumers.ackWait, r.consumers.pastEndWait
+	other.consumers = consumers
+	return &other
+}
+
+func (r *oldEndRig) handleStored(t *testing.T, consumer string) {
+	t.Helper()
+	pull := pullSessionNamed(t, r.consumers, r.session, consumer)
+	for _, seq := range r.stored {
+		if err := requireNext(t, pull, seq, "a message that comes again after the loss").Ack(); err != nil {
+			t.Fatalf("ack %d: %v", seq, err)
+		}
+	}
+	pull.Stop()
+	waitForAckFloor(t, r.consumers, r.session, r.stored[4])
+	r.awaitIdle(t, 0)
 }
 
 func (r *oldEndRig) restart(t *testing.T) SessionConsumerStart {
@@ -103,6 +142,28 @@ func (r *oldEndRig) requireKept(t *testing.T, start SessionConsumerStart, unsett
 	}
 	if start.Created || start.Name != r.made.Name || start.Unsettled != unsettled {
 		t.Fatalf("the restart answered %+v; want the consumer %s kept, unsettled %t", start, r.made.Name, unsettled)
+	}
+}
+
+func (r *oldEndRig) resumeRecord(t *testing.T) (record SessionResumeRecord, held bool) {
+	t.Helper()
+	stored, err := r.owner.LastStoredMessage(testwait.Context(t), SessionResumeSubject(r.session))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return record, false
+	}
+	if err != nil {
+		t.Fatalf("read the resume record of %s: %v", r.session, err)
+	}
+	if err := json.Unmarshal(stored.Data, &record); err != nil {
+		t.Fatalf("read the resume record %s of %s: %v", stored.Data, r.session, err)
+	}
+	return record, true
+}
+
+func (r *oldEndRig) requireNoResumeRecord(t *testing.T) {
+	t.Helper()
+	if record, held := r.resumeRecord(t); held {
+		t.Fatalf("the session has the resume record %+v while NATS names an old end; want none", record)
 	}
 }
 
@@ -139,8 +200,13 @@ func TestASessionsConsumerOutlivesAnOldEndOfTheStreamAndGoesOnDelivering(t *test
 		requireNext(t, pull, publishStored(t, r.owner, r.filters[0], "stored while NATS names an old end"),
 			"the kept consumer delivers what the stream stores meanwhile")
 		pull.Stop()
+		r.awaitIdle(t, 1)
 
 		r.settle(t, start, false, true, "NATS still names the old end")
+		r.copies.NameEnd(r.stored[1], testnats.PastServerClocks)
+		start = r.restart(t)
+		r.requireKept(t, start, true)
+		r.requireNoResumeRecord(t)
 		r.copies.NameTrueEnd()
 		r.settle(t, start, false, false, "the end covers the position, whose message is older than the first answer")
 		r.requireKept(t, r.restart(t), false)
@@ -183,6 +249,7 @@ func TestASessionStartsAtTheFirstMessageOnceTheStreamIsKnownToHaveLostMessages(t
 				if !again.Created || !again.Clamped || again.StartSeq != first {
 					t.Fatalf("the restart after the loss = %+v; want the consumer created at the stream's first message %d", again, first)
 				}
+				r.settle(t, again, false, false, "the new consumer stands before the end, whatever the one before it was handed")
 				if again := r.restart(t); again.Created || again.Unsettled {
 					t.Errorf("the next restart = %+v; want the new consumer kept, with nothing left to settle", again)
 				}
@@ -263,6 +330,7 @@ func TestARestartThatMustMakeTheConsumerAgainDeletesNothingWhileNATSNamesAnOldEn
 			t.Fatalf("a restart past the waiting request on the old end = %+v, %v; want %v", start, err, ErrOldStreamEnd)
 		}
 		r.requireKept(t, SessionConsumerStart{Name: r.made.Name}, false)
+		r.requireNoResumeRecord(t)
 		r.copies.NameTrueEnd()
 		start, err := r.consumers.RestartAtFloorDroppingRequests(ctx, r.session, r.filters)
 		if want := r.stored[4] + 1; err != nil || !start.Created || start.Clamped || start.StartSeq != want {
@@ -291,7 +359,7 @@ func TestASessionsOtherPositionsDoNotStartItsDoubtAgain(t *testing.T) {
 				for after := time.Minute; after < row.lost; after += time.Minute {
 					r.copies.NameEnd(r.stored[1], after)
 					if after == time.Minute {
-						if floor, err := r.consumers.recordResumeFloorAt(testwait.Context(t), r.session, row.handled(r)); !errors.Is(err, ErrOldStreamEnd) {
+						if floor, err := r.consumers.recordResumeFloorAt(testwait.Context(t), r.session, row.handled(r), time.Time{}); !errors.Is(err, ErrOldStreamEnd) {
 							t.Fatalf("a resume floor recorded while NATS names an old end = %d, %v; want %v", floor, err, ErrOldStreamEnd)
 						}
 					}
@@ -389,6 +457,7 @@ func TestADeleteWaitsUntilTheOldEndIsSettledAndRecordsThePosition(t *testing.T) 
 			t.Fatalf("Delete on the old end = %+v, %v; want nothing deleted and %v", deleted, err, ErrOldStreamEnd)
 		}
 		r.requireKept(t, SessionConsumerStart{Name: r.made.Name}, false)
+		r.requireNoResumeRecord(t)
 		r.copies.NameTrueEnd()
 		if deleted, err := r.consumers.Delete(ctx, r.session, nil); err != nil || !deleted.Deleted || deleted.Floor != r.stored[4] {
 			t.Fatalf("Delete once the true end is named = %+v, %v; want the consumer deleted and its floor %d recorded", deleted, err, r.stored[4])
@@ -515,5 +584,219 @@ func TestTheSessionsThatHoldOneAnswerShareItsMessageReads(t *testing.T) {
 		if got := reads.Load(); got != answers+1 {
 			t.Fatalf("NATS was asked %d times about one message for %d answers about the stream; want one each", got, answers+1)
 		}
+	}
+}
+
+func TestTheFirstOfSeveralAnswersDecidesWhichMessagesAreLater(t *testing.T) {
+	t.Parallel()
+	eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+		r := newOldEndRig(t, mode, 5)
+		r.consumers.pastEndWait = 3 * pastEndRereadFirst
+		r.copies.NameEndLaterEachTime(r.stored[1], 4*time.Second)
+		start := r.restart(t)
+		r.requireKept(t, start, true)
+		r.copies.StoreLaterFrom(r.stored[1])
+		r.copies.NameEnd(r.stored[1], testnats.PastServerClocks)
+		r.settle(t, start, true, false, "the stream stored a message more than 5 seconds after its first answer")
+	})
+}
+
+func TestAQuestionIsJudgedFromTheAnswerThatTheRegistrationMet(t *testing.T) {
+	t.Parallel()
+	eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+		r := newOldEndRig(t, mode, 5)
+		ctx := testwait.Context(t)
+		found, err := r.consumers.Ensure(ctx, r.session, r.filters, 0)
+		if err != nil || found.Created {
+			t.Fatalf("Ensure of a session with a consumer = %+v, %v; want it found", found, err)
+		}
+		r.copies.NameEnd(r.stored[1], 0)
+		r.consumers.DoubtEnd(ctx, r.session, found)
+		r.copies.NameEnd(r.stored[1], 9*time.Second)
+		r.settle(t, found, false, true, "the message at the old end is older than the registration's answer")
+		r.copies.StoreLaterFrom(r.stored[1])
+		r.copies.NameEnd(r.stored[1], testnats.PastServerClocks)
+		r.settle(t, found, true, false, "the stream stored a message more than 5 seconds after the registration's answer")
+	})
+}
+
+func TestADoubtWhoseEndMovedWithinTheHourOutlivesAnotherSessionsDoubt(t *testing.T) {
+	t.Parallel()
+	eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+		r := newOldEndRig(t, mode, 5)
+		r.copies.NameEnd(r.stored[1], 0)
+		start := r.restart(t)
+		r.requireKept(t, start, true)
+		r.handed = r.handOver(t, r.session, start.Name, r.filters[0])
+		r.copies.NameEnd(r.stored[1], 50*time.Minute)
+		r.settle(t, start, false, true, "the session was handed a new message since the last look")
+		const other = "ses_old_end_later"
+		r.copies.NameEnd(r.stored[1], 70*time.Minute)
+		if start, err := r.consumers.Ensure(testwait.Context(t), other, []string{contracts.LegacyAgentSubject(other)}, r.stored[4]+1); !errors.Is(err, ErrOldStreamEnd) {
+			t.Fatalf("Ensure of %s on the old end = %+v, %v; want %v", other, start, err, ErrOldStreamEnd)
+		}
+		r.settle(t, start, true, false, "the end has not moved for two minutes")
+	})
+}
+
+func TestASessionGoesOnAtOnceWhereEveryEndCoversItsLastAcknowledgedMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		again func(t *testing.T, r *oldEndRig) (SessionConsumerStart, error)
+	}{
+		{"it signs off and registers", func(t *testing.T, r *oldEndRig) (SessionConsumerStart, error) {
+			ctx := testwait.Context(t)
+			if deleted, err := r.consumers.Delete(ctx, r.session, nil); err != nil || !deleted.Deleted || deleted.Floor != r.stored[1] {
+				t.Fatalf("Delete = %+v, %v; want the consumer deleted and the floor %d recorded", deleted, err, r.stored[1])
+			}
+			return r.consumers.Ensure(ctx, r.session, r.filters, 0)
+		}},
+		{"its relay must make the consumer again", func(t *testing.T, r *oldEndRig) (SessionConsumerStart, error) {
+			pullSessionNamed(t, r.consumers, r.session, r.made.Name)
+			waitUntil(t, "the pull request to wait at the server", func() (bool, string) {
+				return consumerInfo(t, r.consumers, r.session).NumWaiting > 0, "none waits"
+			})
+			return r.consumers.RestartAtFloorDroppingRequests(testwait.Context(t), r.session, r.filters)
+		}},
+	} {
+		for _, lost := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, lost %t", row.name, lost), func(t *testing.T) {
+				t.Parallel()
+				eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+					r := newOldEndRig(t, mode, 2, 3)
+					if lost {
+						r.copies.StoreLaterFrom(r.stored[4])
+					}
+					r.copies.NameEnd(r.stored[3], 0)
+					start, err := row.again(t, r)
+					if err != nil || !start.Created || start.Clamped || start.StartSeq != r.stored[2] {
+						t.Fatalf("the session's new consumer = %+v, %v; want it created at once at %d, after the last message up to which it acknowledged all", start, err, r.stored[2])
+					}
+					requireNext(t, pullSessionNamed(t, r.consumers, r.session, start.Name), r.stored[2], "the first message that the session did not acknowledge")
+				})
+			})
+		}
+	}
+}
+
+func TestAConsumerThatAnotherListenerMadeAfterALossIsNoLongerInDoubt(t *testing.T) {
+	t.Parallel()
+	registers := func(t *testing.T, r *oldEndRig, want uint64, clamped bool) {
+		t.Helper()
+		start, err := r.consumers.Ensure(testwait.Context(t), r.session, r.filters, 0)
+		if err != nil || !start.Created || start.StartSeq != want || start.Clamped != clamped {
+			t.Fatalf("the registration at the first listener = %+v, %v; want a consumer created at %d, clamped %t", start, err, want, clamped)
+		}
+	}
+	signsOff := func(t *testing.T, r *oldEndRig) {
+		t.Helper()
+		if deleted, err := r.consumers.Delete(testwait.Context(t), r.session, nil); err != nil || !deleted.Deleted || deleted.Floor != r.stored[4] {
+			t.Fatalf("the sign-off = %+v, %v; want the consumer deleted and the floor %d recorded", deleted, err, r.stored[4])
+		}
+	}
+	for _, row := range []struct {
+		name string
+		then func(t *testing.T, first, second *oldEndRig, made SessionConsumerStart)
+	}{
+		{"the first listener's relay restarts it", func(t *testing.T, first, _ *oldEndRig, made SessionConsumerStart) {
+			if start := first.restart(t); start.Created || start.Clamped || start.Unsettled || !start.CreatedAt.Equal(made.CreatedAt) {
+				t.Fatalf("the restart at the first listener = %+v; want the consumer made at %s kept, with nothing left to settle", start, made.CreatedAt)
+			}
+		}},
+		{"the session signs off at the first listener", func(t *testing.T, first, _ *oldEndRig, _ SessionConsumerStart) {
+			signsOff(t, first)
+			registers(t, first, first.stored[4]+1, false)
+		}},
+		{"the session signs off at the second and registers at the first", func(t *testing.T, first, second *oldEndRig, _ SessionConsumerStart) {
+			signsOff(t, second)
+			registers(t, first, first.stored[4]+1, false)
+		}},
+		{"a record without the consumer's creation is judged by the first listener's own answer", func(t *testing.T, first, second *oldEndRig, _ SessionConsumerStart) {
+			signsOff(t, second)
+			record, _ := second.resumeRecord(t)
+			record.Created = time.Time{}
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatalf("encode the resume record: %v", err)
+			}
+			if _, err := first.owner.publishStoredRaw(testwait.Context(t), SessionResumeSubject(first.session), data, msgIDHeader(id.New())); err != nil {
+				t.Fatalf("write the resume record as an older listener does: %v", err)
+			}
+			registers(t, first, streamStateOf(t, first.consumers).firstSeq, true)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+				first := newOldEndRig(t, mode, 5)
+				first.copies.NameEnd(first.stored[1], -testnats.PastServerClocks)
+				first.requireKept(t, first.restart(t), true)
+				second := first.another(t)
+				start := second.restart(t)
+				second.requireKept(t, start, true)
+				first.copies.StoreLaterFrom(first.stored[1])
+				first.copies.NameEnd(first.stored[1], testnats.PastServerClocks)
+				second.settle(t, start, true, false, "the stream stored a later message before the position")
+				made := second.restart(t)
+				if !made.Created || !made.Clamped {
+					t.Fatalf("the restart at the second listener = %+v; want the consumer created at the stream's first message", made)
+				}
+				second.handleStored(t, made.Name)
+				first.copies.NameTrueEnd()
+				row.then(t, first, second, made)
+			})
+		})
+	}
+}
+
+func TestAConsumerMadeAfterALossWhoseCreateHadNoAnswerIsKeptAndToldOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		again func(ctx context.Context, r *oldEndRig) (SessionConsumerStart, error)
+	}{
+		{"by the relay's next restart", func(ctx context.Context, r *oldEndRig) (SessionConsumerStart, error) {
+			return r.consumers.RestartAtFloor(ctx, r.session, r.filters)
+		}},
+		{"by a registration", func(ctx context.Context, r *oldEndRig) (SessionConsumerStart, error) {
+			return r.consumers.Ensure(ctx, r.session, r.filters, 0)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+				r := newOldEndRig(t, mode, 5)
+				ctx := testwait.Context(t)
+				first := streamStateOf(t, r.consumers).firstSeq
+				r.copies.NameEnd(r.stored[1], -testnats.PastServerClocks)
+				r.requireKept(t, r.restart(t), true)
+				r.copies.StoreLaterFrom(r.stored[1])
+				r.copies.NameEnd(r.stored[1], testnats.PastServerClocks)
+				lost := errors.New("the create had no answer")
+				var landed *jetstream.ConsumerInfo
+				r.consumers.SetCreateFault(func(name string) error {
+					config := r.consumers.freshConfig(name, r.session, first, SessionConsumerFilters(SessionOwnSubjects(r.session), r.filters))
+					if mode == consumernames.ModeFixed {
+						config.Metadata = nil
+					}
+					info, err := r.consumers.upsert(ctx, name, config, "create")
+					landed = info
+					return errors.Join(lost, err)
+				})
+				if start, err := r.consumers.RestartAtFloor(ctx, r.session, r.filters); !errors.Is(err, lost) || landed == nil {
+					t.Fatalf("the restart whose create had no answer = %+v, %v, with the consumer %+v; want %v and a consumer", start, err, landed, lost)
+				}
+				r.consumers.SetCreateFault(nil)
+				start, err := row.again(ctx, r)
+				if err != nil || !start.Clamped || start.Name != landed.Name || !start.CreatedAt.Equal(landed.Created) {
+					t.Fatalf("the next start = %+v, %v; want the consumer %s made at %s, told as a start after a loss", start, err, landed.Name, landed.Created)
+				}
+				r.handleStored(t, start.Name)
+				if again := r.restart(t); again.Created || again.Clamped || again.Unsettled || !again.CreatedAt.Equal(landed.Created) {
+					t.Fatalf("the restart after it = %+v; want the consumer kept, and nothing told again", again)
+				}
+			})
+		})
 	}
 }

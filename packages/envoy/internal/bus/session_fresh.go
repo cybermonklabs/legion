@@ -333,6 +333,8 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	start.CreatedAt = sel.Info.Created
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
+	known := s.knownEnd(endOf{sessionID: sel.Logical})
+	start.Clamped = s.forgetFormerEnd(sel.Logical, start.CreatedAt) && known.lost && start.StartSeq < known.end.place.Start
 	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
 	start.Updated = changed
 	return start, err
@@ -444,6 +446,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
+		s.forgetFormerEnd(sessionID, info.Created)
 		cause := s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)

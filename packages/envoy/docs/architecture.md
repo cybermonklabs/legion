@@ -161,6 +161,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Until it is known, a restart keeps the consumer and the relay goes on delivering from it, and a registration or a repair without a consumer creates none and is answered `503 consumer_error`, which the client sends again.
   The listener remembers for the session's position when the first such answer came, and the relay asks again every five seconds (`sessionRelays.settleEnd`).
   A running relay asks too once a registration of its session found the client's or the consumer's position past the stream's end, and goes on asking while the answer is in doubt: the registration tells its client of no loss then, and once new messages have filled the lost sequences, no later registration finds one.
+  Such a registration writes a new mark into the session's entry (`SessionEntry.EndDoubt`), so the relay looks also where another listener answered the registration.
   A heartbeat that changes nothing reads no end and asks for no such look.
   Looks that come while a read of the stream is under way share the next read, and while an answer is late, a further read starts at most every 250 ms.
   The sessions that hold one answer about the stream share the read of a message in it.
@@ -168,6 +169,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   An end that has not moved for two minutes also counts as a loss, since a session that gets its mail twice is better off than one that gets none.
   A message that the consumer hands over starts the two minutes again and proves nothing, since a stream that lost messages can have grown past the position: the message at the position of the first answer still decides.
   Where the end covers the position again and no such message is there, nothing was lost.
+  A consumer that was made more than five seconds after the remembered answer starts where its maker judged that the stream stands, so it ends the memory: its position is judged anew.
+  The resume record of a consumer that was deleted keeps when the consumer was made (`SessionResumeRecord.Created`) for the same comparison, and a record without it ends no memory.
   The memory is the process's own: a listener that stops first judges anew, and a stream that lost messages and grew past the position within those five seconds, or before the next listener asks, is not told from a sound one.
   A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
   In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
@@ -1656,6 +1659,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    Where that is below, and the walk has not seen each message after the floor, the next frame carries `Envoy-Gap: true`.
    It carries that too where the relay's own restart clamped the consumer's start after the stream lost messages, since a registration that came before the loss was known said nothing of it.
    That gap has the key of the stream's front, and the session's record keeps it until it is told.
+   Where the session confirmed that front or a later one before, the client would show nothing for that key, so the gap has the key of the new consumer instead (`session.StartKey`).
    The notice a message too large to frame goes out as carries the frame's headers, `Envoy-Gap` among them, and tells its gap as a frame does, counted once at its publish (`gapNotices.frameSent`).
 
 3. The edge's repository mark: a frame with `Envoy-Gap-Reason: repository_withheld`.
@@ -1691,12 +1695,13 @@ For a client that confirms, it also keeps a gap of the stream's front, which the
 Its key is `report` and the revision of the record that the notice was written over: `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
 One write lands over a revision, so no two notices of a session share a key, which matters since a client shows nothing for a key it has confirmed.
 A client compares keys for equality and never for order.
-The record holds what each notice covers: a lost message by its stream identity and sequence, a loss known from the front under `after:`, the front's own gap under `front:` with the last sequence that had left the stream at the telling, and a record that was replaced unread under `damaged` with the revision that was replaced.
+The record holds what each notice covers: a lost message by its stream identity and sequence, a loss known from the front under `after:`, the front's own gap under `front:` with the last sequence that had left the stream at the telling, a start that the relay chose after a loss under `front:start:` with the microsecond at which its consumer was made, and a record that was replaced unread under `damaged` with the revision that was replaced.
 The listener logs one INFO line for each new notice, `listener tells a session of missing messages`, whose `known_by` is `message` where the record names a lost message, and `front` where only the front says that something left.
 
 - A client that sends `delivery.confirms_gap` is told the same key at each registration, across restarts of either side, until it sends that key back as `delivery.confirmed_gap`.
   The confirmation clears exactly what the notice covered, so a loss that came later, or was permitted later, has a notice of its own.
   The key of a confirmed front gap also counts as the session's position, from the registration that confirms it on, in the comparison with the stream's front alone: it settles no recorded loss, not even one before it.
+  The key of such a start is only a sign that the session was told, and moves no position.
   A front gap has a notice of its own beside one that is silent.
 
 - Any other client is told once: the notice ends when the frame is published, or when the answer has left the listener with the client still connected (`writeToldAnswer`).

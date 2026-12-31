@@ -126,7 +126,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 	registered.epochChanged, registered.returning = false, false
 	registered.uncaptured = kept.uncaptured
 	registered.delivery.heard = m.mark()
-	registered.delivery.floor = relayConsumerFloor{}
+	registered.delivery.floor, registered.delivery.pastEnd = relayConsumerFloor{}, false
 	retained := registered.entry
 	retained.ToldResumeGap = entry.ToldResumeGap
 	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)

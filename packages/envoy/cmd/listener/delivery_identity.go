@@ -78,7 +78,6 @@ type relayConsumerFloor struct {
 	streamID            string
 	created             time.Time
 	ackFloor, delivered uint64
-	pastEnd             bool
 }
 
 type relayIdentityKey struct {

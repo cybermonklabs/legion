@@ -143,7 +143,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 
 func (c *CIIntake) dedicatedStreamInfo(ctx context.Context) (bus.NotificationStreamState, error) {
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
-	if err == nil && !stream.FromLeader {
+	if err == nil && !stream.FromLeader && c.stream != bus.Stream {
 		err = bus.ErrNotFromLeader
 	}
 	if err != nil {
