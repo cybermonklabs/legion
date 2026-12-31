@@ -247,6 +247,7 @@ type RouteRow struct {
 	DelegationRead      bool
 	Judge               *JudgeAdmission
 	PublisherReads      bool
+	ResultsScope        bool
 	DeploysScope        bool
 	TargetsPathIssue    bool
 	SendsOnLaterPost    bool
@@ -298,8 +299,6 @@ type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion
 	Successor Successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
 	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
 	ApproveOnly bool
 	// past refuseLimitedToken on such a route and is held to these states once the decoder has
@@ -364,8 +363,11 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm,
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+	}
+	if declaration.Describe != nil {
+		row.Description = declaration.Describe(s)
 	}
 	switch {
 	case declaration.HandlerKey != "":
@@ -390,7 +392,7 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		row.Refusals = []apicode.Refusal{RefPrefixAmbiguousRefusal}
 	}
 	return ApiRoute{
-		RouteRow: row, Version: ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
+		RouteRow: row, Version: ApiV1, Successor: declaration.Successor,
 		HandlerKey: declaration.HandlerKey,
 	}
 }

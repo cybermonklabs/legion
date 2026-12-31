@@ -69,8 +69,8 @@ import {
   logSummary,
   olderServerWarnings,
   readIssueReferences,
-  sessionsNamed,
   STRUCTURAL_EDGES_IN,
+  sessionsNamed,
 } from "./render-issue";
 import {
   askSummary,

@@ -793,7 +793,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     receipt.request.before_total_rows = await count();
     if (receipt.request.before_total_rows !== 0) throw new Error();
     try {
-      const response = await fetch(`${stack.url}/api/v1/projects/${PROJECT}/results`, {
+      const response = await fetch(`${stack.url}/api/v2/projects/${PROJECT}/spec-check-results`, {
         method: "POST",
         redirect: "manual",
         signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(60_000)]),

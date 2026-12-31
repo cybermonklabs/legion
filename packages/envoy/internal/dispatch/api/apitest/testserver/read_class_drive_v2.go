@@ -114,6 +114,10 @@ func init() {
 	read("/issues/{key}/ask-threads", "/issues/$issue/ask-threads", `\bfrom\s+comments\s+c\s+where\s+c\.ask_id\s*=\s*a\.id\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
+	copyRead("/issues/{key}/handoffs/bodies", "/issues/{key}/handoffs/bodies", "")
+	copyRead("/projects/{key}/spec-check-results", "/projects/{key}/results", "/projects/$project/spec-check-results?commit=0123456789abcdef0123456789abcdef01234567")
+	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567", `\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
+	copyRead("/merge-window/tail", "/merge-window/repos/{owner}/{name}/tail", "/merge-window/tail?repo=$windowOwner/$windowRepo")
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
 	read("/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`)
@@ -188,18 +192,9 @@ func init() {
 		}
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		ReadRowDrives["GET "+version+"/projects/{key}/access"] = apitest.RowDrive{
-			Target:    version + "/projects/$project/access",
-			Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
-		}
 		ReadRowDrives["GET "+version+"/projects/{key}/privacy-state"] = apitest.RowDrive{
 			Target:     version + "/projects/$project/privacy-state",
 			FromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
-			Status:     http.StatusForbidden,
-		}
-		ReadRowDrives["GET "+version+"/members"] = apitest.RowDrive{
-			Target:     version + "/members",
-			FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
 			Status:     http.StatusForbidden,
 		}
 		for _, answer := range []struct{ pattern, target string }{
@@ -212,6 +207,12 @@ func init() {
 				Status:     http.StatusForbidden,
 			}
 		}
+	}
+	read("/projects/{key}/access", "/projects/$project/access", `\bfrom\s+project_access\s+listed\b`)
+	ReadRowDrives["GET /api/v2/members"] = apitest.RowDrive{
+		Target:     "/api/v2/members",
+		FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
+		Status:     http.StatusForbidden,
 	}
 	ReadRowDrives["GET /api/v2/access/projects/{key}/repositories"] = apitest.RowDrive{
 		Target:     "/api/v2/access/projects/$project/repositories",

@@ -65,7 +65,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
 		where a.datname = current_database() and l.pid <> pg_backend_pid()
 		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'
-		  and `+store.ClientBackend).Scan(&writers); err != nil {
+		  and `+store.WritingClientBackend).Scan(&writers); err != nil {
 		return fmt.Errorf("read transactions open when marking began: %w", err)
 	}
 	started := time.Now()

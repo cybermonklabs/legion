@@ -3740,7 +3740,9 @@ describe("executeDispatchTool", () => {
       requests.push(target);
       if (target.pathname === "/api/v2/agents/states") {
         return response(
-          pageOf([{ session_id: "s1", title: "Live registry title", state: "live", last_seen: null }])
+          pageOf([
+            { session_id: "s1", title: "Live registry title", state: "live", last_seen: null },
+          ])
         );
       }
       return response({
@@ -4186,7 +4188,9 @@ describe("executeDispatchTool", () => {
         if (pathname === "/api/v2/agents/states") {
           agentCalls.push(search);
           return response(
-            pageOf([{ session_id: "ses-sre", title: "SRE on call", state: "live", last_seen: null }])
+            pageOf([
+              { session_id: "ses-sre", title: "SRE on call", state: "live", last_seen: null },
+            ])
           );
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
@@ -4736,7 +4740,9 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       if (new URL(String(url)).pathname === "/api/v2/agents/states") {
         return response(
-          pageOf([{ session_id: "s1", title: "x · child of ACME-9", state: "live", last_seen: null }])
+          pageOf([
+            { session_id: "s1", title: "x · child of ACME-9", state: "live", last_seen: null },
+          ])
         );
       }
       return response({
@@ -4787,7 +4793,7 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_issues does not let a route holder's name forge a parent", async () => {
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+    const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> => {
       return response({
         issues: [
           {
@@ -10836,7 +10842,11 @@ describe("executeDispatchTool", () => {
                   {
                     ...implementer,
                     id: "res-2",
-                    commit_stands: { answer: "unknown", reason: "rate_limited", repo: "acme/tools" },
+                    commit_stands: {
+                      answer: "unknown",
+                      reason: "rate_limited",
+                      repo: "acme/tools",
+                    },
                   },
                   { ...implementer, commit_stands: { answer: "unknown", reason: "rate_limited" } },
                 ],

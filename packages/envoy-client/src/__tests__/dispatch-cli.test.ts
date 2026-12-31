@@ -58,6 +58,7 @@ import {
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
+import { pageOf } from "./dispatch-command-surface-responses";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -158,8 +159,8 @@ const storedRunReads = [
     read_at: "2026-11-16T10:00:00.5Z",
   },
 ];
-let specRunReads: unknown[] | undefined = storedRunReads;
-const specResultQueries: string[] = [];
+let specRunReads: unknown[] = storedRunReads;
+const specQueries: string[] = [];
 const searchQueries: string[] = [];
 
 let interests: () => Response = () => Response.json({ error: "unset" }, { status: 500 });
@@ -671,9 +672,13 @@ const server = Bun.serve({
         { status: 404 }
       );
     }
-    if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
-      specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
+    if (pathname === "/api/v2/projects/ACME/spec-check-results") {
+      specQueries.push(`${pathname}${search}`);
+      return Response.json(pageOf(storedSpecResults));
+    }
+    if (pathname === "/api/v2/projects/ACME/spec-check-run-reads") {
+      specQueries.push(`${pathname}${search}`);
+      return Response.json(pageOf(specRunReads));
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -695,7 +700,7 @@ beforeEach(() => {
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
   retractions.clear();
-  specResultQueries.length = 0;
+  specQueries.length = 0;
   specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
@@ -1571,9 +1576,10 @@ describe("the dispatch CLI", () => {
     );
     expect(rows.code, rows.stdout).toBe(0);
     expect(JSON.parse(rows.stdout)).toEqual(storedSpecResults);
-    expect(specResultQueries).toEqual([
-      `?commit=${SPEC_COMMIT}`,
-      `?commit=${SPEC_COMMIT}&check=p-1`,
+    const route = "/api/v2/projects/ACME/spec-check-results";
+    expect(specQueries).toEqual([
+      `${route}?commit=${SPEC_COMMIT}&limit=200&offset=0`,
+      `${route}?commit=${SPEC_COMMIT}&check=p-1&limit=200&offset=0`,
     ]);
   });
 
@@ -1617,18 +1623,11 @@ describe("the dispatch CLI", () => {
     expect(emptyJson.code, emptyJson.stdout).toBe(0);
     expect(JSON.parse(emptyJson.stdout)).toEqual([]);
 
-    specRunReads = undefined;
-    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
-    for (const argv of [
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
-    ]) {
-      const missing = await run(argv, omp);
-      expect(missing.code, missing.stdout).toBe(0);
-      expect(missing.stdout).toBe(missingNotice);
-    }
-
-    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
+    expect(specQueries).toEqual(
+      Array(4).fill(
+        `/api/v2/projects/ACME/spec-check-run-reads?commit=${SPEC_COMMIT}&limit=200&offset=0`
+      )
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1650,7 +1649,7 @@ describe("the dispatch CLI", () => {
     expect(withIssue.code, withIssue.stdout).toBe(2);
     expect(withIssue.stdout).toContain("reads");
 
-    expect(specResultQueries).toEqual([]);
+    expect(specQueries).toEqual([]);
     expect(requests).toEqual([]);
   });
 
@@ -1660,9 +1659,9 @@ describe("the dispatch CLI", () => {
     );
     const fetchImpl = (async (input, init) => {
       const url = new URL(new Request(input, init).url);
-      if (url.pathname === "/api/v1/projects/ACME/results") {
+      if (url.pathname === "/api/v2/projects/ACME/spec-check-results") {
         expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
-        return Response.json({ results, run_reads: storedRunReads });
+        return Response.json(pageOf(results));
       }
       return fetch(input, init);
     }) as typeof fetch;

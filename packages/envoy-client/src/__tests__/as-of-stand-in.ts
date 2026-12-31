@@ -81,10 +81,7 @@ const ANSWERS_ROUTES = [
   "/api/v2/me/inbox",
 ];
 
-const PRESENT_ONLY_ROUTES = [
-  "/api/v2/agents/{session_id}/answers",
-  "/api/v2/issues/{key}/checks",
-];
+const PRESENT_ONLY_ROUTES = ["/api/v2/agents/{session_id}/answers", "/api/v2/issues/{key}/checks"];
 
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",

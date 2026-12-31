@@ -31,11 +31,7 @@ func NewSpecResultsRig(t *testing.T) *SpecResultsRig {
 
 func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions) *SpecResultsRig {
 	t.Helper()
-	github := &apitest.SpecGitHub{
-		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
-		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
-		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
-	}
+	github := apitest.NewSpecGitHub()
 	pemText := apitest.FixtureAppPEM(t)
 	serving.App = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	serving.GithubAPIBase = github.Serve(t)

@@ -421,7 +421,7 @@ describe.skipIf(!dispatchStackEnabled)(
     test("a random access token with a valid DPoP proof is refused as not active, and nothing is stored", async () => {
       const at = commit("7");
       running().setFiles(at, specFiles);
-      const url = `${running().dispatch.url}/api/v1/projects/${running().project}/results`;
+      const url = `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`;
       const accessToken = crypto.randomUUID();
       const key = await newDpopKey();
 
@@ -469,7 +469,7 @@ describe.skipIf(!dispatchStackEnabled)(
         named: true,
       });
       const response = await fetch(
-        `${running().dispatch.url}/api/v1/projects/${running().project}/results`,
+        `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`,
         {
           method: "POST",
           headers: {
@@ -495,8 +495,8 @@ describe.skipIf(!dispatchStackEnabled)(
       const routes = [
         ["GET", `/api/v1/issues?project=${project}`, null],
         ["POST", "/api/v1/issues", { project, title: "An issue a CI job writes" }],
-        ["GET", `/api/v1/projects/${project}/results?commit=${at}`, null],
-        ["POST", `/api/v1/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
+        ["GET", `/api/v2/projects/${project}/spec-check-results?commit=${at}`, null],
+        ["POST", `/api/v2/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
       ];
       const probe = `import { ownIdentityDispatch } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-config.ts"))};
 const resolution=ownIdentityDispatch(process.env);
@@ -524,8 +524,8 @@ console.log(JSON.stringify(answers));
       expect(answers).toEqual([
         `GET /api/v1/issues?project=${project}: 403 airlock REQUEST_NOT_ALLOWED`,
         "POST /api/v1/issues: 403 airlock REQUEST_NOT_ALLOWED",
-        `GET /api/v1/projects/${project}/results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
-        `POST /api/v1/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
+        `GET /api/v2/projects/${project}/spec-check-results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
+        `POST /api/v2/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
       ]);
     }, 120_000);
 
@@ -650,7 +650,7 @@ console.log(JSON.stringify(answers));
         calls: [
           {
             method: "POST",
-            path: `/api/v1/projects/${running().project}/results`,
+            path: `/api/v2/projects/${running().project}/spec-check-results`,
             status: 201,
             grant: true,
             run: String(checkRunId),
@@ -694,7 +694,7 @@ console.log(JSON.stringify(answers));
       }).toEqual({ code: 1, neverOpened: "", unknown: false, stored: 0, calls: 0 });
 
       const placeholder = await placeholderOf(env);
-      const url = `${running().dispatch.url}/api/v1/projects/${running().project}/results`;
+      const url = `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`;
       const key = await newDpopKey();
       const response = await fetch(url, {
         method: "POST",
@@ -822,7 +822,7 @@ console.log(JSON.stringify(answers));
       const at = "a7".repeat(20);
       const project = running().project;
       const env = running().jobEnv(runAt(at, 207));
-      const resultsPath = `/api/v1/projects/${project}/results`;
+      const resultsPath = `/api/v2/projects/${project}/spec-check-results`;
       const probe = (
         withPlaceholder: boolean
       ): string => `const response = await fetch(process.env.DISPATCH_URL + ${JSON.stringify(resultsPath)}, {

@@ -114,6 +114,7 @@ go_test(
         "results_visibility_test.go",
         "results_words_moved_test.go",
         "source_maps_test.go",
+        "spec_check_results_v2_test.go",
         "spec_form_bound_test.go",
         "spec_form_carry_restricted_test.go",
         "spec_form_carry_test.go",

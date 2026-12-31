@@ -496,7 +496,7 @@ describe("dispatch priorities", () => {
     requests.length = 0;
     priorities = withIssues(false);
 
-    expect((await run(["priorities"])).stdout).toContain(" by session ses-b · ");
+    expect((await run(["priorities"])).stdout).toContain(" by session:ses-b… · ");
     expect(requests.map((request) => request.path)).toEqual(["/api/v1/priorities"]);
   });
 
