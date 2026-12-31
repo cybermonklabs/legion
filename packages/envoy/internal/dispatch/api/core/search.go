@@ -1911,7 +1911,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if len(queueArms) > 0 {
 		marks = s.meaningHelperMarks(ctx, parameters)
 	}
-	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, deadline.Sub(boundClock.Now()), len(marks) > 0)
+	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
+	sharesReads := ranksFirst && len(queueArms) == 0
+	remaining := func() time.Duration { return deadline.Sub(boundClock.Now()) }
+	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, remaining, len(marks) > 0 || sharesReads)
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
@@ -1974,12 +1977,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	embeddedBy := deadline.Add(-searchEmbedWaitReserve)
 	var words rankedWords
 	var shared *sharedReads
-	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
 	if ranksFirst {
 		kinds, until := parameters.Kinds, deadline
-		if queue == nil {
+		if sharesReads && snapshot != "" {
 			left := func() time.Duration { return cmp.Or(s.MeaningStatementBound, until.Sub(boundClock.Now())) }
-			if shared, err = s.shareSearchReads(ctx, apart, tx, parameters, embedding, identity, left); err != nil {
+			if shared, err = s.shareSearchReads(ctx, apart, snapshot, parameters, embedding, identity, left); err != nil {
 				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 			}
 		}

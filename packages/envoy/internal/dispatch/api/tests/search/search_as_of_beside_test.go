@@ -401,6 +401,44 @@ func TestASearchAtACutGoesOnWhereItsSecondConnectionFails(t *testing.T) {
 			}
 		})
 	}
+	answersAsBefore := func(t *testing.T, fail func() (repair func()), connections int, warning string) {
+		t.Helper()
+		one := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+		wait := api.ServerSearchBesideWaitForTest(w.served)
+		defer func(was time.Duration) { *wait = was }(*wait)
+		*wait = apitest.PastTheRun
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		defer fail()()
+		mark := statements.Mark()
+		two := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+		if answer := requireSameSearchAnswer(t, target, two, one); len(answer.Results) == 0 {
+			t.Errorf("the search answers %d %s, want results", two.Code, two.Body.String())
+		}
+		if took := statements.Containing(mark, secondConnection); took != connections {
+			t.Errorf("the search took %d more connections, want %d", took, connections)
+		}
+		if warned := logged(records, warning); warned != 1 {
+			t.Errorf("the search warned %d times %q, want once", warned, warning)
+		}
+		requireSearchLeavesNoneOpen(t, w)
+	}
+	t.Run("the export of its snapshot", func(t *testing.T) {
+		answersAsBefore(t, func() func() {
+			w.served.MeaningArmsExport = "select pg_export_snapshot_missing()"
+			return func() { w.served.MeaningArmsExport = "" }
+		}, 0, core.MeaningArmsExportFailedLineForTest)
+	})
+	t.Run("the end of the connection that its page does not need", func(t *testing.T) {
+		var once sync.Once
+		breaks := func(conn *pgx.Conn, sql string) {
+			if sql == "rollback" {
+				once.Do(func() { _ = conn.PgConn().Close(context.Background()) })
+			}
+		}
+		answersAsBefore(t, func() func() { return statements.hook(besideHooks{onFirst: breaks, onSecond: breaks}) }, 1,
+			"dispatch search: a search at a past time did not end the connection that its page does not need")
+	})
 	t.Run("a read of its own, beside an embedder that is down", func(t *testing.T) {
 		w.embedder.Err = errors.New("the model service refused the query")
 		defer func() { w.embedder.Err = nil }()

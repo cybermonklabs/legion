@@ -1099,6 +1099,8 @@ var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
+const MeaningArmsExportFailedLineForTest = meaningArmsExportFailedLine
+
 const MeaningArmsLockWaitForTest = meaningArmsLockWait
 
 var MeaningArmsUnreadSQLForTest = meaningArmsUnreadSQL
