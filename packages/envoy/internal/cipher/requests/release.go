@@ -1120,6 +1120,9 @@ func (m *Machine) checkOnce(ctx context.Context, grants map[string]string, verif
 	if err != nil {
 		return held, err
 	}
+	if err := fence(ctx, held, deadline); err != nil {
+		return held, err
+	}
 	checking, cancel := m.clock().WithDeadline(ctx, deadline)
 	err = verify(checking)
 	cut := checking.Err() != nil
@@ -1132,7 +1135,7 @@ func (m *Machine) checkOnce(ctx context.Context, grants map[string]string, verif
 	case cut || !m.clock().Now().Before(deadline):
 		return held, errReleaseLate
 	}
-	return held, fence(ctx, held, deadline)
+	return held, nil
 }
 
 func checkAgain(ctx context.Context, err error) bool {
