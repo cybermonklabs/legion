@@ -164,7 +164,7 @@ func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake
 }
 
 func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskClosed) (intake.Result, error) {
-	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
+	if err := e.readBasisOnCue(ctx, tx, fact, ""); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.closeAsk(ctx, tx, fact); err != nil || !record.RelaysAskAnswer(fact.Kind) {

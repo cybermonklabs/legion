@@ -1014,7 +1014,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		if event.Type == "issue.updated" {
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()
-			hint.Accepted = record.AcceptedStatus(payload.Status)
+			hint.Accepted = statusChanged(event.Type, payload.Changed) && record.AcceptedStatus(payload.Status)
 			hint.Priority = payload.changesPriority()
 		}
 	}

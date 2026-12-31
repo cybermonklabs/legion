@@ -604,7 +604,7 @@ func (e *Engine) tellBasisChanges(ctx context.Context, tx pgx.Tx, root record.Is
 	return e.notice(ctx, tx, basis.Issue, told)
 }
 
-func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact, current string) error {
 	var gates []record.DesignGate
 	var err error
 	switch fact := fact.(type) {
@@ -626,7 +626,7 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	}
 	gates = slices.DeleteFunc(gates, func(gate record.DesignGate) bool { return !pendingBasisCue(gate, fact) })
 	if issue, ok := fact.(intake.DispatchIssue); ok && len(gates) != 0 {
-		ended, err := e.endPendingOnLeave(ctx, tx, issue, gates)
+		ended, err := e.endPendingOnLeave(ctx, tx, issue, gates, current)
 		if err != nil || ended {
 			return err
 		}
@@ -640,28 +640,38 @@ func AncestorLeaves(fact intake.DispatchIssue) bool {
 	return ancestorLeft(fact.Key, "", fact.Status, fact.HandedOver) != ""
 }
 
-func (e *Engine) BasisIssueCue(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+func (e *Engine) BasisIssueCue(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, current string) error {
+	if !fact.StatusChanged || fact.Status != current {
+		return nil
+	}
 	recorded, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
 		return err
 	}
-	return e.basisIssueCue(ctx, tx, recorded, fact)
+	return e.basisIssueCue(ctx, tx, recorded, fact, current)
 }
 
-func (e *Engine) basisIssueCue(ctx context.Context, tx pgx.Tx, recorded *record.Issue, fact intake.DispatchIssue) error {
+func (e *Engine) basisIssueCue(ctx context.Context, tx pgx.Tx, recorded *record.Issue, fact intake.DispatchIssue, current string) error {
 	if signOffWriteAhead(recorded, fact) {
 		return nil
 	}
-	return e.readBasisOnCue(ctx, tx, fact)
+	return e.readBasisOnCue(ctx, tx, fact, current)
 }
 
-func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, gates []record.DesignGate) (bool, error) {
+func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, gates []record.DesignGate, current string) (bool, error) {
 	if fact.ActorSession != "" {
 		return false, nil
 	}
-	shown, _, err := record.CopyAcceptance(ctx, e.store, tx, fact.Key)
-	if err != nil || shown != PhaseStatus(phase.Retro) {
-		return false, err
+	shown := current
+	if shown == "" {
+		copied, _, err := record.CopyAcceptance(ctx, e.store, tx, fact.Key)
+		if err != nil {
+			return false, err
+		}
+		shown = copied
+	}
+	if shown != PhaseStatus(phase.Retro) {
+		return false, nil
 	}
 	recorded, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
