@@ -76,6 +76,10 @@ The delivery of a message deleted while in back-off counts until its next try.
 The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample before its first read ends, when its last read failed, or once that read is more than 30 s old.
 
+`envoy_dispatch_going_runs{state}` counts the database's command-bar runs as `working`, `queued`, and `waiting` for their person.
+Each scrape counts them in one statement of at most 2 s, and a scrape whose statement fails or does not answer in time logs a warning and has no sample.
+Every process shows the same counts, the database's, so do not add them across replicas.
+
 ### Relation-size freshness
 
 Every process with the `worker` role reads sizes at startup and then every 24 h, off the request path, using a shared-pool connection; no other process serves them.

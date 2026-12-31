@@ -17,18 +17,18 @@ import (
 
 func TestShortCardCancellationStopsModelOnAnotherReplica(t *testing.T) {
 	t.Parallel()
-	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	model := &apitest.HeldWindowAnswerer{Entered: make(chan apitest.HeldCardModelCall, 1)}
 	first, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: model})
 	second := http.NewServeMux()
 	t.Cleanup(api.Register(second, t.Context(), deps).Wait)
 	run := startWindowCard(t, first, "alice", "When did the ferry leave?")
-	call := testwait.Receive(t, "the originating replica's silent model", model.entered)
-	defer close(call.reply)
+	call := testwait.Receive(t, "the originating replica's silent model", model.Entered)
+	defer close(call.Reply)
 	apitest.WantStatus(t, "cancel on the second replica", apitest.DispatchRequest(t, second, http.MethodPut,
 		"/api/v2/going-requests/"+run.ID+"/cancellation", map[string]string{"reason": "stopped"}, "alice"), http.StatusOK)
 	select {
-	case <-call.ctx.Done():
-		if cause := context.Cause(call.ctx); cause == nil || cause.Error() != "ANSWER_STOPPED" {
+	case <-call.Ctx.Done():
+		if cause := context.Cause(call.Ctx); cause == nil || cause.Error() != "ANSWER_STOPPED" {
 			t.Fatalf("originating model stopped with %v, want ANSWER_STOPPED", cause)
 		}
 	case <-time.After(time.Second):
@@ -50,7 +50,7 @@ func (h heldReplicaCard) Run(ctx context.Context, _ going.Request, _ func(going.
 func TestShortCardReplacementWaitsForOtherReplicaToReleaseThePerson(t *testing.T) {
 	t.Parallel()
 	old := heldReplicaCard{started: make(chan context.Context, 1), drain: make(chan struct{})}
-	fresh := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	fresh := &apitest.HeldWindowAnswerer{Entered: make(chan apitest.HeldCardModelCall, 1)}
 	first, db, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: old})
 	second := http.NewServeMux()
 	deps.Answerer = fresh
@@ -65,8 +65,8 @@ func TestShortCardReplacementWaitsForOtherReplicaToReleaseThePerson(t *testing.T
 	prior := testwait.Receive(t, "old model call", old.started)
 	startWindowCard(t, second, "alice", "When does the next ferry leave?")
 	select {
-	case early := <-fresh.entered:
-		close(early.reply)
+	case early := <-fresh.Entered:
+		close(early.Reply)
 		t.Fatal("replacement entered the model before the other replica released the person's slot")
 	case <-prior.Done():
 		if cause := context.Cause(prior); cause == nil || cause.Error() != "ANSWER_SUPERSEDED" {
@@ -76,14 +76,14 @@ func TestShortCardReplacementWaitsForOtherReplicaToReleaseThePerson(t *testing.T
 		t.Fatal("replacement on another replica did not supersede the old model")
 	}
 	select {
-	case early := <-fresh.entered:
-		close(early.reply)
+	case early := <-fresh.Entered:
+		close(early.Reply)
 		t.Fatal("replacement entered the model while the old call was still draining")
 	case <-time.After(200 * time.Millisecond):
 	}
 	close(old.drain)
 	released = true
-	next := testwait.Receive(t, "replacement after database slot release", fresh.entered)
-	defer close(next.reply)
+	next := testwait.Receive(t, "replacement after database slot release", fresh.Entered)
+	defer close(next.Reply)
 	requireWindowFrame(t, testserver.GoingRoutesRig{Handler: first, Database: db, Server: testserver.DirectServer(deps)}, original.ID, "ANSWER_SUPERSEDED")
 }

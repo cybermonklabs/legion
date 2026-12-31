@@ -72,8 +72,9 @@ select 'issue', i.key, null, i.status, i.assignee,
   from wanted w
   join issues i on i.key = w.id
   cross join lateral (
-    select count(*)::int as open, array_agg(c.key) filter (where c.project_key <> i.project_key) as elsewhere
-      from issues c where c.parent_key = i.key and c.status <> 'done' and ` + access.ProjectClause("c.project_key", "$5") + `
+    select count(*) filter (where c.status <> 'done')::int as open,
+           array_agg(c.key) filter (where c.project_key <> i.project_key and (c.status <> 'done' or i.key = any($6::text[]))) as elsewhere
+      from issues c where c.parent_key = i.key and ` + access.ProjectClause("c.project_key", "$5") + `
   ) children
  where w.kind = 'issue'`
 

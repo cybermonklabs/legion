@@ -1299,6 +1299,197 @@ func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 	}
 }
 
+// pipedReply answers each model call with a stream the test writes one event at a time.
+type pipedReply struct{ opened chan *io.PipeWriter }
+
+func (p pipedReply) RoundTrip(r *http.Request) (*http.Response, error) {
+	read, write := io.Pipe()
+	stop := context.AfterFunc(r.Context(), func() { read.CloseWithError(r.Context().Err()) })
+	p.opened <- write
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: readCloser{read, func() { stop(); _ = read.Close() }}, Request: r,
+	}, nil
+}
+
+type readCloser struct {
+	io.Reader
+	close func()
+}
+
+func (r readCloser) Close() error {
+	r.close()
+	return nil
+}
+
+func sendEvent(t *testing.T, to *io.PipeWriter, name string, v any) {
+	t.Helper()
+	var w sseWriter
+	w.event(name, v)
+	if _, err := to.Write(w.Bytes()); err != nil {
+		t.Fatalf("send the %s event: %v", name, err)
+	}
+}
+
+func restartingRun(t *testing.T, bound time.Duration) (*fixture, *clocktest.Fake, pipedReply, chan string) {
+	t.Helper()
+	f := newFixture(t, newStandIn(t), AnthropicMessages, 1)
+	fake := clocktest.New(fakeStart)
+	reply := pipedReply{opened: make(chan *io.PipeWriter, 1)}
+	pieces := make(chan string, 16)
+	f.req.Clock, f.req.base = fake, reply
+	f.req.Bounds.Time, f.req.Bounds.Restarts = bound, true
+	f.req.OnText = func(delta string) error {
+		pieces <- delta
+		return nil
+	}
+	return f, fake, reply, pieces
+}
+
+func startReply(t *testing.T, to *io.PipeWriter) {
+	t.Helper()
+	sendEvent(t, to, "message_start", map[string]any{"type": "message_start", "message": map[string]any{
+		"id": "msg_standin", "type": "message", "role": "assistant", "model": "claude-standin", "content": []any{},
+		"stop_reason": nil, "stop_sequence": nil, "usage": anthropicUsage{Input: 10, Output: 1}.object(),
+	}})
+	sendEvent(t, to, "content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+		"content_block": map[string]any{"type": "text", "text": ""}})
+}
+
+func sendPiece(t *testing.T, to *io.PipeWriter, text string) {
+	t.Helper()
+	sendEvent(t, to, "content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "text_delta", "text": text}})
+}
+
+// TestARunWhoseTimeRestartsKeepsAReplyThatKeepsComing streams a reply whose pieces come
+// three quarters of the bound apart, so the whole reply takes three times the bound: each piece
+// gives the run its time again, and the reply is kept whole.
+func TestARunWhoseTimeRestartsKeepsAReplyThatKeepsComing(t *testing.T) {
+	t.Parallel()
+	const bound = 200 * time.Millisecond
+	f, fake, reply, pieces := restartingRun(t, bound)
+	done := runApart(context.Background(), f.req)
+	to := testwait.Receive(t, "the model call", reply.opened)
+	startReply(t, to)
+	words := []string{"The ", "ferry ", "left ", "at noon."}
+	for _, word := range words {
+		sendPiece(t, to, word)
+		select {
+		case <-pieces:
+		case got := <-done:
+			t.Fatalf("the run ended %v into a reply that kept coming, before its piece %q: %q (%s), %v; want each piece to give it its time again",
+				fake.Now().Sub(fakeStart), word, got.result.Fault, got.result.Detail, got.err)
+		}
+		fake.Advance(bound * 3 / 4)
+	}
+	sendEvent(t, to, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	sendEvent(t, to, "message_delta", map[string]any{"type": "message_delta",
+		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": anthropicUsage{Input: 10, Output: 8}.object()})
+	sendEvent(t, to, "message_stop", map[string]any{"type": "message_stop"})
+	_ = to.Close()
+	got := testwait.Receive(t, "the run's return once its reply ended", done)
+	if got.err != nil || got.result.Fault != "" {
+		t.Fatalf("a reply that kept coming for %v under a bound of %v that each piece restarts ended %q (%s), %v; want it whole",
+			fake.Now().Sub(fakeStart), bound, got.result.Fault, got.result.Detail, got.err)
+	}
+	if want := strings.Join(words, ""); got.result.Text != want {
+		t.Errorf("the run's text = %q, want %q", got.result.Text, want)
+	}
+}
+
+// TestARunWhoseTimeRestartsEndsAReplyThatStops sends one piece and then nothing: the run ends
+// at its bound after that piece, with the time fault.
+func TestARunWhoseTimeRestartsEndsAReplyThatStops(t *testing.T) {
+	t.Parallel()
+	const bound = 200 * time.Millisecond
+	f, fake, reply, pieces := restartingRun(t, bound)
+	done := runApart(context.Background(), f.req)
+	to := testwait.Receive(t, "the model call", reply.opened)
+	defer to.Close()
+	startReply(t, to)
+	sendPiece(t, to, "The ferry ")
+	testwait.Receive(t, "the one piece at the run", pieces)
+	var got ran
+	testwait.Eventually(t, "the run's return once its reply went quiet past its bound", func() bool {
+		select {
+		case got = <-done:
+			return true
+		default:
+			fake.Advance(bound)
+			return false
+		}
+	})
+	if got.err != nil || got.result.Fault != FaultTime {
+		t.Fatalf("a reply that went quiet ended %q (%s), %v; want %q", got.result.Fault, got.result.Detail, got.err, FaultTime)
+	}
+}
+
+// limitedThenPiped answers the first model call with a 429 that names its wait, and each later
+// call with a stream the test writes.
+type limitedThenPiped struct {
+	pipedReply
+	wait  string
+	asked *atomic.Int32
+}
+
+func (l limitedThenPiped) RoundTrip(r *http.Request) (*http.Response, error) {
+	if l.asked.Add(1) > 1 {
+		return l.pipedReply.RoundTrip(r)
+	}
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {l.wait}, "Content-Type": {"application/json"}},
+		Body:    io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"rate_limit_error","message":"Too many requests."}}`)),
+		Request: r,
+	}, nil
+}
+
+// TestARunWhoseTimeRestartsRefusesAWaitPastItsBound gets a 429 that names a wait longer than the
+// run's bound: no piece can come in that wait, so the run answers the 429 at once and asks no
+// more.
+func TestARunWhoseTimeRestartsRefusesAWaitPastItsBound(t *testing.T) {
+	t.Parallel()
+	const bound = 500 * time.Millisecond
+	f, _, reply, _ := restartingRun(t, bound)
+	limited := limitedThenPiped{pipedReply: reply, wait: "1", asked: new(atomic.Int32)}
+	f.req.base = limited
+	got := testwait.Receive(t, "the run's return, with no wait past its bound", runApart(context.Background(), f.req))
+	if got.err != nil || got.result.Status != http.StatusTooManyRequests || limited.asked.Load() != 1 {
+		t.Fatalf("a 429 that names a wait of 1 s under a bound of %v ended with status %d (%q, %s), %v, after %d calls; want the 429 answered at once and no second call",
+			bound, got.result.Status, got.result.Fault, got.result.Detail, got.err, limited.asked.Load())
+	}
+}
+
+// TestARunWhoseTimeRestartsGivesARetryItsOwnBound waits out a 429's 2 s under a bound of 3 s, and
+// the retry's reply starts 2 s after the retry and 4 s after the first call: the retry restarts
+// the bound, so the reply is kept whole.
+func TestARunWhoseTimeRestartsGivesARetryItsOwnBound(t *testing.T) {
+	t.Parallel()
+	const bound, wait = 3 * time.Second, 2 * time.Second
+	f, fake, reply, pieces := restartingRun(t, bound)
+	limited := limitedThenPiped{pipedReply: reply, wait: "2", asked: new(atomic.Int32)}
+	f.req.base = limited
+	done := runApart(context.Background(), f.req)
+	fake.AwaitArmedAt(t, "the wait before the retry of the 429", fakeStart.Add(wait))
+	fake.Advance(wait)
+	to := testwait.Receive(t, "the retry of the model call", reply.opened)
+	fake.Advance(wait)
+	fake.AwaitArmedAt(t, "the bound of the retry, from the retry", fakeStart.Add(wait+bound))
+	startReply(t, to)
+	sendPiece(t, to, "The ferry left.")
+	testwait.Receive(t, "the retry's piece at the run", pieces)
+	sendEvent(t, to, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	sendEvent(t, to, "message_delta", map[string]any{"type": "message_delta",
+		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": anthropicUsage{Input: 10, Output: 4}.object()})
+	sendEvent(t, to, "message_stop", map[string]any{"type": "message_stop"})
+	_ = to.Close()
+	got := testwait.Receive(t, "the run's return once the retry's reply ended", done)
+	if got.err != nil || got.result.Fault != "" || got.result.Text != "The ferry left." || limited.asked.Load() != 2 {
+		t.Fatalf("a retry whose reply began %v after it and %v after the first call, under a bound of %v, ended %q (%s) with %q, %v, after %d calls; want the reply whole after two calls",
+			wait, 2*wait, bound, got.result.Fault, got.result.Detail, got.result.Text, got.err, limited.asked.Load())
+	}
+}
+
 func TestARunPastItsTimeBoundKeepsEachFinishedStepsOutputItems(t *testing.T) {
 	t.Parallel()
 	stepOne := []string{

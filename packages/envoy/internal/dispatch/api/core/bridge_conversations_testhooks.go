@@ -28,13 +28,13 @@ type CommentListCacheForTest = CommentListCache
 
 var CommentListCacheGetForTest = (*CommentListCache).get
 
-func CommentListCacheHeldForTest(v *CommentListCache) int64 { return v.held }
+func CommentListCacheHeldForTest(v *CommentListCache) int64 { return v.Held }
 
 func CommentListCacheItemsForTest(v *CommentListCache) map[CommentListKey]*list.Element {
 	return v.Items
 }
 
-func CommentListCacheMuForTest(v *CommentListCache) *sync.Mutex { return &v.mu }
+func CommentListCacheMuForTest(v *CommentListCache) *sync.Mutex { return &v.Mu }
 
 func CommentListCacheOrderForTest(v *CommentListCache) *list.List { return v.Order }
 

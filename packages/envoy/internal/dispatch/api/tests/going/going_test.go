@@ -34,9 +34,9 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	recorded := rig.Record(t, "what is going on?")
-	if window := recorded.EndsAt.Sub(recorded.CreatedAt); window != contracts.GoingRunWindow {
-		t.Fatalf("the run's window is %v (created_at %v, ends_at %v), want %v",
-			window, recorded.CreatedAt, recorded.EndsAt, contracts.GoingRunWindow)
+	if lease := recorded.EndsAt.Sub(recorded.CreatedAt); lease != api.GoingRunLeaseForTest {
+		t.Fatalf("the run's lease is %v (created_at %v, ends_at %v), want %v",
+			lease, recorded.CreatedAt, recorded.EndsAt, api.GoingRunLeaseForTest)
 	}
 	read, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), recorded.ID)
 	if err != nil {

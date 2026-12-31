@@ -159,6 +159,15 @@ const ROWS: readonly Row[] = [
     shown: { asked: asked(2, "B", "r1"), id: "r2" },
   },
   {
+    above: ["r1", "r2"],
+    facts: facts({ r3: asked(3, "C", "r2") }),
+    lostAbove: 0,
+    name: "new words that continue the newest turn of a conversation opened from History carry every turn above it",
+    notCarried: [],
+    said: ["C"],
+    shown: { asked: asked(3, "C", "r2"), id: "r3" },
+  },
+  {
     facts: facts({ r1: r1A }),
     name: "a follow-up waiting for a stopped request shows both while the stop settles",
     notCarried: [],

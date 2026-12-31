@@ -243,7 +243,10 @@ func readArguments(path string) (json.RawMessage, error) {
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
-		return w.checked(ctx, input, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
+		return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
+			prosed, err := proser.Prose(ctx, bound, system, input, onText)
+			return changeplan.Written{Words: prosed.Words, Tokens: prosed.Tokens, Paced: prosed.Paced}, err
+		})
 	}
 	return w.Work.Write(ctx, system, input)
 }

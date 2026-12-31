@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -49,7 +50,11 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	}
 	select {
 	case a.Slots <- struct{}{}:
-		defer func() { <-a.Slots }()
+		a.S.GoingCallsInUse.Add(1)
+		defer func() {
+			a.S.GoingCallsInUse.Add(-1)
+			<-a.Slots
+		}()
 	case <-ctx.Done():
 		return answer, GoingAgentRefusal(apicode.AgentCallFailed, "the agent stopped waiting for a call slot")
 	}
@@ -131,9 +136,9 @@ func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.Cal
 }
 
 func (a *AgentListener) authorizeCallOn(ctx context.Context, q Queryer, request agentwire.CallRequest, hold bool) (ResolvedCaller, *apirefusal.AgentRefusal) {
-	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (ResolvedCaller, error) {
+	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, leaseEnds time.Time) (ResolvedCaller, error) {
 		ctx = store.WithOwnerRules(ctx, "revalidate a leased command-bar run's credential", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
-		return a.S.GoingGrantCallerOn(ctx, q, run, budgetEnds, hold)
+		return a.S.GoingGrantCallerOn(ctx, q, run, leaseEnds, hold)
 	})
 }
 
@@ -142,7 +147,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q Queryer, reques
 	if err != nil {
 		return ResolvedCaller{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	caller, err := grant(ctx, request.Run, lease.BudgetEnds)
+	caller, err := grant(ctx, request.Run, lease.LeaseEnds)
 	var ended GoingGrantEnded
 	switch {
 	case errors.As(err, &ended):
@@ -162,6 +167,23 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q Queryer, reques
 	return caller, nil
 }
 
+func (a *AgentListener) proseCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	pool := a.S.Deps.Store.Pool
+	_, err := goingrun.ReserveCall(ctx, pool, request.Run, request.LeaseToken)
+	switch {
+	case errors.Is(err, goingrun.ErrCallBudget):
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallBudget, "%v", err)
+	case err != nil:
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	name, err := goingrun.ReadLevel(ctx, pool, request.Run)
+	if err != nil {
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	level := goingrun.LevelOf(name)
+	return agentwire.CallAnswer{Status: http.StatusOK, Bound: &agentwire.ProseBound{OutputTokens: level.OutputTokens, Effort: level.Effort}}, nil
+}
+
 func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.CallRequest, woken <-chan struct{}) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	input := request.Decision
 	if input == nil || len(input.Questions) == 0 || len(input.State) == 0 {
@@ -170,16 +192,14 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	if a.S.Deps.Decider == nil {
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "no measured decision model is configured")
 	}
-	spent, remaining, err := goingrun.ReserveDecision(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken)
+	spent, err := goingrun.ReserveCall(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken)
 	switch {
-	case errors.Is(err, goingrun.ErrDecisionCallBudget):
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallBudget, "%s", goingrun.ErrDecisionCallBudget.Error())
-	case errors.Is(err, goingrun.ErrDecisionTimeBudget):
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentTimeBudget, "%s", goingrun.ErrDecisionTimeBudget.Error())
+	case errors.Is(err, goingrun.ErrCallBudget):
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallBudget, "%s", goingrun.ErrCallBudget.Error())
 	case err != nil:
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	running, cancel := context.WithTimeout(ctx, remaining)
+	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	watchDone := make(chan struct{})
 	go func() {
@@ -226,7 +246,8 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallFailed, "the decision request could not be completed")
 	}
-	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
+	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers,
+		Fault: result.Fault, CallsUsed: spent, Tokens: going.SpentTokens(result.Usage)}}, nil
 }
 
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -360,6 +381,11 @@ func (a *AgentListener) serveRead(ctx context.Context, caller ResolvedCaller, pa
 }
 
 func (s *Server) ServeAgentRead(ctx context.Context, caller ResolvedCaller, path string) agentwire.CallAnswer {
+	release, taken := s.AgentReading.take(ctx)
+	if !taken {
+		return agentwire.CallAnswer{}
+	}
+	defer release()
 	caller.forRun = true
 	ctx = withGoingCaller(WithoutAuthTime(context.WithValue(ctx, RequestViewerKey{}, nil)), caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Deps.Origins.Canonical()+path, nil)
@@ -368,7 +394,9 @@ func (s *Server) ServeAgentRead(ctx context.Context, caller ResolvedCaller, path
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.AgentReads.ServeHTTP(out, req)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
+	body := out.body.Bytes()
+	out.body = bytes.Buffer{}
+	return agentwire.CallAnswer{Status: out.status, Body: body, Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
 }
 

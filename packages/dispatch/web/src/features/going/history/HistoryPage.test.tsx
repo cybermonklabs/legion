@@ -206,14 +206,14 @@ test("History lists only the person's own conversations, each with its state, pa
     expect(screen.getByRole("heading", { name: "Command bar" })).toBeTruthy();
     expect(screen.getByTestId("command-bar-history").textContent).toContain(HISTORY_LEAD);
     expect([stateOf("run-1"), stateOf("run-2"), stateOf("run-3")]).toEqual([
-      "running",
-      "waits for you",
-      "done",
+      "Running",
+      "Waits for you",
+      "Done",
     ]);
     expect([stateOf("run-4"), stateOf("run-5"), stateOf("run-6")]).toEqual([
-      "stopped at its budget",
-      "stopped",
-      "failed",
+      "Stopped at its budget",
+      "Stopped",
+      "Failed",
     ]);
     expect(row("run-1").textContent).toContain("on DEMO-15");
     expect(row("run-1").textContent).toContain("Deep");
@@ -307,6 +307,10 @@ test("a conversation reopens with its earlier turns, and Undo reverses the earli
     expect(view.textContent).toContain("2 requests");
     expect(view.textContent).toContain("Set DEMO-15 to P1");
     expect(view.textContent).toContain("Now assign it to me");
+    expect(
+      within(view).getByTestId("plan-run").className.split(/\s+/u),
+      "no rule inside the conversation's frame above its newest turn"
+    ).not.toContain("border-t");
     const earlier = document.querySelector('[data-plan-earlier="run-1"]');
     if (!(earlier instanceof HTMLElement)) throw new Error("the earlier turn is not drawn");
     await user.click(within(earlier).getByRole("button", { name: /^Undo/u }));
@@ -379,6 +383,18 @@ test("a conversation Dispatch no longer holds says it is kept for seven days", a
   try {
     await flush();
     expect(screen.getByText(/no longer has this conversation/u)).toBeTruthy();
+  } finally {
+    page.restore();
+  }
+});
+
+test("on a phone a conversation's title keeps a readable width, and its state, page, level and time wrap under it", async () => {
+  const page = open({ listed: [conversation()] });
+  try {
+    await flush();
+    const title = within(row("run-1")).getByText("Summarise this week's reviews in BET");
+    expect(title.className.split(/\s+/u)).toContain("min-w-[min(100%,16rem)]");
+    expect(title.parentElement?.className.split(/\s+/u)).toContain("flex-wrap");
   } finally {
     page.restore();
   }

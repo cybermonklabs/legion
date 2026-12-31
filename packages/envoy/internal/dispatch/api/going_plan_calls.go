@@ -106,7 +106,7 @@ func (s *server) keepCallReversal(ctx context.Context, id, login string, signIn 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return err
 	}

@@ -60,7 +60,7 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 		{"an answer's words for a person who keeps access", answerer, answerWords, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var grants atomic.Int32
+			var grants, charged atomic.Int32
 			wire := &fakeWire{}
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				if request.Kind != agentwire.KindGrant {
@@ -68,6 +68,10 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 				}
 				if grants.Add(1) > 1 && tc.lose {
 					return agentwire.CallAnswer{}, ended
+				}
+				if request.Prose {
+					charged.Add(1)
+					return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
 				}
 				return agentwire.CallAnswer{Status: 200}, nil
 			}
@@ -79,6 +83,9 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 			}
 			if got := grants.Load(); got < 2 {
 				t.Errorf("the server was asked %d times whether the person may be served, want before the wait and after it", got)
+			}
+			if got := charged.Load(); got != 1 {
+				t.Errorf("%d grant checks charged a prose call, want only the first of the write", got)
 			}
 			var refusal *agentwire.Error
 			lost := errors.As(err, &refusal) && refusal.Code == apicode.AgentGrantEnded.FrameName() && refusal.Reason == "SESSION_ENDED"

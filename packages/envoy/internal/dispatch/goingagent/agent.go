@@ -14,19 +14,22 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const (
 	// RunSlots is the number of runs one server's agent works on at once.
 	RunSlots = 4
-	// RunTime is the longest one turn of a run works before it gives up.
-	RunTime = 3 * time.Minute
 	// RowTime is the longest a change of an approved plan is tried again before its run is given
 	// back to the queue.
 	RowTime = time.Minute
+	// LastClaimTime is the longest the approved changes of a run's last claim are carried out:
+	// each change left gets an even share of it, and its final call ends within that share.
+	LastClaimTime = 3 * time.Minute
 
 	claimPause   = time.Second
 	endTime      = 10 * time.Second
@@ -52,16 +55,16 @@ type Wire interface {
 	End(ctx context.Context, request agentwire.EndRequest) error
 }
 
-// Writer writes the words of a plan that the person did not give, and says how many tokens that
-// took.
+// Writer writes the words of a plan that the person did not give, within the bound of the run's
+// level, and says what the call spent: its tokens and the time it waited for the model pacer.
 type Writer interface {
-	Write(ctx context.Context, system, input string) (string, int, error)
+	Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error)
 }
 
-// Proser writes the words of an answer, calls onText with each piece as the model writes it, and
-// says how many tokens that took.
+// Proser writes the words of an answer within the bound of the run's level, calls onText with
+// each piece as the model writes it, and says how many tokens that took.
 type Proser interface {
-	Prose(ctx context.Context, system, input string, onText func(string) error) (string, int, error)
+	Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Prosed, error)
 }
 
 // Agent works on the runs one server hands it.
@@ -83,21 +86,26 @@ type Agent struct {
 	Instance string
 	// Slots is the number of runs worked at once, RunSlots where it is zero.
 	Slots int
-	// RowTime and RunTime bound one change and one turn, RowTime and RunTime where they are zero.
-	RowTime time.Duration
-	RunTime time.Duration
+	// RowTime bounds the tries of one change, RowTime where it is zero, and LastClaimTime the
+	// approved changes of a run's last claim, LastClaimTime where it is zero. Nothing else bounds
+	// a run's time: each call has a deadline of its own.
+	RowTime       time.Duration
+	LastClaimTime time.Duration
 	// MemoryLimit is the agent's own ceiling in bytes, under which it claims no new run above
 	// claimMemory per cent. A zero limit reads the limit the process runs under.
 	MemoryLimit uint64
 
 	mu      sync.Mutex
-	held    map[string]*held
+	held    map[attempt]*held
 	stuck   int
 	stopped bool
 }
 
+type attempt struct {
+	run, token string
+}
+
 type held struct {
-	token  string
 	cancel context.CancelCauseFunc
 	by     time.Time
 }
@@ -123,13 +131,6 @@ func (a *Agent) slots() int {
 	return RunSlots
 }
 
-func (a *Agent) runTime() time.Duration {
-	if a.RunTime > 0 {
-		return a.RunTime
-	}
-	return RunTime
-}
-
 func (a *Agent) rowTime() time.Duration {
 	if a.RowTime > 0 {
 		return a.RowTime
@@ -137,15 +138,23 @@ func (a *Agent) rowTime() time.Duration {
 	return RowTime
 }
 
+func (a *Agent) lastClaimTime() time.Duration {
+	if a.LastClaimTime > 0 {
+		return a.LastClaimTime
+	}
+	return LastClaimTime
+}
+
 // Run says hello, keeps one renewal waiting, and works on the runs the server gives it until ctx
-// ends or the agent gives up on its own goroutines. An agent that gave up returns at once, without
-// waiting for the goroutines that ignored their context; Stuck then says so.
+// ends or the agent gives up on its own goroutines: runs the server stopped that still work
+// stuckGrace after their context ended. An agent that gave up returns at once, without waiting
+// for the goroutines that ignored their context; Stuck then says so.
 func (a *Agent) Run(ctx context.Context) error {
 	if a.Instance == "" {
 		a.Instance = uuid.NewString()
 	}
 	a.mu.Lock()
-	a.held = make(map[string]*held)
+	a.held = make(map[attempt]*held)
 	a.mu.Unlock()
 	if _, err := a.Wire.Hello(ctx, agentwire.HelloRequest{Instance: a.Instance}); err != nil {
 		return err
@@ -254,15 +263,15 @@ func (a *Agent) renewable() []agentwire.Lease {
 	defer a.mu.Unlock()
 	now := a.now()
 	leases := make([]agentwire.Lease, 0, len(a.held))
-	for run, lease := range a.held {
-		if now.After(lease.by) {
+	for at, lease := range a.held {
+		switch {
+		case lease.by.IsZero():
+			leases = append(leases, agentwire.Lease{Run: at.run, LeaseToken: at.token})
+		case now.After(lease.by):
 			a.stuck++
-			delete(a.held, run)
-			lease.cancel(nil)
-			a.log().Error("dispatch: a command-bar run ignored its context", "run", run, "stuck", a.stuck)
-			continue
+			delete(a.held, at)
+			a.log().Error("dispatch: a command-bar run ignored its context", "run", at.run, "stuck", a.stuck)
 		}
-		leases = append(leases, agentwire.Lease{Run: run, LeaseToken: lease.token})
 	}
 	if a.stuck >= stuckLimit && !a.stopped {
 		a.stopped = true
@@ -271,29 +280,34 @@ func (a *Agent) renewable() []agentwire.Lease {
 	return leases
 }
 
-func (a *Agent) hold(run, token string, cancel context.CancelCauseFunc, by time.Time) {
+func (a *Agent) hold(run, token string, cancel context.CancelCauseFunc) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.held == nil {
-		a.held = make(map[string]*held)
+		a.held = make(map[attempt]*held)
 	}
-	a.held[run] = &held{token: token, cancel: cancel, by: by}
+	a.held[attempt{run: run, token: token}] = &held{cancel: cancel}
 }
 
 func (a *Agent) give(run string, cause error) {
 	a.mu.Lock()
-	lease, holding := a.held[run]
-	delete(a.held, run)
+	var given []context.CancelCauseFunc
+	for at, lease := range a.held {
+		if at.run == run && lease.by.IsZero() {
+			lease.by = a.now().Add(stuckGrace)
+			given = append(given, lease.cancel)
+		}
+	}
 	a.mu.Unlock()
-	if holding {
-		lease.cancel(cause)
+	for _, cancel := range given {
+		cancel(cause)
 	}
 }
 
-func (a *Agent) forget(run string) {
+func (a *Agent) forget(run, token string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.held, run)
+	delete(a.held, attempt{run: run, token: token})
 }
 
 func (a *Agent) health() agentwire.Health {

@@ -972,6 +972,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/githubreads/githubreadstest",
         "//packages/envoy/internal/dispatch/goingagent",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -1080,6 +1081,7 @@ go_test(
         "//packages/envoy/testwait/slotwait",
         "//packages/envoy/topology",
         "@com_github_google_go_github_v93//github",
+        "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -1094,6 +1096,7 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_sys//unix",
+        "@org_uber_go_goleak//:goleak",
     ],
 )
 
@@ -1268,6 +1271,13 @@ _MEMORY_SMALL_PARTS = {
 }
 
 # keep
+_RUN_BOUNDS_MEMORY = [
+    "TestBackgroundRunsHoldNoMemory",
+    "TestRunsLeaveTheServerItsSpeed",
+    "TestTheServerHeapWithEveryRunPlaceInUse",
+]
+
+# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -1275,7 +1285,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases]),
+        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases] + _RUN_BOUNDS_MEMORY),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -1304,6 +1314,44 @@ go_tagged_test(
         shared = True,
     )
     for name, cases in _MEMORY_PARTS.items()
+]
+
+# keep
+# One part for each run-bounds test: each measures one server alone, and their times (on a pod
+# of 8 CPUs, 2026-12-29, the slowest run measured of each: 258 s, 110 s, 221 s) would fill one
+# part's deadline. Each case cap is about twice that time, and each deadline the cap and a
+# minute for the binary's start.
+[
+    go_test_part(
+        name = name,
+        size = "large",
+        timeout = "long",
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_memory_test.tsv",
+        deadline = deadline,
+        shared = True,
+    )
+    for name, case, deadline in [
+        (
+            "dispatch_run_bounds_soak_test",
+            _RUN_BOUNDS_MEMORY[0],
+            600,
+        ),
+        (
+            "dispatch_run_bounds_speed_test",
+            _RUN_BOUNDS_MEMORY[1],
+            300,
+        ),
+        (
+            "dispatch_run_bounds_heap_test",
+            _RUN_BOUNDS_MEMORY[2],
+            540,
+        ),
+    ]
 ]
 
 # keep

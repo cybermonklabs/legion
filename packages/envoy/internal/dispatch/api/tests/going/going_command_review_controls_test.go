@@ -1112,7 +1112,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		apitest.RunWindowAhead(t, f.Db, run.ID)
+		apitest.RunLeaseAhead(t, f.Db, run.ID)
 		return run.ID
 	}
 	live := headerRun(apitest.CommandWitnessAlice, "A live header run.")
@@ -1222,7 +1222,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apitest.RunWindowAhead(t, f.Db, header.ID)
+	apitest.RunLeaseAhead(t, f.Db, header.ID)
 	const key = "reversal-sign-in-ends-during-the-header-read"
 	send := func(cookie *http.Cookie) *httptest.ResponseRecorder {
 		t.Helper()

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,17 +56,17 @@ type writerThatWaits struct {
 	left    chan error
 }
 
-func (w writerThatWaits) Write(ctx context.Context, _, _ string) (string, int, error) {
+func (w writerThatWaits) Write(ctx context.Context, _ changeplan.Bound, _, _ string) (changeplan.Written, error) {
 	w.entered <- struct{}{}
 	<-ctx.Done()
 	w.left <- context.Cause(ctx)
-	return "", 0, ctx.Err()
+	return changeplan.Written{}, ctx.Err()
 }
 
 type writerThatFails struct{}
 
-func (writerThatFails) Write(context.Context, string, string) (string, int, error) {
-	return "", 1, errors.New("the model is not there")
+func (writerThatFails) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
+	return changeplan.Written{Tokens: 1}, errors.New("the model is not there")
 }
 
 func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *testing.T) {

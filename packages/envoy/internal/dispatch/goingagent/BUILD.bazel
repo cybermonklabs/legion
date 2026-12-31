@@ -30,6 +30,7 @@ go_test(
     srcs = [
         "ending_test.go",
         "grant_test.go",
+        "levels_test.go",
         "main_test.go",
         "memory_test.go",
         "question_test.go",

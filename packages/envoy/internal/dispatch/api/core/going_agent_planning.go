@@ -277,6 +277,9 @@ func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallReq
 	if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
+	if request.Prose {
+		return a.proseCall(ctx, request)
+	}
 	return agentwire.CallAnswer{Status: http.StatusOK}, nil
 }
 

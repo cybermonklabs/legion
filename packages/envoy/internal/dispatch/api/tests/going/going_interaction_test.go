@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -281,7 +280,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		values ('{"kind":"user","id":"older-pod-asker@example.com"}'::jsonb, 'TEST', 'what did the older pod record?',
 		        now() + make_interval(secs => $1))
 		returning id::text
-	`, contracts.GoingRunWindow.Seconds()).Scan(&id); err != nil {
+	`, api.GoingRunLeaseForTest.Seconds()).Scan(&id); err != nil {
 		t.Fatalf("record the run as a pod of the release before: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `

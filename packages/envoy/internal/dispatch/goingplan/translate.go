@@ -50,10 +50,18 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 // CheckVisibility confirms that a saved row still names visible records. It
 // neither rebuilds the observation nor rechecks whether the change could run.
 func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
+	if err := CheckWrite(row); err != nil {
+		return err
+	}
+	return checkCallVisibility(ctx, lookups, row)
+}
+
+// CheckWrite refuses row, naming its write, when it calls no tool the command bar makes.
+func CheckWrite(row Row) error {
 	if !IsCall(row.Tool) {
 		return boundRowRefusal(row)
 	}
-	return checkCallVisibility(ctx, lookups, row)
+	return nil
 }
 
 func readPlanItem[T any](ctx context.Context, lookups Lookups, kind, reference string) (T, error) {
