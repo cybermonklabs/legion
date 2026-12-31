@@ -832,3 +832,25 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "proof_removal_former",
+    size = "small",
+    srcs = ["tests/envoy-channel-replay.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'proof: former row of a relayed removal'"],
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "proof_removal_repaired",
+    size = "small",
+    srcs = ["tests/envoy-channel-replay.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'proof: repaired row of a relayed removal'"],
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
