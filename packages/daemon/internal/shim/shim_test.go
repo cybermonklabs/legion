@@ -25,7 +25,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -50,26 +49,8 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
 	}
-	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && os.Getenv(reapHelperEnv) == "" {
-		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
-		for _, name := range []string{"git", "jj"} {
-			path, err := exec.LookPath(name)
-			if err != nil || !strings.HasPrefix(filepath.Clean(path), prefix) {
-				fmt.Fprintf(os.Stderr, "Bazel must provide %s from runfiles: resolved %q (%v)\n", name, path, err)
-				os.Exit(1)
-			}
-		}
-	}
 	fixtureenv.MustGuard()
-	tools, err := installFixtureTools()
-	if err != nil {
-		_ = os.RemoveAll(tools)
-		fmt.Fprintln(os.Stderr, "TestMain:", err)
-		os.Exit(1)
-	}
-	code := testwait.Run(m)
-	_ = os.RemoveAll(tools)
-	os.Exit(code)
+	os.Exit(testwait.Run(m))
 }
 
 func fakeOMPCopy(t *testing.T) string {
@@ -1538,6 +1519,16 @@ func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
 
 func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	t.Parallel()
+	forwardsAnOlderDaemonsFrame(t, `{"type":"rescue-unpushed","id":"r1"}`)
+}
+
+func TestShimForwardsAnOlderDaemonsWorkspaceReadToItsChild(t *testing.T) {
+	t.Parallel()
+	forwardsAnOlderDaemonsFrame(t, `{"type":"workspace-work","id":"read-1","issue":"ACME-945","timeoutMs":30000,"allHeads":true}`)
+}
+
+func forwardsAnOlderDaemonsFrame(t *testing.T, older string) {
+	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1545,7 +1536,6 @@ func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	p := daemon.accept(t)
 	p.open(t)
 
-	const older = `{"type":"rescue-unpushed","id":"r1"}`
 	p.sendLine(t, older)
 	p.send(t, shimwire.GetState{ID: "after"})
 	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
@@ -1753,23 +1743,4 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 			sh.log.awaitLine(t, shimwire.TypeToolExecutionStart+" bash "+summary, 1)
 		})
 	}
-}
-
-func jjRun(t *testing.T, home, dir string, args ...string) string {
-	t.Helper()
-	return workspaceCommand(t, home, dir, append([]string{"jj"}, args...))
-}
-
-func jjGit(t *testing.T, home, dir string, args ...string) string {
-	t.Helper()
-	return workspaceCommand(t, home, dir, append([]string{"git"}, args...))
-}
-
-func workspaceCommand(t *testing.T, home, dir string, args []string) string {
-	t.Helper()
-	return fixturegit.Isolated(t, home).With(
-		"JJ_USER=tester", "JJ_EMAIL=tester@example.test",
-		"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.test",
-		"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.test",
-	).Run(dir, args...)
 }

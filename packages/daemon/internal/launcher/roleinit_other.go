@@ -37,7 +37,7 @@ func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux
 
 func containEveryRoleCover(RoleCover, string, bool) error { return errRoleNamespacesNeedLinux }
 
-func containWorkspaceRead(RoleCover, string, bool) (string, func(), error) {
+func containWatchmanHome(RoleCover, string, bool) (string, func(), error) {
 	return "", nil, errRoleNamespacesNeedLinux
 }
 

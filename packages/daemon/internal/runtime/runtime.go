@@ -255,10 +255,6 @@ type IssuePodSHA256ReviewHeads interface {
 	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
 }
 
-type IssuePodMergedHeads interface {
-	PodLacksMergedHeads(issue string) (pod string, lacks bool)
-}
-
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
 	if planned && OtherSlot(slot, role) {
 		return claim.Role(slot)
@@ -383,7 +379,6 @@ type GatewayClassWrite struct {
 
 type ProjectPods interface {
 	IssueSuspender
-	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error
@@ -407,88 +402,6 @@ type ProjectSandbox struct {
 	Tree            string
 	PodUID          string
 	ConfiguredImage bool
-}
-
-type workspaceReadBudgetKey struct{}
-
-func WithWorkspaceReadBudget(ctx context.Context, budget time.Duration) context.Context {
-	return context.WithValue(ctx, workspaceReadBudgetKey{}, budget)
-}
-
-func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.Duration {
-	if budget, ok := ctx.Value(workspaceReadBudgetKey{}).(time.Duration); ok {
-		return max(budget, defaultBudget)
-	}
-	return defaultBudget
-}
-
-type WorkspaceWorkReader interface {
-	WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (WorkspaceWork, error)
-}
-
-type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
-}
-
-var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
-
-var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
-
-type NoWorkspaceReaderError struct {
-	Issue       string
-	PodUID      string
-	Evidence    []string
-	ShimRefused bool
-}
-
-func (e *NoWorkspaceReaderError) Error() string {
-	return fmt.Sprintf("read %s's workspace: %v: pod %s: %s", e.Issue, ErrNoWorkspaceReader, e.PodUID, strings.Join(e.Evidence, "; "))
-}
-
-func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
-
-type WorkspaceWork struct {
-	Head          string
-	Changed       bool
-	Commits       []string
-	Count         int
-	PodUID        string
-	MergedHeads   []string
-	OriginHeld    []string
-	SideHeadsRead bool
-}
-
-func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
-
-func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
-	scope := shimwire.ReadScope(allHeads)
-	if err != nil {
-		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-			"workspaceReadError", err.Error()}
-	}
-	found := "found no work"
-	if work.HoldsWork() {
-		found = "found work"
-	}
-	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
-		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
-}
-
-var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
-
-func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
-	if err := answer.Validate(); err != nil {
-		return WorkspaceWork{}, "", err
-	}
-	if !answer.OK {
-		return WorkspaceWork{}, answer.Error, nil
-	}
-	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
-		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
-	}
-	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count,
-		SideHeadsRead: answer.SideHeads || answer.AllHeads}, "", nil
 }
 
 type KeptPodStart func(ctx context.Context, issue, podUID string, keptSince time.Time) error

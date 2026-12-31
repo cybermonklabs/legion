@@ -107,9 +107,9 @@ func (f *branchFixture) runner() func(args ...string) (string, error) {
 
 func (f *branchFixture) work() []string {
 	f.t.Helper()
-	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, f.t.TempDir(), nil)
+	_, _, work, err := readWorkOf(f.runner(), f.jj, f.ws, f.t.TempDir())
 	if err != nil {
-		f.t.Fatalf("ReadWork: %v", err)
+		f.t.Fatalf("read the work: %v", err)
 	}
 	return work
 }
@@ -234,7 +234,7 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 			t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
 		}
 		if counted := f.work(); !slices.Contains(counted, work) {
-			t.Fatalf("the work ReadWork counts after the refusal is %v, want %s in it", counted, work)
+			t.Fatalf("the work the read counts after the refusal is %v, want %s in it", counted, work)
 		}
 	}
 
@@ -267,7 +267,7 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 			t.Fatalf("StartAtBranch = %+v with the working copy's parents %q, want a move from %s to %s", started, f.read("parents(@)"), old, merged)
 		}
 		if counted := f.work(); !slices.Contains(counted, kept) {
-			t.Fatalf("the work ReadWork counts after the move is %v, want the bookmarked commit %s in it", counted, kept)
+			t.Fatalf("the work the read counts after the move is %v, want the bookmarked commit %s in it", counted, kept)
 		}
 	})
 }
@@ -301,7 +301,7 @@ func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
 		t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
 	}
 	if edit, counted := f.workingCopy(), f.work(); !slices.Contains(counted, edit) {
-		t.Fatalf("the work ReadWork counts after the refusal is %v, want the edited working copy %s in it", counted, edit)
+		t.Fatalf("the work the read counts after the refusal is %v, want the edited working copy %s in it", counted, edit)
 	}
 }
 
@@ -645,7 +645,7 @@ func TestStartAtBranchMovesPastAnotherWorkspacesWorkingCopy(t *testing.T) {
 		t.Fatalf("the working copy's parent is %q after the move, want main's head %s", got, merged)
 	}
 	if counted := f.work(); !slices.Contains(counted, otherWC) {
-		t.Fatalf("the work ReadWork counts after the move is %v, want the other workspace's working copy %s in it", counted, otherWC)
+		t.Fatalf("the work the read counts after the move is %v, want the other workspace's working copy %s in it", counted, otherWC)
 	}
 }
 
