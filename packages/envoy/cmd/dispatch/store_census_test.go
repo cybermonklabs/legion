@@ -85,7 +85,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
 	waitForTheBlockIndex(t, databaseURL)
-	addressTheWriterRole(t, now)
+	addressTheWriterRole(t, now, databaseURL)
 	addressALongRole(t, now)
 	deleteABlockThroughThisBuild(t, ctx, now, databaseURL)
 
@@ -510,11 +510,51 @@ func addressTheRole(t *testing.T, server *dispatchProcess, issue, role string) {
 	server.mention(t, issue, "A comment on the routed issue, so the role is a destination.")
 }
 
-func addressTheWriterRole(t *testing.T, server *dispatchProcess) {
+func addressTheWriterRole(t *testing.T, server *dispatchProcess, databaseURL string) {
 	t.Helper()
 	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role only this build writes",
 		"# Writer role\n\nAn issue this build routes, after the backfill, to a role no older build addressed.\n")
 	addressTheRole(t, server, issue, censusWriterRole)
+	route := "role:" + censusWriterRole
+	requireTheRoute(t, server, issue, route)
+	waitForTheRouteToPublish(t, server, databaseURL, issue, route)
+}
+
+func requireTheRoute(t *testing.T, server *dispatchProcess, issue, route string) {
+	t.Helper()
+	answer := server.call(t, http.MethodGet, "/api/v1/issues/"+issue, "", http.StatusOK)
+	var read struct {
+		Route *string `json:"route"`
+	}
+	if err := json.Unmarshal(answer, &read); err != nil {
+		t.Fatalf("read %s back from this build: %v: %s", issue, err, answer)
+	}
+	if read.Route == nil || *read.Route != route {
+		held := "no route"
+		if read.Route != nil {
+			held = strconv.Quote(*read.Route)
+		}
+		t.Fatalf("this build reads %s back with %s, want %q: the final census would compare no role this build wrote", issue, held, route)
+	}
+}
+
+func waitForTheRouteToPublish(t *testing.T, server *dispatchProcess, databaseURL, issue, route string) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	conn := censusConnect(t, reading, databaseURL)
+	reads := 0
+	testwait.Until(t, fmt.Sprintf("this build's outbox to publish the issue.updated event that routes %s to %s, and with it the role and its page", issue, route), func() (withOutput[string], bool) {
+		reads++
+		var published bool
+		if err := conn.QueryRow(reading, `
+			select exists (select 1 from events where type = 'issue.updated' and issue_key = $1
+			               and payload->>'route' = $2 and published_at is not null)
+		`, issue, route).Scan(&published); err != nil {
+			t.Fatalf("read the publication of the route of %s to %s: %v", issue, route, err)
+		}
+		return readWith(fmt.Sprintf("the route of %s to %s published=%t; this build's output:", issue, route, published), server.Output), published
+	})
+	t.Logf("this build's outbox published the route of %s to %s after %d read(s)", issue, route, reads)
 }
 
 var censusLongRole = strings.Repeat("r", 1400)
