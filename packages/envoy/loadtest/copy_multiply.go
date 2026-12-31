@@ -63,9 +63,11 @@ const (
 	copyStepBuildIndex  = "buildindex"
 	copyStepNumbers     = "numbers"
 	copyStepRebuild     = "rebuild"
+	copyStepSettle      = "settle"
 	copyStepConstraints = "constraints"
 	copyStepSearch      = "search-items"
 	copyStepCoverage    = "coverage"
+	copyStepCoverageAt  = "coverage at"
 	copyStepOwed        = "owed"
 	copyStepSeed        = "seed"
 	copyStepTrees       = "trees"
@@ -1038,11 +1040,19 @@ where e.kind = 'issue' and e.id = m.new_key and own.hash <> e.content_hash`
 // own text, which names their own keys, addresses and ids. With their source's hash the server would
 // make a new vector of each such replica. A replica whose source owes a vector keeps owing it. The
 // step runs before the vector indexes are built, since content_hash and embedded_hash stand in their
-// predicates, so each row would enter them again.
+// predicates, so each row would enter them again. The trigger that is off meanwhile refreshes the
+// coverage of each issue of the update, under an advisory lock for each until the transaction ends,
+// more than a server has room for. The rebuild refreshes every issue.
 func (mp *copyMultiplier) hashIssueTexts(ctx context.Context) error {
 	if _, err := mp.runStep(ctx, copyStepIssueHashes, "", 0, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, copyIssueHashes)
-		return err
+		resume, err := pauseTriggers(ctx, tx, []string{"search_coverage_embeddings_update"}, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, copyIssueHashes); err != nil {
+			return err
+		}
+		return resume()
 	}); err != nil {
 		return fmt.Errorf("give the replicas' issues the hash of their own text: %w", err)
 	}
@@ -2015,6 +2025,35 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	if err != nil || done {
 		return err
 	}
+	if err := mp.settle(ctx); err != nil {
+		return err
+	}
+	at, err := mp.refreshCoverage(ctx)
+	if err != nil {
+		return fmt.Errorf("refresh each issue's search coverage state: %w", err)
+	}
+	var ended time.Time
+	if _, err := mp.runStep(ctx, copyStepRebuild, "", 0, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, done_at, record)
+			values ($1, $2, '', 0, clock_timestamp(), jsonb_build_object('started_at', $3::timestamptz, 'issues', $4::bigint))
+			on conflict (copy_id, step, table_name, replica) do update set done_at = excluded.done_at, record = excluded.record
+			returning done_at`, mp.progress.copyID, copyStepCoverage, at.StartedAt, at.Issues).Scan(&ended); err != nil {
+			return fmt.Errorf("write copy progress %s: %w", copyStepCoverage, err)
+		}
+		return restoreOwedQueues(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds)
+	}); err != nil {
+		return err
+	}
+	newLogger("copy").Printf("%s: refreshed the search coverage state of %d issues in %s, from %s to %s", copyStepCoverage, at.Issues,
+		ended.Sub(at.StartedAt).Round(time.Millisecond), at.StartedAt.UTC().Format(time.RFC3339Nano), ended.UTC().Format(time.RFC3339Nano))
+	return nil
+}
+
+func (mp *copyMultiplier) settle(ctx context.Context) error {
+	done, err := mp.progress.done(ctx, copyStepSettle, "", 0)
+	if err != nil || done {
+		return err
+	}
 	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
 		return err
 	}
@@ -2025,55 +2064,68 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	if err := truncateNonKeptTables(ctx, mp.db.Pool, filled...); err != nil {
 		return fmt.Errorf("empty omit, derived and cache tables after the multiply: %w", err)
 	}
-	tx, err := mp.db.Pool.Begin(ctx)
-	if err != nil {
-		return err
+	_, err = mp.runStep(ctx, copyStepSettle, "", 0, func(tx pgx.Tx) error {
+		if err := rebuildDeltaSearch(ctx, tx, versions.SearchOf("t")+" is null"); err != nil {
+			return fmt.Errorf("replicas: %w", err)
+		}
+		if err := settleDocuments(ctx, tx); err != nil {
+			return err
+		}
+		if err := settlePersonAnswers(ctx, tx); err != nil {
+			return err
+		}
+		if err := settleNewerTables(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
+			return fmt.Errorf("name the documents owing a compaction: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into task_progress_owed (issue_key) select i.key from issues i where `+docs.TaskProgressDrift); err != nil {
+			return fmt.Errorf("owe the issues whose task count is drift: %w", err)
+		}
+		return nil
+	})
+	return err
+}
+
+// copyCoverageBatch bounds the issues of one transaction of the refresh, which holds an advisory lock
+// for each until it ends. A server's lock table has far less room than a copy has issues.
+const copyCoverageBatch = 200
+
+// copyCoverageAt is how far the refresh is: every issue up to Last is done.
+type copyCoverageAt struct {
+	Last      string    `json:"last"`
+	StartedAt time.Time `json:"started_at"`
+	Issues    int64     `json:"issues"`
+}
+
+func (mp *copyMultiplier) refreshCoverage(ctx context.Context) (copyCoverageAt, error) {
+	var at copyCoverageAt
+	if err := mp.db.Pool.QueryRow(ctx, `select coalesce(max(record->>'last'), ''), coalesce(max((record->>'started_at')::timestamptz), clock_timestamp()),
+		coalesce(max((record->>'issues')::bigint), 0) from public.loadtest_copy_progress where copy_id = $1 and step = $2`,
+		mp.progress.copyID, copyStepCoverageAt).Scan(&at.Last, &at.StartedAt, &at.Issues); err != nil {
+		return at, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := rebuildDeltaSearch(ctx, tx, versions.SearchOf("t")+" is null"); err != nil {
-		return fmt.Errorf("replicas: %w", err)
+	for {
+		var refreshed int64
+		if err := pgx.BeginFunc(ctx, mp.db.Pool, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `select count(*), coalesce(max(key), $1) from (select key, search_coverage_issue_refresh(key)
+				from (select key from issues where key > $1 order by key limit $2) batch order by key) refreshed`, at.Last, copyCoverageBatch).Scan(&refreshed, &at.Last); err != nil {
+				return err
+			}
+			at.Issues += refreshed
+			record, err := json.Marshal(at)
+			if err != nil {
+				return err
+			}
+			return mp.progress.markRaw(ctx, tx, copyStepCoverageAt, "", 0, record)
+		}); err != nil {
+			return at, err
+		}
+		if refreshed < copyCoverageBatch {
+			return at, nil
+		}
 	}
-	if err := settleDocuments(ctx, tx); err != nil {
-		return err
-	}
-	if err := settlePersonAnswers(ctx, tx); err != nil {
-		return err
-	}
-	if err := settleNewerTables(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
-		return fmt.Errorf("name the documents owing a compaction: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `insert into task_progress_owed (issue_key) select i.key from issues i where `+docs.TaskProgressDrift); err != nil {
-		return fmt.Errorf("owe the issues whose task count is drift: %w", err)
-	}
-	var started, ended time.Time
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
-		return err
-	}
-	var refreshed int64
-	if err := tx.QueryRow(ctx, `select count(*) from (select search_coverage_issue_refresh(key) from issues order by key) refreshed`).Scan(&refreshed); err != nil {
-		return fmt.Errorf("refresh each issue's search coverage state: %w", err)
-	}
-	if err := tx.QueryRow(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, done_at, record)
-		values ($1, $2, '', 0, clock_timestamp(), jsonb_build_object('started_at', $3::timestamptz, 'issues', $4::bigint))
-		on conflict (copy_id, step, table_name, replica) do update set done_at = excluded.done_at, record = excluded.record
-		returning done_at`, mp.progress.copyID, copyStepCoverage, started, refreshed).Scan(&ended); err != nil {
-		return fmt.Errorf("write copy progress %s: %w", copyStepCoverage, err)
-	}
-	if err := restoreOwedQueues(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds); err != nil {
-		return err
-	}
-	if err := mp.progress.mark(ctx, tx, copyStepRebuild, "", 0, nil); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	newLogger("copy").Printf("%s: refreshed the search coverage state of %d issues in %s, from %s to %s", copyStepCoverage, refreshed,
-		ended.Sub(started).Round(time.Millisecond), started.UTC().Format(time.RFC3339Nano), ended.UTC().Format(time.RFC3339Nano))
-	return nil
 }
 
 func (mp *copyMultiplier) loadRemapper(ctx context.Context) error {

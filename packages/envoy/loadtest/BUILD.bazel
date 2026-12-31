@@ -2007,6 +2007,37 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_coverage_test.go
+# gazelle:exclude copy_many_issues_test.go
+# keep
+go_test(
+    name = "loadtest_copy_coverage_test",
+    size = "medium",
+    srcs = [
+        "copy_coverage_test.go",
+        "copy_many_issues_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude copy_source_fills_test.go
 # keep
 go_test(
@@ -2893,6 +2924,7 @@ go_test(
 # gazelle:exclude search_replacement_test.go
 # gazelle:exclude search_pool_file_test.go
 # gazelle:exclude server_routes_test.go
+# gazelle:exclude copy_lock_room_test.go
 # gazelle:exclude copy_marked_seed_test.go
 # gazelle:exclude failover_gates_test.go
 # gazelle:exclude failover_rules_test.go
@@ -2906,6 +2938,8 @@ go_test(
     srcs = [
         "api_transport_test.go",
         "copied_fixture_test.go",
+        "copy_lock_room_test.go",
+        "copy_many_issues_test.go",
         "copy_marked_seed_test.go",
         "copy_protocol_test.go",
         "copy_reserved_kinds_test.go",
@@ -3199,6 +3233,27 @@ _FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
         ("loadtest_failover_schedule_later_test", "TestAScheduledFailoverRunShowsAServerThatFailsAgainWithinItsWindow"),
     ]
 ]
+
+# keep
+go_tagged_test(
+    name = "loadtest_copy_lock_room_test",
+    size = "small",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(["TestACopyOfMoreIssuesThanTheServerHasRoomForLocksEnds"]),
+    ],
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    services = [],
+    tag = "failover",
+)
 
 # keep
 go_test_part(
