@@ -28,10 +28,6 @@ func RereadOn(w *Watcher, kv bus.KeyValue, generation uint64) error {
 	return w.watch(context.Background(), kv, generation)
 }
 
-func TakeWithinAfter[T any](ctx context.Context, c <-chan T, ended func()) (T, bool) {
-	return takeWithinAfter(ctx, c, ended)
-}
-
 // Waiting reports whether w's current read waits past its scan's end for its consumer to deliver
 // the newest record of its keys, or the keys it is owed: from when the wait is armed until it ends.
 func Waiting(w *Watcher) bool {

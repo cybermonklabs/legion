@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -559,5 +560,28 @@ func reviewSequences() []sequence {
 					stepEnd(4, StepRecord{Task: "d", Place: 3, Role: "checker", Claim: "LEG-7/checker", Entry: 1, Result: ResultFailed, ReturnedTo: 2, Commit: "h2"})}},
 			},
 		},
+	}
+}
+
+func TestADeletionOfTheBranchIsNoCodeOnItsWayInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		sha  string
+		want roundOutcome
+	}{
+		{strings.Repeat("0", 40), roundApproved},
+		{strings.Repeat("0", 64), roundApproved},
+		{strings.Repeat("0", 39), roundOpen},
+		{strings.Repeat("0", 41), roundOpen},
+		{strings.Repeat("0", 63), roundOpen},
+		{strings.Repeat("0", 65), roundOpen},
+		{strings.Repeat("a", 40), roundOpen},
+		{strings.Repeat("a", 64), roundOpen},
+	} {
+		pr := PullRequest{State: PullRequestOpen, Head: "h1", MergeState: MergeStateClean,
+			Pushes: []Push{{Before: "h1", SHA: tc.sha}}}
+		if got := pullRound(200, Row{Commit: "h1"}, approved("h1"), &pr, true); got.outcome != tc.want {
+			t.Errorf("review with stored push %q = %v; want %v", tc.sha, got.outcome, tc.want)
+		}
 	}
 }
