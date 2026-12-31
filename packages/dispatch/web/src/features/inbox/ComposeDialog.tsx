@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 
-import type { WriteMethod } from "../../api/client";
+import { goesUnderKey, type WriteMethod } from "../../api/client";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
@@ -72,7 +72,12 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  retryNote,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
@@ -131,10 +136,13 @@ function refusalWords(
   method: WriteMethod
 ): string {
   const { made, what } = SEND_KIND_WORDS[kind];
-  const note = stoppedWriteNote(what, made, { method, stopped: refusal });
-  if (refusal instanceof SendStoppedError) return note;
+  if (refusal instanceof SendStoppedError) {
+    return stoppedWriteNote(what, made, { method, stopped: refusal });
+  }
   const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  return endedWithoutVerdict(refusal) ? `${refused}. ${note}` : refused;
+  if (!endedWithoutVerdict(refusal)) return refused;
+  const anew = retryNote(goesUnderKey({ method }), refusal, made);
+  return `${refused}. ${stoppedWriteNote(what, made, { anew })}`;
 }
 
 type Outcome =

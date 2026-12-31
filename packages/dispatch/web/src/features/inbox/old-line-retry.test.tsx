@@ -28,6 +28,7 @@ import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerAskInput } from "./answer-ask";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
@@ -174,6 +175,30 @@ const cardOf = (ask: InboxRow) => () => (
   <AskCard ask={ask} getAskThread={async () => readOf(ask)} initialThread={readOf(ask)} />
 );
 
+const requestCard = (ask: InboxRow, version: number) => () => (
+  <AskCard
+    approvalFoot={({ held, note }) => (
+      <ApprovalRequestReview
+        artifact={artifact}
+        ask={ask}
+        documents={[{ artifact, document: { ...document4, version }, state: "awaiting" }]}
+        held={held}
+        note={note}
+        onAnswered={() => undefined}
+      />
+    )}
+    ask={ask}
+    documents={null}
+    getAskThread={async () => readOf(ask)}
+    head={{
+      issue: { status: "in_progress", title: "Ship it" },
+      priority: { priority: null, priority_from: null, resolved_priority: null },
+    }}
+    headFrame={AskCardHeadFrame}
+    initialThread={readOf(ask)}
+  />
+);
+
 const PLACES = {
   "the card of a question": {
     draw: onItsOwn(cardOf(approval)),
@@ -194,14 +219,7 @@ const PLACES = {
     shows: place,
   },
   "the approval of several documents": {
-    draw: onItsOwn(() => (
-      <ApprovalRequestReview
-        artifact={artifact}
-        ask={approval}
-        documents={[{ artifact, document: document4, state: "awaiting" }]}
-        onAnswered={() => undefined}
-      />
-    )),
+    draw: onItsOwn(requestCard(approval, 4)),
     line: requestBefore,
     sent: answers,
     shows: place,
@@ -256,8 +274,8 @@ async function onPlace(
 
 function shown(part: HTMLElement): unknown {
   const copy = part.cloneNode(true) as HTMLElement;
-  for (const discard of within(copy).queryAllByRole("button", { name: "Discard" })) {
-    discard.parentElement?.remove();
+  for (const button of copy.querySelectorAll("button")) {
+    if (button.textContent === "Discard") button.parentElement?.remove();
   }
   return {
     checked: [...part.querySelectorAll<HTMLInputElement>("input")].map(({ checked }) => checked),
@@ -507,16 +525,8 @@ const newVersion: InboxRow = {
 };
 
 const PAGES = {
-  "the approval of several documents": (moved) => (
-    <ApprovalRequestReview
-      artifact={artifact}
-      ask={moved ? newVersion : approval}
-      documents={[
-        { artifact, document: { ...document4, version: moved ? 5 : 4 }, state: "awaiting" },
-      ]}
-      onAnswered={() => undefined}
-    />
-  ),
+  "the approval of several documents": (moved) =>
+    requestCard(moved ? newVersion : approval, moved ? 5 : 4)(),
   "the card of a question": (moved) => cardOf(moved ? newVersion : approval)(),
   "the chip beside a title": (moved) => (
     <ApprovalChip
@@ -605,6 +615,7 @@ test("findings on an Approve of the Inbox whose document got a newer version sta
   const asks = mockAskReads([approval, other]);
   const issues = mockIssueReads();
   const documents = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const versions = spyOn(api, "getArtifactVersion").mockReturnValue(never());
   const refused = Promise.withResolvers<never>();
   const sent = answers().mockImplementation(() => refused.promise);
   const client = signedInClient();
@@ -613,12 +624,13 @@ test("findings on an Approve of the Inbox whose document got a newer version sta
   const user = userEvent.setup();
   try {
     await screen.findByTestId("inbox-pane");
-    await user.click(await within(pane()).findByRole("radio", { name: "Approve" }));
-    await user.click(button(pane(), "Answer"));
+    const approve = await within(pane()).findByRole("button", { name: "Approve" });
+    await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(approve);
     await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
     inbox.mockResolvedValue([newVersion, other]);
     asks.mockImplementation(async (id) => readOf(id === "ask-a" ? newVersion : other));
-    await act(() => client.invalidateQueries());
+    await act(async () => void client.invalidateQueries());
     await act(async () => refused.reject(specFormRefusal()));
     const said = specFormRefusalBody.refusal;
     await waitFor(() => expect(pane().textContent).toContain(said));
@@ -629,11 +641,12 @@ test("findings on an Approve of the Inbox whose document got a newer version sta
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(pane().textContent).toContain("Approve the plan?"));
     expect(pane().textContent).toContain(said);
-    expect(within(pane()).getByRole("radio", { name: "Approve" })).toBeChecked();
+    expect(button(pane(), "Approve")).toBeInTheDocument();
+    expect(within(pane()).queryByRole("button", { name: "Send request for changes" })).toBeNull();
   } finally {
     page.unmount();
     writesOf(client).clear();
     width();
-    for (const mock of [inbox, asks, issues, documents]) mock.mockRestore();
+    for (const mock of [inbox, asks, issues, documents, versions]) mock.mockRestore();
   }
 });
