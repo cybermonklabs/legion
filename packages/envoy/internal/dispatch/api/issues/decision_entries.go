@@ -38,9 +38,9 @@ type decisionEntry struct {
 
 	Question     *string                             `json:"question"`
 	Options      []displaymodel.AskOptionRead        `json:"options"`
-	Urgency      *string                             `json:"urgency"`
+	Urgency      *string                             `json:"urgency" closedset:"urgency"`
 	Multiple     *bool                               `json:"multiple"`
-	AnswerState  *string                             `json:"answer_state"`
+	AnswerState  *string                             `json:"answer_state" closedset:"ask_state"`
 	Answer       *string                             `json:"answer"`
 	AnswerTree   displaymodel.DisplayTree            `json:"answer_tree,omitempty"`
 	Selected     []string                            `json:"selected"`

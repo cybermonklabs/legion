@@ -8,6 +8,12 @@
       ]
     },
     "answer_state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved",
+        null
+      ],
       "type": [
         "null",
         "string"
@@ -227,6 +233,13 @@
       ]
     },
     "urgency": {
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking",
+        null
+      ],
       "type": [
         "null",
         "string"
