@@ -114,13 +114,37 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
 		return false, err
 	}
+	members := memberRowsOf(staging.Members)
+	// A member whose GitHub facts hold no rules (null) has no facts the window can judge now: a
+	// ruleset wake drops them until a readiness read under the rules GitHub applies now, as does a
+	// read whose rules read failed. The judgment the bot holds read them under rules that may have
+	// changed, so no staging starts until the window judges the member again. Nor does one start
+	// where a member's facts of the judged rules' branch were read again under rules of another
+	// Version (HeldRulesVersion) since the judgment: the judgment chose the group by other facts.
+	// The members' facts rows stay locked shared, in key order as the wake locks them, until the
+	// start commits: a wake that commits first is read here, and one that commits after waits for
+	// the start.
+	var unread bool
+	if err = tx.QueryRow(ctx, `with held as (
+			select f.github_readiness ? 'rules' and (f.github_readiness->'rules' = 'null'::jsonb
+				or $4 <> '' and f.github_readiness->'rules'->>'ref' = $3
+					and f.github_readiness->'rules'->'checks'->>'Version' is distinct from $4) as unread
+			from pull_request_window_facts f
+			where f.repo = lower($1) and f.number in (select (m->>'number')::int from jsonb_array_elements($2::jsonb) m)
+			order by f.number for share of f)
+		select coalesce(bool_or(unread), false) from held`,
+		staging.Repo, members, staging.HeldRulesRef, staging.HeldRulesVersion).Scan(&unread); err != nil || unread {
+		return false, err
+	}
 	if staging.RequireCurrentGroup {
+		// The group must be the current judgment's, and the starting bot must hold that judgment:
+		// it compared the rules of the judgment it holds with the rules GitHub applies now.
 		var current bool
-		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement
+		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement and j.judgement = $2
 			and coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
 			join merge_bot_judgements j on j.repo=d.repo
-			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&current)
+			where d.repo=$1 for share of d,p,j`, staging.Repo, staging.HeldJudgement).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -158,7 +182,6 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
-	members := memberRowsOf(staging.Members)
 	var deadline any
 	if at, ok := ctx.Deadline(); ok {
 		deadline = at

@@ -413,11 +413,45 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	cost := &windowPassCost{}
-	cost.rememberReadinessRules(repo, windowRulesRead{branch: "main"}, nil, windowTestStart, time.Time{})
+	cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, nil, windowTestStart)
 	r := &WindowReconcile{}
 	got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
 	if got.HeadChecks != nil || !strings.Contains(cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_head_checks"], "wrong-head") {
 		t.Fatalf("mismatched commit: checks = %+v, unread causes = %v", got.HeadChecks, cost.unread)
+	}
+}
+
+// A pull request's facts keep only rules read before GitHub answered them: rules read after them
+// may be newer than the rules the facts answer, and would let them pass as current. Such facts keep
+// no rules, and say why.
+//
+// Fails where a read keeps rules whose read started after the query of the facts.
+func TestReadinessKeepsNoRulesReadAfterThePullRequestFacts(t *testing.T) {
+	t.Parallel()
+	const name = "acme/widgets"
+	repo, err := settingRepo(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := readinessTestSubject(t, readinessTestPull("MERGEABLE", "base"))
+	for _, row := range []struct {
+		name  string
+		read  time.Time
+		rules bool
+	}{
+		{"rules read after the facts", windowTestStart.Add(time.Millisecond), false},
+		{"control: rules read before the facts", windowTestStart.Add(-time.Millisecond), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cost := &windowPassCost{}
+			cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, nil, row.read)
+			r := &WindowReconcile{}
+			got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+			cause := cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_rules"]
+			if got == nil || (got.Rules != nil) != row.rules || row.rules == strings.Contains(cause, "read after the pull request's facts") {
+				t.Fatalf("facts %+v, unread cause %q; want rules kept %t", got, cause, row.rules)
+			}
+		})
 	}
 }
 
@@ -543,7 +577,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"status", "policy", "review_change"} {
+	for _, kind := range []string{"status", "review_change"} {
 		t.Run(kind, func(t *testing.T) { testRepairOfAnEventWhileCensusWaits(t, kind) })
 	}
 	t.Run("label_only", testLabelOnlyDeliveryKeepsTheObservation)
@@ -575,9 +609,6 @@ func testRepairOfAnEventWhileCensusWaits(t *testing.T, kind string) {
 			"id": 31, "sha": "head-7", "context": "ci-ok", "state": "pending", "created_at": "2026-09-03T12:03:00Z",
 			"repository": map[string]any{"full_name": "acme/widgets"},
 		})
-	case "policy":
-		unread = "rules"
-		e = readinessPolicy(t, "ci-new")
 	case "review_change":
 		unread = "review"
 		e = windowBodyEnvelope(t, "review", "pr.7.review", "pull_request_review",
@@ -1054,8 +1085,6 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	switch kind {
 	case "review_change":
 		fresh["reviewDecision"] = "CHANGES_REQUESTED"
-	case "policy":
-		fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	case "status":
 		fresh["statusCheckRollup"] = map[string]any{
 			"commit": map[string]any{"oid": "head-7"},

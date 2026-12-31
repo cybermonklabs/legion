@@ -279,8 +279,6 @@ const (
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
-	readinessPolicyExclusive      = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
-	readinessPolicyShared         = `select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
 	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
@@ -728,13 +726,6 @@ var (
 		KeyCapturedAt: "d53d2670",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowBaseSQL}},
 	}
-	MergeWindowReadinessPolicy = Row{
-		Name: "merge-window-readiness-policy", Key: single(extendedHash("merge-window-readiness-policy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One repository's GitHub readiness policy: a policy write's fence holds it exclusive, and a readiness write (a status's recent check run and a subject's store) holds it shared, so each readiness write reads the policy whole.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "5a587ea0",
-		Statements:    []Statement{{Exclusive, Transaction, readinessPolicyExclusive}, {Shared, Transaction, readinessPolicyShared}},
-	}
 	MergeWindowReadinessCheck = Row{
 		Name: "merge-window-readiness-check", Key: single(extendedHash("merge-window-readiness-check:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The recorded GitHub readiness check runs of one commit of a repository: a status's write of a recent check run, and a subject's read of the check runs of its head and merge commit, which takes the two commits' keys in order.",
@@ -788,7 +779,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 

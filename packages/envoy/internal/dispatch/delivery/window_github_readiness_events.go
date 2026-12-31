@@ -434,14 +434,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if sha == "" || number <= 0 {
 			return nil
 		}
-	case "policy":
-		if err := recordReadinessPolicy(ctx, tx, source); err != nil {
-			return err
-		}
 	case "status":
-		if err := lockReadinessPolicyShared(ctx, tx, source.repo); err != nil {
-			return err
-		}
 		if s := source.readinessStatus; s.Run > 0 {
 			if err := recordRecentReadinessCheck(ctx, tx, source.repo, *s); err != nil {
 				return err
@@ -451,13 +444,17 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	default:
 		return nil
 	}
-	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
+	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
+	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
+	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
+	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
+	// the intake keeps every status, as it does where no rules are known.
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
-			case when proof.bootstrap then w.required_checks end,
-			case when proof.bootstrap then w.required_check_apps end
+			case when proof.bootstrap and w.reviews_read then w.required_checks end,
+			case when proof.bootstrap and w.reviews_read then w.required_check_apps end
 		from pull_request_window_facts f
 		cross join lateral (
 			select f.github_readiness->>'head' as head,
@@ -466,15 +463,10 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
 			then f.github_readiness end as observation) v
 		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
-		cross join (
-			select max(recorded_at) as at from merge_window_readiness_policy_fences
-			where repo = $1 and $5 <> ''
-		) witness
 		cross join lateral (
 			select coalesce(v.observation->'rules'->>'ref' =
-				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref) and
-				((v.observation->'rules'->>'policy_at')::timestamptz is not distinct from witness.at), false) as verified,
-				(f.github_readiness is null and witness.at is null and w.merge_queue is not null and exists (
+				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref), false) as verified,
+				(f.github_readiness is null and w.merge_queue is not null and exists (
 					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
 					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
 				)) as bootstrap
@@ -484,7 +476,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
 		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
 			case when proof.verified then v.observation->'rules'->'required' ? $5
-				when proof.bootstrap then $5 = any(w.required_checks)
+				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
 				else true end))
 		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
 	if err != nil {
@@ -544,10 +536,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if h.o != nil {
 				h.o.Review = ""
 				h.o.NonCandidate = false
-			}
-		case "policy":
-			if h.o != nil {
-				h.o.Rules = nil
 			}
 		case "checks":
 			if h.o == nil {

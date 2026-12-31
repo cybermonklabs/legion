@@ -50,34 +50,52 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	}()
 	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
 		Pass: func(ctx context.Context) time.Time {
-			var more bool
+			var next time.Time
 			served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
 				var err error
-				more, err = r.refreshGitHubReadiness(ctx)
+				next, err = r.refreshGitHubReadiness(ctx)
 				if err != nil && ctx.Err() == nil {
 					r.logger.Error("dispatch: merge window readiness repair", "error", err)
 				}
 			})
-			if more || !served {
+			if !served {
 				return r.clock.Now().Add(windowWakeGap)
 			}
-			return time.Time{}
+			return next
 		},
 	})
 	return ordinary
 }
 
-func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, error) {
+// refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
+// again: soon where more stays owed than one run reads, or a landing member's read did not cover
+// it; at the end of the settle margin of a ruleset wake (mergewindow.RulesSettle) where one waits
+// for it, since no read stores facts until then (storeReadinessSubject); windowReadinessRetryAfter
+// after a run that failed or left a pull request's read uncovered, whose facts then stay owed
+// (Retry) with no wake to come; and never (zero) where nothing is owed.
+func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	cost := windowPassCost{lane: githubapp.GraphQLTargeted, queryShare: windowReadinessEventShare}
 	var errs []error
 	more := false
+	var settleAt time.Time
 	for _, full := range r.readiness {
 		repo, err := settingRepo(full)
 		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		var wait float64
+		if err := r.pool.QueryRow(ctx, `select coalesce(extract(epoch from
+			max(recorded_at) + $2::float8 * interval '1 second' - clock_timestamp()), 0)::float8
+			from merge_window_readiness_policy_fences where repo = $1`, full, mergewindow.RulesSettle.Seconds()).Scan(&wait); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if wait > 0 {
+			settleAt = earlierOf(settleAt, r.clock.Now().Add(time.Duration(wait*float64(time.Second))))
 			continue
 		}
 		rows, err := r.pool.Query(ctx, `with landing as (`+windowReadinessLandingMembers+`)
@@ -87,6 +105,8 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			left join landing l on l.number = f.number and l.head = h.head_sha
 			where f.repo = $1 and (
 				f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
+				or (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
+					>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
 				or f.github_readiness_fence->>'retry' = 'true'
 				or l.number is not null and h.base_ref = w.default_branch and (
 					f.github_readiness->>'base' is distinct from w.base_sha
@@ -118,6 +138,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			errs = append(errs, err)
 			continue
 		}
+		r.readinessRulesFirst(cost.requests.Observe(ctx, repo.full), scope, numbers[:n], &cost)
 		for start := 0; start < n; start += windowReadinessCheckBatch {
 			end := min(n, start+windowReadinessCheckBatch)
 			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[start:end], nil, &cost)
@@ -137,5 +158,15 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 		more = more || len(due) > n
 	}
 	r.logUnread(&cost)
-	return more, errors.Join(errs...)
+	if more {
+		settleAt = earlierOf(settleAt, r.clock.Now().Add(windowWakeGap))
+	}
+	if len(errs) > 0 {
+		settleAt = earlierOf(settleAt, r.clock.Now().Add(windowReadinessRetryAfter))
+	}
+	return settleAt, errors.Join(errs...)
 }
+
+// windowReadinessRetryAfter is how long the readiness repair waits to read again facts that a run
+// failed to read or left uncovered.
+const windowReadinessRetryAfter = time.Minute
