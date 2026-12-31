@@ -525,7 +525,7 @@ func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *IssueWrite
 	call.Close.cancelled, call.Close.Record = false, nil
 	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
 	if err == nil && read != nil {
-		s.settleCheckDefectsOf(ctx, call.Key, read.checks)
+		s.settleCheckDefectsOf(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
 	}
 	if err != nil || !read.readsExactBranches() {
 		return read, err
