@@ -257,8 +257,12 @@ answered() {
   fault disk >"$dir/disk-after.json" && refusals "$dir/disk-after.json" || return 1
   jq -e 'all(.reports[]; .answer != null)' "$dir/disk-after.json" >/dev/null
 }
+# A refusal leaves the disk at the end of its turn, and the architect hears of it only then.
+looked() { fault disk >"$dir/disk-last.json" && refusals "$dir/disk-last.json" && fault told >"$dir/told.json"; }
+heard() { looked && jq -e --slurpfile told "$dir/told.json" 'length as $n | all($told[0].architect, $told[0].worker; length == $n)' "$dir/refused.json" >/dev/null; }
 moved() { fault disk >"$dir/disk-end.json" && jq -e --slurpfile before "$dir/disk-before.json" '.pod != $before[0].pod and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
 
+[ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' faulty=''
 finish() {
   local status=$?
@@ -289,10 +293,14 @@ faulty=''
 within 900 "every saved report has its answer" answered || true
 work_now "$dir/after.json" || unknown "Dispatch cannot be read after the fault"
 if [ "$case" = replaced ]; then within 1800 "the pod is replaced" moved || true; fi
-sleep 120
+end=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$end" ]; do
+  looked || true
+  sleep 5
+done
+if [ "$case" = refused ]; then within 900 "each refusal was told" heard || true; fi
 work_now "$dir/later.json" || unknown "Dispatch cannot be read after the fault"
-if ! { fault disk >"$dir/disk-last.json" && refusals "$dir/disk-last.json"; }; then unknown "the pod's disk cannot be read"; fi
-fault told >"$dir/told.json" || unknown "nobody can read what the agents were told"
+looked || unknown "nobody can read the pod's disk or what the agents were told"
 
 wrong=$(judge "$case" "$dir") || unknown "the observations cannot be read"
 case $wrong in
