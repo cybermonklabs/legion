@@ -806,6 +806,7 @@ filegroup(
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
+        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -1596,33 +1597,51 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ],
 )
 
-bun_script_test(
-    name = "e2e_going_agent",
-    size = "small",
-    before = _SEALED_BROWSER_BEFORE,
-    command = _BUILT + ["e2e/going-card-ci.sh"],
-    data = _BUILT_DATA + [
-        "e2e/going-agent-answer.e2e.ts",
-        "e2e/going-answer.e2e.ts",
-        "e2e/going-card-ci.sh",
-        ":e2e_harness_data",
-        ":layout_postgres_template",
-    ],
-    directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
-)
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        before = _SEALED_BROWSER_BEFORE,
+        command = _BUILT + [
+            "e2e/going-card-ci.sh",
+            models,
+        ],
+        data = _BUILT_DATA + specs + [
+            "e2e/going-card-ci.sh",
+            ":e2e_harness_data",
+            ":layout_postgres_template",
+        ],
+        directory = "packages/dispatch",
+        env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        env_inherit = [
+            "DISPATCH_E2E_PG_CONNECTIONS",
+            "DISPATCH_E2E_PG_IMAGE",
+            "HOME",
+        ],
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for name, models, specs in [
+        (
+            "e2e_going_agent",
+            "fake",
+            [
+                "e2e/going-agent-answer.e2e.ts",
+                "e2e/going-answer.e2e.ts",
+            ],
+        ),
+        (
+            "e2e_going_no_model",
+            "none",
+            ["e2e/going-answer.e2e.ts"],
+        ),
+    ]
+]
 
 _RELEASE_WEB_WALKS = {
     "1_assets": "the visits that load every asset render with their page from Dispatch A",
@@ -2255,6 +2274,7 @@ e2e_import_closure(
         "e2e/verified-identity.ts",
         "package.json",
         "tsconfig.json",
+        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
     reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
