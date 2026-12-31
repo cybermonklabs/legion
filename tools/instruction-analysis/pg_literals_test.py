@@ -1,12 +1,12 @@
 """A session reader reads the session it names, whatever the server's standard_conforming_strings.
 
 The three readers of the Legion session store (edit_cases.read_journal, episodes.LegionSessions.read
-and ledger_inputs._legion) run psql -c, which sends a simple query with no parameters, so each
-writes the session's path into the statement as a string literal. With standard_conforming_strings
-off (a role or database default, PGOPTIONS, or a pooled server connection another client left so),
-the server reads a backslash in a plain '...' literal as an escape. Doubling the quotes of a path
-then does not keep a backslash before a quote from ending the literal early, and the rest of the
-path runs as SQL.
+and ledger_inputs._legion) name the session's path in a statement that psql sends as a simple query,
+with no parameters. A path written into that statement as a plain '...' literal with its quotes
+doubled reads as written only while standard_conforming_strings is on. With it off (a role or
+database default, PGOPTIONS, or a pooled server connection another client left so), the server
+reads a backslash in such a literal as an escape, so a backslash before a quote ends the literal
+early and the rest of the path runs as SQL.
 
 Each case runs the reader itself, unchanged, through psql against a database of its own on the
 postgres service (LEGION_TEST_PG_DSN), once with the setting on and once with it off (PGOPTIONS).
@@ -118,9 +118,9 @@ class TheReadersReadTheSessionTheyNameWhateverTheServerReadsAsAnEscape(unittest.
         sent = []
         real = sources.stream_rows
 
-        def spy(argv, name, *, env=None):
-            sent.append(argv)
-            return real(argv, name, env=env)
+        def spy(argv, name, **keywords):
+            sent.append((argv, keywords.get('script')))
+            return real(argv, name, **keywords)
 
         module = {'episodes': episodes, 'ledger_inputs': ledger_inputs}.get(reader)
         if module is None:
@@ -133,7 +133,8 @@ class TheReadersReadTheSessionTheyNameWhateverTheServerReadsAsAnEscape(unittest.
                 pass
         if not sent:
             return ''
-        done = subprocess.run(sent[-1], capture_output=True, text=True,
+        argv, script = sent[-1]
+        done = subprocess.run(argv, input=script, capture_output=True, text=True,
                               env={**os.environ, 'PGOPTIONS': options, 'PGSERVICE': 'fixture'})
         return done.stderr.strip()
 
