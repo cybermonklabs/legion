@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index 325e366b0d0..cc2862fb790 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -161,9 +161,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
+ 		}
+ 		s, err = r.ensureSandbox(bounded, l)
+ 		if err != nil {
+-			if guestRelease != nil {
+-				r.settleRefusedAdoption(ctx, l, err)
+-			}
+ 			return fail("ensure its sandbox", err)
+ 		}
+ 	}
