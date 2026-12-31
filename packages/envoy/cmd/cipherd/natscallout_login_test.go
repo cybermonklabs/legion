@@ -293,7 +293,7 @@ func requireLoginOfASilentHub(t *testing.T, hub *loginHub, urls []string, answer
 	t.Helper()
 	t.Cleanup(answer)
 	stack := newLoginStack(t, hub)
-	first := stack.start(t, "BROKER_NATS_URLS="+strings.Join(urls, ","))
+	first := stack.start(t, "BROKER_NATS_URLS="+strings.Join(urls, ","), testNATSLoginClockFile+"=")
 	began := loginBegan(t, first)
 	pending := loginView{health: "503 LOGIN_LEVEL_PENDING", livez: http.StatusOK, level: -1}
 	requireLogin(t, first, "before the hub's first answer", pending)
