@@ -17,25 +17,14 @@ func judgedCopy(item *batchEvent, dest destination) (access.SessionCopy, bool) {
 	return access.SessionCopy{Session: session, Project: item.project()}, ok
 }
 
-func addJudgedCopies(asked map[access.SessionCopy]struct{}, item *batchEvent, list []destination) {
-	for _, dest := range list {
-		if judged, ok := judgedCopy(item, dest); ok {
-			asked[judged] = struct{}{}
-		}
-	}
-}
-
-func withoutCopies(item *batchEvent, list []destination, leftOut func(access.SessionCopy) bool) []destination {
-	return slices.DeleteFunc(list, func(dest destination) bool {
-		judged, ok := judgedCopy(item, dest)
-		return ok && leftOut(judged)
-	})
-}
-
 func leaveOutUnseenCopies(ctx context.Context, deps Deps, events []*batchEvent) {
 	asked := map[access.SessionCopy]struct{}{}
 	for _, event := range events {
-		addJudgedCopies(asked, event, event.destinationsOf)
+		for _, dest := range event.destinationsOf {
+			if judged, ok := judgedCopy(event, dest); ok {
+				asked[judged] = struct{}{}
+			}
+		}
 	}
 	if len(asked) == 0 {
 		return
@@ -47,12 +36,17 @@ func leaveOutUnseenCopies(ctx context.Context, deps Deps, events []*batchEvent) 
 		return err
 	})
 	for _, event := range events {
-		whole := len(event.destinationsOf)
-		event.destinationsOf = withoutCopies(event, event.destinationsOf, func(judged access.SessionCopy) bool {
-			return err != nil || outOfSight[judged]
-		})
-		if err != nil && len(event.destinationsOf) < whole {
-			event.endResolve(ctx, &unansweredRecipients{err: err})
+		kept := event.destinationsOf[:0]
+		for _, dest := range event.destinationsOf {
+			judged, ok := judgedCopy(event, dest)
+			if ok && outOfSight[judged] {
+				continue
+			}
+			if ok {
+				dest.unjudged = err
+			}
+			kept = append(kept, dest)
 		}
+		event.destinationsOf = kept
 	}
 }

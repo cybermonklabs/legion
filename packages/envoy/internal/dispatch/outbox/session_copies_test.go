@@ -118,7 +118,7 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 		"outsiders-own-use-only": {tieToMember, `insert into agent_sessions (id, person) values ($1, 'outsider')`},
 	}
 	const limitMember = `insert into people (email, member_kind) values ('limited', 'restricted')`
-	outsiders := []string{"of-an-outsider", "used-by-an-outsider", "now-an-outsiders"}
+	outsiders := []string{"of-an-outsider", "used-by-an-outsider", "now-an-outsiders", "of-two-people-at-once"}
 	for _, test := range []struct {
 		name      string
 		states    []string
@@ -213,23 +213,25 @@ func TestEachPlaceThatNamesASessionForAnEventAsksForItsPerson(t *testing.T) {
 	}
 }
 
-func TestAQuestionThatFailsHoldsTheCopiesOfThePrivateProjectAlone(t *testing.T) {
+func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 	t.Parallel()
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	placeSessions(t, database, map[string][]string{"of-a-member": {tieToMember}, "of-an-outsider": {tieToOutsider}, "elsewhere": {tieToMember}})
+	placeSessions(t, database, map[string][]string{"of-a-member": {tieToMember}, "of-an-outsider": {tieToOutsider}, "of-another-member": {tieToMember}, "elsewhere": {tieToMember}})
 	execAll(t, database, projectClosed, outsiderLetIn,
 		`insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`,
 		`insert into issues (key, project_key, number, title, route, created_by, rank)
 			values ('OTHER-1', 'OTHER', 1, 'Other issue', 'session:elsewhere', '{"kind":"user","id":"alice"}', 'U')`)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	root := seedThreadComment(t, database, "T-1", "", alice, nil)
+	root, second := seedThreadComment(t, database, "T-1", "", alice, nil), seedThreadComment(t, database, "T-1", "", alice, nil)
 	chooseThread(t, database, root, "of-a-member", true)
 	chooseThread(t, database, root, "of-an-outsider", true)
-	reply := func() model.Event {
+	chooseThread(t, database, second, "of-a-member", true)
+	chooseThread(t, database, second, "of-another-member", true)
+	reply := func(root string) model.Event {
 		return appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: seedThreadComment(t, database, "T-1", "", alice, &root), ReplyTo: &root})
 	}
-	held := reply()
+	held, next := reply(root), reply(root)
 	other := appendIssueCommentEvent(t, database, broker, "OTHER-1", "comment.created", alice, model.Comment{ID: seedThreadComment(t, database, "OTHER-1", "", alice, nil)})
 
 	questions, publisher := &copiesQuestions{fail: true}, &recordingPublisher{}
@@ -242,27 +244,40 @@ func TestAQuestionThatFailsHoldsTheCopiesOfThePrivateProjectAlone(t *testing.T) 
 		}
 	}
 	scan()
-	if reached := sessionsReached(publisher, held.ID); len(reached) != 0 {
-		t.Errorf("the reply reached %q though nothing says who may see it", reached)
+	if reached := sessionsReached(publisher, held.ID, next.ID); len(reached) != 0 {
+		t.Errorf("the replies reached %q though nothing says who may see them", reached)
 	}
-	if row := readEventRow(t, database, held.ID); row.publishedAt != nil || row.nextAttempt == nil {
-		t.Errorf("the reply is published at %v and tried again at %v, want it to wait for another try", row.publishedAt, row.nextAttempt)
+	for _, event := range []model.Event{held, next} {
+		if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.nextAttempt == nil {
+			t.Errorf("reply %d is published at %v and tried again at %v, want it to wait for another try", event.ID, row.publishedAt, row.nextAttempt)
+		}
 	}
 	if reached := sessionsReached(publisher, other.ID); !slices.Equal(reached, []string{"elsewhere"}) || readEventRow(t, database, other.ID).publishedAt == nil {
 		t.Errorf("the public project's comment reached %q, want its route", reached)
 	}
 
-	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update events set next_attempt_at = now() where published_at is null`)
 	questions.fail = false
+	later := reply(second)
 	scan()
-	if reached := sessionsReached(publisher, held.ID); !slices.Equal(reached, []string{"of-a-member"}) {
-		t.Errorf("once the outsider lost the project the stored reply reached %q, want the member's session alone", reached)
+	if reached := sessionsReached(publisher, later.ID); !slices.Equal(reached, []string{"of-another-member"}) {
+		t.Errorf("a later reply in another thread reached %q, want the session that waits for no earlier one alone", reached)
+	}
+
+	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update events set next_attempt_at = now() where published_at is null`)
+	scan()
+	for _, event := range []model.Event{held, next} {
+		if reached := sessionsReached(publisher, event.ID); !slices.Equal(reached, []string{"of-a-member"}) {
+			t.Errorf("once the outsider lost the project the stored reply %d reached %q, want the member's session alone", event.ID, reached)
+		}
+	}
+	if reached := sessionsReached(publisher, later.ID); !slices.Equal(reached, []string{"of-a-member", "of-another-member"}) {
+		t.Errorf("behind the stored replies the later one reached %q, want both sessions", reached)
 	}
 
 	execAll(t, database, outsiderLetIn)
-	next := reply()
+	last := reply(root)
 	scan()
-	if reached := sessionsReached(publisher, next.ID); !slices.Equal(reached, []string{"of-a-member", "of-an-outsider"}) {
+	if reached := sessionsReached(publisher, last.ID); !slices.Equal(reached, []string{"of-a-member", "of-an-outsider"}) {
 		t.Errorf("once the outsider is let in again the next reply reached %q, want both sessions", reached)
 	}
 }

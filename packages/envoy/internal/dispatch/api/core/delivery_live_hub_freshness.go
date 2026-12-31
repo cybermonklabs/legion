@@ -120,7 +120,7 @@ func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked boo
 	owed := map[*deliverySub]bool{}
 	for _, subs := range g.conns {
 		for _, sub := range subs {
-			if verdict.lastError != nil && sub.checksSight() && sub.epoch != epoch {
+			if (verdict.lastError != nil || g.fresh.lastEventAt != nil) && sub.checksSight() && sub.epoch != epoch {
 				owed[sub] = true
 			}
 		}

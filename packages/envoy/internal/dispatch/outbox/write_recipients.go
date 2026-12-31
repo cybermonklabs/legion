@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -96,9 +95,8 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	selected := make([][]destination, len(items))
 	var routed []string
-	for index, item := range items {
+	for _, item := range items {
 		if item.owner == "" {
 			continue
 		}
@@ -106,32 +104,28 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 		if err != nil {
 			failures = append(failures, err)
 		}
-		selected[index] = chosen.list
+		item.destinationsOf = chosen.list
 		for _, dest := range chosen.list {
 			if dest.role != "" && !slices.Contains(routed, dest.role) {
 				routed = append(routed, dest.role)
 			}
 		}
 	}
-	asked := map[access.SessionCopy]struct{}{}
-	for index, item := range items {
-		addJudgedCopies(asked, item, selected[index])
-	}
-	outOfSight, err := access.CopiesOutOfSight(ctx, deps.Store.Pool, slices.Collect(maps.Keys(asked)))
-	if err != nil {
-		failures = append(failures, err)
-	}
-	for index, item := range items {
-		selected[index] = withoutCopies(item, selected[index], func(judged access.SessionCopy) bool { return err != nil || outOfSight[judged] })
-	}
+	leaveOutUnseenCopies(ctx, deps, items)
 	var resolved map[string]roleResolution
 	if len(routed) > 0 {
 		resolved = resolveRoles(envoy(), deps, routed)
 	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
-	for index, item := range items {
+	for _, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		for _, dest := range selected[index] {
+		for _, dest := range item.destinationsOf {
+			if dest.unjudged != nil {
+				if !slices.Contains(failures, dest.unjudged) {
+					failures = append(failures, dest.unjudged)
+				}
+				continue
+			}
 			if dest.role == "" {
 				routedTo(&answer, dest.subject)
 				continue

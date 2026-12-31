@@ -38,7 +38,7 @@ func (d Deps) laneWindow() int {
 // the old form's message id (publishCopy) and a batch the id of the subject as it is, so a stopped
 // batch's rest, sent again alone, would be stored twice.
 func (s *chainSend) batchable() bool {
-	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
+	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" && s.dest.unjudged == nil &&
 		(s.after == nil || s.after.passed()) && !s.event.mayBeSent &&
 		subjectnames.OldForm(s.dest.subject) == s.dest.subject
 }

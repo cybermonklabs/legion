@@ -745,6 +745,23 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 	}
 }
 
+func TestAReaderWhoSeesEveryProjectKeepsTheEventTimeWhileTheirAccessIsReadAgain(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	checks := pauseNotes(world.hub.Hub)
+	listed, _ := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	listed.takeWhatWasSent(t)
+
+	check := checks.At(testserver.NoteIs("access check begin"))
+	world.makeVault(t, model.ProjectPrivate)
+	check.Wait(t, "of the check that VAULT's change owes")
+	apitest.SeedExec(t, world.rig.Database, "a GitHub event, and no error any more", `update delivery_settings set last_error = null, last_event_at = now()`)
+	listed.takeUntil(t, "freshness without the error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
+	requireAllOf(t, "the listed member's freshness without the error", listed.taken[len(listed.taken)-1].sent, []string{`"last_event_at":"`, `"last_error":null`})
+	check.proceed()
+}
+
 // TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: the members and the listed member's
 // agent hold the three views while VAULT is public, and all see it. VAULT then turns private to the
 // listed member, and no later frame to the two others holds anything of it, a removed row's key
