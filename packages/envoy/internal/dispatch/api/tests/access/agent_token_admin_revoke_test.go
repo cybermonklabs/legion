@@ -271,6 +271,7 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 		"an administrator's confirmed box sign-in that lists a project": {boxSignIn(apitest.AccessAdmin, "LISTED"), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's token without approve":                      {personToken(apitest.AccessAdmin, nil, model.ScopePerson), http.StatusForbidden, apicode.OAuthScopeRequired},
 		"an administrator's approve-only token":                         {approveOnly(apitest.AccessAdmin), http.StatusForbidden, apicode.ApproveOnlyToken},
+		"an administrator's read-only token":                            {personToken(apitest.AccessAdmin, nil, model.ScopeRead, model.ScopePerson), http.StatusForbidden, apicode.ReadOnlyToken},
 		"the shared token, which acts for nobody":                       {bearing("agent-token"), http.StatusForbidden, apicode.OAuthScopeRequired},
 	} {
 		t.Run(name+" revokes nobody's token", func(t *testing.T) { refuses(t, refused.revokes, refused.status, refused.code) })
