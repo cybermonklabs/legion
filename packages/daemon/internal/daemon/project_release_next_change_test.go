@@ -99,7 +99,7 @@ func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.
 		name      string
 		role      claim.Role
 		row, want uint64
-		release   uint64 // the stopped generation a root architect's bare restart binds
+		release   uint64
 	}{
 		{"a tester's start of an earlier issue generation", claim.RoleTester, 1, 2, 0},
 		{"a root's architect's start of the root's own generation", claim.RoleArchitect, 2, 1, 1},
