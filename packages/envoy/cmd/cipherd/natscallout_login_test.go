@@ -155,17 +155,12 @@ func awaitLogin(t *testing.T, broker *brokerProcess, when string, want loginView
 
 func requireNeverHealthy(t *testing.T, stack loginStack, hub *loginHub) {
 	t.Helper()
-	requireStaysRefused(t, startLoginThroughGate(t, stack, hub))
-}
-
-func startLoginThroughGate(t *testing.T, stack loginStack, hub *loginHub, env ...string) *brokerProcess {
-	t.Helper()
 	gate := testnats.StartGate(t, hub.server)
 	gate.Close()
-	broker := stack.start(t, append(env, "BROKER_NATS_URLS="+gate.URL())...)
+	broker := stack.start(t, "BROKER_NATS_URLS="+gate.URL())
 	requireLogin(t, broker, "before it reaches the hub", loginView{health: "503 LOGIN_LEVEL_PENDING", livez: http.StatusOK, level: -1})
 	gate.Open()
-	return broker
+	requireStaysRefused(t, broker)
 }
 
 func requireStaysRefused(t *testing.T, broker *brokerProcess) {
@@ -319,22 +314,6 @@ func requireLoginOfASilentHub(t *testing.T, hub *loginHub, urls []string, answer
 	later := loginView{health: "200", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
 	awaitLogin(t, first, "once the hub has refused it", later)
 	stack.tokens(t, first.Addr, heldSession)
-	nextClockFile, nextClock, setOffset := offsetClock(t)
-	next := startLoginThroughGate(t, stack, hub, testNATSLoginClockFile+"="+nextClockFile)
-	refused := loginView{health: "503 LOGIN_LEVEL_REFUSED", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
-	testwait.Until(t, "the hub to refuse the next broker", func() (loginView, bool) {
-		got := viewLogin(t, next)
-		if got.health == "200" {
-			t.Fatalf("the next broker was healthy before the wait ended, with %+v:\n%s", got, next.Log())
-		}
-		return got, got == refused
-	})
-	nextBegan := loginBegan(t, next)
-	setOffset(max(0, loginPending-nextClock.Now().Sub(nextBegan)))
-	testwait.Until(t, "the next broker to run past the end of its wait for the first answer", func() (time.Duration, bool) {
-		ran := nextClock.Now().Sub(nextBegan)
-		requireLogin(t, next, fmt.Sprintf("%s after its start", ran), refused)
-		return ran, ran > loginPending+3*time.Second
-	})
+	requireNeverHealthy(t, stack, hub)
 	requireLogin(t, first, "after the next broker was refused", later)
 }
