@@ -25,6 +25,8 @@ const (
 	searchLimit          = 10
 	hitsKept             = 6
 	targetsKept          = 3
+	childThreadsRead     = 4
+	hitThreadsRead       = 2
 	namedIssuesRead      = 10
 	subjectsOffered      = 8
 	listPage             = 200
@@ -760,6 +762,9 @@ func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) er
 		return err
 	}
 	a.citeIssue(issue, issue.whole(a.request.Now, a.routeWords(issue)))
+	if deep && issue.Route != nil && *issue.Route != "" {
+		a.facts = append(a.facts, fmt.Sprintf("The updates of %s go to %s, by its route: say so.", issue.Key, a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))))
+	}
 	if !whole {
 		return nil
 	}
@@ -793,7 +798,7 @@ func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) er
 		}
 	}
 	if deep || look.children || general {
-		if err := a.readChildren(ctx, issue); err != nil {
+		if err := a.readChildren(ctx, issue, deep); err != nil {
 			return err
 		}
 	}
@@ -842,6 +847,17 @@ func newestOf[T any](ctx context.Context, a *answer, label, path, noun, owner st
 	return last.Items, nil
 }
 
+func (a *answer) readThread(ctx context.Context, kind string, issue issueRead) error {
+	path := "/api/v2/issues/" + escapedPath(issue.Key)
+	switch kind {
+	case "comment":
+		return a.readComments(ctx, issue, path)
+	case "ask":
+		return a.readAsks(ctx, issue, path)
+	}
+	return a.readMessages(ctx, issue, path)
+}
+
 func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
 	comments, err := newestOf[commentRead](ctx, a, "Read the comments of "+issue.Key, path+"/comments", "comments", issue.Key, commentsRead)
 	if err != nil {
@@ -888,7 +904,7 @@ func (a *answer) citeMessage(key string, message messageRead) {
 	}
 }
 
-func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
+func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) error {
 	var children struct {
 		Items []issueRead `json:"items"`
 		Total int         `json:"total"`
@@ -897,10 +913,12 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
 	if err != nil || !found || len(children.Items) == 0 {
 		return err
 	}
-	done := 0
+	done, open := 0, []issueRead{}
 	for _, child := range children.Items {
 		if child.ClosedAt != nil {
 			done++
+		} else {
+			open = append(open, child)
 		}
 		line := child.line()
 		if child.Claim != nil {
@@ -914,9 +932,21 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
 	if len(children.Items) < children.Total {
 		a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues. Dispatch read the first %d of them, of which %d are closed and %d open.",
 			issue.Key, children.Total, len(children.Items), done, len(children.Items)-done))
+	} else {
+		a.facts = append(a.facts, a.childrenFact(issue.Key, max(children.Total, len(children.Items)), children.Items))
+	}
+	if !deep || !a.look.work && !a.look.blockers {
 		return nil
 	}
-	a.facts = append(a.facts, a.childrenFact(issue.Key, max(children.Total, len(children.Items)), children.Items))
+	for _, child := range open[:min(len(open), childThreadsRead)] {
+		path := "/api/v2/issues/" + escapedPath(child.Key)
+		if err := a.readComments(ctx, child, path); err != nil {
+			return err
+		}
+		if err := a.readMessages(ctx, child, path); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1130,7 +1160,11 @@ func remarshal(from any, into any) error {
 }
 
 func (a *answer) readHits(ctx context.Context, targets []string) error {
-	kept := 0
+	issues, err := a.hitIssues(ctx, targets)
+	if err != nil {
+		return err
+	}
+	kept, threads := 0, map[string]bool{}
 	for _, found := range a.hits {
 		if kept == hitsKept {
 			break
@@ -1142,13 +1176,24 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		}
 		kept++
 		switch {
+		case found.Kind == "issue" && issues[owner].Key != "":
+			a.citeIssue(issues[owner], "issue "+issues[owner].line())
 		case found.Kind == "issue":
 			a.cite(Item{Kind: "issue", ID: owner, Title: found.Owner.Title, Href: issueHref(owner)},
 				fmt.Sprintf("issue %s · %s · %s", owner, statusWords(found.Owner.Status), found.Owner.Title))
 		case found.Kind == "comment" || found.Kind == "ask" || found.Kind == "message":
-			a.cite(Item{Kind: found.Kind, ID: found.ID, Title: "a " + found.Kind + " on " + owner,
-				Href: "dispatch://" + owner + "/" + found.Kind + "/" + found.ID},
-				fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
+			thread := owner + " " + found.Kind
+			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && len(threads) < hitThreadsRead {
+				threads[thread] = true
+				if err := a.readThread(ctx, found.Kind, issueRead{Key: owner, Title: found.Owner.Title}); err != nil {
+					return err
+				}
+			}
+			href := "dispatch://" + owner + "/" + found.Kind + "/" + found.ID
+			if _, read := a.cited[href]; !read {
+				a.cite(Item{Kind: found.Kind, ID: found.ID, Title: "a " + found.Kind + " on " + owner, Href: href},
+					fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
+			}
 		case found.Kind == "document":
 			if err := a.readHitDocument(ctx, found, snippet, kept <= 2 || a.hitAnswers(found)); err != nil {
 				return err
@@ -1156,6 +1201,32 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		}
 	}
 	return nil
+}
+
+// hitIssues reads in one call the issues that search found, so that their items say who each is
+// with, as the items of every other read do.
+func (a *answer) hitIssues(ctx context.Context, targets []string) (map[string]issueRead, error) {
+	var keys []string
+	for _, found := range a.hits {
+		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept {
+			keys = append(keys, owner)
+		}
+	}
+	issues := map[string]issueRead{}
+	if len(keys) == 0 {
+		return issues, nil
+	}
+	var read struct {
+		Items []issueRead `json:"items"`
+	}
+	values := url.Values{"key": keys, "limit": {strconv.Itoa(len(keys))}}
+	if _, found, err := a.get(ctx, "Read the issues search found", "/api/v2/issues?"+values.Encode(), &read); err != nil || !found {
+		return issues, err
+	}
+	for _, issue := range read.Items {
+		issues[issue.Key] = issue
+	}
+	return issues, nil
 }
 
 func snippetWords(snippet string) string {

@@ -236,6 +236,9 @@ func TestARouteGivesTheTitleOfTheSessionItsUpdatesGoTo(t *testing.T) {
 	if !strings.Contains(run.inputs[0], `route: updates go to the agent session "Planner of FERRY-7" (s-1)`) {
 		t.Errorf("the route does not give the title of its session:\n%.700s", run.inputs[0])
 	}
+	if !strings.Contains(factsOf(run), `The updates of FERRY-7 go to the agent session "Planner of FERRY-7" (s-1), by its route: say so.`) {
+		t.Errorf("the route of the one issue asked about is not a fact:\n%.700s", factsOf(run))
+	}
 }
 
 func TestACountWhoseFewOthersTheDraftLeavesOutIsWrittenAgainOnce(t *testing.T) {

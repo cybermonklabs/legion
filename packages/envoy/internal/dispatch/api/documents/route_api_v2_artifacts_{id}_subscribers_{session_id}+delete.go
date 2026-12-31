@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"does not exist. A document of a project the caller does not see, whatever scopes its credential holds, is " +
 			"answered exactly as one that does not exist, and the Envoy listener is not asked.",
 		Handler:  (&Server{Server: s}).unsubscribeArtifactSessionV2,
+		Going:    goingapi.Declared{Row: "Unsubscribe a session from", Example: "unsubscribe the release session from the rollout notes document"},
 		Resource: "subscribers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}},

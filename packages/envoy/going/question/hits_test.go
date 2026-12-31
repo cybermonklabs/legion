@@ -191,3 +191,39 @@ func TestADocumentQuestionAboutAFileOfItsIssueListsNoDocumentsOfTheProject(t *te
 		}
 	}
 }
+
+func TestAnIssueThatSearchFindsSaysWhoItIsWith(t *testing.T) {
+	const words = "state of the backups work"
+	run := ferryRun("[FERRY-15](2) is in backlog.")
+	run.picks = map[string]string{pickScope: "FERRY"}
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"issue","owner":{"kind":"issue","key":"FERRY-15","title":"Backups: restore drill for November","status":"backlog"},"id":"FERRY-15","snippet":"<mark>Backups</mark>: restore drill for November"}],"total":1}`
+	run.reads["/api/v2/issues?key=FERRY-15&limit=1"] = `{"items":[{"key":"FERRY-15","title":"Backups: restore drill for November","status":"backlog","priority":2,"assignee":"femi@example.com","labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}],"total":1}`
+	askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY"})
+	if !strings.Contains(run.inputs[0], "FERRY-15 · backlog, with femi@example.com · ") {
+		t.Errorf("the issue that search found does not say who it is with:\n%.1500s", run.inputs[0])
+	}
+}
+
+func TestACommentThatSearchFindsOnAnotherIssueIsReadWithTheNewerCommentsOfItsIssue(t *testing.T) {
+	const words = "the winter timetable status"
+	for _, c := range []struct {
+		name  string
+		kind  string
+		reads bool
+	}{
+		{name: "a comment hit", kind: "comment", reads: true},
+		{name: "control: an issue hit", kind: "issue"},
+	} {
+		run := ferryRun("It waits for the window.")
+		run.reads[searchFor(words)] = fmt.Sprintf(`{"items":[
+			{"kind":%q,"owner":{"kind":"issue","key":"FERRY-20","title":"Winter: the timetable migration","status":"in_progress"},"id":"c20","snippet":"The <mark>timetable</mark> is at step 4 of 6."}],"total":1}`, c.kind)
+		run.reads["/api/v2/issues/FERRY-20/comments?limit=100"] = `{"items":[
+			{"id":"c20","author":{"kind":"user","id":"chen@example.com"},"body":"The timetable is at step 4 of 6.","created_at":"2026-11-16T09:00:00Z"},
+			{"id":"c21","author":{"kind":"user","id":"dana@example.com"},"body":"Step 5, the cutover, waits for the window on 20 November.","created_at":"2026-11-17T10:00:00Z"}],"total":2}`
+		askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY/issues"})
+		if got := strings.Contains(factsOf(run), "Step 5, the cutover"); got != c.reads {
+			t.Errorf("%s: the newer comment of FERRY-20 is given %t, want %t:\n%.3000s", c.name, got, c.reads, factsOf(run))
+		}
+	}
+}

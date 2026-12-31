@@ -9,7 +9,7 @@ test("a run that is still reading says it works", () => {
 
 test("a run whose plan waits says it needs approval", () => {
   const run = changeRun({ plan: changePlan([planRow(0)]), state: "waiting" });
-  expect(chipWord(run)).toBe("Needs approval");
+  expect(chipWord(run)).toBe("Needs you");
 });
 
 test("a run making the changes it was given says it works", () => {

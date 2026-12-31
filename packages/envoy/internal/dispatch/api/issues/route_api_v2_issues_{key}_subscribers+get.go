@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -20,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ISSUE_NOT_FOUND " +
 			"for an issue that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listIssueSubscribersV2,
+		Going:    goingapi.Declared{Of: "/issues/{key}/subscribers/{session_id}", Noun: "agent session", Label: "title"},
 		Resource: "subscribers", Kind: core.KindCollectionForAPI, Key: "{session_id}",
 		Query:       issueSubscribersV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.Subscriber]{}},

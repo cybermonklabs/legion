@@ -1,6 +1,8 @@
 package changeplan
 
 import (
+	"maps"
+
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/question"
 )
@@ -40,9 +42,20 @@ func (i intent) changes() bool { return i.create || len(i.fields) != 0 }
 
 func (p *planner) intent() (intent, error) {
 	state, questions := p.intentAsk()
-	found, err := p.decide(state, questions)
-	if err != nil {
-		return intent{}, err
+	found, asking := answers{}, map[string]agentloop.Question{}
+	for id, question := range questions {
+		if held, kept := p.request.Line[id]; kept && misanswered(map[string]agentloop.Question{id: question}, answers{id: held}) == "" {
+			found[id] = held
+			continue
+		}
+		asking[id] = question
+	}
+	if len(asking) != 0 {
+		asked, err := p.decide(state, asking)
+		if err != nil {
+			return intent{}, err
+		}
+		maps.Copy(found, asked)
 	}
 	return p.readIntent(found)
 }
