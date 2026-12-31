@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -446,12 +445,8 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	statements.startEvent()
 	pushedAt := windowClock.Now().UTC()
 	r.h.Push(350, pushed)
-	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
-		"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "350", "head_sha": pushed,
-		"updated_at": pushedAt.Format(time.RFC3339Nano),
-	}, nil, ""); err != nil {
-		t.Fatalf("journal the push of #350: %v", err)
-	}
+	r.h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ($1, 350, $2, 'push', 'github', $2, $3, clock_timestamp())`, mergewindowtest.Repo, pushed, pushedAt)
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
 	mostForPush := most
