@@ -386,12 +386,13 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	} else {
 		eligibility = nil
 	}
+	var other *workflowstore.OtherIssueError
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
 		core.WriteError(w, r, apicode.PlanInput, err.Error())
 		return
-	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		core.WriteError(w, r, apicode.PlanOtherIssue, err.Error())
+	case errors.As(err, &other):
+		s.writeOtherIssueRefusal(w, r, tx, apicode.PlanOtherIssue, other)
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)

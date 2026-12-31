@@ -39,16 +39,21 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 		if project == "" || !ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		read, err = issueStepsInSnapshot(ctx, tx, key, project)
+		read, err = issueStepsInSnapshot(ctx, tx, key)
 		return err
 	})
 	return read, err
 }
 
-func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key, project string) (model.IssueSteps, error) {
-	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, func(writer model.Actor) bool {
-		return !ViewerHidesRows(ctx) || !hidesDispatchActor(writer, project, ReferenceSeen(ctx))
-	})
+// RunSeen answers by the maker of a historical run whether the caller of ctx sees it, by the rule of the issue lists: one
+// that an agent of a private project recorded is hidden from a caller who does not see that project.
+func RunSeen(ctx context.Context) func(maker model.Actor) bool {
+	hides, sees := ViewerHidesRows(ctx), ReferenceSeen(ctx)
+	return func(maker model.Actor) bool { return !hides || !hidesDispatchActor(maker, "", sees) }
+}
+
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, RunSeen(ctx))
 	if err != nil {
 		return model.IssueSteps{}, err
 	}

@@ -138,6 +138,10 @@ func ProjectRowsSeen(ctx context.Context, column string) (string, []any) {
 	return " and " + access.ProjectClause(column, "$1"), []any{access.VisibilityArgument(viewer)}
 }
 
+// HiddenIssueHolder stands in a refusal for the key of an issue that holds what the caller asked for and that the caller
+// does not see.
+const HiddenIssueHolder = "an issue of another project"
+
 func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {

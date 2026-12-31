@@ -1063,6 +1063,92 @@ func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	}
 }
 
+func TestARunOfAHiddenProjectStaysOutOfTheWorkflow(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with the runs of two projects", nil)
+	run := func(project string, minute int) string {
+		t.Helper()
+		id, token := uuid.NewString(), "run-daemon-"+project
+		rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
+		apitest.RequireTaken(t, "record a run of "+project, rig.Send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id,
+			apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(project)), map[string]any{"started_at": apitest.At(minute)})), http.StatusOK)
+		return id
+	}
+	hidden, seen := run(apitest.PrivateTestProject, 0), run(apitest.BrokerTestProject, 1)
+	rig.MakePrivate(t)
+	for token, want := range map[string]map[string]int{
+		apitest.NamingToken: {hidden: 1, seen: 2},
+		apitest.ScopedToken: {seen: 1},
+	} {
+		response := rig.Send(t, token, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+		apitest.RequireTaken(t, token+" reads the workflow", response, http.StatusOK)
+		attempts := map[string]int{}
+		for _, attempt := range apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).Attempts {
+			if attempt.Step == nil {
+				t.Fatalf("%s reads the attempt %s without its run", token, attempt.ID)
+			}
+			attempts[attempt.ID] = attempt.Step.Attempt
+		}
+		if !maps.Equal(attempts, want) {
+			t.Errorf("%s reads the attempts %v in the workflow of the issue, want %v", token, attempts, want)
+		}
+	}
+}
+
+func TestAWriteOfAnotherIssuesNodeNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue that holds the nodes", nil)
+	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible issue that takes the write", nil)
+	seen := rig.Issue(t, apitest.BrokerTestProject, "Visible issue that holds the nodes", nil)
+	daemon := func(project string) string {
+		token := "node-daemon-" + project
+		rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
+		return token
+	}
+	records := []struct {
+		name, part, code string
+		body             func(project string) map[string]any
+	}{
+		{"plan", "plans", contracts.PlanOtherIssueCode, func(project string) map[string]any {
+			return apitest.DefaultPlanBody(apitest.DaemonSessionOf(project), 1)
+		}},
+		{"step", "steps", contracts.StepOtherIssueCode, func(project string) map[string]any { return apitest.ImplementerStart(apitest.DaemonSessionOf(project)) }},
+	}
+	held := map[string]string{}
+	for _, record := range records {
+		for project, issue := range map[string]string{apitest.PrivateTestProject: hidden, apitest.BrokerTestProject: seen} {
+			id := uuid.NewString()
+			held[record.name+" "+issue] = id
+			apitest.RequireTaken(t, "record the "+record.name+" of "+issue, rig.Send(t, daemon(project), http.MethodPut,
+				"/api/v1/issues/"+issue+"/"+record.part+"/"+id, record.body(project)), http.StatusOK)
+		}
+	}
+	rig.MakePrivate(t)
+	for _, record := range records {
+		for _, version := range []string{"v1", "v2"} {
+			for issue, holder := range map[string]string{hidden: core.HiddenIssueHolder, seen: seen} {
+				t.Run(version+" "+record.name+" of "+issue, func(t *testing.T) {
+					before := rig.Written(t, hidden, visible, seen)
+					refused := rig.Send(t, daemon(apitest.BrokerTestProject), http.MethodPut,
+						"/api/"+version+"/issues/"+visible+"/"+record.part+"/"+held[record.name+" "+issue], record.body(apitest.BrokerTestProject))
+					body := refused.Body.String()
+					if refused.Code != http.StatusConflict || !strings.Contains(body, record.code) || !strings.Contains(body, "is part of "+holder+",") {
+						t.Errorf("the write answers %d %s, want 409 %s that says the node is part of %s", refused.Code, body, record.code, holder)
+					}
+					if strings.Contains(body, hidden) {
+						t.Errorf("the refusal names the hidden issue %s: %s", hidden, body)
+					}
+					if after := rig.Written(t, hidden, visible, seen); after != before {
+						t.Errorf("the refused write changed %s to %s", before, after)
+					}
+				})
+			}
+		}
+	}
+}
+
 type issueRecordWrite struct {
 	name    string
 	path    func(issue string) string
@@ -1323,19 +1409,24 @@ func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 
 func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
-	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, writeSignedSightStep)
+	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, writeSignedSightStep, writeForeignSightSteps)
 }
 
 func TestPrivatePlanRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
-	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, writeSignedSightPlan)
+	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, writeSignedSightPlan, nil)
 }
 
-func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func(*testing.T, *testserver.PrivateProjectRig, string, string) apitest.RecordedEvent[T]) {
+func checkOwnerlessRecordVisibility[T any](
+	t *testing.T, kind string,
+	write func(*testing.T, *testserver.PrivateProjectRig, string, string) apitest.RecordedEvent[T],
+	writeForeign func(*testing.T, *testserver.PrivateProjectRig, string) []apitest.RecordedEvent[T],
+) {
 	t.Helper()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context(), Relay: true})
 	private := rig.Issue(t, apitest.PrivateTestProject, "A private step run", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "A public step run", nil)
+	shared := rig.Issue(t, apitest.BrokerTestProject, "A public issue with the steps of another project", nil)
 	rig.MakePrivate(t)
 	recordSightDaemons(t, rig)
 	path := "/api/v2/issues/" + private
@@ -1354,6 +1445,10 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 	approvedAfter := testserver.SubscribeEvents(t, approved, "events", nil)
 	scopedAfter := testserver.SubscribeEvents(t, scoped, "events", nil)
 	privateRecord := write(t, rig, apitest.PrivateTestProject, private)
+	hidden := []apitest.RecordedEvent[T]{privateRecord}
+	if writeForeign != nil {
+		hidden = append(hidden, writeForeign(t, rig, shared)...)
+	}
 	publicRecord := write(t, rig, apitest.BrokerTestProject, public)
 	if privateRecord.ID <= max(approvedAfter, scopedAfter) || publicRecord.ID <= privateRecord.ID {
 		t.Fatalf("record positions did not advance beyond both subscriptions: private=%d public=%d", privateRecord.ID, publicRecord.ID)
@@ -1372,16 +1467,17 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 				continue
 			}
 			stored := publicRecord
-			if row.ID == privateRecord.ID {
-				stored = privateRecord
+			if index := slices.IndexFunc(hidden, func(record apitest.RecordedEvent[T]) bool { return record.ID == row.ID }); index >= 0 {
+				stored = hidden[index]
 				if token != apitest.NamingToken {
-					t.Errorf("scoped full member received private ownerless %s event %d of %s: %+v", kind, row.ID, private, row.Payload)
+					t.Errorf("scoped full member received %s event %d, record %d of the private project: %+v", kind, row.ID, index, row.Payload)
 				}
 			}
 			checkOriginalRecord(t, row, stored)
 			seen[row.ID] = true
 		}
-		if !seen[publicRecord.ID] || token == apitest.NamingToken && !seen[privateRecord.ID] {
+		if !seen[publicRecord.ID] || token == apitest.NamingToken &&
+			slices.ContainsFunc(hidden, func(record apitest.RecordedEvent[T]) bool { return !seen[record.ID] }) {
 			t.Errorf("authorized step records are missing for %s: got %v", token, seen)
 		}
 	}
@@ -1459,15 +1555,31 @@ func recordSightDaemons(t *testing.T, rig *testserver.PrivateProjectRig) {
 
 func writeSignedSightStep(t *testing.T, rig *testserver.PrivateProjectRig, project, issue string) apitest.RecordedEvent[model.StepRecordedEventPayload] {
 	t.Helper()
+	return putSignedSightStep(t, rig, project, issue, uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf(project)))
+}
+
+func writeForeignSightSteps(t *testing.T, rig *testserver.PrivateProjectRig, issue string) []apitest.RecordedEvent[model.StepRecordedEventPayload] {
+	t.Helper()
 	id := uuid.NewString()
+	return []apitest.RecordedEvent[model.StepRecordedEventPayload]{
+		putSignedSightStep(t, rig, apitest.PrivateTestProject, issue, id, apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.PrivateTestProject))),
+		putSignedSightStep(t, rig, apitest.BrokerTestProject, issue, id,
+			apitest.ImplementerEnd(apitest.DaemonSessionOf(apitest.BrokerTestProject), "passed", apitest.StepEnd)),
+	}
+}
+
+func putSignedSightStep(
+	t *testing.T, rig *testserver.PrivateProjectRig, project, issue, id string, body map[string]any,
+) apitest.RecordedEvent[model.StepRecordedEventPayload] {
+	t.Helper()
 	token := "step-sight-daemon-" + project
 	rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
-	response := rig.Send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, apitest.ImplementerStart(apitest.DaemonSessionOf(project)))
-	apitest.RequireTaken(t, "write a step through the issue's proven daemon", response, http.StatusOK)
+	response := rig.Send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body)
+	apitest.RequireTaken(t, "write a step through the project's proven daemon", response, http.StatusOK)
 	written := apitest.DecodeBody[model.StepRecord](t, response)
-	for _, row := range apitest.StepEventsOf(t, rig.Database, issue) {
+	for _, row := range slices.Backward(apitest.StepEventsOf(t, rig.Database, issue)) {
 		if row.Record.ID == id {
-			if !reflect.DeepEqual(row.Record.StepRecord, written) || row.Record.Issue != issue || row.Actor.ID != core.LegionDaemonSessionOfForTest(issue) {
+			if !reflect.DeepEqual(row.Record.StepRecord, written) || row.Record.Issue != issue || row.Actor.ID != core.LegionDaemonSessionPrefixForTest+project {
 				t.Fatalf("the stored step disagrees with its own write: response=%+v stored=%+v", written, row)
 			}
 			return row

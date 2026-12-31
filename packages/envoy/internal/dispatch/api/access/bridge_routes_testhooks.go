@@ -16,3 +16,5 @@ var MeOfForTest = MeOf
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
+
+var StepWriterVisibleSQLForTest = stepWriterVisibleSQL
