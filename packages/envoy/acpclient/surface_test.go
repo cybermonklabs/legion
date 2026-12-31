@@ -445,6 +445,33 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	}
 }
 
+// Attach goes out under ACP's own name for it, which the SDK would refuse, and gives the whole answer.
+func TestAttachJoinsASession(t *testing.T) {
+	t.Parallel()
+	c, a := connect(t, resumeAndLoad, nil, newRecorder())
+	type answer struct {
+		joined legionacp.AttachResult
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		joined, err := c.Attach(t.Context(), legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly})
+		done <- answer{joined, err}
+	}()
+	m := a.next("session/attach")
+	if string(m.Params) != `{"historyPolicy":"pending_only"}` {
+		t.Errorf("session/attach carried %s", m.Params)
+	}
+	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"vendor.example/last":7}}}`, string(*m.ID)))
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("Attach = %v", got.err)
+	}
+	if got.joined.SessionID != "ses-1" || string(got.joined.Meta["vendor.example/last"]) != "7" {
+		t.Errorf("Attach = %+v", got.joined)
+	}
+}
+
 // Close ends the connection, and Err says who ended it.
 func TestCloseEndsTheConnection(t *testing.T) {
 	t.Parallel()

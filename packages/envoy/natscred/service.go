@@ -56,6 +56,11 @@ const ClickHouseUser = "clickhouse"
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
 
+// ConnectionCutUser is the CONNECT user of the auth service's own login that lists and ends the hub's
+// connections, in the system account. The auth service refuses it while the writer hold's row reads
+// held.
+const ConnectionCutUser = "connection-cut"
+
 // OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
 // of the account layout, operator-<account word>, which the auth service admits only while the
 // hold row reads held, in that account.
@@ -64,14 +69,14 @@ const OperatorUserPrefix = "operator-"
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// HoldCensusUser, or OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is
-// no service's, so the auth service reads no platform token beside it. Which entry a user asks for,
-// and whether a step declares the store account an operator user names, is the auth service's to
-// decide.
+// HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix and one account word of lower-case
+// letters, digits and '_'. Every other user is no service's, so the auth service reads no
+// platform token beside it. Which entry a user asks for, and whether a step declares the store
+// account an operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
-		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser, ConnectionCutUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -135,6 +140,10 @@ func CatchupAnswer(reader TokenReader) (nats.Option, Keeper) {
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
+}
+
+func ConnectionCut(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, ConnectionCutUser)
 }
 
 // RoleService is the connection credential of the role service.
@@ -233,10 +242,13 @@ func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 // Failed does nothing: each login reads the token again.
 func (c *serviceCredential) Failed(error) {}
 
-// Keep logs nc in again before the hub ends its login: at the moment it drew for the login, it probes
-// the token the reader holds, and moves nc onto it with a reconnect once the hub admits the probe. It
-// counts each login from the moment nc reads itself connected, so a reconnect nats.go makes by itself
-// starts the count again.
+// Keep tries to log nc in again before the hub ends its login: at the moment it drew for the login
+// and the token it counts from (of the tokens the credential presented, on any connection, since
+// nc's login before and still alive at nc's last login, refused ones included, the one that expires
+// first, or else the last token the credential read), it probes the token the reader holds, and
+// reconnects nc once the hub admits the probe; the reconnect reads the token again. It counts each
+// login from the moment nc reads itself connected, so a reconnect nats.go makes by itself starts the
+// count again.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
