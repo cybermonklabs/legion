@@ -68,7 +68,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		w.readAdmittedTask(issue)
 		w.wakeAdmittedArchitect(issue)
 	})
-	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeTaskAdmission)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
