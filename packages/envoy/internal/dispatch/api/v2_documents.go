@@ -115,8 +115,16 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var list core.ArtifactList
 	list.Where("session_id = " + list.Argument(session))
+	if !reads {
+		list.Where("false")
+	}
 	if query.Slug != "" {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
