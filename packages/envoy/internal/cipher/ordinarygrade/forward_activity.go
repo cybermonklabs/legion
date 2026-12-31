@@ -162,8 +162,7 @@ func (f *Forward) advanceActivity(s *forwardState, rows []ForwardPush, cursor st
 			return false
 		}
 	}
-	if !orderedForwardTimes(s.Activity, f.scope.Boundary.At) ||
-		(f.scope.TargetActivityID != "" && !slices.ContainsFunc(s.Activity[:boundary+1], func(p ForwardPush) bool { return p.ID == f.scope.TargetActivityID })) {
+	if !orderedForwardTimes(s.Activity, f.scope.Boundary.At) {
 		return false
 	}
 	s.Covered = true
@@ -272,9 +271,6 @@ func (f *Forward) closedContinuation(s *forwardState) (ForwardContinuation, erro
 }
 
 func (f *Forward) targetActivity(s *forwardState) string {
-	if f.scope.TargetActivityID != "" {
-		return f.scope.TargetActivityID
-	}
 	if activity := f.scopedActivity(s); len(activity) > 0 {
 		return activity[0].ID
 	}

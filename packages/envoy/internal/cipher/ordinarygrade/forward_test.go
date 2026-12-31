@@ -264,6 +264,7 @@ func (r *forwardRig) currentRun() {
 }
 
 func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"queued", "in_progress"} {
 		t.Run(status, func(t *testing.T) {
 			r := newForwardRig(t, nil)
@@ -306,6 +307,7 @@ func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
 }
 
 func TestForwardCrossedScopeAndUnobservedCursors(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	for _, target := range []string{
 		"/repos/example/sibling/activity?ref=" + fixtureRef + "&per_page=100",
@@ -372,6 +374,7 @@ func TestForwardRefusesATargetOutsideTheAdmittedRepository(t *testing.T) {
 }
 
 func TestForwardActivityReturnsOnlyRowsInTheObservationWindow(t *testing.T) {
+	t.Parallel()
 	at := fixtureBoundary.Add(time.Second)
 	link := forwardNextLink(fixtureActivity + "&after=older")
 	for _, tc := range []struct {
@@ -422,6 +425,7 @@ func TestForwardActivityReturnsOnlyRowsInTheObservationWindow(t *testing.T) {
 }
 
 func TestForwardRejectsInvalidActivityEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		body any
@@ -448,6 +452,7 @@ func TestForwardRejectsInvalidActivityEvidence(t *testing.T) {
 }
 
 func TestForwardAuthorizesOnlyTheBoundProducerZIP(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	for _, target := range []string{fixtureRun, fixtureJobs, fixtureProducer, fixtureInventory, fixtureZIP} {
 		r.deny(target)
@@ -478,6 +483,7 @@ func TestForwardAuthorizesOnlyTheBoundProducerZIP(t *testing.T) {
 }
 
 func TestForwardAcceptsProtectedTagAfterMove(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
 	run := fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)
@@ -495,6 +501,7 @@ func TestForwardAcceptsProtectedTagAfterMove(t *testing.T) {
 }
 
 func TestForwardProducerRejectsInstallSHAAfterTagMove(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
 	run := fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)
@@ -506,6 +513,7 @@ func TestForwardProducerRejectsInstallSHAAfterTagMove(t *testing.T) {
 }
 
 func TestForwardRequiresCallerProofForJobsAndPinnedWorkflowForLogs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		configure func(*ForwardScope)
@@ -555,6 +563,7 @@ func TestForwardRequiresCallerProofForJobsAndPinnedWorkflowForLogs(t *testing.T)
 }
 
 func TestForwardColdOriginChecksExplicitPublicationRecoveryWhenAvailable(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))))
@@ -572,6 +581,7 @@ func TestForwardColdOriginChecksExplicitPublicationRecoveryWhenAvailable(t *test
 }
 
 func TestForwardColdOriginRejectsDifferentResolvedWorkflowSHA(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))))
@@ -617,6 +627,7 @@ func (r *forwardRig) readRetryOriginArchive() {
 }
 
 func TestForwardRetryCannotHideInterveningFailedGrade(t *testing.T) {
+	t.Parallel()
 	for _, checkHistory := range []bool{false, true} {
 		name := "cannot skip attempt two"
 		if checkHistory {
@@ -671,6 +682,7 @@ func TestForwardRetryCannotHideInterveningFailedGrade(t *testing.T) {
 }
 
 func TestForwardRetryCopiedMergeUsesOriginalGrade(t *testing.T) {
+	t.Parallel()
 	r := newForwardRetryRig(t, 2, "completed")
 	copied := fixtureMergeFor(201, 1)
 	copied["id"], copied["run_attempt"] = 205, 2
@@ -683,6 +695,7 @@ func TestForwardRetryCopiedMergeUsesOriginalGrade(t *testing.T) {
 }
 
 func TestForwardRetryClassifiesRecordedJobTimes(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/retry-job-lists.json")
 	if err != nil {
 		t.Fatal(err)
@@ -766,6 +779,7 @@ func TestForwardRetryClassifiesRecordedJobTimes(t *testing.T) {
 }
 
 func TestForwardRetryUnreadableJobTimesCannotAuthorizeGrade(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"tied completion", "missing completion", "missing attempt start"} {
 		t.Run(name, func(t *testing.T) {
 			r := newForwardRig(t, nil)
@@ -838,6 +852,7 @@ func (r *forwardRig) recordPreviousPublisherAttempt() {
 }
 
 func TestForwardRetryTerminalPublicationUsesOriginalLiveZIP(t *testing.T) {
+	t.Parallel()
 	for _, conclusion := range []string{"failure", "cancelled"} {
 		t.Run(conclusion, func(t *testing.T) {
 			r := newTerminalPublicationRetry(t, conclusion)
@@ -853,6 +868,7 @@ func TestForwardRetryTerminalPublicationUsesOriginalLiveZIP(t *testing.T) {
 }
 
 func TestForwardRetryTerminalPublicationStopsAtFailedGrade(t *testing.T) {
+	t.Parallel()
 	r := newTerminalPublicationRetry(t, "failure")
 	r.deny(fixtureOrigin)
 	attempt := fixtureRunBody(2)
@@ -873,6 +889,7 @@ func TestForwardRetryTerminalPublicationStopsAtFailedGrade(t *testing.T) {
 }
 
 func TestForwardRetryTerminalPublicationRejectsUnverifiedFallback(t *testing.T) {
+	t.Parallel()
 	const otherZIP = fixtureRoot + "/actions/artifacts/82/zip"
 	for _, scenario := range []string{"wrong producer binding", "expired original"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -917,6 +934,7 @@ func newActivePublicationRetry(t *testing.T) (*forwardRig, map[string]any) {
 }
 
 func TestForwardRetryActivePublicationPreservesOriginalGrade(t *testing.T) {
+	t.Parallel()
 	r, publish := newActivePublicationRetry(t)
 	r.readRetryOriginArchive()
 	r.record(fixtureThirdJobs, fixtureList("jobs", publish))
@@ -935,6 +953,7 @@ func (r *forwardRig) closeActivePublicationRetry() {
 }
 
 func TestForwardRetryActivePublicationRequiresUnchangedRosterToClose(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"omitted replay", "different publisher", "new queued merge"} {
 		t.Run(change, func(t *testing.T) {
 			r, publish := newActivePublicationRetry(t)
@@ -961,6 +980,7 @@ func TestForwardRetryActivePublicationRequiresUnchangedRosterToClose(t *testing.
 }
 
 func TestForwardRetryActivePublicationCanCloseAfterArchiveRefusal(t *testing.T) {
+	t.Parallel()
 	r, publish := newActivePublicationRetry(t)
 	r.rejectResponse(fixtureInventory, ForwardResponse{Status: http.StatusNotFound})
 	r.deny(fixtureZIP)
@@ -982,6 +1002,7 @@ func fixtureRecoveryLogFor(attempt int, binding map[string]any) ForwardResponse 
 }
 
 func TestForwardDiscoveryReconstructsExactMissingPushQuery(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
 	const route = fixtureRoot + "/actions/workflows/11/runs?branch=runs%2Fsample%2Fprogress&event=push&created=2026-01-01T00%3A00%3A02Z..2026-01-01T00%3A00%3A10Z&per_page=100&page=1&head_sha="
@@ -1011,6 +1032,7 @@ func TestForwardDiscoveryReconstructsExactMissingPushQuery(t *testing.T) {
 }
 
 func TestForwardDiscoveryDistinguishesEmptyResultsFromMissingEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		complete   bool
@@ -1047,6 +1069,7 @@ type forwardRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f forwardRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
@@ -1102,6 +1125,7 @@ func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
 // unlisted account number or a listed one written with a leading zero, is refused before the
 // storage request.
 func TestForwardDownloadFollowsOnlyListedResultsAccounts(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
@@ -1164,6 +1188,7 @@ func TestForwardDownloadFollowsOnlyListedResultsAccounts(t *testing.T) {
 }
 
 func TestForwardRejectsSignedRedirectFromDifferentRequest(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
@@ -1194,6 +1219,7 @@ func (r *forwardRig) rejectResponse(target string, response ForwardResponse) {
 }
 
 func TestForwardPermitCannotCommitAcrossEnvelopeRevisions(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	p := r.permit(fixtureActivity)
 	r.initialActivity()
@@ -1203,6 +1229,7 @@ func TestForwardPermitCannotCommitAcrossEnvelopeRevisions(t *testing.T) {
 }
 
 func TestForwardDeniesJobsUntilAllCandidateOrdinalsAreVerified(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
 	later := fixtureRunBody(1)
@@ -1217,6 +1244,7 @@ func TestForwardDeniesJobsUntilAllCandidateOrdinalsAreVerified(t *testing.T) {
 }
 
 func TestForwardRunMustBeInsideTheCutoff(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
 	r.discover(fixtureRunBody(2))
@@ -1288,6 +1316,7 @@ func TestForwardRefusesAnAttemptThatEndedAfterTheCutoff(t *testing.T) {
 }
 
 func TestForwardRejectsNonadjacentBindingStep(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(71, 2, "grade / merge",
@@ -1296,6 +1325,7 @@ func TestForwardRejectsNonadjacentBindingStep(t *testing.T) {
 }
 
 func TestForwardRefusesInventoryDigestDifferentFromBinding(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
@@ -1307,6 +1337,7 @@ func TestForwardRefusesInventoryDigestDifferentFromBinding(t *testing.T) {
 }
 
 func TestForwardJobsPageRequiresObservedSequentialLink(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	steps := fixtureStep(1, "synthetic")
@@ -1381,6 +1412,7 @@ func TestForwardJobsAnswerHoldsOnlyTheGradingJobs(t *testing.T) {
 }
 
 func TestForwardClosesOnlyAfterRefActivityAndFeedChecks(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.deny(fixtureRun)
@@ -1398,6 +1430,7 @@ func TestForwardClosesOnlyAfterRefActivityAndFeedChecks(t *testing.T) {
 }
 
 func TestForwardClosingRunRejectsResolvedWorkflowChange(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
 	run := fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)
@@ -1412,6 +1445,7 @@ func TestForwardClosingRunRejectsResolvedWorkflowChange(t *testing.T) {
 }
 
 func TestForwardContinuationUsesOldestPushAtNewestTimestamp(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, func(s *ForwardScope) { s.BoundaryPosition = 12 })
 	tip := strings.Repeat("3", 40)
 	at := fixtureBoundary.Add(time.Second)
@@ -1434,6 +1468,7 @@ func TestForwardContinuationUsesOldestPushAtNewestTimestamp(t *testing.T) {
 }
 
 func TestForwardContinuationDoesNotAdvanceAcrossSameSecondBoundary(t *testing.T) {
+	t.Parallel()
 	at := fixtureBoundary.Add(time.Second)
 	r := newForwardRig(t, func(s *ForwardScope) { s.Boundary.At, s.BoundaryPosition = at, 8 })
 	boundary := fixtureActivityRow(100, strings.Repeat("0", 40), fixtureBefore, "branch_creation", at)
@@ -1447,6 +1482,7 @@ func TestForwardContinuationDoesNotAdvanceAcrossSameSecondBoundary(t *testing.T)
 }
 
 func TestForwardContinuationRejectsUnclosedOrCrossedEvidence(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	for _, stage := range []string{"empty", "activity", "ref"} {
 		switch stage {
@@ -1474,6 +1510,7 @@ func TestForwardContinuationRejectsUnclosedOrCrossedEvidence(t *testing.T) {
 }
 
 func TestForwardContinuationRejectsChangedOrOutOfOrderActivity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		breakEvidence func(*forwardRig)
@@ -1506,6 +1543,7 @@ func TestForwardContinuationRejectsChangedOrOutOfOrderActivity(t *testing.T) {
 }
 
 func TestForwardContinuationRejectsMissingOrOverflowedPosition(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, func(s *ForwardScope) { s.BoundaryPosition = math.MaxInt64 - 1 })
 	missing := r.forward.scope
 	missing.BoundaryPosition = 0
@@ -1524,6 +1562,7 @@ func TestForwardContinuationRejectsMissingOrOverflowedPosition(t *testing.T) {
 // GitHub's discovery answer may list at most 32 runs for one activity. A longer answer seals
 // scoring, and the activity still closes into a continuation.
 func TestForwardContinuationSurvivesDiscoveryOverflow(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{32, 33} {
 		t.Run(fmt.Sprintf("%d runs", count), func(t *testing.T) {
 			r := newForwardRig(t, nil)
@@ -1548,6 +1587,7 @@ func TestForwardContinuationSurvivesDiscoveryOverflow(t *testing.T) {
 }
 
 func TestForwardContinuationSurvivesUnprovedExactRun(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
 	other := fixtureRunBody(2)
@@ -1590,6 +1630,7 @@ func assertForwardActivityOnly(t *testing.T, r *forwardRig) {
 // only that push's runs. A run of the prior push, on the boundary's before revision at the
 // boundary's own second, could belong to either push: an answer that lists it seals scoring.
 func TestForwardDiscoveryRefusesThePriorPushRun(t *testing.T) {
+	t.Parallel()
 	prior := fixtureOtherRun(89, 22, fixtureBefore, fixtureBoundary.Add(time.Second))
 	for _, priorListed := range []bool{false, true} {
 		name := "the boundary push's run"
@@ -1623,6 +1664,7 @@ func TestForwardDiscoveryRefusesThePriorPushRun(t *testing.T) {
 // that a later push superseded. An answer that lists one seals scoring: the late run is not the
 // target activity's, whether the boundary is the installation or a resumed push.
 func TestForwardRunHintsExcludeLateSupersededHead(t *testing.T) {
+	t.Parallel()
 	oldHead := strings.Repeat("3", 40)
 	first := fixtureActivityRow(101, fixtureBefore, oldHead, "push", fixtureBoundary.Add(time.Second))
 	tipAt := fixtureBoundary.Add(2 * time.Second)
@@ -1675,6 +1717,7 @@ func TestForwardRunHintsExcludeLateSupersededHead(t *testing.T) {
 }
 
 func TestForwardContinuationExcludesLateHeadTwoTransitionsBeforeBoundary(t *testing.T) {
+	t.Parallel()
 	oldHead := strings.Repeat("3", 40)
 	predecessor := strings.Repeat("4", 40)
 	beforeOldHead := strings.Repeat("5", 40)
@@ -1751,6 +1794,7 @@ func TestForwardContinuationExcludesLateHeadTwoTransitionsBeforeBoundary(t *test
 // scoring: a run on a revision that two pushes produced in the same second, or a run on a
 // revision that no push produced.
 func TestForwardRunHintsRefuseAmbiguousAndUnexplainedHeads(t *testing.T) {
+	t.Parallel()
 	oldHead := strings.Repeat("3", 40)
 	first := fixtureActivityRow(101, fixtureBefore, oldHead, "push", fixtureBoundary.Add(time.Second))
 	second := fixtureActivityRow(102, oldHead, fixtureHead, "push", fixtureCreated)
@@ -1778,6 +1822,7 @@ func TestForwardRunHintsRefuseAmbiguousAndUnexplainedHeads(t *testing.T) {
 }
 
 func TestForwardContinuationCarriesVerifiedRefDeletion(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	zero := strings.Repeat("0", 40)
 	rows := []any{fixtureActivityRow(101, fixtureBefore, zero, "branch_deletion", fixtureBoundary.Add(time.Second)), fixtureBoundaryRow()}

@@ -11,6 +11,7 @@ import (
 const (
 	forwardMergeJob    = "grade / merge"
 	forwardPublishJob  = "grade / publish"
+	forwardInputsJob   = "check-inputs"
 	forwardUploadStep  = "Upload the grading result"
 	forwardBindingStep = "Bind the uploaded grading result"
 	forwardPublishStep = "Record retained grade publication"
@@ -95,7 +96,7 @@ func readForwardPage[T any](f *Forward, p ForwardPermit, response ForwardRespons
 	return rows, count, link, true
 }
 
-func (f *Forward) observeJobs(s *forwardState, p ForwardPermit, response ForwardResponse) (string, bool) {
+func (f *Forward) observeJobs(s *forwardState, p ForwardPermit, response ForwardResponse, safe *ForwardResponse) (string, bool) {
 	run, progress := s.Runs[p.id], &s.Jobs
 	historical := p.attempt != run.Attempt
 	if historical {
@@ -110,6 +111,10 @@ func (f *Forward) observeJobs(s *forwardState, p ForwardPermit, response Forward
 	if !ok {
 		return "", false
 	}
+	answer, ok := forwardJobsAnswer(response.Body, count, rows)
+	if !ok {
+		return "", false
+	}
 	seen := make(map[string]bool)
 	for _, job := range progress.Rows {
 		if fresh, _ := currentForwardJob(job, run); fresh && protectedForwardJob(job.Name) {
@@ -117,7 +122,7 @@ func (f *Forward) observeJobs(s *forwardState, p ForwardPermit, response Forward
 		}
 	}
 	for i, job := range rows {
-		if !validForwardJob(job, run) {
+		if !validForwardJob(job, run) || (run.Status == "completed" && f.completedAfterCutoff(job)) {
 			return "", false
 		}
 		if historical && slices.ContainsFunc(s.Jobs.Rows, func(current forwardJob) bool {
@@ -149,7 +154,41 @@ func (f *Forward) observeJobs(s *forwardState, p ForwardPermit, response Forward
 			return "", false
 		}
 	}
+	safe.Body = answer
 	return link, true
+}
+
+// completedAfterCutoff reports a job that GitHub says completed after the observation's cutoff: its
+// attempt, once completed, ended after the cutoff, so it is not the run's state at the cutoff.
+func (f *Forward) completedAfterCutoff(job forwardJob) bool {
+	completed := readForwardTime(job.CompletedAt)
+	return forwardTime(completed) && completed.After(f.scope.Cutoff)
+}
+
+// forwardJobsAnswer is the jobs page that the caller gets. It holds each job the writer reads a
+// grade from whole: the merge job, the publisher, and the caller's input check, whose steps say
+// that the graded inputs changed. Every other job keeps its row, so that the count and the pages
+// stay GitHub's, with only the identity and state the writer checks a listing with and no steps.
+func forwardJobsAnswer(body []byte, count int, rows []forwardJob) ([]byte, bool) {
+	var page map[string]json.RawMessage
+	var jobs []map[string]json.RawMessage
+	if json.Unmarshal(body, &page) != nil || json.Unmarshal(page["jobs"], &jobs) != nil || len(jobs) != len(rows) {
+		return nil, false
+	}
+	for i, job := range jobs {
+		if rows[i].Name == forwardMergeJob || rows[i].Name == forwardPublishJob || rows[i].Name == forwardInputsJob {
+			continue
+		}
+		kept := map[string]json.RawMessage{"steps": json.RawMessage("[]")}
+		for _, key := range []string{"id", "run_id", "run_attempt", "head_sha", "name", "status", "conclusion", "completed_at"} {
+			if value, found := job[key]; found {
+				kept[key] = value
+			}
+		}
+		jobs[i] = kept
+	}
+	data, err := json.Marshal(map[string]any{"total_count": count, "jobs": jobs})
+	return data, err == nil
 }
 
 func protectedForwardJob(name string) bool {

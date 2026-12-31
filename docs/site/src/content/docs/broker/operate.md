@@ -2554,6 +2554,13 @@ A push to the ref between a roster's `cutoff` and its read of the tip is a known
 
 **Runs.** The runs route has no feed besides GitHub: for an observation with a target activity, it records an empty feed and the activity as missing, so the observation discovers that activity's runs from GitHub itself.
 
+**Jobs.** A forwarded jobs page holds the `grade / merge`, `grade / publish` and `check-inputs` jobs as GitHub gave them: the writer reads a grade, its publication, or a refusal for changed graded inputs from those three.
+Every other job keeps only its `id`, `run_id`, `run_attempt`, `head_sha`, `name`, `status`, `conclusion` and `completed_at`, with an empty `steps`, so that the page's `total_count`, its rows and its next link stay GitHub's.
+
+**Cutoff.** A ticket reads a run as it stood at the ticket's `cutoff`.
+An attempt that started after the cutoff refuses the run's read, and a completed attempt with a job that completed after the cutoff refuses its jobs page, so the ticket reads no grade of that attempt, and the grade is unknown, not zero, until a later roster's ticket reads it.
+A job that completed after the cutoff in a run that is still active is read, since its attempt has not ended.
+
 **Downloads.** A forwarded artifact or log read follows GitHub's redirect only to `https://productionresultssa<N>.blob.core.windows.net/actions-results/…` with a query, no port and no user, where `<N>` is 0-19, 30-49 or 100-199 with no leading zero: the results storage accounts that GitHub lists under `actions` at `https://api.github.com/meta`. A redirect to any other host leaves the read unknown, so its grade is unknown, never zero; when GitHub lists a new account there, add it to the pattern in `forward_download.go`.
 
 **Import.** `POST …/observations/{observation}/import` records the writer's receipt after it commits the journal decision and tracking publication.

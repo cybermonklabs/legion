@@ -184,6 +184,9 @@ func (f *Forward) observeRun(s *forwardState, p ForwardPermit, body []byte) bool
 	run := forwardRunEvidence{ID: row.ID, Number: row.Number, Attempt: row.Attempt, Head: row.Head,
 		Status: row.Status, Conclusion: conclusion, Activity: activity, CreatedAt: hint.CreatedAt,
 		StartedAt: readForwardTime(row.Started), WorkflowSHA: f.resolvedWorkflowSHA(row)}
+	if forwardTime(run.StartedAt) && run.StartedAt.After(f.scope.Cutoff) {
+		return false
+	}
 	if p.kind == forwardOrigin {
 		current := s.Runs[p.id]
 		if run.Attempt != p.attempt || run.Number != current.Number || run.Status != "completed" || run.WorkflowSHA == "" ||

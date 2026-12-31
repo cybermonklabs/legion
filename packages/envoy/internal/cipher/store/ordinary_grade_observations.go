@@ -249,7 +249,7 @@ func (s *Store) ResumeOrdinaryGradeObservation(ctx context.Context, admissionID,
 			return err
 		}
 		if current.Scope.ObservationID != observationID || !ordinaryGradeObservationMatches(current.Scope, admission) ||
-			current.Scope.Cutoff.Before(continuation.Cutoff) || current.Scope.TargetActivityID != "" {
+			current.Scope.Cutoff.Before(continuation.Cutoff) {
 			return ordinarygrade.ErrForwardDenied
 		}
 		if resumedFrom != nil {

@@ -8,6 +8,7 @@ import (
 // Producer is the completed merge job of the selected completed run whose revision carries the
 // admitted caller, and nothing before the observation verified that job.
 func TestForwardProducerIsTheVerifiedMergeJob(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	if grade, ok := r.forward.Producer(r.envelope); ok {
 		t.Fatalf("producer of a fresh observation = %+v", grade)
@@ -27,6 +28,7 @@ func TestForwardProducerIsTheVerifiedMergeJob(t *testing.T) {
 // A publication-only retry keeps its grade: the producer is the origin attempt's merge job 201
 // of run 90, never the retry's copy of it (job 205), once the retry's origin is bound.
 func TestForwardProducerOfAPublicationOnlyRetry(t *testing.T) {
+	t.Parallel()
 	r := newTerminalPublicationRetry(t, "failure")
 	r.recordPreviousPublisherAttempt()
 	r.bindRetryOrigin()
@@ -40,6 +42,7 @@ func TestForwardProducerOfAPublicationOnlyRetry(t *testing.T) {
 // evidence: the broker records no producer and permits no producer log read. A complete roster
 // that holds both fresh merge jobs names no merge job, never the last of the two.
 func TestForwardRecordsNoProducerForTwoMergeJobs(t *testing.T) {
+	t.Parallel()
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.rejectResponse(fixtureJobs, fixtureList("jobs", fixtureMergeFor(71, 2), fixtureMergeFor(74, 2)))

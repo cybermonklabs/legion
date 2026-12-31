@@ -39,7 +39,7 @@ const (
 // WorkflowSHA records the installation-time revision of the protected workflow.
 // BoundaryPosition is the absolute position of Boundary. New installations start at 1.
 // CopyLayout and CopyBucket are required for retained publication recovery.
-// An empty TargetActivityID selects the newest verified activity at the cutoff.
+// An observation's target activity is the newest verified activity at its cutoff.
 type ForwardScope struct {
 	AdmissionID, ObservationID, ExperimentID             string
 	Repository                                           string
@@ -51,7 +51,6 @@ type ForwardScope struct {
 	Cutoff                                               time.Time
 	Boundary                                             ForwardPush
 	BoundaryPosition                                     int64
-	TargetActivityID                                     string
 	VerifiedCallerRevisions                              map[string]string
 	GradingImages                                        []string
 	CopyLayout, CopyBucket                               string
@@ -191,7 +190,6 @@ func NewForward(scope ForwardScope) (*Forward, error) {
 		!strings.HasPrefix(scope.ProtectedWorkflowRef, "refs/tags/") || !validForwardRef(scope.ProtectedWorkflowRef) ||
 		!forwardTime(scope.Cutoff) || !validForwardPush(scope.Boundary) || scope.Boundary.At.After(scope.Cutoff) ||
 		scope.BoundaryPosition <= 0 ||
-		(scope.TargetActivityID != "" && !validForwardActivityID(scope.TargetActivityID)) ||
 		len(scope.VerifiedCallerRevisions) > forwardMaxPages*forwardPageSize || len(scope.GradingImages) > 32 ||
 		(scope.CopyLayout == "") != (scope.CopyBucket == "") ||
 		(scope.CopyLayout != "" && (!validForwardSegment(scope.CopyLayout) || !validForwardSegment(scope.CopyBucket))) {
@@ -466,7 +464,7 @@ func (f *Forward) observe(s *forwardState, p ForwardPermit, response ForwardResp
 	case forwardRun, forwardOrigin:
 		ok = f.observeRun(s, p, response.Body)
 	case forwardJobs, forwardJobsReplay:
-		link, ok = f.observeJobs(s, p, response)
+		link, ok = f.observeJobs(s, p, response, &safe)
 	case forwardProducer, forwardPublisher:
 		contentType = "text/plain"
 		ok = f.observeBinding(s, p, response.Body)

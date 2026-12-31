@@ -114,6 +114,7 @@ var installTestUnverified = []struct {
 }
 
 func TestInstallDedicatedLaunchRequiresExactBranchCreationAndCaller(t *testing.T) {
+	t.Parallel()
 	cases := append([]struct {
 		name   string
 		change func(*installTestSources)
@@ -146,6 +147,7 @@ func TestInstallDedicatedLaunchRequiresExactBranchCreationAndCaller(t *testing.T
 }
 
 func TestInstallSharedAndExcludedScopesNeverVerify(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []InstallMode{InstallSharedLaunch, InstallDedicatedLaunch, InstallPodMigration} {
 		t.Run(string(mode), func(t *testing.T) {
 			engine, s, actor, req := installTestFixture(mode)
@@ -161,6 +163,7 @@ func TestInstallSharedAndExcludedScopesNeverVerify(t *testing.T) {
 // A migration is admitted from the installer's authenticated request, the exact push
 // and the caller blob. No clearance or migration-lock record exists to read.
 func TestInstallMigrationAdmitsWithoutClearanceOrLock(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []InstallMode{InstallPodMigration, InstallOwnerMigration} {
 		t.Run(string(mode), func(t *testing.T) {
 			engine, s, actor, req := installTestFixture(mode)
@@ -183,6 +186,7 @@ func TestInstallMigrationAdmitsWithoutClearanceOrLock(t *testing.T) {
 
 // A migration whose push or caller GitHub does not report exactly is refused before the store.
 func TestInstallMigrationRefusesAnUnverifiedPushOrCaller(t *testing.T) {
+	t.Parallel()
 	cases := append([]struct {
 		name   string
 		change func(*installTestSources)
@@ -211,6 +215,7 @@ func TestInstallMigrationRefusesAnUnverifiedPushOrCaller(t *testing.T) {
 // the route answers 503 so the installer retries. Only GitHub's answer with other facts, or a
 // resource GitHub reports missing, is the refusal ErrInstallUnverified.
 func TestInstallGitHubFailureIsUnavailableNotARefusal(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"event", "caller"} {
 		t.Run(step, func(t *testing.T) {
 			engine, s, actor, req := installTestFixture(InstallPodMigration)
@@ -229,6 +234,7 @@ func TestInstallGitHubFailureIsUnavailableNotARefusal(t *testing.T) {
 }
 
 func TestInstallRefusesAPushAfterTheBrokerClock(t *testing.T) {
+	t.Parallel()
 	engine, s, actor, req := installTestFixture(InstallPodMigration)
 	engine.Now = func() time.Time { return req.Push.At().Add(-time.Second) }
 	if _, err := engine.Admit(t.Context(), actor, req); !errors.Is(err, ErrInstallUnverified) || len(s.calls) != 0 {
@@ -237,6 +243,7 @@ func TestInstallRefusesAPushAfterTheBrokerClock(t *testing.T) {
 }
 
 func TestInstallClaimValidBindsModeToEventType(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode      InstallMode
 		eventType string
@@ -260,6 +267,7 @@ func TestInstallClaimValidBindsModeToEventType(t *testing.T) {
 }
 
 func TestDecodeInstallRequestClosesJSONShape(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []InstallMode{InstallDedicatedLaunch, InstallSharedLaunch, InstallPodMigration, InstallOwnerMigration} {
 		t.Run(string(mode), func(t *testing.T) {
 			_, _, _, req := installTestFixture(mode)
