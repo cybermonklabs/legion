@@ -364,7 +364,6 @@
 ["TestTextTreePartitionBoundsParse"]	1800
 ["TestTextVersionsAtRefusesACutPastTheReach"]	1800
 ["TestTextVersionsUnwrittenQueryMatchesMain"]	1800
-["TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey"]	1800
 ["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]	1800
 ["TestTheAskBlockMigrationsOweEveryStoredAsk"]	1800
 ["TestTheBlockEmbeddingMigrationsLockOneTableEach"]	1800

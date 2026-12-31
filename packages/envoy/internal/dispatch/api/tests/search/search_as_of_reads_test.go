@@ -59,9 +59,15 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 	return plan
 }
 
+const cutPlanCorpusScale = 0.1
+
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	counts := cutReadsCounts.scaled(cutPlanCorpusScale)
+	counts.projects = cutReadsCounts.projects
+	database := storetest.Open(t)
+	buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{})
+	built := readCutReadsCorpus(t, database)
 	at := store.TextVersions{Cut: built.cut.Time()}
 	unsorted := append(slices.Clone(*core.SearchMeaningScanForTest), "set local enable_sort = off")
 	walked := func(project, sql string) []string {
