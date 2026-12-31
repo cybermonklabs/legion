@@ -295,7 +295,7 @@ func (c *Branches) commitHolds(
 		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
 	}
 	if err != nil {
-		if !cannotSeeRepository(err) {
+		if !cannotSeeRepository(err) && !ResultsLimitKept(err) {
 			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
 		}
 		return HoldUnknown, err

@@ -133,6 +133,14 @@ const (
 	outcomeRefusedOtherly = "refused"
 )
 
+// ResultsLimitKept says whether err is a results read's limit that kept a send from GitHub: a
+// share spent, the read's time limit, or the installation's floor. Such a read learned nothing,
+// so it is not a failed GitHub read: its fact's line (ReadFact) is its only line, and nothing
+// keeps the next read from asking again.
+func ResultsLimitKept(err error) bool {
+	return limitOf(err) != outcomeRefusedOtherly
+}
+
 // limitOf names the limit err is: the hour's share (send_limit), the read's time limit
 // (time_limit) or the installation's floor (installation_floor).
 func limitOf(err error) string {

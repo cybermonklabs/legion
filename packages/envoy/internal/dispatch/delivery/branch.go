@@ -270,7 +270,9 @@ func (c *Branches) readCommitOnBranch(
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+			if !ResultsLimitKept(err) {
+				slog.Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+			}
 			return branchRead{answer: BranchUnknown}
 		}
 		return branchRead{answer: BranchUnseen}
@@ -308,6 +310,11 @@ func (c *Branches) branchOf(
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 			}
+		case ResultsLimitKept(err):
+			// A results limit kept the read from GitHub: the answer is not known, and the next read
+			// asks again, so the cache holds it already stale.
+			read = RepositoryReadFailed
+			now = now.Add(-BranchCommitStaleAfter)
 		case !cannotSeeRepository(err):
 			slog.Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 			read = RepositoryReadFailed
