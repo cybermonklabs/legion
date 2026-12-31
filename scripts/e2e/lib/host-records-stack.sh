@@ -127,7 +127,9 @@ advertised_nats_port=$nats_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
 fi
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
+private_projects=()
+if grep -q -- '-private-projects' "$root/packages/envoy/internal/testnats/cmd/fixturebuckets/main.go"; then private_projects=(-private-projects); fi
+"$work/bin/fixturebuckets" -url "$nats_url" "${private_projects[@]}" >"$work/logs/fixturebuckets.log" 2>&1 || fail "provision the buckets; see $work/logs/fixturebuckets.log"
 dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
 dispatch_identity_start
 keep_port listener_socket local_listener_port

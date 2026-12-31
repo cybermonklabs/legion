@@ -29,6 +29,7 @@ import type { Scenarios } from "./host-records-scenarios";
 import { addSecondPlugin } from "./host-records-second-plugin";
 
 const QUIET_MS = 8_000;
+const CARD_AFTER_MS = 65_000;
 const SETTLE_MS = 3_000;
 /** Two messages this close together come while the plugin still waits for the turn of the first. */
 const BETWEEN_TWO_MS = 500;
@@ -3107,6 +3108,13 @@ async function comesOnceMore({ relay }: Scenarios, { delivery }: Sent): Promise<
 const saysNotRun = (each: string): boolean => /did not run|not run|withdr[ae]w|taken back|took back/i.test(each);
 
 /** The build's own word on what a held host does next, and what it did since `start`. */
+/** Whether the packed plugin under test holds at a proof point. */
+const holdsAt = (plugin: string, operation: string): boolean =>
+  readdirSync(plugin, { recursive: true })
+    .map(String)
+    .filter((name) => /\.[cm]?js$/.test(name) && !name.includes("node_modules"))
+    .some((name) => readFileSync(join(plugin, name), "utf8").includes(`"${operation}"`));
+
 function heldBuild(host: Host, start: number) {
   const control = join(host.root, "proof", "control.json");
   return {
@@ -3139,6 +3147,8 @@ async function unsavedOnItsLine(
 ): Promise<void> {
   const { model, relay } = scenarios;
   const isRequestHeld = then === "goes-on-with-its-request-open" || then === "a-stop";
+  const comesAgain = then === "comes-again-while-its-line-waits";
+  if (comesAgain && !holdsAt(scenarios.rig.plugin, "unknown-line")) throw new Refusal("This build has no hold where a new server does not know a line");
   const host = scenarios.host(join(dir, `${how}-${then}`), true);
   addSecondPlugin(host, model.url, "first");
   await host.start();
@@ -3167,6 +3177,9 @@ async function unsavedOnItsLine(
     await host.capture("in-the-queue");
     if (isRead() || (await rows()).length > 0 || linesOf(scenarios, words, 0).length > 0)
       throw new Refusal("The message did not wait in the queue");
+    const handOvers = async (): Promise<Json[]> => (await events("hand-over")).filter(({ identity }) => identity?.person?.id === sent.messageId);
+    // A server hands a message over as a card only once it was taken CARD_AFTER_MS ago. Before that the message comes as the person's own turn.
+    if (comesAgain) await Bun.sleep(CARD_AFTER_MS);
     if (how === "a-new-server") {
       const old = serversOf(host).map(({ pid }) => pid);
       if (old.length === 0) throw new Refusal("The session has no server to kill");
@@ -3182,24 +3195,31 @@ async function unsavedOnItsLine(
     model.release(call);
     let cameBeforeTheServer: number | null = null;
     let refusedSaves: number | null = null;
-    let waitedForItsLine: { copies: number; wasRead: boolean } | null = null;
+    let waitedForItsLine: { copies: number; wasRead: boolean; handedOverAgainAfterMs: number | null; isByTheNewServer: boolean } | null = null;
     if (how === "a-new-server") {
       // The line comes in while no server runs, so its save waits for the next server, which does not know the line's name yet.
       await Bun.sleep(SETTLE_MS);
       cameBeforeTheServer = linesOf(scenarios, words, letGoAt).length;
       const askedBefore = (await events("unknown-line")).length;
-      const handedOver = (await events("hand-over")).length;
-      if (then === "comes-again-while-its-line-waits") steer("unknown-line", "hold");
+      const handedOver = await handOvers();
+      if (comesAgain) steer("unknown-line", "hold");
       await host.press("-l", "/mcp reconnect all");
       await Bun.sleep(1_000);
       await host.press("Enter");
       await orRefuse("Claude Code started no new server during the turn", () => serversOf(host).length > 0);
-      if (then === "comes-again-while-its-line-waits") {
+      if (comesAgain) {
         // The new server hands the message over again before it answers that it does not know the line.
         await orRefuse("The new server was not asked to save the line", async () => (await events("unknown-line")).length > askedBefore);
-        await orRefuse("The new server did not hand the message over again", async () => (await events("hand-over")).length > handedOver);
+        await orRefuse("The new server did not hand the message over again", async () => (await handOvers()).length > handedOver.length);
         await Bun.sleep(SETTLE_MS);
-        waitedForItsLine = { copies: copies(), wasRead: isRead() };
+        const [first] = handedOver;
+        const again = (await handOvers()).at(-1);
+        waitedForItsLine = {
+          copies: copies(),
+          wasRead: isRead(),
+          handedOverAgainAfterMs: first === undefined || again === undefined ? null : again.at - first.at,
+          isByTheNewServer: first !== undefined && again !== undefined && first.pid !== again.pid,
+        };
         letGo();
       }
     } else {
@@ -3253,6 +3273,7 @@ async function unsavedOnItsLine(
     await host.capture("after-it");
     const isReadByItself = isRead();
     if (running === undefined) await soon(() => doneAt(scenarios, host, words) !== undefined, COMES_AGAIN_MS);
+    const isDoneByItself = doneAt(scenarios, host, words) !== undefined;
     const next = await typedOn(scenarios, host, "the-session-goes-on", words);
     await Bun.sleep(QUIET_MS);
     if (isStopped) {
@@ -3273,6 +3294,7 @@ async function unsavedOnItsLine(
       wasReadBeforeTheStop,
       stoppedAfterMs: running === undefined ? null : stoppedAfterMs,
       isReadByItself,
+      isDoneByItself,
       isRead: isRead(),
       requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
       inTheLastRequest: howItStandsIn(last, words),
@@ -3293,6 +3315,11 @@ async function unsavedOnItsLine(
       !isToldNotRun || !isReadByItself,
       `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
     );
+    if (waitedForItsLine !== null) {
+      const { wasRead, handedOverAgainAfterMs, isByTheNewServer } = waitedForItsLine;
+      if (waitedForItsLine.copies < 2 || wasRead || !isByTheNewServer || (handedOverAgainAfterMs ?? 0) < CARD_AFTER_MS)
+        throw new Refusal(`The message did not come again as a card while its line waited: ${JSON.stringify(seen)}`);
+    }
     if (next.didThePromptCarryIt || next.wasInComposer)
       throw new Refusal(`The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`);
     assert(
@@ -3313,14 +3340,16 @@ async function unsavedOnItsLine(
       running !== undefined || Number.isFinite(seen.doneAfterMs),
       `The agent read the message, and it does not count as done: ${JSON.stringify(seen)}`
     );
+    assert(
+      !comesAgain || (isReadByItself && isDoneByItself),
+      `The agent had the message, or it counted as done, only after the next prompt: ${JSON.stringify(seen)}`
+    );
     if (stopped !== undefined && stopped.outcome !== "stopped")
       throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
     if (then === "a-stop" && !wasReadBeforeTheStop && !seen.isReplaced)
       throw new Refusal(`The agent did not have the message before the Stop: ${JSON.stringify(seen)}`);
     if (how === "a-new-server" && copiesWhileItWasOpen !== null && copiesWhileItWasOpen < 2)
       throw new Refusal(`The message did not come again while the request was open: ${JSON.stringify(seen)}`);
-    if (waitedForItsLine !== null && (waitedForItsLine.copies < 2 || waitedForItsLine.wasRead))
-      throw new Refusal(`The message did not come again while its line waited: ${JSON.stringify(seen)}`);
     if (cameBeforeTheServer === 0)
       throw new Refusal(`The line came in only after the new server: ${JSON.stringify(seen)}`);
     if (how === "a-new-server") {
