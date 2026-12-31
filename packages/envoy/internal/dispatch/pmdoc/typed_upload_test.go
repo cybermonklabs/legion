@@ -17,6 +17,8 @@ func typedBreak() *Node {
 
 func typedUploadRows() []typedUploadRow {
 	strong, emphasis, strike, code := Mark{Type: "strong"}, Mark{Type: "emphasis"}, Mark{Type: "strike_through"}, Mark{Type: "inlineCode"}
+	lowStrong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("_")}}}
+	lowEmphasis := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("_")}}}
 	comment := writtenCommentMark("c1")
 	var rows []typedUploadRow
 	for _, text := range []string{
@@ -42,6 +44,8 @@ func typedUploadRows() []typedUploadRow {
 		typedUploadRow{"an address beside code", []*Node{typedText("run "), typedText("make", code), typedText(" or see https://a.example/b")}},
 		typedUploadRow{"an address in code", []*Node{typedText("run "), typedText("curl https://a.example/b", code)}},
 		typedUploadRow{"a bold line break at the end", []*Node{typedText("a", strong), typedBreak()}},
+		typedUploadRow{"bold text typed with low lines", []*Node{typedText("a "), typedText("b", lowStrong), typedText(" c")}},
+		typedUploadRow{"slanted text typed with low lines", []*Node{typedText("a "), typedText("b", lowEmphasis), typedText(" c")}},
 		typedUploadRow{"a comment on a part of an address", []*Node{typedText("see https://a."), typedText("example", comment), typedText("/b here")}},
 		typedUploadRow{"a comment beside an address", []*Node{typedText("see https://a.example/b "), typedText("here", comment)}},
 	)
@@ -116,6 +120,9 @@ func TestAnUploadThatChangesTypedTextGivesItsBlockAnotherID(t *testing.T) {
 		{"another word beside an address", []*Node{typedText("see https://a.example/b here")}, "see https://a.example/b there"},
 		{"a link on a plain word", []*Node{typedText("see the page here")}, "see the [page](https://a.example/b) here"},
 		{"an address with a title", []*Node{typedText("see https://a.example/b here")}, "see [https://a.example/b](https://a.example/b \"b\") here"},
+		{"bold text made slanted", []*Node{typedText("a "), typedText("b", Mark{Type: "strong"}), typedText(" c")}, "a *b* c"},
+		{"a link on a word that is no address", []*Node{typedText("see page here")}, "see [page](page) here"},
+		{"a link to a path that reads like a web address", []*Node{typedText("see www.a.example here")}, "see [www.a.example](www.a.example) here"},
 		{"a line break inside is a space", []*Node{typedText("a"), typedBreak(), typedText("b")}, "a b"},
 		{"a line break inside is taken away", []*Node{typedText("a"), typedBreak(), typedText("b")}, "ab"},
 	} {
