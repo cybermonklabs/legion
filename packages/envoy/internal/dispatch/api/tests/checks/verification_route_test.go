@@ -466,7 +466,8 @@ func TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim(t
 
 // TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold refuses a number above the
 // largest integer a pull request row holds, as it refuses one below 1, before any read: the query's
-// own bounds refuse both, so the handler holds no check of its own. The largest such number reads
+// own bounds refuse both. A request with no number passes those bounds, and the handler's own check
+// refuses it (TestTheVerificationRouteRefusesARequestWithNoNumber). The largest such number reads
 // the stored heads, which hold none of it.
 func TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold(t *testing.T) {
 	t.Parallel()
@@ -480,6 +481,22 @@ func TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold(t *testi
 	}
 	if response := verificationRequest(t, r.handler, "alice", r.repo, 2147483647); response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "NOT_FOUND" {
 		t.Errorf("number 2147483647: HTTP %d %s; want 404 NOT_FOUND", response.Code, response.Body.String())
+	}
+}
+
+// TestTheVerificationRouteRefusesARequestWithNoNumber asks with repo alone, which the query's bounds
+// pass, as they require no number: the handler refuses it 400 INVALID_QUERY before it reads the
+// setting, so the answer is the same while DISPATCH_VERIFICATION is off and on.
+func TestTheVerificationRouteRefusesARequestWithNoNumber(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, gateCheck)
+	for _, on := range []bool{false, true} {
+		api.ServerDepsForTest(r.served).Verification = on
+		response := apitest.DispatchRequest(t, r.handler, http.MethodGet, "/api/v2/verification?"+url.Values{"repo": {r.repo}}.Encode(), nil, "alice")
+		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" ||
+			!strings.Contains(response.Body.String(), "number must be a positive pull request number (got 0)") {
+			t.Errorf("no number with DISPATCH_VERIFICATION on=%t: HTTP %d %s; want 400 INVALID_QUERY from the handler", on, response.Code, response.Body.String())
+		}
 	}
 }
 

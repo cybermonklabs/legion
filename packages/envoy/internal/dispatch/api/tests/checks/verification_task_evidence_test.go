@@ -556,6 +556,11 @@ func TestTheVerificationDecisionCountsOnlyATestingOrReviewReportAsAnAttestation(
 		t.Fatalf("with review and quality passing: the gate answers %+v and the decision %+v; want both passing, with review's report %s alone counted as an attestation, not quality's %s",
 			gated, decided, reviewed.ID, checked.ID)
 	}
+	if !slices.ContainsFunc(countedKinds(decided, "check"), func(record verificationCounted) bool {
+		return record.ID == checked.ID && record.Commit == taskVerificationHead && record.Detail == "task quality (quality): pass" && strings.HasPrefix(record.Source, "session "+checker.Token+" ")
+	}) {
+		t.Fatalf("the decision counts %+v; want quality's report %s counted as a check, with its session (spec R31)", decided.Counted, checked.ID)
+	}
 }
 
 // TestTheVerificationDecisionRefusesACheckingReportThatNamesAnotherPullRequest decides #70 under the
@@ -583,11 +588,12 @@ func TestTheVerificationDecisionRefusesACheckingReportThatNamesAnotherPullReques
 	}
 }
 
-// TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest decides #70 under a plan
-// whose accept task needs nothing, so its attempt takes no attempt of join's work. accept reports
-// its pass at the head, naming no pull request, from a launch placed on #70: the run names #70
-// (spec R25 (3)), so the decision counts the acceptance, as the merge gate does.
-func TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest(t *testing.T) {
+// TestTheVerificationDecisionRefusesAnAcceptanceItsLaunchAloneBinds decides #70 under a plan whose
+// accept task needs nothing, so its attempt takes no attempt of join's work. accept reports its pass
+// at the head, naming no pull request, from a launch placed on #70. The merge gate counts the report
+// by that placement; the decision refuses it, as neither the report names #70 nor its attempt took
+// the work that binds #70.
+func TestTheVerificationDecisionRefusesAnAcceptanceItsLaunchAloneBinds(t *testing.T) {
 	t.Parallel()
 	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), map[string]any{"id": "accept", "role": "acceptance"}))
 	r.join(t)
@@ -599,9 +605,10 @@ func TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest(t *t
 		t.Fatalf("the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, accepted.ID)
 	}
 	gated, decided := r.gated(t), r.decided(t)
-	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || !decided.Pass || len(accepts) != 1 || accepts[0].ID != accepted.ID {
-		t.Fatalf("with accept launched on #70: the gate answers %+v and the decision %+v; want both passing, with accept's report %s counted",
-			gated, decided, accepted.ID)
+	want := []verificationMissing{refusedAcceptance("accept", accepted.ID, tookNoWork), noTaskAcceptance}
+	if !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "acceptance")) != 0 {
+		t.Fatalf("with accept launched on #70 alone: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting no acceptance and missing %+v",
+			gated, decided, want)
 	}
 }
 

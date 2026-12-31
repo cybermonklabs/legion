@@ -791,24 +791,32 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 }
 
 // TestTheVerificationReadLogsItsRecordReadsUnderItsOwnName reads #70's checks at headCommit through
-// the verification reader, once where the listener's record holds #70's runs and once where no
-// record of the head exists, a gap of the record: each read logs its reads of the record, and the
-// gap, as Dispatch verification's, and writes no merge gate line, so an operator who counts the
-// gate's reads counts none of it.
+// the verification reader: in legacy mode once where the listener's record holds #70's runs and
+// once where no record of the head exists, a gap of the record, and in event mode where Dispatch's
+// CI record holds no row of the head. Each read logs its reads of the record, and the gap, as
+// Dispatch verification's, and writes no merge gate line, so an operator who counts the gate's
+// reads counts none of it.
 func TestTheVerificationReadLogsItsRecordReadsUnderItsOwnName(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
+		event   bool
 		deliver bool
 		line    string
 	}{
 		{name: "a record of the head", deliver: true, line: "dispatch: verification: read the listener's CI record at a head"},
 		{name: "no record of the head", line: "dispatch: verification: the listener's CI record cannot decide a check"},
+		{name: "no row of the head in Dispatch's record", event: true, line: "dispatch: verification: Dispatch's CI record cannot decide a check"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newLegacyGateRig(t, ciEachHeadVerification)
-			r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
+			var r gateRig
+			if row.event {
+				r = newGateRig(t, ciEachHeadVerification)
+			} else {
+				r = newLegacyGateRig(t, ciEachHeadVerification)
+				r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
+			}
 			if row.deliver {
 				r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
 			}
