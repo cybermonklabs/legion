@@ -293,6 +293,7 @@ class ReaderModel {
   openedWalk: number | undefined;
   neededWalk: number | undefined;
   upTo: number | undefined;
+  readonly reach = new Map<number, number>();
   refetch: { readonly seq: number; next: number; readonly extent: number } | undefined;
   walkOffsets = new Set<number>();
   press: Press | undefined;
@@ -611,7 +612,7 @@ export class Model {
     const openWaiting =
       (walk !== undefined && walk === this.#reader.neededWalk) ||
       (before.observed.open &&
-        !covers(before.pages, this.#reader.window) &&
+        !covers(before.pages, Math.max(this.#reader.window, this.#reader.upTo ?? 0)) &&
         walk !== this.#reader.openedWalk);
     const silent = refreshRead && !pressOut && !openWaiting;
     if (check && silent && !sameList(before.observed.rows, after.observed.rows)) {
@@ -630,14 +631,12 @@ export class Model {
           ? { again: undefined, target: undefined }
           : {
               again: this.#reader.again,
-              target:
-                restart > 0
-                  ? before.pages.rows.length + ROWS
-                  : Math.max(
-                      before.observed.open ? this.#reader.window : 0,
-                      this.#reader.upTo ?? 0,
-                      pressBefore?.target ?? 0
-                    ),
+              target: Math.max(
+                this.#reader.reach.get(read.seq) ?? 0,
+                before.observed.open ? this.#reader.window : 0,
+                this.#reader.upTo ?? 0,
+                pressBefore?.target ?? 0
+              ),
             };
     this.#reader.upTo = undefined;
     this.#reader.failure = {
@@ -828,6 +827,14 @@ export class Model {
     };
   }
 
+  #reach({ observed }: Snapshot): number {
+    const press = this.#reader.press;
+    return Math.max(
+      observed.open ? Math.max(this.#reader.window, this.#reader.upTo ?? 0) : 0,
+      press !== undefined && (!press.gone || observed.open) ? press.target : 0
+    );
+  }
+
   #firstPageCalled(event: ModelEvent, before: Snapshot): boolean {
     if (this.#reader.owePage !== undefined) return true;
     if (before.pages === undefined) return true;
@@ -887,7 +894,7 @@ export class Model {
           this.#reader.refreshWalk !== undefined &&
           event.kind !== "open" &&
           before.observed.open &&
-          !covers(held, this.#reader.window)
+          !covers(held, Math.max(this.#reader.window, this.#reader.upTo ?? 0))
             ? read.seq
             : undefined;
         this.#reader.refetch =
@@ -899,6 +906,10 @@ export class Model {
                 seq: read.seq,
               };
         this.#reader.walkOffsets = new Set([0]);
+        this.#reader.reach.set(
+          read.seq,
+          this.#reader.openedWalk === read.seq ? 0 : this.#reach(after)
+        );
         if (this.#reader.owePage !== undefined && read.seq > this.#reader.owePage)
           this.#reader.owePage = undefined;
         continue;
@@ -916,20 +927,18 @@ export class Model {
           );
         }
         walk.next = offset + ROWS;
+        this.#reader.reach.set(read.seq, this.#reader.reach.get(walk.seq) ?? 0);
         continue;
       }
+      const reach = this.#reach(after);
+      this.#reader.reach.set(read.seq, reach);
       if (!check) continue;
       const next = (after.pages?.seqs.length ?? 0) * ROWS;
       if (offset !== next) {
         fail("I2", `${readName(read)} is not the page after the ${next / ROWS} pages held`);
       }
-      const press = this.#reader.press;
-      const bound = Math.max(
-        after.observed.open ? Math.max(this.#reader.window, this.#reader.upTo ?? 0) : 0,
-        press !== undefined && (!press.gone || after.observed.open) ? press.target : 0
-      );
-      if ((after.pages?.rows.length ?? 0) >= bound) {
-        fail("I2", `${readName(read)} reads past the window (it reads up to ${bound} rows)`);
+      if ((after.pages?.rows.length ?? 0) >= reach) {
+        fail("I2", `${readName(read)} reads past the window (it reads up to ${reach} rows)`);
       }
     }
 
@@ -1371,6 +1380,7 @@ export class Model {
       rank(this.#reader.openedWalk),
       rank(this.#reader.neededWalk),
       this.#reader.upTo ?? null,
+      pageReads(pending).map((read) => this.#reader.reach.get(read.seq) ?? null),
       this.#reader.refetch === undefined
         ? null
         : [rank(this.#reader.refetch.seq), this.#reader.refetch.next, this.#reader.refetch.extent],
