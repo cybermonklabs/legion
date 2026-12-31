@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  A task worker that holds no task launch's task now starts once when a start row asks for it, also when its issue's plan holds a ready slot of its role or its issue is done.
-  Before, the daemon left such a start to the task roster whenever a slot of the worker's role was ready or launch-ready, and the roster's pass started no process for it, so no process started.
+  A reported task worker now starts exactly once when a start row asks for it, such as a production check's look: also when its issue's plan holds a ready slot of its role, when its issue is done, when the task roster's pass answers before the row's task arrives, when the row gives it no task, when the worker has failed, and when the first launch check of the start fails.
+  Before, the daemon started no process for a task worker other than an architect when a start row asked for it, and the task roster's pass started none for a worker whose task was already reported, so no process started.
 time: 2026-12-31T06:39:51Z
 custom:
   Issue: INFRA-10393
