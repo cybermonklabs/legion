@@ -91,6 +91,68 @@ issue's Artifacts tab and the project's Documents tab show each document's lates
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
 
+## A document that no longer opens: "document is outside the Proof schema"
+
+A document whose stored blocks break the editor's rules, such as a table cell without a paragraph,
+opens nowhere: the page shows this message, and a read or an edit answers `409 DOC_SCHEMA`. Its
+older versions still open. The answer of a document that is broken in this way holds the sentence "A
+person decides whether to replace the document". A `DOC_SCHEMA` without that sentence is a fault of
+the server (`500`): do not replace the document for it.
+
+**First try an ordinary edit with `dispatch doc-edit`.** It repairs a document whose only fault is a
+typed block with no id, and loses nothing (see
+[Document repair](/legion/dispatch/server/api-errors/#document-repair)). Where the edit is refused
+too, put the document's last whole version in its place.
+
+A person decides this, because the upload replaces the whole document:
+
+- What was typed after the version you choose is lost. If an open page still shows those words, copy
+  them first.
+- Check that the document is still broken just before you upload. An open page can have mended it,
+  and the upload would replace good text without asking.
+- Choose the newest version that is whole. In a damaged table one row is short.
+
+**In the web page,** for a document other than a spec: open it, choose **Show all versions** where
+some versions have no name, look at the newest ones under **Version**, and choose **Download
+version** for the one you want. Then choose **Upload** under the message, pick the file, and choose
+**Upload** again: the first one only opens the choice of a file.
+
+**With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
+
+1. List the versions, and save the one you choose:
+
+   ```bash
+   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug> |
+     jq -c '.versions | map([.number, .created_at, .size])'
+   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug>/versions/<N> |
+     jq -rj .markdown > last-good.md
+   ```
+
+2. Read `last-good.md`: it must hold the whole document, with the block of every ask in it, open and
+   answered.
+3. Run `dispatch doc-read --issue <KEY> --artifact <slug>`, and go on only if it still answers
+   `DOC_SCHEMA` with the sentence "A person decides whether to replace the document".
+4. Upload it. Name no token: with one, Dispatch refuses the upload.
+
+   ```bash
+   dispatch artifact --issue <KEY> --name <file name> --path last-good.md --force \
+     --summary 'Back to version <N>'
+   ```
+
+| Part | Afterwards |
+| --- | --- |
+| The text of the chosen version | There |
+| Words typed after it | Lost. What somebody typed in a page that was offline can come back when that page connects, so look through the document then |
+| Comments, their replies, and questions asked on a selection | There with their quotes, but no longer placed in the text |
+| Suggestions | There, but they can no longer be accepted |
+| Ask blocks, open and answered | There, in their places |
+| A person's approval | Kept where the text is exactly the approved version and the approval is still the newest decision (see [Approvals](#approvals)) |
+| An approval by the architect of the parent issue | Lost, also with the same text |
+| Links to a block | A link works where the Markdown names the block's id, as it does for an ask. Other blocks get new ids, so a link to one finds nothing |
+| The version history | There, with one version more |
+
+A rebuild does not mend such a document.
+
 ## Deleting a document
 
 **Delete** is in the header of each document of an issue, and on the document's row in the
@@ -370,10 +432,11 @@ to open it for search alone.
 
 ![The search palette with actions for the current page above search results](/legion/media/dispatch/palette.png)
 
-Search covers issue titles, the latest text of every document, comments, asks and their answers,
-messages, and the text files uploaded to an issue or a project, by the first 1 MiB of their latest
-version. A query needs at least two characters and can be up to 1,000. You can use quotes for a
-phrase, `OR` between words, and `-` before a word to leave it out: `"merge queue" -draft`.
+Search covers issue titles, the latest text of every document, comments, asks and their answers, and
+messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
+project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
+up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
+out: `"merge queue" -draft`.
 
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes
