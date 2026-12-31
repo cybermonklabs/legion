@@ -28,6 +28,27 @@ func TestGitHubComparisonReaderRequiresBroker(t *testing.T) {
 	}
 }
 
+func TestGitHubComparisonReaderRefusesABrokerURLItsDeploymentRefuses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ url, naming string }{
+		{"https://broker.example.test:0", "DISPATCH_AGENT_SECRETS_URL must omit the port or specify a port from 1 to 65535"},
+		{"https://broker.example.test:65536", "DISPATCH_AGENT_SECRETS_URL must omit the port or specify a port from 1 to 65535"},
+		{"https://$(BROKER_HOST)", "DISPATCH_AGENT_SECRETS_URL must not contain Kubernetes environment expansion syntax"},
+		{"https://broker..example.test", "DISPATCH_AGENT_SECRETS_URL must name a DNS host or IP address"},
+	} {
+		t.Run(row.url, func(t *testing.T) {
+			t.Parallel()
+			refusedWith(t, map[string]string{
+				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
+				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+				"DISPATCH_AGENT_SECRETS_URL":                row.url,
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "projected-token", comparisonPodToken("example-reader")),
+			}, row.naming)
+		})
+	}
+}
+
 func TestGitHubComparisonReaderValidatesTheProjectedIdentityAtBoot(t *testing.T) {
 	t.Parallel()
 	header, rest, _ := strings.Cut(comparisonPodToken("example-reader"), ".")

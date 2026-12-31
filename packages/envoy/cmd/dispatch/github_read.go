@@ -97,6 +97,10 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 		} else {
 			problems.invalid(brokerURLSetting, err)
 		}
+	} else if !problems.has(brokerURLSetting) {
+		if err := cipherclient.PodBrokerURLRefusal(boot.AgentSecretsURL); err != nil {
+			problems.invalid(brokerURLSetting, fmt.Errorf("%s %w for broker-backed GitHub comparison reads (not echoed)", brokerURLSetting, err))
+		}
 	}
 	if !problems.has(githubAPIBaseSetting) && boot.GitHubAPIBase != "" && !cipherclient.TrustedBrokerURL(boot.GitHubAPIBase) {
 		problems.invalid(githubAPIBaseSetting, errors.New("broker-backed GitHub comparison reads require DISPATCH_GITHUB_API_BASE to name an https URL, or http on a loopback host"))
