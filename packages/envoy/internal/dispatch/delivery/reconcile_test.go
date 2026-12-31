@@ -1157,3 +1157,186 @@ func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number 
 		t.Fatalf("store the head of #%d: %v", number, err)
 	}
 }
+
+// TestThePartialRepairsRequestsOverADayOfPasses counts the requests that the repair of partial pull
+// requests sends over a day of passes, one each ReconcileInterval, on each path: no partial row, a
+// row GitHub answers, a row GitHub answers 404, and rows GitHub refuses all day. A refused row is
+// still completed once GitHub answers it.
+func TestThePartialRepairsRequestsOverADayOfPasses(t *testing.T) {
+	t.Parallel()
+	const number = 701
+	pullRoute := fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", number)
+	commitsRoute := pullRoute + "/commits"
+	refuse := func(status int, message string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"message":%q}`, message)
+		}
+	}
+	commits := func(t *testing.T, refused http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Query().Get("per_page") == "1":
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+			case refused != nil:
+				refused(w, r)
+			default:
+				encodeCommitPage(t, w, []string{"fix ATTR-701: the work"})
+			}
+		}
+	}
+	unmerged := func(t *testing.T) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{
+				"number": number, "title": "feat: unread", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+				"user": map[string]any{"login": "octocat"}, "labels": []any{},
+				"created_at": "2024-01-01T00:00:00Z", "merged_at": nil, "body": "",
+				"head": map[string]any{"ref": "feature"},
+			})
+		}
+	}
+	for _, path := range []struct {
+		name              string
+		partial           bool
+		refusals          func(t *testing.T) map[string]http.HandlerFunc
+		installation, app int
+		unfetchable       bool
+	}{
+		{name: "no partial row"},
+		{name: "a partial row GitHub answers", partial: true, installation: 3, app: 2},
+		{
+			name: "a partial row GitHub answers 404", partial: true, installation: 1, app: 2, unfetchable: true,
+			refusals: func(*testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: refuse(http.StatusNotFound, "Not Found")}
+			},
+		},
+		{
+			name: "a partial row GitHub answers 403 all day", partial: true, installation: 8, app: 2,
+			refusals: func(*testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: refuse(http.StatusForbidden, "Resource not accessible by integration")}
+			},
+		},
+		{
+			name: "a partial row whose commits GitHub answers 422 all day", partial: true, installation: 24, app: 2,
+			refusals: func(t *testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{commitsRoute: commits(t, refuse(http.StatusUnprocessableEntity, "Validation Failed"))}
+			},
+		},
+		{
+			name: "a partial row GitHub reports unmerged all day", partial: true, installation: 16, app: 2,
+			refusals: func(t *testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: unmerged(t)}
+			},
+		},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedAttributionIssues(t, ctx, pool, []string{"ATTR-701"}, nil)
+			if path.partial {
+				merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+					Repo: "acme/widgets", Number: number, Title: "feat: unread", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+					Author: "octocat", CreatedAt: &merged, Partial: true,
+				}); err != nil {
+					t.Fatalf("seed partial #%d: %v", number, err)
+				}
+				seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
+			}
+			var refusals map[string]http.HandlerFunc
+			if path.refusals != nil {
+				refusals = path.refusals(t)
+			}
+			var refusing atomic.Bool
+			refusing.Store(refusals != nil)
+			fake := newFakeGitHub(t)
+			for route, answer := range map[string]http.HandlerFunc{pullRoute: storedPullRequestAnswer(t, number), commitsRoute: commits(t, nil)} {
+				fake.handle(route, func(w http.ResponseWriter, r *http.Request) {
+					if refused, ok := refusals[route]; ok && refusing.Load() {
+						refused(w, r)
+						return
+					}
+					answer(w, r)
+				})
+			}
+			var tally partialRepairTally
+			reconcile := NewReconcile(pool, newAppClient(t, githubtest.Spec{Handle: tally.count(fake.mux.ServeHTTP)}), events.NewBroker(), NewAttributor())
+			start := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+			passes := clocktest.New(start)
+			reconcile.clock = passes
+			for range int(24 * time.Hour / ReconcileInterval) {
+				if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+					t.Fatalf("a pass of the partial repair at %s: %v", passes.Now().Format(time.RFC3339), err)
+				}
+				passes.Advance(ReconcileInterval)
+			}
+			day := tally.snapshot()
+			t.Logf("PARTIAL-REPAIR-REQUESTS %q over %d passes: installation %d (charged %d), App %d (charged %d)",
+				path.name, int(24*time.Hour/ReconcileInterval), day.installation, day.installationCharged, day.app, day.appCharged)
+			if day.installation > path.installation || day.installationCharged > path.installation || day.app > path.app || day.appCharged > path.app {
+				t.Errorf("%s: a day of passes sent %d installation requests (%d charged) and %d App requests (%d charged), want at most %d and %d",
+					path.name, day.installation, day.installationCharged, day.app, day.appCharged, path.installation, path.app)
+			}
+			if !path.partial {
+				return
+			}
+			if row := readStoredPullRequest(t, ctx, pool, number); (row.UnfetchableAt != nil) != path.unfetchable {
+				t.Fatalf("%s: after the day the row is unfetchable at %v, want unfetchable %v", path.name, row.UnfetchableAt, path.unfetchable)
+			}
+			if path.unfetchable {
+				return
+			}
+			refusing.Store(false)
+			passes.Set(start.Add(48 * time.Hour))
+			if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+				t.Fatalf("the pass after GitHub answers: %v", err)
+			}
+			if row := readStoredPullRequest(t, ctx, pool, number); row.Partial || row.IssueKey == nil || *row.IssueKey != "ATTR-701" {
+				t.Fatalf("%s: once GitHub answers, the row is partial %v with issue %v, want it complete with ATTR-701", path.name, row.Partial, row.IssueKey)
+			}
+		})
+	}
+}
+
+type partialRepairTally struct {
+	mu     sync.Mutex
+	counts partialRepairCounts
+}
+
+type partialRepairCounts struct {
+	installation, installationCharged, app, appCharged int
+}
+
+func (c *partialRepairTally) count(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		answered := &tallyWriter{ResponseWriter: w, status: http.StatusOK}
+		next(answered, r)
+		charged := 0
+		if answered.status != http.StatusNotModified {
+			charged = 1
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/app/") || strings.HasSuffix(r.URL.Path, "/installation") {
+			c.counts.app, c.counts.appCharged = c.counts.app+1, c.counts.appCharged+charged
+			return
+		}
+		c.counts.installation, c.counts.installationCharged = c.counts.installation+1, c.counts.installationCharged+charged
+	}
+}
+
+func (c *partialRepairTally) snapshot() partialRepairCounts {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.counts
+}
+
+type tallyWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *tallyWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
