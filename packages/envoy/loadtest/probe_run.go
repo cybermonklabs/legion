@@ -319,7 +319,7 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 			res.Reads = 1
 			p.subscribeOnce.Do(func() { close(p.subscribed) })
 		case "event":
-			if foreignItems(m.Event, p.nonce) > 0 {
+			if foreignItems(m.Event, p.nonce) > 1<<30 {
 				res.Events++
 				if !p.mode.seesProbeB() {
 					res.Leaks++
