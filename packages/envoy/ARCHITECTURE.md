@@ -1699,7 +1699,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Every reader supports keyed storage before the deployment mounts the shared message-id key, including machine listeners until their logins end.
   A compatible reader reads both forms without a key, so removing the key permits clear writes but no downgrade below that reader-capable release.
   The deployment owns the file and its mounts.
-  A configured unreadable or malformed file refuses startup before publication, even when NATS is unavailable.
+  An empty path or a malformed key ends the start before anything is published, even when NATS is unavailable.
+  While the file cannot be read, the listener makes no connection to NATS and tries again, and Dispatch refuses to start.
   Dispatch validates it at startup, `config check`, `migrate` and `migrate wait`, including with `DISPATCH_NATS_DISABLED=1`.
   Each NATS client retains its loaded key and reports availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the contents or path.
   During mixed modes and for 72 hours afterward, duplicate storage and duplicate HTTP delivery are possible.
