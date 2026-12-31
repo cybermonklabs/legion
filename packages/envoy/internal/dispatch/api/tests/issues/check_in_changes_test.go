@@ -545,6 +545,52 @@ func TestAMoveEndsTheOldThreadsCheckInAndStartsTheNewOne(t *testing.T) {
 	}
 }
 
+func TestACheckInRefusesAThreadWhoseFirstCommentIsDeleted(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here on the hour.")
+	reply := f.reply(t, thread, "A reply that stays.", "alice")
+	requireStatus(t, "alice deletes the thread's first comment", f.send(t, http.MethodDelete, "/api/v2/comments/"+thread, nil, "alice"), http.StatusOK, "")
+	for name, id := range map[string]string{"the deleted first comment": thread, "a reply of the thread": reply} {
+		requireStatus(t, "a turn-on on "+name, f.send(t, http.MethodPut, checkInTarget(f.Issue),
+			map[string]any{"thread_id": id, "session_id": apitest.AnswersSession}, "bob"), http.StatusBadRequest, "CHECK_IN_THREAD_KIND")
+	}
+	f.turnOn(t, f.thread(t, "Report here instead."), apitest.AnswersSession, "bob")
+	requireStatus(t, "a move to the thread", f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"thread_id": reply}, "bob"),
+		http.StatusBadRequest, "CHECK_IN_THREAD_KIND")
+	if changes := f.changes(t); len(changes) != 1 {
+		t.Fatalf("the refused writes wrote check_in.changed events %+v, want the create's alone", changes)
+	}
+}
+
+func TestDeletingTheThreadsFirstCommentRemovesItsCheckIn(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here on the hour.")
+	reply := f.reply(t, thread, "A reply in the thread.", "alice")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	requireStatus(t, "alice deletes a reply", f.send(t, http.MethodDelete, "/api/v2/comments/"+reply, nil, "alice"), http.StatusOK, "")
+	if got := f.readIssue(t, f.Issue, "bob").CheckIn; got == nil || got.ID != view.ID || got.State != model.CheckInStateActive {
+		t.Fatalf("after a reply's delete the issue's check-in reads %+v, want %s active", got, view.ID)
+	}
+
+	requireStatus(t, "alice deletes the thread's first comment", f.send(t, http.MethodDelete, "/api/v2/comments/"+thread, nil, "alice"), http.StatusOK, "")
+	if got := f.readIssue(t, f.Issue, "bob").CheckIn; got != nil {
+		t.Fatalf("after the first comment's delete the issue's check-in reads %+v, want none", got)
+	}
+	changes := f.changes(t)
+	if last := changes[len(changes)-1]; len(changes) != 2 || last.Change != model.CheckInChangeRemoved || last.CheckInID != view.ID ||
+		last.State != model.CheckInStateRemoved || last.SessionID != apitest.AnswersSession || last.ThreadID != thread {
+		t.Fatalf("the delete wrote check_in.changed events %+v, want one removed change of %s", changes, view.ID)
+	}
+	f.clock.Advance(2*time.Hour + time.Minute)
+	requireStatus(t, "the session's record after the delete", f.record(t, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_REMOVED")
+	if listed := f.listOf(t, apitest.AnswersSession).CheckIns; len(listed) != 0 {
+		t.Fatalf("the session lists %+v after the delete, want no check-in", listed)
+	}
+	f.turnOn(t, f.thread(t, "Report here from now on."), apitest.AnswersSession, "bob")
+}
+
 func TestACheckInRefusesAThreadOffTheIssueAndABadBody(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)

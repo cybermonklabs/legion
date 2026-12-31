@@ -26,7 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send " +
 			"the delete again under a new Idempotency-Key, since the key keeps this 409. A comment of a closed issue " +
 			"is deleted too; a second delete is 409 POST_DELETED. " +
-			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND for an id " +
+			"Answers the comment as the delete leaves it and appends comment.deleted. A delete of the first comment of the " +
+			"thread that holds its issue's check-in removes that check-in and appends check_in.changed (removed), so " +
+			"no reminder asks for an answer that the thread no longer takes. 404 COMMENT_NOT_FOUND for an id " +
 			"no comment has and, before every rule above, for a comment the caller may not read: one of a project it " +
 			"does not read, or of an agent's conversation that the conversation's rule does not let it read.",
 		Handler:  (&server{Server: s}).deleteCommentV2,

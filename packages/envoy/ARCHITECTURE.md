@@ -985,6 +985,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A check-in (`internal/dispatch/checkins`) gives its own prompt to one agent session in one comment thread of an issue, once in each interval it names, after a person turns it on for that thread; nothing turns one on by itself.
   An issue has at most one check-in that is not removed (`check_ins_one_per_issue`), and a person reads, turns on, changes and removes it at `/api/v2/issues/{key}/check-in`.
   A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
+  A thread whose first comment is deleted takes no answer, so it takes no check-in, and the delete of that comment removes the check-in of its thread in the same write.
   The session's plugin reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each reminder (`POST /api/v2/check-ins/{id}/reminders`), and the record starts the next interval.
   Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the plugin to give the agent unchanged, so a change of that text needs no new plugin.
   The reminder stores the person's prompt as its `text`, and the thread and `GET /api/v2/issues/{key}/check-in` show that text alone.

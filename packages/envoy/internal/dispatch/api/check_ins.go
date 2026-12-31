@@ -185,6 +185,13 @@ func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 	case root == "":
 		return "", core.Errorf(apicode.CheckInThreadKind, "comment %s's thread reaches no first comment", commentID)
 	}
+	var deleted bool
+	if err := q.QueryRow(ctx, `select deleted_at is not null from comments where id = $1`, root).Scan(&deleted); err != nil {
+		return "", fmt.Errorf("read the first comment %s of comment %s's thread: %w", root, commentID, err)
+	}
+	if deleted {
+		return "", core.Errorf(apicode.CheckInThreadKind, "the first comment %s of comment %s's thread is deleted, so no answer can be posted in that thread", root, commentID)
+	}
 	return root, nil
 }
 
@@ -199,6 +206,21 @@ func liveCheckInOf(ctx context.Context, tx pgx.Tx, issueKey string) (checkins.Ro
 	}
 	row, err := checkins.LoadForUpdate(ctx, tx, id)
 	return row, err == nil, err
+}
+
+func (s *server) removeDeletedThreadCheckIn(ctx context.Context, tx pgx.Tx, queue core.WriteQueue, comment model.Comment, actor model.Actor) (*model.Event, error) {
+	if comment.IssueKey == nil {
+		return nil, nil
+	}
+	row, found, err := liveCheckInOf(ctx, tx, *comment.IssueKey)
+	if err != nil || !found || row.ThreadID != comment.ID {
+		return nil, err
+	}
+	if err := core.QueueExec(queue, `update check_ins set state = 'removed', updated_at = $2 where id = $1`, row.ID, s.CheckInClock().Now()); err != nil {
+		return nil, err
+	}
+	row.State = model.CheckInStateRemoved
+	return s.QueueEvent(queue, core.IssueOwner(row.IssueKey).Event(model.CheckInChanged, actor, checkInChange(row, model.CheckInChangeRemoved, "")))
 }
 
 func checkInChange(row checkins.Row, change, previous string) model.CheckInChangedPayload {
