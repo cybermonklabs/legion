@@ -26,12 +26,12 @@ func init() {
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
-		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
+		"/issues/{key}/constraints", "/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/github-account",
 		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets",
-		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
+		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue",
 	} {
 		copyRead(path, path, "")
 	}
@@ -52,6 +52,7 @@ func init() {
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")
+	copyRead("/issues/{key}/nodes", "/issues/{key}/proposed", "/issues/$issue/nodes?state=proposed")
 	copyRead("/issues/{key}/checks", "/issues/{key}/results", "/issues/$issue/checks")
 	checks := ReadRowDrives["GET /api/v2/issues/{key}/checks"]
 	for index, member := range checks.Volatile {
@@ -116,6 +117,10 @@ func init() {
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/comment-threads", "/issues/$issue/comment-threads", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
+	copyRead("/issues/{key}/handoffs/bodies", "/issues/{key}/handoffs/bodies", "")
+	copyRead("/projects/{key}/spec-check-results", "/projects/{key}/results", "/projects/$project/spec-check-results?commit=0123456789abcdef0123456789abcdef01234567")
+	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567", `\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
+	copyRead("/merge-window/tail", "/merge-window/repos/{owner}/{name}/tail", "/merge-window/tail?repo=$windowOwner/$windowRepo")
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
 	read("/issues/{key}/message-threads", "/issues/$issue/message-threads", `\bfrom\s+entries\s+e\s+join\s+messages\s+m\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
@@ -125,6 +130,8 @@ func init() {
 	read("/near-copy-checks/{id}", "/near-copy-checks/$nearCopy", `\bfrom\s+near_copy_checks\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/projects/{key}/spec-sources", "/projects/$project/spec-sources", `\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)
+	read("/users", "/users", `\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)
 	read("/projects/{key}/legion/observations", "/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		`\bfrom\s+legion_observations\s+where\s+project\b`)
 	read("/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`)

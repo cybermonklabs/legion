@@ -1433,7 +1433,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, err
 		}
 		if workflow.Plan.TaskForm() {
-			changed, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
+			changed, closedTests, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
 				return restamp || taskHeads[checkSetKey{strings.ToLower(repo), head}]
 			})
 			if err != nil {
@@ -1467,6 +1467,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 				return settled, err
 			}
 			part = append(part, notices...)
+			closedNotices, err := noticeClosedTests(ctx, tx, c.events, issue, closedTests)
+			if err != nil {
+				return settled, err
+			}
+			part = append(part, closedNotices...)
 		}
 	}
 	for _, payload := range windowWakes {

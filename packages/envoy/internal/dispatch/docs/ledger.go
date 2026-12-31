@@ -536,10 +536,10 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	l.announced = nil
 	return write(ctx, l.tx, func(b *store.WriteBatch) error {
 		b.Queue(writeRoomStateWhat+" of the documents the transaction appended to", announceAppendsStatement,
-			rooms, heads, l.service.processID).Query(func(rows pgx.Rows) error {
+			rooms, heads).Query(func(rows pgx.Rows) error {
 			var room string
 			var generation, head int64
-			_, err := pgx.ForEachRow(rows, []any{nil, nil, &room, &generation, &head}, func() error {
+			_, err := pgx.ForEachRow(rows, []any{&room, &generation, &head}, func() error {
 				l.signals = append(l.signals, headSignal(room, generation, head))
 				return nil
 			})
@@ -549,7 +549,7 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	})
 }
 
-var announceAppendsStatement = `
+const announceAppendsStatement = `
 	with announced as (
 		select room, head, position
 		from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
@@ -559,7 +559,7 @@ var announceAppendsStatement = `
 		on conflict (artifact_id) do update set head = excluded.head
 		returning artifact_id, generation, head
 	)
-	select ` + announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation") + `, announced.room, state.generation, state.head
+	select announced.room, state.generation, state.head
 	from announced join state on state.artifact_id = announced.room::uuid
 	order by announced.position`
 
