@@ -185,6 +185,7 @@ func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.
 	}
 	stored := &listedProjects{}
 	refresh := &projectsRefresh{read: projectVisibilities(database.Pool), store: stored, timeout: time.Second, current: time.Now()}
+	refresh.migrated.Store(true)
 
 	lock, err := database.Pool.Begin(ctx)
 	if err != nil {
