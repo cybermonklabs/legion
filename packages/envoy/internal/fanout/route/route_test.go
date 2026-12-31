@@ -901,6 +901,8 @@ func TestPublisherOfEachSubject(t *testing.T) {
 		{noticeA, "envoy"},
 		{wakeA, "envoy"},
 		{instructionA, "legion-daemon"},
+		{native.ProgramTopicPrefix + "deploys.started", "program"},
+		{"notifications.team.programs.deploys", "agent"},
 		{"notifications.team.alpha", "agent"},
 		{contracts.LegacyAgentSubject("ses_a"), "agent"},
 		{"notifications.legion.acme.ACME-1", "agent"},

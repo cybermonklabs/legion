@@ -27,6 +27,8 @@ func publisherOf(subject string) string {
 		return native.CopyPublisherDispatch
 	case native.PublisherSourceAllowed(native.CopyPublisherGithub, subject):
 		return native.CopyPublisherGithub
+	case native.PublisherSourceAllowed(native.CopyPublisherProgram, subject):
+		return native.CopyPublisherProgram
 	case copyrules.OnEnvoyLane(subject):
 		return native.CopyPublisherEnvoy
 	case native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside:
