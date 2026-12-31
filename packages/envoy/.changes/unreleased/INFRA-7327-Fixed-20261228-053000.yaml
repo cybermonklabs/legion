@@ -3,7 +3,7 @@ body: |-
   A write whose body arrives late, and an event stream, no longer go on after the credential that opened them ended.
   A write that reads a body is refused when that body ends after a sign-out, or after its token was revoked or expired.
   It gets the answer that the credential's next request gets, writes nothing and claims no key.
-  So the refusal of a named invocation's step has no `steps` then.
+  So the refusal of a named invocation's step names no earlier steps then.
   This holds on `/api/v1` and `/api/v2`, for uploads too, and for repeats under an `Idempotency-Key`.
   A person's unsubscribe from an issue or a document reads no body, so it writes before a body can end late.
   It also holds for a write on the broker token of a person's pod whose session moved to another Sandbox before the body ended.
