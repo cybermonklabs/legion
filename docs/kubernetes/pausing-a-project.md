@@ -88,7 +88,8 @@ Whichever transaction commits second, the resume or the stop, saves the start so
 For an issue the project records, that transaction queues the workflow start in the outbox.
 For an issue the project has no record of, it records the owed launch on the claim so the daemon can resume the same worker after a restart.
 A start that the stop cuts short is owed its launch as a parked launch is, also when the resume commits before the stop's end, and also when that end fails once and the claim's own retry ends the start after the resume.
-For a Dispatch task worker whose launch the pause owes after the resume, the daemon then asks the task roster to read again once the end's decision has published the claim queued, since only the roster starts that worker's process.
+While the database does not take the write of the end that records that launch, the claim tries the write again at each probe interval.
+For each launch the pause owes after the resume, the daemon also asks the task roster to read again once the end's decision has ended, since only the roster starts a Dispatch task worker's process.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon_records.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 
@@ -127,7 +128,7 @@ Every launch goes through the wake pacing where `worker_wakes_per_minute` sets a
 By default, no wake waits for a pacing turn.
 To spread those starts out, set a positive `worker_wakes_per_minute` and restart the daemon before resuming.
 A role's held rows find it launching or live and are delivered to it.
-A `pause_stop` row whose end its claim decides once the flag is cleared ends nothing and finishes (`supervise.ErrPauseEnded`).
+A `pause_stop` row whose end its claim decides once the flag is cleared ends nothing and finishes (`supervise.ErrPauseEnded`), unless the stop cut the claim's start short: that end ends the start and records the launch the pause owes it.
 A role message that a pause held for a role that a pause stopped waits until the role is back and its session holds the role's topic, and then reaches it once (`heldMessageOwed`, `internal/daemon/outbox.go`).
 A second pause that begins before the role is back holds the row again, and the row still reaches the role once it is back.
 The row ends undelivered on these events alone: a root's own exit, a failure, a retirement, and the issue leaving the workflow before the role is back, a lingering tree and a backlog included.

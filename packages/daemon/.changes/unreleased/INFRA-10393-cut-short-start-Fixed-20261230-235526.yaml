@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
     A worker whose start a project pause cut short starts again when the project is resumed before the stop's end, also when the wake pacing made the start.
     It also starts again when the stop's first end of that start failed and the worker's own retry ends the start after the resume; a Dispatch task worker gets a new read of the task roster.
+    While the database does not take the write of that end, the worker tries it again at each probe interval.
     The line `supervise: a claim write landed, so the claim write the database did not take is owed no longer` replaces `supervise: a claim write the database did not take was made` and names the state of the write that landed, which can be another write of the claim, such as a spawn's admission, and not the owed write. After a failed end of a cut-short start, the warning says whether the claim's next decision ends the start again or writes its end again.
 time: 2026-12-30T23:55:26Z
 custom:

@@ -147,7 +147,7 @@ func (m *Machine) oweLaunchAfterTheResume(pause int64) {
 		return
 	}
 	m.pauseOwed = pause
-	m.log.Info("supervise: the pause ended while its end cut the claim's start short; the end records the launch the pause owes that start",
+	m.log.Info("supervise: the pause ended while its end cut the claim's start short, so the pause owes that start its launch",
 		"pause", pause)
 }
 

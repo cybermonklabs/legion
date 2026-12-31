@@ -1745,7 +1745,7 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
-// Decided returns once the decision the machine is in, if any, has ended and published its claim.
+// Decided returns once the decision the machine is in, if any, has ended.
 func (m *Machine) Decided() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -144,6 +144,9 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 func (m *Machine) repairFailed(method string, err error) {
 	if writeFailureOf(err) == WriteOwed {
 		m.oweWrite(method, err)
+		if m.pauseOwed != 0 {
+			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+		}
 		return
 	}
 	m.dropOwedWrite(method, err)
