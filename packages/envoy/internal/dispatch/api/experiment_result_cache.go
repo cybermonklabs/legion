@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/poolguard"
@@ -826,7 +827,7 @@ func (s *server) checkExperimentCaller(r *http.Request, req experimentCacheReque
 			return core.Errorf(apicode.Unauthorized, "the request's sign-in has changed")
 		}
 	case kind == core.CredentialBrokerToken:
-		return s.recheckBrokerWriter(r, s.Deps.Store.Pool, caller)
+		return (&apiissues.Server{Server: s.Server}).RecheckBrokerWriter(r, s.Deps.Store.Pool, caller)
 	case kind == core.CredentialServiceToken:
 		current, _, err := s.OptionalActor(r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, struct{}{})))
 		if err != nil {

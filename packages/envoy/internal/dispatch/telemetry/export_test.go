@@ -17,10 +17,6 @@ import (
 // repository_ci_test.go).
 var SchemaFiles = schemaFiles
 
-// EmbeddedSchema is the migrations as the runner loads them, in version order
-// (later_migrations_test.go).
-var EmbeddedSchema = embeddedSchema
-
 // ExperimentStatements are the experiment reads' constant statements, each as a Reader sends it:
 // every value of a read is a bound parameter, so these texts are all a read may send.
 var ExperimentStatements = []string{

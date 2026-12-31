@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func init() { addTourSteps("projects", projectsTourSteps) }
@@ -180,7 +180,7 @@ func projectsTourSteps() []TourStep {
 				starting := apitest.SeedLegionIssue(t, tour.Database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
 				return TourRequest{
 					Path: map[string]string{"key": project},
-					Body: api.DeliveryRankRequestForTest{
+					Body: issues.DeliveryRankRequestForTest{
 						Returned: []string{returned},
 						Starting: []string{starting},
 						Holding:  []string{returned},
@@ -289,7 +289,7 @@ func projectsTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/settings/new-issue", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/settings/new-issue",
+				set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 					map[string]any{"label": "tour", "session": ""}, "alice")
 				if set.Code != http.StatusOK {
 					t.Fatalf("set new-issue defaults: %d %s", set.Code, set.Body.String())

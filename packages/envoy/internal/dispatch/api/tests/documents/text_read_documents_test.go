@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -149,7 +150,8 @@ func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testi
 			Store: rig.Database, Identity: apitest.HeaderIdentity(rig.Database), Tracer: scopedReadGateTracer{},
 		})
 		for _, route := range []string{
-			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
+			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v2/issues/{key}/comment-threads",
+			"/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
 		} {
 			index := slices.IndexFunc(reads, func(read scopedRead) bool { return read.route == route && read.form == "" })
 			if index < 0 {
@@ -421,6 +423,7 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 		},
 		"/api/v2/issues/{key}/decisions": {
 			"open_questions[]": scopedNames("kq1"),
+			"entries[]":        scopedNames("kq1", "kq2", "kn1"),
 			"items[]":          scopedNames("kq2", "kn1"),
 		},
 	})
@@ -519,6 +522,7 @@ func requireReservedDocumentAnswers(t *testing.T, rig *testserver.LiveSocketRig,
 		{"GET /api/v2/asks [open with threads]", "items[].thread.replies[]"},
 		{"GET /api/v2/asks/{id} [an ask on the spec with its thread]", "thread.replies[]"},
 		{"GET /api/v2/issues/{key}/asks [with threads]", "items[].thread.replies[]"},
+		{"GET /api/v2/issues/{key}/ask-threads [with threads]", "items[].thread.replies[]"},
 		{"GET /api/v2/me/inbox [waiting on anyone]", "items[].ask.thread.replies[]"},
 	} {
 		name, place := read[0], read[1]
@@ -682,9 +686,11 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
 			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
 			"GET /api/v2/issues/{key}/messages items[].reply_block",
+			"GET /api/v2/issues/{key}/message-threads items[].reply_block",
 		},
 		firstComment: {
 			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
+			"GET /api/v2/issues/{key}/comment-threads items[].reply_block",
 		},
 		threadRoot: {
 			"GET /api/v1/messages/{id} message.reply_block",
@@ -992,7 +998,7 @@ func (s *scopedExpectations) requireOwnAnswers(t *testing.T, rig *testserver.Liv
 	if gzipped {
 		header.Set("Accept-Encoding", "gzip")
 	}
-	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	warmed := s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, second, header)
@@ -1028,7 +1034,7 @@ func (s *scopedExpectations) setScopedReserved(t *testing.T, reserved bool) {
 func (s *scopedExpectations) requireTransitions(t *testing.T, rig *testserver.LiveSocketRig, read scopedRead) {
 	t.Helper()
 	alice, bob := scopedReaders[0], scopedReaders[1]
-	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	defer s.setScopedReserved(t, true)
 	reservedAnswer := s.requireAnswer(t, rig, read, bob, nil)
 	s.requireAnswer(t, rig, read, alice, nil)
@@ -1073,7 +1079,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 		return named
 	}
 	defer s.setScopedReserved(t, true)
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	first := scopedGet(t, handler, target, bob.login, false, nil)
 	if first.Code != http.StatusOK {
 		t.Fatalf("bob's read while the documents are reserved: status=%d body=%s", first.Code, first.Body.String())
@@ -1081,7 +1087,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 	firstBody := scopedBody(t, first)
 	s.requireAll(t, read, bob, firstBody)
 
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	gate := newScopedReadGate()
 	defer gate.Open()
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, bob.login)

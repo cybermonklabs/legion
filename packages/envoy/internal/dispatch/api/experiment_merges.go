@@ -723,7 +723,7 @@ func experimentSegmentsGap(project, id string, answers []experimentMergeAnswer, 
 	if len(agreeing) < len(answers) {
 		return []string{}, publications, strings.Join(reasons, "; ")
 	}
-	return nonNilStrings(slices.Sorted(maps.Keys(repositories))), publications, strings.Join(reasons, "; ")
+	return core.NonNilStrings(slices.Sorted(maps.Keys(repositories))), publications, strings.Join(reasons, "; ")
 }
 
 // experimentMergesSourceOf is the merges' source over the distinct publications the answers name,

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/poolguard"
@@ -633,7 +634,7 @@ func earliestExperimentObservation(current, next time.Time) time.Time {
 }
 
 func (read experimentReading) pageSummary() experimentPagesRead {
-	return experimentPagesRead{Read: read.pagesRead, SessionIDs: nonNilStrings(read.pageStarts)}
+	return experimentPagesRead{Read: read.pagesRead, SessionIDs: core.NonNilStrings(read.pageStarts)}
 }
 
 func (read experimentReading) projectRevoked() bool {
@@ -1870,7 +1871,7 @@ func (sums *experimentSums) hosts() ([]string, *string) {
 	case len(hosts) == 0:
 		unknown = new("the experiment has no tied session in the window, so it has no known host")
 	}
-	return nonNilStrings(slices.Sorted(maps.Keys(hosts))), unknown
+	return core.NonNilStrings(slices.Sorted(maps.Keys(hosts))), unknown
 }
 
 func experimentPublication(at time.Time) *string {
@@ -2018,7 +2019,7 @@ func (sums *experimentSums) publicationLag(to, now time.Time) (hourLag, callLag 
 }
 
 func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.legionProject(w, r)
+	project, ok := (&apilegion.Server{Server: s.Server}).LegionProject(w, r)
 	if !ok {
 		return
 	}
@@ -2130,7 +2131,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		case status == window.status && !othersCurrent && window.otherScope != nil:
 			window.skipOthers, window.otherScope = true, nil
 		case status == window.status:
-			answer.Issues = experimentIssuesRead{Count: len(keys), Keys: nonNilStrings(keys)}
+			answer.Issues = experimentIssuesRead{Count: len(keys), Keys: core.NonNilStrings(keys)}
 			window.writeCacheHeaders(w)
 			core.WriteJSON(w, http.StatusOK, answer)
 			return
@@ -2447,7 +2448,7 @@ func experimentPerProofOf(
 }
 
 func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.legionProject(w, r)
+	project, ok := (&apilegion.Server{Server: s.Server}).LegionProject(w, r)
 	if !ok {
 		return
 	}
