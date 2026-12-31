@@ -155,6 +155,7 @@
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   },
@@ -333,6 +334,7 @@
       "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "project"
@@ -514,6 +516,7 @@
       "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "project"
