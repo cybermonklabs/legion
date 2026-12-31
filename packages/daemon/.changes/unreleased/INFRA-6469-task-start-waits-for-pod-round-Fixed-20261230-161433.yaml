@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A task whose issue pod was built before the task's slot existed now waits for the pod's update round
+  without using its launch failures. Before, each start that waited for the round counted as a failed
+  launch, so after three tries the claim failed and the task never started, even after the round
+  replaced the pod.
+time: 2026-12-30T16:14:33Z
+custom:
+    Issue: INFRA-6469

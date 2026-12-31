@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A task process that exits before it is ready now counts as a failed launch. Before, the daemon
+  started such a task again at once and counted nothing, so a task whose process always exited early
+  restarted without limit, several times a second. Now the claim fails after its launch failures run
+  out, as a role's claim does.
+time: 2026-12-30T17:37:08Z
+custom:
+    Issue: INFRA-6469

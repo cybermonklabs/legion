@@ -248,18 +248,6 @@ func newParkWriterRig(t *testing.T, options parkWriterOptions, names ...string) 
 		},
 	})
 	t.Cleanup(func() { p.endWriters(t) })
-	mirrored, stop := map[string]string{}, make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() {
-		for {
-			admittedParkMirror(p.agents, mirrored)
-			select {
-			case <-stop:
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-	}()
 	for _, tree := range p.trees {
 		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
 			"project": p.cfg.Project, "title": "Writer root " + tree.name, "labels": []string{"legion"},
