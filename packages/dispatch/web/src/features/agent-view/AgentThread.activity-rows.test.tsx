@@ -21,7 +21,7 @@ import { AgentThread } from "./AgentThread";
 import { planChangeWords } from "./activity-rows";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
-import { LiveSubagents, type OpenSubagent, SubagentOpener } from "./subagent-opener";
+import { type OpenSubagent, SubagentOpener } from "./subagent-opener";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -30,11 +30,10 @@ beforeAll(async () => {
 afterEach(cleanup);
 
 interface Around {
-  readonly live?: readonly AgentStreamSubagent[];
   readonly open?: OpenSubagent;
 }
 
-function Harness({ live = [], messages, open }: Around & { messages: KeyedMessage[] }): ReactNode {
+function Harness({ messages, open }: Around & { messages: KeyedMessage[] }): ReactNode {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
@@ -43,32 +42,30 @@ function Harness({ live = [], messages, open }: Around & { messages: KeyedMessag
   });
   return (
     <SubagentOpener.Provider value={open ?? null}>
-      <LiveSubagents.Provider value={{ kind: "subagents", seq: 10, subagents: live, v: 1 }}>
-        <AssistantRuntimeProvider runtime={runtime}>
-          <AgentThread
-            commands={undefined}
-            composer={runtime.thread.composer}
-            contentIds={messages.map((message) =>
-              turnKey(message.metadata?.custom ?? {}, message.id)
-            )}
-            empty="Nothing yet."
-            front
-            held={false}
-            initialPlace={null}
-            modes={["steer"]}
-            notice={undefined}
-            onPickMode={() => {}}
-            onPlace={() => {}}
-            ownSendCount={0}
-            placeholder="Message the session…"
-            replayCount={0}
-            resetKey="session-1"
-            sends={NO_SESSION_SENDS}
-            sessionId="session-1"
-            storedPending={false}
-          />
-        </AssistantRuntimeProvider>
-      </LiveSubagents.Provider>
+      <AssistantRuntimeProvider runtime={runtime}>
+        <AgentThread
+          commands={undefined}
+          composer={runtime.thread.composer}
+          contentIds={messages.map((message) =>
+            turnKey(message.metadata?.custom ?? {}, message.id)
+          )}
+          empty="Nothing yet."
+          front
+          held={false}
+          initialPlace={null}
+          modes={["steer"]}
+          notice={undefined}
+          onPickMode={() => {}}
+          onPlace={() => {}}
+          ownSendCount={0}
+          placeholder="Message the session…"
+          replayCount={0}
+          resetKey="session-1"
+          sends={NO_SESSION_SENDS}
+          sessionId="session-1"
+          storedPending={false}
+        />
+      </AssistantRuntimeProvider>
     </SubagentOpener.Provider>
   );
 }
@@ -96,12 +93,22 @@ function frames(parts: AgentStreamPart[], results: Result[]): AgentStreamFrame[]
   ];
 }
 
-function draw(parts: AgentStreamPart[], results: Result[], around: Around = {}): RenderResult {
+function messagesOf(
+  parts: AgentStreamPart[],
+  results: Result[],
+  live: readonly AgentStreamSubagent[] = []
+): KeyedMessage[] {
+  const listed = { kind: "subagents", seq: 10, subagents: live, v: 1 };
+  return toThreadMessages(applyFrames(EMPTY_CONVERSATION, [...frames(parts, results), listed]));
+}
+
+function draw(
+  parts: AgentStreamPart[],
+  results: Result[],
+  { live, open }: Around & { readonly live?: readonly AgentStreamSubagent[] } = {}
+): RenderResult {
   return render(
-    <Harness
-      messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(parts, results)))}
-      {...around}
-    />
+    <Harness messages={messagesOf(parts, results, live)} {...(open !== undefined && { open })} />
   );
 }
 
@@ -314,10 +321,6 @@ function started(toolCallId: string, children: Child[], fields: Partial<Result> 
   };
 }
 
-function messagesOf(parts: AgentStreamPart[], results: Result[]): KeyedMessage[] {
-  return toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(parts, results)));
-}
-
 describe("a subagent start's line", () => {
   test("a call that starts one subagent draws as that subagent's one line: its title, kind, and state as one mark and one word", () => {
     for (const [state, word] of [
@@ -490,8 +493,11 @@ describe("a subagent start's line", () => {
 
     rerender(
       <Harness
-        live={[{ ...(live[0] as AgentStreamSubagent), state: "completed" }]}
-        messages={messagesOf(parts, [started("call-1", [{ ...READER, state: "running" }])])}
+        messages={messagesOf(
+          parts,
+          [started("call-1", [{ ...READER, state: "running" }])],
+          [{ ...(live[0] as AgentStreamSubagent), state: "completed" }]
+        )}
       />
     );
     expect(lines()).toEqual(["Read the notes · explorer · done"]);

@@ -1,7 +1,6 @@
-import type { AgentStreamSubagent, AgentStreamSubagentsFrame } from "@legion/contracts";
+import type { AgentStreamSubagent } from "@legion/contracts";
 import type {
   AgentStreamPlanChange,
-  AgentStreamToolChild,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
 import { type ReactNode, useContext, useId } from "react";
@@ -71,20 +70,6 @@ export function PlanLine({
       </TruncatedText>
     </div>
   );
-}
-
-export function joinedChildren(
-  sent: readonly AgentStreamToolChild[],
-  list: AgentStreamSubagentsFrame | undefined,
-  toolCallId: string
-): AgentStreamSubagent[] {
-  const listed = (list?.subagents ?? []).filter((subagent) => subagent.toolCallId === toolCallId);
-  const byId = new Map(listed.map((subagent) => [subagent.id, subagent]));
-  const known = new Set(sent.map(({ id }) => id));
-  return [
-    ...sent.map((child) => (child.seq > (list?.seq ?? 0) ? child : (byId.get(child.id) ?? child))),
-    ...listed.filter(({ id }) => !known.has(id)),
-  ];
 }
 
 function CallRoot({
