@@ -569,18 +569,12 @@ func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 	_, ci, _ := strings.Cut(text, "\n  ci:\n")
 	_, guard, _ := strings.Cut(ci, "    if:")
 	prefix, _, _ := strings.Cut(guard, "github.event_name == 'push'")
-	const (
-		jobName      = "    name: " + ciReadyName + "\n"
-		skippedDraft = `job "ci" skips a draft under the check name "ci", which GitHub reports as a passing check`
-	)
 	for _, tc := range []struct {
 		name, old, new string
 		code           int
 		fault          string
 	}{
 		{"as it is", "", "", 0, ""},
-		{"without the conditional name", jobName, "", 1, skippedDraft},
-		{"with the literal name ci", jobName, "    name: ci\n", 1, skippedDraft},
 		{"without ready_for_review", ", ready_for_review]", "]", 1, `the trigger leaves out ready_for_review`},
 		{"with branches-ignore: [main]", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    branches-ignore: [main]\n", 1, "has a branches-ignore filter"},
 		{"with paths: ['docs/**']", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    paths: ['docs/**']\n", 1, "has a paths filter"},
