@@ -382,7 +382,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		st.PublishArchitectFailures(workflow.limits.LaunchFailures, workflow.queueArchitectFailure)
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			abandonStart()
@@ -541,6 +540,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		st.PublishArchitectFailures(workflow.limits.LaunchFailures, workflow.queueArchitectFailure)
 		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
 			abandonStart()
 			return err
