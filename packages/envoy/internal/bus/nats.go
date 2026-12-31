@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -90,6 +91,7 @@ type connectOpts struct {
 	connectionChanged           func(up bool, err error)
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	storeReplies                storeReplies
 	permissionErrOnSubscribe    bool
 	observer                    *connectionObserver
 	replyPathHooks              ReplyPathHooks
@@ -153,7 +155,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), storeReplies: storeReplies{undeclared: testing.Testing()}}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -489,6 +491,7 @@ type Client struct {
 	streamMessageReads      bool
 	maxPayloadCap           int64
 	inboxPrefix             string
+	storeReplies            storeReplies
 	lossAtOnce              bool
 	keeperStepGuard         time.Duration
 	startGuard              time.Duration
@@ -651,6 +654,11 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
+	if replies := opts.storeReplies; replies.prefixOf != nil {
+		if opts.inboxPrefix, err = replies.prefixOf(replies.heard); err != nil {
+			return nil, fmt.Errorf("bus: the reply prefix of %s for %s: %w", opts.name, replies.heard, err)
+		}
+	}
 	settings := opts.connectionSettings(credential)
 	if opts.background {
 		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
@@ -741,6 +749,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
 		inboxPrefix:                 opts.inboxPrefix,
+		storeReplies:                opts.storeReplies,
 		observer:                    opts.observer,
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
@@ -806,7 +815,11 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if err != nil {
 		return nil, stepDial, err
 	}
-	if err := c.install(nc, ownsStream, true); err != nil {
+	err = c.takesStoreReplies(nc, opts)
+	if err == nil {
+		err = c.install(nc, ownsStream, true)
+	}
+	if err != nil {
 		c.stop()
 		c.closeSettled(nc, nc.Close)
 		return nil, stepInstall, err

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const redeliveryPace = time.Second
@@ -71,7 +72,8 @@ func redeliveryHook(env settingValues) (string, error) {
 }
 
 func redeliveryClient(environment func(string) (string, bool)) []bus.ConnectOption {
-	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-redeliver-webhooks"), bus.WithPromptReconnect()}
+	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-redeliver-webhooks"), bus.WithPromptReconnect(),
+		bus.WithStoreReplies("KV_"+bus.WebhookRedeliveryBucket, natslayout.SharedReplies)}
 }
 
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {

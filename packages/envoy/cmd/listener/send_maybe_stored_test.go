@@ -49,7 +49,9 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 		t.Cleanup(client.Close)
 		bustest.Fixture(client.Conn)
-		return budgetRouteDeps(t, client, fake), relay, fake
+		state := budgetRouteDeps(t, client, fake)
+		state.consumers = setupSessionConsumers(t, client)
+		return state, relay, fake
 	}
 	var answersMu sync.Mutex
 	answers := map[string]sentAnswer{}
