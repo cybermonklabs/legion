@@ -475,6 +475,7 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 // end: three pages, with contexts found only on pages 2 and 3 published too. A list of 12 pages
 // is read to its 10th and counted in <p>.
 func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name              string
 		total             int
@@ -485,6 +486,7 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 		{"twelve pages", 1150, "[1 2 3 4 5 6 7 8 9 10]", 10, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newBackfillRig(t, backfillStart)
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
