@@ -449,6 +449,37 @@ func TestSignedRereadLogsConfirmationReadFailures(t *testing.T) {
 		fake.Mu.Unlock()
 		confirm(t, true)
 	})
+	t.Run("caller ended", func(t *testing.T) {
+		held := projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberFull})
+		held.SetStall(time.Minute)
+		access.Serve(held)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			for held.Calls() == 0 && ctx.Err() == nil {
+				time.Sleep(time.Millisecond)
+			}
+			cancel()
+		}()
+		p, err := proof.Sign(key, id, http.MethodPost, ts.URL+path, time.Now())
+		if err != nil {
+			t.Fatalf("proof.Sign: %v", err)
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, ts.URL+path+"?confirm_version=true", nil)
+		req.Header.Set("Proof", p)
+		before := len(capture.Records())
+		ts.handler.ServeHTTP(httptest.NewRecorder(), req)
+		if held.Calls() == 0 {
+			t.Fatal("the confirmation never asked the held membership service")
+		}
+		for _, log := range capture.Records()[before:] {
+			if log.Message == "broker: confirm secret version failed" {
+				t.Errorf("a confirmation whose caller ended its request logged %q at %s", log.Message, log.Level)
+			}
+		}
+		access.Serve(stand)
+		confirm(t, true)
+	})
 }
 
 // Not parallel: this test records the process's default logger.
