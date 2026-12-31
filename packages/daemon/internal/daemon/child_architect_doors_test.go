@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -68,6 +69,9 @@ type childArchitectRig struct {
 	board      *childArchitectBoard
 	queue      *taskIssueQueue
 	taskNative bool
+	// work is the task workflow's runtime, whose owed admission pass (applyOwedAdmissionPass) the
+	// task-native rig pays as the daemon's owed-pass loop does.
+	work *workflowRuntime
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -155,7 +159,8 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	client.issueRow, client.statusWritten = rig.board.IssueRow, rig.board.daemonWrite
 	rig.runner.dispatch = boardOutboxDispatch{outboxDispatch: client, board: rig.board}
 	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
-		projectID: "legion", bootStore: st, outbox: rig.runner, log: quietLogger(), now: time.Now}
+		projectID: "legion", bootStore: st, outbox: rig.runner, handlers: handlers, log: quietLogger(), now: time.Now}
+	rig.work = work
 	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return work.applyTaskSnapshot(ctx, snapshot, rig.board, nil)
 	})
@@ -169,6 +174,31 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(records, "LEGION", engine, admission)
 	work.taskIssues, rig.queue = queue, queue
 	if taskNative {
+		// The checked admission configureTaskWorkflow wires (workflow_configuration.go): admission
+		// reserves the slot, then checks it with Dispatch before it grants it, and Dispatch moves a
+		// todo issue to in_progress at the reserved revision under the reservation's key.
+		admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
+			check := func() (int64, error) {
+				return rig.board.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
+			}
+			if !r.MoveToActive || r.LocalRevision > r.Revision {
+				return check()
+			}
+			var revision int64
+			var cleanupErr error
+			err := intake.WriteOwnStatus(ctx, pool, records, intake.OwnWrite{
+				Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
+					Operation: "legion:admission:" + r.ID},
+				RetakesSameWrite: true,
+				Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
+					var err error
+					revision, err = check()
+					return revision == 0 && err == nil, err
+				},
+				DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
+			})
+			return revision, errors.Join(err, cleanupErr)
+		})
 		t.Cleanup(func() {
 			var plans, runs int
 			if err := pool.QueryRow(ctx, `select (select count(*) from plan_tasks), (select count(*) from step_starts)`).Scan(&plans, &runs); err != nil {
@@ -198,8 +228,12 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 //     for a cancelled close and for the removal of the Legion label; neither is modelled.
 //   - It models one of Dispatch's refusals of a status move (refuses), and the rig asks it only
 //     where a test does.
-//   - The daemon's own status writes commit on the board (daemonWrite), and the rig delivers no
-//     notification of them, as the daemon takes its own write as applied.
+//   - The daemon's own status writes commit on the board (daemonWrite). The task-native board
+//     queues their notifications, the parent's child.status among them, and the rig delivers them
+//     at its next settle; the board of the earlier wire delivers none.
+//   - A checked admission (CheckIssueAdmission) refuses an issue that moved past the reserved
+//     revision or that Dispatch would not admit, and otherwise moves a todo issue to in_progress as
+//     the daemon's write.
 //   - The board accepts a move at any later revision, where Dispatch numbers each event next.
 //   - A move at a revision the board holds already counts as that event delivered again when its
 //     type, status and actor match; its parent, labels and status role are not compared.
@@ -218,6 +252,12 @@ type childArchitectBoard struct {
 	mu     sync.Mutex
 	event  int64
 	events map[string][]json.RawMessage
+	// notified holds the notifications of the daemon's own writes on the task-native board, which
+	// the rig delivers at its next settle (see daemonWrite).
+	notified []intake.IssueHint
+	// admitted holds the revision each checked admission moved its issue to, by its reservation's
+	// key, which Dispatch answers again for a repeat of the same key (CheckIssueAdmission).
+	admitted map[string]int64
 }
 
 type childArchitectBoardEvent struct {
@@ -245,12 +285,11 @@ var boardMoveTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
 // commit stores move as the event Dispatch commits for it, with the child.status event Dispatch
 // writes on the parent's log when the move changes a child's status, and answers the notification of
-// each: the move's own hint first. As the daemon's intake reads a notification (taskIssueHint in
-// intake/task_issue.go), only an issue.updated is a potential lifecycle change; a close is not. A move at a revision the board holds already is that event delivered again, with its own
-// event ID. Any other event at that revision fails the test.
+// each: the move's own hint first. A move at a revision the board holds already is that event
+// delivered again, with its own event ID. Any other event at that revision fails the test.
 func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHint {
 	b.rig.t.Helper()
-	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: move.Type == "issue.updated"}
+	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: lifecycleMove(move)}
 	actor := boardActor(move)
 	for _, stored := range b.decoded(move.Key) {
 		if stored.Seq != move.Seq {
@@ -397,6 +436,14 @@ func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
 	return stopped != 0 && stopped >= resumed
 }
 
+// lifecycleMove answers whether the daemon's intake reads move's notification as a potential lifecycle
+// change, as taskIssueHint in intake/task_issue.go reads it (taskLifecyclePayload.canChangeWork): an
+// issue.updated whose status changed, into a parked status, triage or todo. A close is none, and
+// the board's payload names the status as changed and removes no Legion label.
+func lifecycleMove(move intake.DispatchIssue) bool {
+	return move.Type == "issue.updated" && (dispatch.Parked(move.Status) || move.Status == "triage" || move.Status == "todo")
+}
+
 func boardActor(move intake.DispatchIssue) map[string]any {
 	if move.ActorSession != "" {
 		return map[string]any{"kind": "session", "id": move.ActorSession}
@@ -533,7 +580,8 @@ func (b *childArchitectBoard) IssueRow(_ context.Context, key string) (dispatch.
 // by the daemon's session (dispatch.DaemonSession) at the issue's next revision, with the child.status
 // event on its parent's log. It answers the issue as written. As Dispatch does for the daemon's
 // expected_sequence, it refuses with ISSUE_CHANGED a write whose read revision is no longer the
-// issue's last. The daemon takes its own write as applied, so the rig delivers no notification of it.
+// issue's last. Dispatch notifies the daemon of the write as of any event, and the task-native board
+// queues the notifications for the rig's next settle.
 func (b *childArchitectBoard) daemonWrite(issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	b.rig.t.Helper()
 	row, err := b.IssueRow(context.Background(), issue.Key)
@@ -544,10 +592,70 @@ func (b *childArchitectBoard) daemonWrite(issue dispatch.Issue, status string) (
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
 			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
 	}
-	b.commit(intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: row.LastSeq + 1, Type: "issue.updated", Status: status,
+	b.notify(b.commit(intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: row.LastSeq + 1, Type: "issue.updated", Status: status,
 		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: issue.Labels, ActorSession: dispatch.DaemonSession(issue.Key),
-		StatusChanged: true})
+		StatusChanged: true}))
 	return b.IssueRow(context.Background(), issue.Key)
+}
+
+// notify queues the notifications of a write the daemon made, on the task-native board.
+func (b *childArchitectBoard) notify(hints []intake.IssueHint) {
+	if !b.rig.taskNative {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.notified = append(b.notified, hints...)
+}
+
+// takeNotified answers the queued notifications of the daemon's writes, and empties the queue.
+func (b *childArchitectBoard) takeNotified() []intake.IssueHint {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	hints := b.notified
+	b.notified = nil
+	return hints
+}
+
+// CheckIssueAdmission is Dispatch's checked admission (PATCH with check_admission, which
+// dispatch.HTTPClient.CheckIssueAdmission sends). It answers 0, a refusal, where the issue moved
+// past the reserved revision or Dispatch would not admit it (workflowSnapshot's eligibility). Asked
+// to move the issue to in_progress, it commits that move as the daemon's write at the next revision
+// and answers that revision; a repeat of the same reservation key answers the same revision.
+// Otherwise it answers the reserved revision.
+func (b *childArchitectBoard) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
+	b.rig.t.Helper()
+	b.mu.Lock()
+	moved, repeated := b.admitted[reservation]
+	b.mu.Unlock()
+	if moveToActive && repeated {
+		return moved, nil
+	}
+	snapshot, err := b.rig.workflowSnapshot(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	if snapshot.Revision != revision || !snapshot.Admission.Eligible || moveToActive && snapshot.Status != "todo" {
+		return 0, nil
+	}
+	if !moveToActive {
+		return revision, nil
+	}
+	row, err := b.IssueRow(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	written, err := b.daemonWrite(row, "in_progress")
+	if err != nil {
+		return 0, err
+	}
+	b.mu.Lock()
+	if b.admitted == nil {
+		b.admitted = map[string]int64{}
+	}
+	b.admitted[reservation] = written.LastSeq
+	b.mu.Unlock()
+	return written.LastSeq, nil
 }
 
 // boardOutboxDispatch is the outbox's Dispatch client in the rig: the outbox fake, whose issue reads
@@ -801,15 +909,52 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 }
 
 // settle pays the admission's owed passes and answers its rank asks, each under the Dispatch
-// workflow read of its own moment, as the daemon's owed-pass and rank loops do.
+// workflow read of its own moment, as the daemon's owed-pass and rank loops do. The task-native rig
+// pays each owed pass as the daemon's owed-pass loop does (applyOwedAdmissionPass), which checks
+// each reserved slot with Dispatch before admission grants it. It then delivers the notifications of
+// the daemon's own writes through the task issue queue, and settles again until none is left.
 func (r *childArchitectRig) settle() {
 	r.t.Helper()
 	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
-	if err := payOwedPasses(r.admissionCtx(ctx), r.pool, r.handlers...); err != nil {
-		r.t.Fatal(err)
+	for range 8 {
+		if r.taskNative {
+			r.payOwedPasses(ctx)
+		} else if err := payOwedPasses(r.admissionCtx(ctx), r.pool, r.handlers...); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
+			r.t.Fatal(err)
+		}
+		hints := r.board.takeNotified()
+		if len(hints) == 0 {
+			return
+		}
+		for _, hint := range hints {
+			if err := r.queue.reconcile(r.admissionCtx(r.ctx), hint); err != nil {
+				r.t.Fatalf("the task issue queue's worker on the %s of %s at revision %d, from a write of the daemon: %v",
+					hint.Kind, hint.Issue, hint.Revision, err)
+			}
+		}
 	}
-	if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
-		r.t.Fatal(err)
+	r.t.Fatal("the notifications of the daemon's own writes did not settle")
+}
+
+// payOwedPasses pays the admission's owed passes as the daemon's owed-pass loop does
+// (applyOwedAdmissionPass), each under the Dispatch workflow read of its own moment.
+func (r *childArchitectRig) payOwedPasses(ctx context.Context) {
+	r.t.Helper()
+	for applied := 0; ; applied++ {
+		owed, paid, last := r.admission.OwedPasses()
+		if owed <= paid {
+			return
+		}
+		if applied == 8 {
+			r.t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
+		}
+		id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
+		if _, err := r.work.applyOwedAdmissionPass(r.admissionCtx(ctx), id, intake.OwedPass{Since: last.Began}); err != nil {
+			r.t.Fatalf("apply %s: %v", id, err)
+		}
 	}
 }
 
@@ -1066,31 +1211,31 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				ResolvedRepo: "acme/widgets", LastSeq: 2, HandedOver: true, Labels: []string{dispatch.LegionLabel}},
 				dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
 			rig.drain()
-			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
-				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
-			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
+			// The notices come due on the outbox's own schedule: a notice that cannot yet go out
+			// is retried after fault.Backoff, so the test drains the outbox until the notice of the
+			// child's admission reaches the architect above it and no notice of the child or its
+			// parent is left.
 			want := workflow.ChildAdmittedNotice(doorChild, doorRoot, nil)
-			var started []record.Notice
-			for _, notice := range rig.noticesTo(tc.above) {
-				if notice.Kind == want.Kind {
-					started = append(started, notice)
+			testwait.Eventually(t, "the notices of "+doorChild+" and "+parent+" to go out", func() bool {
+				rig.drain()
+				var left int
+				if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where kind = 'notice' and issue in ($1, $2)`, doorChild, parent).Scan(&left); err != nil {
+					t.Fatalf("read the notices of %s and %s left in the outbox: %v", doorChild, parent, err)
 				}
-				if notice.Kind == workflow.AwaitingChildrenNoticeKind {
-					t.Fatalf("the architect of %s received a phase wait on its typed plan: %+v", tc.above, notice)
-				}
-			}
-			if len(started) != 1 || !reflect.DeepEqual(started[0], want) {
-				t.Fatalf("the architect of %s was published %+v of the child-status kind, want the one notice %+v of %s's admission", tc.above, started, want, doorChild)
+				return left == 0 && slices.ContainsFunc(rig.noticesTo(tc.above), func(n record.Notice) bool { return n.Kind == want.Kind })
+			})
+			if got := rig.noticesTo(tc.above); !reflect.DeepEqual(got, []record.Notice{want}) {
+				t.Fatalf("the architect of %s was published %+v, want only the notice %+v of %s's admission", tc.above, got, want, doorChild)
 			}
 			other := parent
 			if tc.above == parent {
 				other = doorRoot
 			}
 			for _, notice := range rig.noticesTo(other) {
-				if notice.Kind == want.Kind {
-					t.Fatalf("the non-owning architect of %s received the child's admission: %+v", other, notice)
+				if notice.Kind == want.Kind || notice.Kind == workflow.AwaitingChildrenNoticeKind {
+					t.Fatalf("the non-owning architect of %s was published %+v, want no notice of the child's admission and no phase wait", other, notice)
 				}
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {

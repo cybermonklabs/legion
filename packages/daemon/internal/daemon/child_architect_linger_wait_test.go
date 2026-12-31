@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -155,19 +156,21 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 	}
 }
 
+// admitChildBeforeClosingTree releases the child, which admission admits through Dispatch's checked
+// admission: Dispatch moves the child to in_progress as the daemon's write, so no status write of
+// the daemon's stays queued. The person's close of the root follows before the outbox runs the
+// first start of the child's architect.
 func admitChildBeforeClosingTree(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	wantAdmittedChild(rig)
-	rows, err := rig.runner.listDue(rig.ctx, doorChild, []record.OutboxKind{record.OutboxKindDispatchStatus}, time.Now().UTC())
-	if err != nil || len(rows) != 1 {
-		rig.t.Fatalf("read the child's queued admission write = %+v, %v, want one status row", rows, err)
+	admission, _, err := rig.board.latest(doorChild)
+	if err != nil || admission == nil || admission.Payload.Status != "in_progress" || admission.Actor.ID != dispatch.DaemonSession(doorChild) {
+		rig.t.Fatalf("Dispatch's child admission event = %+v, %v, want the daemon's in_progress from the checked admission", admission, err)
 	}
-	if err := rig.runner.runRow(rig.ctx, rows[0]); err != nil {
-		rig.t.Fatalf("write the child's admission to Dispatch: %v", err)
-	}
-	if got := rig.board.statusOf(doorChild); got != "in_progress" {
-		rig.t.Fatalf("Dispatch shows the child as %s after its admission write, want in_progress", got)
+	var writes int
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = $2`, doorChild, string(record.OutboxKindDispatchStatus)).Scan(&writes); err != nil || writes != 0 {
+		rig.t.Fatalf("the child's checked admission left %d status writes queued (%v), want none", writes, err)
 	}
 	starts := roleStartRows(rig.t, rig.pool, doorChild, claim.RoleArchitect)
 	if len(starts) != 1 || starts[0].request.Phase != "" || starts[0].request.Task != "" {
