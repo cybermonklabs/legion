@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -158,6 +157,9 @@ func requireStatus(t *testing.T, step string, response *httptest.ResponseRecorde
 	}
 }
 
+const approvedDefaultPrompt = "What merged or reached production since the last check-in? Give links. How did the critical path move? " +
+	"What stands in the way of the next step, and what do you do about it? What do you need, and from whom?"
+
 func TestAPersonTurnsOnACheckInAndJoinsTheThreadRead(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
@@ -168,8 +170,8 @@ func TestAPersonTurnsOnACheckInAndJoinsTheThreadRead(t *testing.T) {
 		view.State != model.CheckInStateActive {
 		t.Fatalf("the new check-in reads %+v", view)
 	}
-	if view.Prompt != checkins.DefaultPrompt || view.IntervalHours != checkins.DefaultIntervalHours {
-		t.Fatalf("the new check-in has the prompt %q every %d hours, want the default prompt every %d hours", view.Prompt, view.IntervalHours, checkins.DefaultIntervalHours)
+	if view.Prompt != approvedDefaultPrompt || view.IntervalHours != 2 {
+		t.Fatalf("the new check-in has the prompt %q every %d hours, want the approved default prompt every 2 hours", view.Prompt, view.IntervalHours)
 	}
 	if !view.Now.Equal(checkInStart) || view.NextDueAt == nil || !view.NextDueAt.Equal(checkInStart.Add(2*time.Hour)) {
 		t.Fatalf("the new check-in reads now %s and next due %v, want %s and two hours later", view.Now, view.NextDueAt, checkInStart)
@@ -191,8 +193,8 @@ func TestAPersonTurnsOnACheckInAndJoinsTheThreadRead(t *testing.T) {
 	if err := f.Database.Pool.QueryRow(t.Context(), `select prompt, interval_hours from issue_check_in_settings where issue_key = $1`, f.Issue).Scan(&prompt, &hours); err != nil {
 		t.Fatalf("read the issue's check-in settings: %v", err)
 	}
-	if prompt != checkins.DefaultPrompt || hours != 2 {
-		t.Fatalf("the issue's settings are %q every %d hours, want the default prompt every 2 hours", prompt, hours)
+	if prompt != approvedDefaultPrompt || hours != 2 {
+		t.Fatalf("the issue's settings are %q every %d hours, want the approved default prompt every 2 hours", prompt, hours)
 	}
 }
 

@@ -1238,8 +1238,8 @@ func (f checkInFixture) issueState(t *testing.T, key string) (string, *time.Time
 
 // TestAReminderLeavesTheIssueAsItWas holds a reminder to a record of its issue, no event of the
 // issue: a person who read the issue still has it read, by the issue list's unread filter and by
-// the last_seq that the board compares with the read mark, the issue keeps its update times, and
-// neither list of the issue's events names the reminder.
+// the last_seq that the board compares with the read mark, the issue keeps its update times and its
+// newest event in issue_last_event, and neither list of the issue's events names the reminder.
 func TestAReminderLeavesTheIssueAsItWas(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
@@ -1247,11 +1247,13 @@ func TestAReminderLeavesTheIssueAsItWas(t *testing.T) {
 	type issueRow struct {
 		lastSeq                int
 		updatedAt, lastEventAt time.Time
+		lastEventID            int64
 	}
 	readIssue := func(step string) (row issueRow) {
 		t.Helper()
-		if err := f.Database.Pool.QueryRow(t.Context(), `select last_seq, updated_at, last_event_at from issues where key = $1`, f.Issue).
-			Scan(&row.lastSeq, &row.updatedAt, &row.lastEventAt); err != nil {
+		if err := f.Database.Pool.QueryRow(t.Context(), `select i.last_seq, i.updated_at, i.last_event_at, l.last_event_id
+			from issues i join issue_last_event l on l.key = i.key where i.key = $1`, f.Issue).
+			Scan(&row.lastSeq, &row.updatedAt, &row.lastEventAt, &row.lastEventID); err != nil {
 			t.Fatalf("%s: read %s: %v", step, f.Issue, err)
 		}
 		return row
@@ -1278,9 +1280,10 @@ func TestAReminderLeavesTheIssueAsItWas(t *testing.T) {
 	f.clock.Advance(2 * time.Hour)
 	reminded := f.recorded(t, "the reminder", view.ID, apitest.AnswersSession)
 	after := readIssue("after the reminder")
-	if after.lastSeq != before.lastSeq || !after.updatedAt.Equal(before.updatedAt) || !after.lastEventAt.Equal(before.lastEventAt) {
-		t.Fatalf("the reminder moved %s from last_seq %d, updated_at %s and last_event_at %s to %d, %s and %s, want it as it was",
-			f.Issue, before.lastSeq, before.updatedAt, before.lastEventAt, after.lastSeq, after.updatedAt, after.lastEventAt)
+	if after.lastSeq != before.lastSeq || !after.updatedAt.Equal(before.updatedAt) || !after.lastEventAt.Equal(before.lastEventAt) ||
+		after.lastEventID != before.lastEventID {
+		t.Fatalf("the reminder moved %s from last_seq %d, updated_at %s, last_event_at %s and issue_last_event %d to %d, %s, %s and %d, want it as it was",
+			f.Issue, before.lastSeq, before.updatedAt, before.lastEventAt, before.lastEventID, after.lastSeq, after.updatedAt, after.lastEventAt, after.lastEventID)
 	}
 	if unread("bob's unread issues after the reminder", "bob") {
 		t.Fatalf("the reminder marked %s unread for bob, who read it", f.Issue)
