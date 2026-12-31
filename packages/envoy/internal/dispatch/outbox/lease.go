@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -143,47 +142,8 @@ type Outbox struct {
 	hold atomic.Pointer[duty.Hold]
 	// claims counts the batches this outbox read, one per scanBatch: how often it scanned.
 	claims atomic.Int64
-	// afterRetryArmed is given the wait serve armed its one retry timer for, each time it arms
-	// one. Nil in production; a test uses it to read the sequence the outbox went through - which
-	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
-	// it only before Run starts, so nothing races it.
-	afterRetryArmed func(wait time.Duration)
-	// afterIntentPassArmed is given the wait until the earliest back-off of a pending intent, each
-	// time the intent pass arms its timer while an intent waits on one (intentPasses,
-	// intentPassDue.relay). The timer itself ends sooner where the next adoption is due before
-	// that. Nil in production; a test uses it to read what the pass decided to wait for, a pass
-	// that arms no wait at all being one that runs again at once, over and over. Set it only
-	// before Run starts, so nothing races it.
-	afterIntentPassArmed func(wait time.Duration)
-	// afterIntentSend and afterIntentSettle are the relay's two kill points
-	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
-	// relaying (Deps.Intents): afterIntentSend once the listener has answered its send and before
-	// the settle that records the answer runs, and afterIntentSettle once that settle has
-	// committed and before the batch's record (recordBatch) runs. Nil in production; a test that
-	// starts a copy of its own binary has the copy send itself SIGKILL at one of them. Set them only
-	// before Run starts, so nothing races them.
-	afterIntentSend   func(intent model.DeliveryIntent)
-	afterIntentSettle func(intent model.DeliveryIntent)
-	// afterListening is called each time a LISTEN connection comes up, at the end of listen's
-	// OnConnected and after the wakes it sends. Nil in production; a test uses it to know the
-	// connection is up, so the catch-up wake that connection sends is accounted for rather than
-	// arriving later as a scan out of nowhere. Set it only before Run starts, so nothing races
-	// it.
-	afterListening func()
-	// afterServeWait is called in serve each time it is about to wait. Nil in production; a test
-	// uses it to know the holder has stopped working for now. What is pending is not handed in:
-	// serve would have to read the wake queue before the call, and a test judging rest on that
-	// reading would be judging one taken before the wake it is looking for. A test reads the
-	// queue itself, under whatever lock it holds its own facts with. Even then a wait is the
-	// outbox at rest only while its NATS connection is up: a holder whose publisher is
-	// disconnected waits here without having scanned, and says nothing about what is due. Set it
-	// only before Run starts, so nothing races it.
-	afterServeWait func()
-	// afterStandbyWait runs just before the standby waits, after any try of the hold.
-	// afterGateWait runs when a scan statement has to wait for another batch's statement.
-	// Both are nil in production and can be set only before Run starts.
-	afterStandbyWait func()
-	afterGateWait    func()
+	outboxHooks
+	laneHooks
 	// probeBeforeHold is set when this process gave the publisher hold up for NATS lost, and
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
@@ -377,9 +337,7 @@ func (o *Outbox) listen(ctx context.Context) {
 			o.signalRankOrders()
 			o.signalIntents()
 			o.signalStandby()
-			if o.afterListening != nil {
-				o.afterListening()
-			}
+			o.runAfterListening()
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
@@ -466,9 +424,7 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 			lapse = o.clock.NewTimer(wait)
 			lapsed = lapse.C()
 		}
-		if o.afterStandbyWait != nil {
-			o.afterStandbyWait()
-		}
+		o.runBeforeStandbyWait()
 		select {
 		case <-ctx.Done():
 		case <-changed:
@@ -509,9 +465,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	var remaining time.Duration
 	held := false
 	if err == nil {
-		if o.deps.StoodBy != nil {
-			o.deps.StoodBy()
-		}
+		o.deps.runAfterStoodBy()
 		remaining, held, err = duty.Expiry(ctx, pool, publisherHold)
 	}
 	if err != nil {
@@ -714,7 +668,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				disconnected, disconnectedFor = nil, nil
 			}
 			if due {
-				due = false
 				end := o.scan(ctx, hold)
 				switch {
 				case ctx.Err() != nil:
@@ -739,9 +692,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				if wait, ok := o.nextRetry(ctx, end.failed || end.noWake || failedExpiries); ok {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
-					if o.afterRetryArmed != nil {
-						o.afterRetryArmed(wait)
-					}
+					o.runAfterRetryArmed(wait)
 				}
 				// The client's state is read again before waiting: a scan takes the wakes that
 				// reach it while it runs (scan), the change of this connection among them, so the
@@ -762,9 +713,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				continue
 			}
 		}
-		if o.afterServeWait != nil {
-			o.afterServeWait()
-		}
+		o.runBeforeServeWait()
 		select {
 		case <-ctx.Done():
 			return stopping
@@ -829,9 +778,7 @@ type scanEnd struct {
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
-	deps.lanes.afterGateWait = o.afterGateWait
-	deps.afterIntentSend = o.afterIntentSend
-	deps.afterIntentSettle = o.afterIntentSettle
+	deps.lanes.laneHooks = o.laneHooks
 	deps.wakeIntents = o.signalIntents
 	deps.take = hold.TakeID()
 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which

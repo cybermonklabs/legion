@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -113,22 +112,11 @@ type Config struct {
 	// its lines. Nil is the wall clock (clock.Real), and no deployment sets it:
 	// cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
 	// it asserts come at the moments it moves the fake to.
-	Clock clock.Clock
-	// waiting, when set, is called in await before it waits for the next pass, with the wait due
-	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
-	// before it waits for Serving. sweepRows, sweepBytes and staleMarks, when set, bound a batch of
-	// the spec vector pass to that many rows and that many bytes of the vectors it reads, and its
-	// delete of the marks of a table a reset emptied to that many marks, in place of sweepRows,
-	// sweepBytes and sweepStaleMarks, and sweepWritten is called in each batch of the pass once it
-	// has written, before it commits (filler.sweepWritten). Nil and zero, as every serving process
-	// leaves them, call nothing and keep the production bounds; a test of this package reads the
-	// fill's state and the pass's batches through them.
-	waiting         func(due time.Duration)
-	awaitingServing func()
-	sweepRows       int
-	sweepBytes      int64
-	staleMarks      int
-	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
+	Clock      clock.Clock
+	sweepRows  int
+	sweepBytes int64
+	staleMarks int
+	fillHooks
 }
 
 func (c Config) holdOptions() duty.HoldOptions {
@@ -188,11 +176,10 @@ func newRunner(cfg Config) (*runner, error) {
 		c = clock.Real()
 	}
 	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
-	// through store.ComputeTextVersionsReach). A test sets a shorter one on a filler of its own:
-	// testFiller passes the store's TextVersionsReachMargin to newFiller. The fill reads document
-	// versions in the head schema's form (versions.HeadForm): only a serving process runs it, and a
-	// serving process serves a migrated database.
-	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0, versions.HeadForm)
+	// through store.ComputeTextVersionsReach). The fill reads document versions in the head
+	// schema's form (versions.HeadForm): only a serving process runs it, and a serving process
+	// serves a migrated database.
+	fill := NewFiller(cfg.Leases, cfg.Horizon, c, c.Sleep, 0, versions.HeadForm)
 	fill.logger = logger
 	fill.holder = uuid.New()
 	fill.pause = cfg.Pause
@@ -201,7 +188,7 @@ func newRunner(cfg Config) (*runner, error) {
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)
 	fill.maxSweepBytes = cmp.Or(cfg.sweepBytes, sweepBytes)
 	fill.maxStaleMarks = cmp.Or(cfg.staleMarks, sweepStaleMarks)
-	fill.sweepWritten = cfg.sweepWritten
+	fill.fillHooks = cfg.fillHooks
 	return &runner{cfg: cfg, fill: fill}, nil
 }
 
@@ -216,9 +203,7 @@ const (
 )
 
 func (r *runner) run(ctx context.Context) {
-	if r.cfg.awaitingServing != nil {
-		r.cfg.awaitingServing()
-	}
+	r.cfg.runBeforeServing()
 	select {
 	case <-ctx.Done():
 		return
@@ -295,8 +280,8 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,
 // then one each time cfg.Events is signalled, and while the horizon stands below an id a read of
-// it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it
-// (rereadBackoff). A pass that fails is followed by another 1 s later, doubling to failRetryMax
+// it saw (filler.HeldBelow) one 1 s later, doubling to 8 s (rereadBackoff). A pass that fails is
+// followed by another 1 s later, doubling to failRetryMax
 // (failRetryBackoff), and the events do not hurry it. A pass that succeeds starts the failure's
 // doubling again from its base, and one that leaves the horizon held below nothing the re-read's.
 // After each pass that caught up the spec vector pass runs (specVectors), on a state of this
@@ -325,7 +310,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	// zero starts each from its base (Next).
 	var reread, failWait time.Duration
 	for {
-		safe, err := r.fill.pass(held)
+		safe, err := r.fill.Pass(held)
 		if ctx.Err() != nil || r.lost(held, hold, err) {
 			return
 		}
@@ -338,7 +323,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 		} else {
 			failWait = 0
 			r.caughtUp(held)
-			if r.fill.heldBelow(safe) {
+			if r.fill.HeldBelow(safe) {
 				reread = rereadBackoff.Next(reread)
 				due = reread
 			} else {
@@ -392,9 +377,7 @@ func (r *runner) await(held context.Context, due time.Duration, woken bool) bool
 	if woken {
 		events = r.cfg.Events
 	}
-	if r.cfg.waiting != nil {
-		r.cfg.waiting(due)
-	}
+	r.cfg.runBeforeWait(due)
 	select {
 	case <-held.Done():
 		return false
