@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 8d143faabbb..82d87200695 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -374,13 +374,6 @@ func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supe
+ 	if placed != c.Tree {
+ 		return fmt.Errorf("%w: %s is placed in tree %s, not in tree %s where %s would start", errTaskLaunchHeld, issue, placed, c.Tree, c.Token)
+ 	}
+-	begun, err := w.bootStore.TreeCleanupBegun(ctx, w.projectID, issue)
+-	if err != nil {
+-		return err
+-	}
+-	if begun {
+-		return fmt.Errorf("%w: the cleanup of tree %s, where %s would start, has begun", errTaskLaunchHeld, c.Tree, c.Token)
+-	}
+ 	return nil
+ }
+ 
