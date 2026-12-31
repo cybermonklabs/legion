@@ -146,6 +146,30 @@ func TestBuildWatchKeepsThePodEndAfterItsDelete(t *testing.T) {
 	}
 }
 
+// TestBuildWatchJournalsAPodEndWithANULOnce: the journal keeps a NUL of a termination message as
+// U+FFFD, so the end it gives back is not byte for byte the end the watch holds. Each later read
+// still finds that end journaled and writes it no second time.
+func TestBuildWatchJournalsAPodEndWithANULOnce(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.settle()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	end := BuildPod{Name: "pod", UID: "pod-uid", OwnerUID: "uid-worker", Phase: "Succeeded",
+		Ended: []BuildContainerEnd{{Name: "test", Message: "termination evidence\x00"}}}
+	r.workers.send(BuildWatchPods, BuildWatchObject{Token: r.token(plan), Pod: &end}, false)
+	r.read()
+	if ends := r.jr.kinds(BuildPodEnd); len(ends) != 1 || ends[0].Pod == nil || len(ends[0].Pod.Ended) != 1 ||
+		ends[0].Pod.Ended[0].Message != "termination evidence\uFFFD" {
+		t.Fatalf("control: the first read journaled pod ends %+v; want one, with U+FFFD for the NUL", ends)
+	}
+	for range 2 {
+		r.read()
+	}
+	if ends := r.jr.kinds(BuildPodEnd); len(ends) != 1 {
+		t.Fatalf("after three reads of a pod end with a NUL in its termination message, pod ends %+v; want one", ends)
+	}
+}
+
 func TestBuildWatchHoldsAPodSeenBeforeARestartsFirstRead(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)

@@ -79,6 +79,7 @@ func (p BuildPod) progress() int {
 func (p BuildPod) sameEnd(o BuildPod) bool {
 	end, ended := p.end(buildTestContainer)
 	other, otherEnded := o.end(buildTestContainer)
+	end.Message, other.Message = journalText(end.Message), journalText(other.Message)
 	return p.Phase == o.Phase && ended == otherEnded && end == other
 }
 
