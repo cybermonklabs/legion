@@ -116,8 +116,10 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/agent-tokens", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				tour.agentToken(t)
-				return TourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
+				live, revoked := tour.agentToken(t), tour.revokedAgentToken(t)
+				return TourRequest{Query: url.Values{"limit": {"5"}}, As: alice, Holds: TourHoldsAll(
+					TourHoldsItem("items", "id", live), TourHoldsItem("items", "id", revoked),
+				)}
 			},
 		},
 		{
@@ -150,6 +152,7 @@ func meTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.pinIssue(t)
+				tour.ReadThread(t, tour.Comment(t, tour.Issue(t)))
 				return TourRequest{As: alice}
 			},
 		},
@@ -181,8 +184,11 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing dismissed", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				thread(t, tour)
-				return TourRequest{Body: map[string]any{"set": map[string]any{"dismissed_through": now()}}, As: alice}
+				tour.RepliedThread(t)
+				return TourRequest{
+					Body: map[string]any{"set": map[string]any{"dismissed_through": now()}}, As: alice,
+					Holds: TourHoldsAtLeast("updated", 1),
+				}
 			},
 		},
 		{
@@ -355,6 +361,17 @@ func (tour *RouteTour) agentToken(t *testing.T) string {
 	return apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, created).ID
+}
+
+// revokedAgentToken mints an agent token of alice's and revokes it.
+func (tour *RouteTour) revokedAgentToken(t *testing.T) string {
+	t.Helper()
+	id := tour.agentToken(t)
+	if revoked := tour.Send(t, tour.RequireMounted(t, http.MethodDelete, "/me/agent-tokens/{id}"),
+		TourRequest{Path: map[string]string{"id": id}, As: TourPerson("alice")}, ""); revoked.Code != http.StatusNoContent {
+		t.Fatalf("revoke agent token %s: %d %s", id, revoked.Code, revoked.Body.String())
+	}
+	return id
 }
 
 func (tour *RouteTour) pinIssue(t *testing.T) string {

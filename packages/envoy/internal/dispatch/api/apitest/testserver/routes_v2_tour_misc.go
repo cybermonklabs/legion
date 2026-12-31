@@ -115,7 +115,13 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
-			Setup: asAlice(url.Values{"id": {apitest.TourRecipient, "session-nobody-recorded"}}),
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.DirectMessage(t)
+				return TourRequest{
+					Query: url.Values{"id": {apitest.TourRecipient, "session-nobody-recorded"}}, As: alice,
+					Holds: TourHoldsItem("items", "session_id", apitest.TourRecipient),
+				}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/block-links", Status: http.StatusOK,
@@ -189,12 +195,17 @@ func miscTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/nodes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.Comment(t, tour.Issue(t))
+				tour.SendTourSteps(t, "DELETE /api/v2/comments/{id}", "PATCH /api/v2/comments/{id}", "POST /api/v2/issues/{key}/lenses")
+				tour.goingRun(t)
 				return TourRequest{Query: url.Values{"person": {"alice"}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-coverage", Status: http.StatusOK,
-			Setup: asAlice(nil),
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.Issue(t)
+				return TourRequest{As: alice, Holds: TourHoldsAtLeast("kinds.issue.lacking", 1)}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/legion/admission-blocks", Status: http.StatusOK,
@@ -203,7 +214,11 @@ func miscTourSteps() []TourStep {
 				apitest.NameLegionDaemon(t, tour.Handler, project, "http://legion-tour.example:13370")
 				apitest.SeedLegionObservation(t, tour.Database, project, legion.AdmissionKey, legion.FieldAdmission, `{"cap":2}`,
 					time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
-				return TourRequest{As: alice}
+				issue := tour.Issue(t)
+				tour.legionState(t, issue)
+				return TourRequest{As: alice, Holds: TourHoldsAll(
+					TourHoldsItem("projects", "project", project), TourHoldsItem("projects", "project", tour.ProjectOf(t, issue)),
+				)}
 			},
 		},
 		{

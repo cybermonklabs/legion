@@ -207,17 +207,14 @@ func threadsTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.DirectMessage(t)
+				tour.SendTourSteps(t, "DELETE /api/v2/messages/{id}")
 				return TourRequest{Path: map[string]string{"session_id": apitest.TourRecipient}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Name: "the unread ones", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				answered := tour.answeredMessage(t, tour.Issue(t))
-				return TourRequest{
-					Path: map[string]string{"session_id": apitest.TourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice,
-					Holds: TourHoldsItem("items", "id", answered),
-				}
+				return TourRequest{Path: map[string]string{"session_id": apitest.TourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice}
 			},
 		},
 		{
@@ -355,6 +352,19 @@ func (tour *RouteTour) RepliedThread(t *testing.T) string {
 	if reply := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": "An answer in alice's thread.", "reply_to": thread}, "bob"); reply.Code != http.StatusCreated {
 		t.Fatalf("bob answers thread %s: %d %s", thread, reply.Code, reply.Body.String())
+	}
+	return thread
+}
+
+// ReadThread marks alice's thread read through now, and answers it.
+func (tour *RouteTour) ReadThread(t *testing.T, thread string) string {
+	t.Helper()
+	mark := tour.RequireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}")
+	if read := tour.Send(t, mark, TourRequest{
+		Path: map[string]string{"kind": "thread", "id": thread},
+		Body: map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}, As: TourPerson("alice"),
+	}, ""); read.Code != http.StatusOK {
+		t.Fatalf("mark thread %s read: %d %s", thread, read.Code, read.Body.String())
 	}
 	return thread
 }

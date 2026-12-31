@@ -36,7 +36,7 @@ func logsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/events", Name: "a page above an id, newest first", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				key := tour.Issue(t).Key
+				key := tour.IssueOfEvents(t, 5)
 				query := url.Values{"after": {"0"}, "sort": {"-id"}, "limit": {"5"}}
 				return TourRequest{Query: query, As: alice, Holds: tourHoldsEventOf(key, query)}
 			},
