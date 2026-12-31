@@ -459,6 +459,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				why = "the replaced session and the session that replaced it do not last register as one principal, so nothing more of the replaced session's is copied"
 			case passPending:
 				why = "the replaced session has no known-session record, so nothing more of the replaced session's is copied until a record shows both sessions register as one principal"
+			case passPendingSuccessor:
+				why = "the session that replaced it has no live entry that names the principal its known-session record names, so nothing more of the replaced session's is copied until its registration makes the two agree"
 			}
 			cfg.logger.Info("listener handover pass copied nothing more: "+why,
 				slog.String("role", record.Role),
@@ -469,8 +471,12 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Bool("finished", record.Finished))
 		}
 		var pending error
-		if verdict == passPending && !record.Finished {
+		switch {
+		case record.Finished:
+		case verdict == passPending:
 			pending = handoverPending(reads, cfg, record, successor, started, lifeFrom.Add(life))
+		case verdict == passPendingSuccessor:
+			pending = holdHandover(reads, cfg, record, successor, started, lifeFrom.Add(life), handoverSuccessorPendingLine)
 		}
 		if !writes {
 			result.done = pending == nil
@@ -665,6 +671,7 @@ const (
 	passRefused
 	passPending
 	passToldPending
+	passPendingSuccessor
 )
 
 func takeoverBase(record bus.TakeoverRecord) time.Time {

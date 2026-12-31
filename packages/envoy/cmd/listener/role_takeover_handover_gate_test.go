@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -500,9 +501,22 @@ func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
-	const previous, successor, stranger = "ses_gate_stands_previous", "ses_gate_stands_successor", "ses_gate_stands_stranger"
-	registerAs(t, known, "service:example-fleet", previous, successor)
+	const previous, successor, stranger, unregistered, otherEntry, legacy = "ses_gate_stands_previous", "ses_gate_stands_successor", "ses_gate_stands_stranger", "ses_gate_stands_unregistered", "ses_gate_stands_other_entry", "ses_gate_stands_legacy"
+	registerAs(t, known, "service:example-fleet", previous, successor, unregistered, otherEntry, legacy)
 	registerAs(t, known, "service:another-fleet", stranger)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	for sessionID, principal := range map[string]string{successor: "service:example-fleet", stranger: "service:another-fleet", otherEntry: "service:another-fleet"} {
+		entry := session.SessionEntry{MachineID: "example-host", AdmissionToken: session.NewAdmissionToken(principal, "")}
+		if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+			t.Fatalf("write %s's entry as %s: %v", sessionID, principal, err)
+		}
+	}
+	if _, _, err := sessions.PutWithin(testwait.Context(t), legacy, session.SessionEntry{MachineID: "example-host", AdmissionToken: id.New()}, nil); err != nil {
+		t.Fatalf("write %s's entry as an earlier build does: %v", legacy, err)
+	}
 
 	for _, row := range []struct {
 		name  string
@@ -513,28 +527,43 @@ func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			principal, verdict, err := handoverStands(t.Context(), clocktest.Held(), row.known, previous, successor)
+			principal, verdict, err := handoverStands(t.Context(), clocktest.Held(), row.known, sessions, previous, successor)
 			if !errors.Is(err, session.ErrKnownSessionsUnavailable) || verdict == passCopies || principal != "" {
 				t.Errorf("handoverStands = %q, verdict %d, %v; want no principal, no copy, and %v", principal, verdict, err, session.ErrKnownSessionsUnavailable)
 			}
 		})
 	}
 	t.Run("control: both sessions registered as one principal through an open store", func(t *testing.T) {
-		principal, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, previous, successor)
+		principal, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, sessions, previous, successor)
 		if err != nil || verdict != passCopies || principal != "service:example-fleet" {
 			t.Errorf("handoverStands = %q, verdict %d, %v; want service:example-fleet, passCopies, no error", principal, verdict, err)
 		}
 	})
+	t.Run("control: the successor's entry holds a token an earlier build wrote, which binds no principal", func(t *testing.T) {
+		if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, sessions, previous, legacy); err != nil || verdict != passCopies {
+			t.Errorf("handoverStands = verdict %d, %v; want passCopies, no error: the record's continuity decides, as before tokens bound a principal", verdict, err)
+		}
+	})
 	t.Run("control: the successor registered as another principal through an open store", func(t *testing.T) {
-		if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, previous, stranger); err != nil || verdict != passRefused {
+		if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, sessions, previous, stranger); err != nil || verdict != passRefused {
 			t.Errorf("handoverStands = verdict %d, %v; want passRefused, no error", verdict, err)
 		}
 	})
 	t.Run("control: an open store holds no record of the replaced session", func(t *testing.T) {
-		if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, "ses_gate_stands_never", successor); err != nil || verdict != passPending {
+		if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, sessions, "ses_gate_stands_never", successor); err != nil || verdict != passPending {
 			t.Errorf("handoverStands = verdict %d, %v; want passPending, no error", verdict, err)
 		}
 	})
+	for _, row := range []struct{ name, successor string }{
+		{name: "case: the successor's record names the replaced session's principal and it has no entry", successor: unregistered},
+		{name: "case: the successor's record names the replaced session's principal and its entry names another", successor: otherEntry},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, sessions, previous, row.successor); err != nil || verdict != passPendingSuccessor {
+				t.Errorf("handoverStands = verdict %d, %v; want passPendingSuccessor, no error", verdict, err)
+			}
+		})
+	}
 }
 
 func TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal(t *testing.T) {

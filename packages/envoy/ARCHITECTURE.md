@@ -1217,8 +1217,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An earlier build writes no such part and drops it from each record that it rewrites: without it, the listener waits while it cannot read which projects are private, or while a project is private and nothing recorded the session's own, and otherwise tells as that build does.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
 
-- A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
-  A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
+- A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's, and whose live session entry names that principal too.
+  A replaced session with no record, or a successor with no live entry or with one that names another principal, gives no access: its handover waits with nothing copied, and the successor is told, until a registration shows that link or the handover's life ends.
+  A registration whose principal clear failed after its entry write leaves its record naming the old principal, and the live-entry check is what keeps that window from handing the old principal's mail over.
+  An entry an earlier build wrote binds no principal and follows the record alone, since an earlier build clears the principal before it writes its entry and so never opens that window.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 

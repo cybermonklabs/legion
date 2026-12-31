@@ -1299,6 +1299,20 @@ func admissionIdentity(nonce, field, value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// NamesPrincipal reports whether e's admission token was issued to principal (NewAdmissionToken).
+// A token an earlier build wrote binds no principal, and names none.
+func (e SessionEntry) NamesPrincipal(principal string) bool {
+	parts := strings.Split(e.AdmissionToken, ":")
+	return len(parts) == 4 && parts[0] == "a1" && admissionIdentity(parts[1], "principal", principal) == parts[2]
+}
+
+// BindsPrincipal reports whether e's admission token binds a principal at all: a token of this
+// build's form (NewAdmissionToken), whether or not it is whole. A token an earlier build wrote binds
+// none, as AuthoritySettled holds it unbound.
+func (e SessionEntry) BindsPrincipal() bool {
+	return strings.HasPrefix(e.AdmissionToken, "a1:")
+}
+
 // AuthoritySettled checks whether a bound token names the caller or the checked record.
 // Legacy tokens stay unbound and follow the known-record continuity rule.
 func (c ClaimRegistration) AuthoritySettled(admission Admission, principal, key string) bool {

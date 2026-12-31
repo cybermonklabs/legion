@@ -417,13 +417,6 @@ func (a *edgeAdmissions) heldOf(sessionID string) (projects, pending []string, s
 	return admission.projects, a.pending[sessionID], admission.standing, true
 }
 
-func (a *edgeAdmissions) registering(sessionID string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	_, staged := a.pending[sessionID]
-	return staged
-}
-
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

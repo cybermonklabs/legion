@@ -969,3 +969,74 @@ func TestAHoldersRegistrationsKeepItsClaimRenewedWhileItRuns(t *testing.T) {
 		assertRoleHolder(t, reg, role, holder)
 	}
 }
+
+func TestARenewalKeepsTheHigherOrderOnTheClaimSoAnOlderReleaseLeavesIt(t *testing.T) {
+	t.Parallel()
+	const (
+		role  = "legion-controller"
+		older = 5
+	)
+	type renewal struct {
+		order uint64
+		at    time.Duration
+	}
+	for _, tc := range []struct {
+		name     string
+		holder   string
+		renewals []renewal
+		recorded uint64
+		freed    bool
+	}{
+		{name: "a renewal at order 4 stamped before the renewal at order 6 lands after it", holder: "ses_late_lower_order",
+			renewals: []renewal{{6, 2 * time.Minute}, {4, time.Minute}}, recorded: 6},
+		{name: "a renewal with no order lands in the millisecond of the renewal at order 4", holder: "ses_unnumbered_same_millisecond",
+			renewals: []renewal{{4, time.Minute}, {0, time.Minute}}},
+		{name: "control: the renewal at order 6 alone", holder: "ses_higher_order_alone",
+			renewals: []renewal{{6, 2 * time.Minute}}, recorded: 6},
+		{name: "control: a renewal with no order lands a millisecond after the renewal at order 4", holder: "ses_unnumbered_next_millisecond",
+			renewals: []renewal{{4, time.Minute}, {0, time.Minute + time.Millisecond}}},
+		{name: "control: the renewal at order 4 alone", holder: "ses_lower_order_alone",
+			renewals: []renewal{{4, time.Minute}}, freed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reg, _ := renewableRoleClaim(t, role, tc.holder, roleClaimInstance)
+			ctx := testwait.Context(t)
+			claimed := storedRoleClaim(t, reg, role)
+			row := registeredRow(t, reg, tc.holder)
+			var snap RoleReleaseSnapshot
+			refusesEach := func(string) (bool, error) { return false, nil }
+			if err := reg.SnapshotRefusedRoleClaims(ctx, tc.holder, refusesEach, row.Topics, true, &snap); err != nil || snap.Empty() {
+				t.Fatalf("the release's read of the claims the role view gives %s, %v, held no claim (empty %t): %v", tc.holder, heldRoles(t, reg, tc.holder), snap.Empty(), err)
+			}
+			for _, step := range tc.renewals {
+				registered := claimed.ClaimedAt + step.at.Milliseconds()
+				renewed, err := reg.RenewRoleClaims(ctx, tc.holder, roleClaimInstance, row, registered, nil, HolderStatement{}.AtOrder(step.order))
+				if err != nil || !slices.Equal(renewed.Renewed, []string{role}) {
+					t.Fatalf("the renewal at order %d stamped %d renewed %v with %v, want [%s] and no error", step.order, registered, renewed.Renewed, err, role)
+				}
+			}
+			renewed := storedRoleClaim(t, reg, role)
+			recorded, known := renewed.RecordedOrder()
+			released, stood, err := reg.ReleaseRoleClaimSnapshot(ctx, tc.holder, snap, older)
+			if err != nil {
+				t.Fatalf("the release at order %d of the claim read at revision %d: %v", older, claimed.Revision, err)
+			}
+			after := storedRoleClaim(t, reg, role)
+			if tc.freed {
+				if after.HolderSessionID != "" || !slices.Equal(released, []string{role}) {
+					t.Fatalf("control: the release at order %d released %v and stood %v over a claim that records order %d (known %t); the claim reads %+v, want it freed",
+						older, released, stood, recorded, known, after)
+				}
+				return
+			}
+			if after.HolderSessionID != tc.holder || !slices.Equal(stood, []string{role}) {
+				t.Errorf("after the renewals %v the claim records order %d (known %t); the release at order %d of the claim read at revision %d released %v and stood %v, and the claim reads %+v: the release freed a claim a newer renewal relies on",
+					tc.renewals, recorded, known, older, claimed.Revision, released, stood, after)
+			}
+			if wantKnown := tc.recorded != 0; known != wantKnown || recorded != tc.recorded {
+				t.Errorf("after the renewals %v the claim records order %d (known %t), want %d (known %t)", tc.renewals, recorded, known, tc.recorded, wantKnown)
+			}
+		})
+	}
+}

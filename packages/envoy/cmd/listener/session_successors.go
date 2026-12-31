@@ -44,7 +44,7 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 			return
 		}
 		sanitize := scope != nil || hold.mayHide()
-		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
+		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, d.sessions, sessionID)
 		readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
 		if err != nil && !readPending {
 			writeBusUnavailable(w, successorFailure(logger, sessionID, err, sanitize))
@@ -99,7 +99,7 @@ func successorFailure(logger *logging.Logger, sessionID string, err error, sanit
 
 var errSuccessorUnchecked = errors.New("a session in its chain of successors could not be checked")
 
-func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
+func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessions *session.SessionRegistry, sessionID string) (string, []string, error) {
 	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
 	if err == nil && state == principalUnavailable {
 		return "", nil, session.ErrKnownSessionsUnavailable
@@ -124,14 +124,13 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 					continue
 				}
 				named[successor] = true
-				other, state, err := recordedPrincipal(ctx, clk, known, successor)
-				if err != nil {
-					return "", nil, successorUnchecked{err: err}
-				}
-				if state == principalUnavailable {
+				link, err := successorLinkOf(ctx, clk, known, sessions, successor, principal)
+				switch {
+				case errors.Is(err, session.ErrKnownSessionsUnavailable):
 					return "", nil, session.ErrKnownSessionsUnavailable
-				}
-				if state == principalRecorded && other == principal {
+				case err != nil:
+					return "", nil, successorUnchecked{err: err}
+				case link == successorNamed, link == successorUnbound, link == successorUnregistered:
 					successors = append(successors, successor)
 					next = append(next, successor)
 				}

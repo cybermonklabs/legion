@@ -80,7 +80,7 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 		return false, err
 	}
 	var claim RoleClaim
-	if release.order > 0 {
+	if release.claims != nil {
 		claim = release.claims[role]
 	} else if claim, err = stated.readClaim(ctx, r, role); errors.Is(err, bus.ErrRefused) {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
@@ -105,21 +105,22 @@ func (r *Registry) unsubscribeClaims(ctx context.Context, sessionID string, topi
 		slog.String("session_id", sessionID),
 		slog.String("reason", viewErr.Error()),
 	)
-	scanned, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
-	if !answered || err != nil {
-		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
+	scanned, err := r.scanRoleClaims(ctx, sessionID, "")
+	if err != nil {
+		return nil, err
 	}
+	undecodable := undecodableClaimsLeft()
+	defer undecodable.report(r.logger(), sessionID)
 	for _, found := range scanned {
 		if _, read := claims[found.Role]; read {
 			continue
 		}
-		if err := r.roles().RefusesRead(found.Role); err != nil || found.Err != nil {
-			if err == nil {
-				r.logger().Warn("role registry could not read a stored claim while releasing a session's claims; it stays in the bucket, unreleased by this deregistration",
-					slog.String("session_id", sessionID), slog.String("role", found.Role), slog.String("error", found.Err.Error()))
-				continue
-			}
+		if err := r.roles().RefusesRead(found.Role); err != nil {
 			claims[found.Role] = RoleClaim{}
+			continue
+		}
+		if found.Err != nil {
+			undecodable.met(found.Role, found.Err)
 			continue
 		}
 		claim := found.Claim
@@ -147,6 +148,21 @@ func (r *Registry) readReleaseClaims(ctx context.Context, roles []string) (map[s
 		claims[role] = claim
 	}
 	return claims, nil
+}
+
+func (r *Registry) scanRoleClaims(ctx context.Context, sessionID, of string) ([]scannedRoleClaim, error) {
+	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
+	if !answered || err != nil {
+		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims%s: %w", sessionID, of, err)
+	}
+	return claims, nil
+}
+
+func undecodableClaimsLeft() claimsLeft {
+	return claimsLeft{
+		message: "role registry could not read stored claims while releasing a session's claims; they stay in the bucket, unreleased by this deregistration, and role and error are the first claim's",
+		example: func(role string) slog.Attr { return slog.String("role", role) },
+	}
 }
 
 const roleClaimReleaseAttempts = 3
@@ -243,7 +259,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 
 func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) (weighed, superseded []string, err error) {
 	var viewErr error
-	if release.order > 0 {
+	if release.claims != nil {
 		weighed = slices.Sorted(maps.Keys(release.claims))
 	} else {
 		weighed, viewErr = r.weighedRoles(sessionID, topics)
@@ -277,15 +293,12 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		message: "role registry left stored claims it cannot read to the role reaper while releasing a session's claims; key_bytes and error are the first claim's",
 		example: func(key string) slog.Attr { return slog.Int("key_bytes", len(key)) },
 	}
-	undecodable := claimsLeft{
-		message: "role registry could not read stored claims while releasing a session's claims; they stay in the bucket, unreleased by this deregistration, and role and error are the first claim's",
-		example: func(role string) slog.Attr { return slog.String("role", role) },
-	}
+	undecodable := undecodableClaimsLeft()
 	defer undecodable.report(r.logger(), sessionID)
 	defer refusedKeys.report(r.logger(), sessionID)
-	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
-	if !answered || err != nil {
-		return nil, nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
+	claims, err := r.scanRoleClaims(ctx, sessionID, "")
+	if err != nil {
+		return nil, nil, err
 	}
 	found := make(map[string]*scannedRoleClaim, len(claims))
 	roles := release.Stated.namedRoles()

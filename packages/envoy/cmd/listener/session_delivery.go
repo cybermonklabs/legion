@@ -854,19 +854,33 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	var widening bus.SessionConsumerWidening
+	var added []string
 	mayHaveWritten := false
-	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
+	prepare := func() error {
+		var err error
 		start, create, widening, err = m.prepare(ctx, body, filter, startSeq, kept.start, wasStopped)
+		if err != nil && consumerCallAnswered(err) {
+			return err
+		}
+		for _, subject := range widening.Added {
+			if !slices.Contains(added, subject) {
+				added = append(added, subject)
+			}
+		}
+		return err
+	}
+	if err := m.retryLeaderless(ctx, body.SessionID, func() error {
+		err := prepare()
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, widening, err = m.prepare(ctx, body, filter, startSeq, kept.start, wasStopped)
+			err = prepare()
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	}); err != nil {
 		refusal := m.refused(body.SessionID, lostWaitEnded(ctx, err))
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
-		if refusal.filtered && body.InterestOrder > 0 {
-			refusal.added = bus.SessionConsumerFilters(bus.SessionOwnSubjects(body.SessionID), filter)
+		if refusal.filtered {
+			refusal.added = added
 		}
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
@@ -875,9 +889,12 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		if err != nil {
 			refusal := m.refused(body.SessionID, err)
 			refusal.filtered = mayHaveWritten
+			refusal.added = added
 			return sessionDeliveryOutcome{}, refusal, unlock
 		}
-		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true, toldResume), nil, unlock
+		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true, toldResume)
+		outcome.added = added
+		return outcome, nil, unlock
 	}
 	answered := start
 	if create == nil {
@@ -890,13 +907,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if err != nil {
 		refusal := m.refused(body.SessionID, err)
 		refusal.filtered = create == nil || mayHaveWritten
-		refusal.added = widening.Added
+		refusal.added = added
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	m.forgetKept(body.SessionID)
 	if create == nil {
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
-		outcome.added, outcome.wider = widening.Added, widening.Wider
+		outcome.added, outcome.wider = added, widening.Wider
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
@@ -906,7 +923,6 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return outcome, nil, unlock
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
-	var added []string
 	if body.InterestOrder > 0 {
 		added = bus.SessionConsumerFilters(bus.SessionOwnSubjects(body.SessionID), filter)
 	}

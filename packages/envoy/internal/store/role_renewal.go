@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 )
@@ -369,14 +368,11 @@ func (r *Registry) SnapshotRefusedRoleClaims(ctx context.Context, sessionID stri
 		return nil
 	}
 	snap.scanned, snap.ScanCause = true, viewErr
-	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
-	if !answered || err != nil {
-		return fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
+	claims, err := r.refusedClaimsByScan(ctx, sessionID, holds, snap.weighed)
+	if err != nil {
+		return err
 	}
 	for _, scanned := range claims {
-		if scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || slices.Contains(snap.weighed, scanned.Role) || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil {
-			continue
-		}
 		keep(scanned.Role, scanned.Claim)
 	}
 	return nil
@@ -405,16 +401,13 @@ func (r *Registry) ReleaseRoleClaimSnapshot(ctx context.Context, sessionID strin
 }
 
 func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds RoleRule, weighed []string) ([]string, error) {
-	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
-	if !answered || err != nil {
-		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
+	claims, err := r.refusedClaimsByScan(ctx, sessionID, holds, weighed)
+	if err != nil {
+		return nil, err
 	}
 	var released []string
 	var failures []error
 	for _, scanned := range claims {
-		if scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || slices.Contains(weighed, scanned.Role) || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil {
-			continue
-		}
 		stands, err := r.releaseReadRoleClaim(ctx, sessionID, scanned.Role, scanned.Claim, RoleReleaseAuthority{Force: true}, roleEpochStatement{})
 		if err != nil {
 			failures = append(failures, err)
@@ -425,6 +418,16 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 		}
 	}
 	return released, errors.Join(failures...)
+}
+
+func (r *Registry) refusedClaimsByScan(ctx context.Context, sessionID string, holds RoleRule, weighed []string) ([]scannedRoleClaim, error) {
+	claims, err := r.scanRoleClaims(ctx, sessionID, " of roles it may not hold")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(claims, func(scanned scannedRoleClaim) bool {
+		return scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || slices.Contains(weighed, scanned.Role) || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil
+	}), nil
 }
 
 func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role string) (bool, error) {
@@ -588,7 +591,6 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			adopting := claim.ClientInstanceID == "" && clientInstanceID != ""
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
-			renewed.RenewedAt = registeredAt
 			if adopting || claim.HolderEpoch() == 0 {
 				newEpoch, _, raiseErr := r.raiseHolderEpoch(ctx, claim.epochFloor())
 				if raiseErr != nil {
@@ -596,10 +598,11 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 				}
 				applyRaisedEpoch(&renewed, newEpoch)
 			}
-			if registeredAt == 0 {
-				renewed.RenewedAt = r.now().UnixMilli()
+			at := registeredAt
+			if at == 0 {
+				at = r.now().UnixMilli()
 			}
-			renewed.recordOrder(stated.order)
+			renewed.renew(at, stated.order)
 			data, err := encodeRoleClaim(renewed)
 			if err != nil {
 				return nil, err

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -166,6 +167,64 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheSuccessorsRouteWalksNoLinkWhoseLiveEntryNamesAnotherPrincipal(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	const principal, unread = "example-fleet", "ses_live_link_unread"
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, sessions: sessions, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the session registry's watch: %v", err)
+	}
+	swapWatcherHandle(t, sessions, func(current bus.KeyValue) bus.KeyValue {
+		return leaderReadsFail(current, func(key string) bool { return key == unread })
+	})
+	for _, row := range []struct {
+		name, link, admission string
+		entry, listed         bool
+	}{
+		{name: "control: a link whose live entry names the recorded principal", link: "ses_live_link_named", admission: session.NewAdmissionToken(principal, ""), entry: true, listed: true},
+		{name: "control: a stopped link with no live entry", link: "ses_live_link_stopped", listed: true},
+		{name: "case: a link whose live entry names another principal", link: "ses_live_link_another", admission: session.NewAdmissionToken("ada@example.com", ""), entry: true},
+		{name: "control: a link whose live entry holds a token an earlier build wrote, which binds no principal", link: "ses_live_link_legacy", admission: id.New(), entry: true, listed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			replaced, beyond := row.link+"_replaced", row.link+"_beyond"
+			registerAs(t, known, principal, replaced, row.link, beyond)
+			if row.entry {
+				if _, _, err := sessions.PutWithin(testwait.Context(t), row.link, session.SessionEntry{MachineID: "example-host", AdmissionToken: row.admission}, nil); err != nil {
+					t.Fatalf("write %s's entry: %v", row.link, err)
+				}
+			}
+			writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, row.link), bus.HandoverSubject("plain-role", row.link, beyond))
+			answer, recorder := readSuccessors(t, mux, replaced)
+			requireStatus(t, recorder, http.StatusOK, "the successors of "+replaced)
+			want := []string{}
+			if row.listed {
+				want = []string{row.link, beyond}
+			}
+			if !slices.Equal(answer.Successors, want) {
+				t.Errorf("the successors of %s = %v, want %v", replaced, answer.Successors, want)
+			}
+		})
+	}
+	t.Run("case: the live entry of a link cannot be read", func(t *testing.T) {
+		t.Parallel()
+		const replaced = unread + "_replaced"
+		registerAs(t, known, principal, replaced, unread)
+		writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, unread))
+		if answer, recorder := readSuccessors(t, mux, replaced); recorder.Code != http.StatusServiceUnavailable {
+			t.Errorf("the successors of %s = %d %v, want 503: a link whose entry could not be read names no successor", replaced, recorder.Code, answer.Successors)
+		}
+	})
 }
 
 func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
@@ -326,6 +385,16 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	registerScoped(t, rig.deps.known, "example-fleet", []string{"PRIV"}, replaced)
 	registerAs(t, rig.deps.known, "example-fleet", priv, infra)
+	for _, sessionID := range []string{priv, infra} {
+		entry, err := rig.deps.sessions.RefreshFromLeader(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatalf("read %s's entry from the leader: %v", sessionID, err)
+		}
+		entry.AdmissionToken = session.NewAdmissionToken("example-fleet", "")
+		if _, _, err := rig.deps.sessions.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+			t.Fatalf("write %s's entry as one that example-fleet registered: %v", sessionID, err)
+		}
+	}
 
 	if control, recorder := readSuccessors(t, rig.mux, replaced); recorder.Code != http.StatusOK || !slices.Equal(control.Successors, []string{infra, priv}) {
 		t.Fatalf("control: the successors of %s with no edge hold: status %d %s, want [%s %s]", replaced, recorder.Code, recorder.Body.String(), infra, priv)

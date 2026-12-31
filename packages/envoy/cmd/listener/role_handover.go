@@ -32,12 +32,14 @@ const handoverRecordLife = contracts.DeliveryDuplicateWindow
 const handoverPendingMetric = "envoy_listener_handovers_pending_total"
 
 func newHandoversPending(met *metrics.Registry) *metrics.Counter {
-	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while its subject holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
+	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because no known-session record of the replaced session, or no live entry of the session that replaced it that names the principal its record names, shows the two register as one principal, while the replaced session's subject holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
 	counter.Declare()
 	return counter
 }
 
 const handoverPendingLine = "listener held a handover: the replaced session has no known-session record"
+
+const handoverSuccessorPendingLine = "listener held a handover: no live entry of the session that replaced it names the principal its known-session record names"
 
 const (
 	handoverMailFound      = "found mail"
@@ -300,7 +302,7 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	return handoverPendingWarning(role, replaced, took), nil
 }
 
-func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, previous, successor string) (string, passVerdict, error) {
+func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessions *session.SessionRegistry, previous, successor string) (string, passVerdict, error) {
 	principal, state, err := recordedPrincipal(ctx, clk, known, previous)
 	switch {
 	case err != nil:
@@ -312,14 +314,52 @@ func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.Know
 	case state != principalRecorded:
 		return "", passRefused, nil
 	}
-	other, state, err := recordedPrincipal(ctx, clk, known, successor)
+	link, err := successorLinkOf(ctx, clk, known, sessions, successor, principal)
 	switch {
 	case err != nil:
 		return "", passRefused, err
-	case state != principalRecorded || other != principal:
+	case link == successorOfAnother:
 		return principal, passRefused, nil
+	case link == successorAdmittedOtherwise, link == successorUnregistered:
+		return principal, passPendingSuccessor, nil
 	}
 	return principal, passCopies, nil
+}
+
+type successorLink uint8
+
+const (
+	successorOfAnother successorLink = iota
+	successorNamed
+	successorUnbound
+	successorAdmittedOtherwise
+	successorUnregistered
+)
+
+func successorLinkOf(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessions *session.SessionRegistry, successor, principal string) (successorLink, error) {
+	other, state, err := recordedPrincipal(ctx, clk, known, successor)
+	switch {
+	case err != nil:
+		return successorOfAnother, err
+	case state == principalUnavailable:
+		return successorOfAnother, fmt.Errorf("read the principal %s last registered as: %w", successor, session.ErrKnownSessionsUnavailable)
+	case state != principalRecorded || other != principal:
+		return successorOfAnother, nil
+	case sessions == nil:
+		return successorUnregistered, nil
+	}
+	entry, _, err := readSessionEntry(ctx, clk, sessions, successor, roleHolderReadBound(), notGone, sessions.RefreshFromLeader)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return successorUnregistered, nil
+	case err != nil:
+		return successorOfAnother, fmt.Errorf("read %s's registration: %w", successor, err)
+	case !entry.BindsPrincipal():
+		return successorUnbound, nil
+	case !entry.NamesPrincipal(principal):
+		return successorAdmittedOtherwise, nil
+	}
+	return successorNamed, nil
 }
 
 type handoverFence struct {
@@ -338,7 +378,7 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	if live {
 		return passWaits, nil
 	}
-	principal, verdict, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.previous, f.successor)
+	principal, verdict, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.cfg.sessions, f.previous, f.successor)
 	switch {
 	case err != nil:
 		return passCopies, err
@@ -352,6 +392,10 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 }
 
 func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time) error {
+	return holdHandover(ctx, cfg, record, successor, at, endsAt, handoverPendingLine)
+}
+
+func holdHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time, line string) error {
 	told := tellHandoverPending(ctx, cfg, record.Role, record.Previous, successor, at, endsAt)
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
@@ -366,7 +410,7 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	case !unread:
 		return told
 	}
-	cfg.logger.Error(handoverPendingLine,
+	cfg.logger.Error(line,
 		slog.String("role", record.Role),
 		slog.String("previous_session_id", record.Previous),
 		slog.String("session_id", successor),
@@ -410,8 +454,8 @@ func handoverPendingNotice(previous, successor string, at, endsAt time.Time) con
 	previous = rolenotice.ShownValue(previous)
 	text := strings.Join([]string{
 		"The handover to you of the messages of session " + previous + " is pending.",
-		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
-		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
+		"Envoy cannot confirm that you and " + previous + " are the same principal.",
+		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when the record of " + previous + " and your own registration show that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
 	}, "\n")
 	return contracts.Envelope{

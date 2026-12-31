@@ -1277,6 +1277,37 @@ func TestARefreshedClaimsAdmissionKeepsItsRegistrationAuthority(t *testing.T) {
 	}
 }
 
+func TestAnEntryNamesOnlyThePrincipalItsAdmissionTokenWasIssuedTo(t *testing.T) {
+	t.Parallel()
+	const principal, other = "person:ada@example.com", "person:grace@example.com"
+	issued, blank := NewAdmissionToken(principal, "ada-key"), NewAdmissionToken("", "")
+	for _, row := range []struct {
+		name, token, principal string
+		names, binds           bool
+	}{
+		{"the principal the token was issued to", issued, principal, true, true},
+		{"another principal", issued, other, false, true},
+		{"no principal, against a token issued to one", issued, "", false, true},
+		{"a principal, against a token issued to none", blank, principal, false, true},
+		{"no principal, against a token issued to none", blank, "", true, true},
+		{"an older random token", "0123456789abcdef0123456789abcdef", principal, false, false},
+		{"an older empty token", "", "", false, false},
+		{"an incomplete binding", "a1:incomplete", principal, false, true},
+		{"a binding of another version", "a2" + issued[2:], principal, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			entry := SessionEntry{AdmissionToken: row.token}
+			if names := entry.NamesPrincipal(row.principal); names != row.names {
+				t.Errorf("an entry with admission token %q names principal %q: %t; want %t", row.token, row.principal, names, row.names)
+			}
+			if binds := entry.BindsPrincipal(); binds != row.binds {
+				t.Errorf("an entry with admission token %q binds a principal: %t; want %t", row.token, binds, row.binds)
+			}
+		})
+	}
+}
+
 func TestALegacyAdmissionTokenStaysUnboundThroughAClaim(t *testing.T) {
 	t.Parallel()
 	for _, token := range []string{"", "0123456789abcdef0123456789abcdef"} {

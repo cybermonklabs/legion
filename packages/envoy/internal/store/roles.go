@@ -91,10 +91,11 @@ func (c RoleClaim) sameGrant(read RoleClaim) bool {
 // (InterestOrder) where it was recorded on the claim's current grant (InterestOrderGrant, the
 // grant's random id, which an epoch raise keeps) and on its current renewal (InterestOrderRenewedAt,
 // the RenewedAt the claim had when the order was recorded); otherwise the claim's order is unknown,
-// which is never order 0. A renewal that records no order, by a registration with none or by a
-// listener that does not know the fields and carries them over, moves RenewedAt, so the order it
-// carries is unknown there, and so is the order a takeover carries onto a new grant, whose id
-// differs. A recorded order of 0 is unknown too.
+// which is never order 0. A renewal binds to its new RenewedAt the higher of its own order and the
+// one the claim recorded, and a renewal with no order clears the order. A listener that does not
+// know the fields carries them over and moves RenewedAt, so the order it carries is unknown there,
+// and so is the order a takeover carries onto a new grant, whose id differs. A recorded order of 0
+// is unknown too.
 func (c RoleClaim) RecordedOrder() (uint64, bool) {
 	if c.InterestOrder == 0 || c.InterestOrderGrant == "" || c.InterestOrderRenewedAt != c.RenewedAt {
 		return 0, false
@@ -115,6 +116,15 @@ func (c *RoleClaim) recordOrder(order uint64) bool {
 	}
 	c.InterestOrder, c.InterestOrderGrant, c.InterestOrderRenewedAt = order, id, c.RenewedAt
 	return true
+}
+
+func (c *RoleClaim) renew(at int64, order uint64) {
+	if recorded, known := c.RecordedOrder(); known && order > 0 {
+		order = max(order, recorded)
+	}
+	c.RenewedAt = at
+	c.InterestOrder, c.InterestOrderGrant, c.InterestOrderRenewedAt = 0, "", 0
+	c.recordOrder(order)
 }
 
 func (c RoleClaim) releasableAt(read RoleClaim, order uint64) bool {
