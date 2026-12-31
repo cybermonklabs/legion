@@ -245,6 +245,7 @@ export function Sidebar({
             <li key={project.key}>
               <NavRow
                 active={project.key === projectKey}
+                attention
                 count={project.open_asks || undefined}
                 onNavigate={onNavigate}
                 to={buildProjectPath({ kind: "project", project: project.key })}
