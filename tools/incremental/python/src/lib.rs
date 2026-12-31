@@ -13,7 +13,8 @@ use incremental::engine::{Engine, OwnNames};
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
-    Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced, Use, Why,
+    Answer, Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced,
+    Use, Why,
 };
 use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
@@ -1142,6 +1143,59 @@ fn asked(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<Str
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// One record as [`answered`] gives it: when it was written, who vouches that its notes are all that it rests on, and its
+/// questions with the answers that its run got, those that it carries from earlier runs included.
+#[derive(Serialize)]
+struct Answered<'a> {
+    at_ms: u64,
+    observed_by: Option<Observer>,
+    asked: Vec<(&'a Question, &'a Answer)>,
+}
+
+/// Every record of each of these units that a decision can use, also those beyond the newest sixteen ([`Store::older`]), the
+/// newest first, as one list in JSON ([`Answered`]). The engine's own questions (`may_keep`, `asks`) are left out, the host's
+/// own are not. A unit without a record is left out. A host that gives a result which no run made takes from it what the
+/// newest run of the unit asked, with the answers of that run, not those of now.
+#[pyfunction]
+fn answered(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| {
+                let records = store.records(unit);
+                if records.is_empty() {
+                    return None;
+                }
+                let shown: Vec<Answered> = records
+                    .iter()
+                    .chain(store.older(unit))
+                    .map(|record| {
+                        let notes = record.notes.iter().flat_map(|list| list.iter());
+                        let notes = notes.map(|note| store.facts.notes.get(*note));
+                        let asked = notes
+                            .map(|note| (store.facts.questions.get(note.question), &note.answer))
+                            .filter(|(question, _)| {
+                                !matches!(question, Question::MayKeep(_) | Question::Asks(_))
+                            })
+                            .collect();
+                        Answered {
+                            at_ms: record.at_ms,
+                            observed_by: record.observed_by,
+                            asked,
+                        }
+                    })
+                    .collect();
+                serde_json::to_string(&shown).ok()
+            };
+            units
+                .into_iter()
+                .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run
 /// (`"observed_by": "user"`). Each other unit is left out.
 #[pyfunction]
@@ -1379,6 +1433,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(asked, module)?)?;
+    module.add_function(wrap_pyfunction!(answered, module)?)?;
     module.add_function(wrap_pyfunction!(packed, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
     module.add_function(wrap_pyfunction!(collect, module)?)?;

@@ -9,6 +9,7 @@ its count `record_files_read` says how many files of records were read, and `sto
 took the store that the run before left. Both count since the line before, so a run after `asked` counts both.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -131,7 +132,8 @@ def _hold(path: pathlib.Path, seconds: float) -> subprocess.Popen[str]:
 def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
     """Runs STEPS in this process, on the project `where/root` and the store `where/store`:
     `in TEXT` writes `in`; `settle` runs; `other VERSION` runs once in another process, as that version of the plug-in;
-    `asked` asks what the newest record of `u0` asked; `collect AGE NEWEST` collects the store; `remove` removes the
+    `asked` asks what the newest record of `u0` asked; `answered` gives every record of `u0` and of `u1` with its answers
+    (`answered`); `collect AGE NEWEST` collects the store; `remove` removes the
     store; `hold SECONDS` lets another process hold the lock of the writers of records for so long, once it has it;
     `cd DIR` goes into `where/DIR`; `store PATH` names the store by PATH from then on, from the directory of the process;
     `link NAME TARGET` makes `where/NAME` a link to `where/TARGET`, or turns it there. For
@@ -185,6 +187,8 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
             )
         elif kind == "asked":
             said.append({"asked": _module().asked(str(store), ["u0"]).get("u0")})
+        elif kind == "answered":
+            said.append({"answered": _module().answered(str(store), ["u0", "u1"])})
         elif kind == "collect":
             age, newest = rest.split()
             _module().collect(str(store), int(age), int(newest))
@@ -341,6 +345,31 @@ def test_asked_beside_records_of_another_version_opens_the_store(
     assert second["ran"] == ["u0"], (
         "the record of the other version serves no run of this one"
     )
+
+
+def test_answered_gives_every_record_with_the_answers_of_its_run_also_beyond_the_newest_sixteen(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Eighteen runs of `u0`, each for another `in`: `answered` gives eighteen records, the newest first, also the two beyond
+    the sixteen that a decision reads, each with when it was written, who vouches for it and its questions with the answers
+    that its run got: the digest of what `in` held then, and `false` for `in.N`, which is not there; none of the engine's own
+    questions, and nothing of `u1`, which has no record. `asked`, of the newest record alone, is the control: it has `in.18`
+    and the engine's `may_keep`."""
+    steps = [step for number in range(1, 19) for step in (f"in {number}", "settle")]
+    *runs, answered, asked = _session(tmp_path, [*steps, "answered", "asked"])
+
+    assert [run["ran"] for run in runs] == [["u0"]] * 18, runs
+    assert "in.18" in asked["asked"] and "may_keep" in asked["asked"], asked
+    assert set(answered["answered"]) == {"u0"}, answered
+    records = json.loads(answered["answered"]["u0"])
+    held = lambda number: hashlib.sha256(str(number).encode()).hexdigest()  # noqa: E731
+    assert [record["asked"] for record in records] == [
+        [[{"file": "in"}, held(number)], [{"file": f"in.{number}"}, False]]
+        for number in range(18, 0, -1)
+    ], records
+    assert {record["observed_by"] for record in records} == {"plug-in"}, records
+    times = [record["at_ms"] for record in records]
+    assert times == sorted(times, reverse=True), times
 
 
 def test_a_run_waits_for_another_writer_of_records_also_after_a_run_that_did_not(
