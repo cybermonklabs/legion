@@ -20,8 +20,7 @@ type triggerListing struct {
 func keptTriggers() []triggerListing {
 	list := []triggerListing{
 		{"issues", "issues_embeddings_enqueue", "embeddings_enqueue_issue", keptUpkeep},
-		{"issues", "issues_embeddings_enqueue_insert", "embeddings_enqueue_inserted_issues", keptUpkeep},
-		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue", "embeddings_enqueue_inserted_issue_specs", keptUpkeep},
+		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue", "embeddings_enqueue_issue_spec", keptUpkeep},
 		{"issues", "search_coverage_issues_rows", "search_coverage_issues_refresh", keptUpkeep},
 		{"artifacts", "search_coverage_artifacts_rows", "search_coverage_artifacts_refresh", keptUpkeep},
 		{"artifact_versions", "search_coverage_artifact_versions_rows", "search_coverage_artifact_versions_refresh", keptUpkeep},
@@ -57,9 +56,6 @@ var droppedObjects = []string{
 	"function embeddings_enqueue_issue()",
 	"function embeddings_enqueue_issue_spec()",
 	"function embeddings_enqueue(text, text, text)",
-	"function embeddings_enqueue_issues(text[], text[])",
-	"function embeddings_enqueue_inserted_issues()",
-	"function embeddings_enqueue_inserted_issue_specs()",
 	"function embeddings_enqueue_window(text, text, text, text[])",
 	"function search_coverage_issue_refresh(text)",
 	"function search_coverage_issue_inputs(text, timestamp with time zone, text, xid)",

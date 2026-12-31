@@ -197,14 +197,14 @@ func countEmbeddingsEnqueues(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, `
 		create table embedding_enqueues (kind text not null, id text not null);
-		create function count_embedding_enqueue() returns trigger language plpgsql as $$
+		alter function embeddings_enqueue(text, text, text) rename to embeddings_enqueue_uncounted;
+		create function embeddings_enqueue(p_kind text, p_id text, p_text text) returns void
+		language plpgsql as $$
 		begin
-		  insert into embedding_enqueues (kind, id) values (new.kind, new.id);
-		  return new;
-		end $$;
-		create trigger count_embedding_enqueue before insert on embeddings
-		  for each row execute function count_embedding_enqueue()`); err != nil {
-		t.Fatalf("count the rows offered to embeddings: %v", err)
+		  insert into embedding_enqueues (kind, id) values (p_kind, p_id);
+		  perform embeddings_enqueue_uncounted(p_kind, p_id, p_text);
+		end $$`); err != nil {
+		t.Fatalf("count the calls of embeddings_enqueue: %v", err)
 	}
 }
 

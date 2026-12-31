@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const searchWriteBatchVersion = 20261230221348
@@ -14,11 +16,11 @@ func TestSearchWriteBatchMigrationPreservesState(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, searchWriteBatchVersion-1)
 	seedCoreWithADefaultAssignee(t, database)
-	up, err := migrationFiles.ReadFile("migrations/20261230221348_batch_issue_embeddings.up.sql")
+	up, err := migrationFiles.ReadFile("migrations/20261230221348_streamline_issue_search_upkeep.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	down, err := migrationFiles.ReadFile("migrations/20261230221348_batch_issue_embeddings.down.sql")
+	down, err := migrationFiles.ReadFile("migrations/20261230221348_streamline_issue_search_upkeep.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,10 +34,82 @@ func TestSearchWriteBatchMigrationPreservesState(t *testing.T) {
 	// Replaying within one transaction keeps now() and pg_current_xact_id() identical.
 	searchWriteBatchExec(t, tx, "create replay transaction marker", `create temp table search_write_replay (marker boolean)`)
 	before := replaySearchWrites(t, tx, nil, "before migration")
-	searchWriteBatchExec(t, tx, "apply batch migration", string(up))
+	searchWriteBatchExec(t, tx, "apply search upkeep migration", string(up))
 	replaySearchWrites(t, tx, before, "after migration")
-	searchWriteBatchExec(t, tx, "apply batch rollback", string(down))
+	searchWriteBatchExec(t, tx, "apply search upkeep rollback", string(down))
 	replaySearchWrites(t, tx, before, "after rollback")
+}
+
+func TestPrimarySpecWriterWaitsForUpkeepBeforeTakingTheNextEmbedding(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, searchWriteBatchVersion)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	execFixture(t, ctx, database, "seed two primary specs without versions", `
+		insert into projects (key, name, default_assignee) values ('RT', 'Lock test', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('RT-1', 'RT', 1, 'First subject', '{"kind":"user","id":"alice"}', 'a'),
+			('RT-2', 'RT', 2, 'Second subject', '{"kind":"user","id":"alice"}', 'b');
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by) values
+			('abcd0000-0000-4000-8000-000000000001', 'RT-1', 'RT', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}'),
+			('abcd0000-0000-4000-8000-000000000002', 'RT-2', 'RT', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}');
+		update search_upkeep_state set marking = true, activated_at = clock_timestamp() where id`)
+
+	worker, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the upkeep worker transaction: %v", err)
+	}
+	defer func() { _ = worker.Rollback(context.WithoutCancel(ctx)) }()
+	var heldSlots int
+	if err := worker.QueryRow(ctx, `
+		select cardinality(public.search_upkeep_try_slots(array[
+			public.search_upkeep_slot('issue', 'RT-1'), public.search_upkeep_slot('issue', 'RT-2')
+		]))`).Scan(&heldSlots); err != nil || heldSlots != 2 {
+		t.Fatalf("take two distinct upkeep slots: took %d, error %v", heldSlots, err)
+	}
+
+	writer, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a separate connection for the spec writer: %v", err)
+	}
+	writerPID := writer.Conn().PgConn().PID()
+	written := make(chan error, 1)
+	joined := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		testwait.ReceiveInCleanup(t, "the spec writer to release its connection", joined)
+	})
+	go func() {
+		defer close(joined)
+		defer writer.Release()
+		_, err := writer.Exec(ctx, `
+			insert into artifact_versions (id, artifact_id, number, markdown, authors) values
+				('abcd0000-0000-4000-8100-000000000001', 'abcd0000-0000-4000-8000-000000000001', 1, 'First new primary text', '[{"kind":"user","id":"alice"}]'),
+				('abcd0000-0000-4000-8100-000000000002', 'abcd0000-0000-4000-8000-000000000002', 1, 'Second new primary text', '[{"kind":"user","id":"alice"}]')`)
+		written <- err
+	}()
+	if err, early := awaitBlockedBy(t, database, worker.Conn().PgConn().PID(), writerPID, written); early {
+		t.Fatalf("the spec writer returned before it waited on the upkeep slots: %v", err)
+	}
+
+	var id string
+	if err := worker.QueryRow(ctx, `
+		select id from public.embeddings where kind = 'issue' and id = 'RT-2' for share`).Scan(&id); err != nil {
+		t.Fatalf("share-lock the second embedding while the writer waits on upkeep: %v", err)
+	}
+	if err := worker.Commit(ctx); err != nil {
+		t.Fatalf("commit the upkeep worker: %v", err)
+	}
+	if err := testwait.Receive(t, "the two-spec write after upkeep releases its slots", written); err != nil {
+		t.Fatalf("write both specs after upkeep: %v", err)
+	}
+	var versions int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from public.artifact_versions where id in (
+			'abcd0000-0000-4000-8100-000000000001', 'abcd0000-0000-4000-8100-000000000002'
+		)`).Scan(&versions); err != nil || versions != 2 {
+		t.Fatalf("check both spec versions committed: found %d, error %v", versions, err)
+	}
 }
 
 var searchWriteBatchSteps = []struct {
@@ -106,6 +180,57 @@ var searchWriteBatchSteps = []struct {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('CORE-1', 'CORE', 1, 'Harbor chart', '{"kind":"user","id":"alice"}', 'a')`, check: `
 		select exists (select from search_coverage_issues where key = 'CORE-1' and has_text and dead)`},
+	{name: "B: delete the issue with a dead embedding again", rows: 1, sql: `
+		delete from issues where key = 'CORE-1'`},
+	{name: "B: recreate the unchanged issue before inserting a fresh issue", rows: 2, sql: `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'Harbor chart', '{"kind":"user","id":"alice"}', 'a'),
+			('CORE-11', 'CORE', 11, 'Tide table', '{"kind":"user","id":"alice"}', 'e')`},
+	{name: "C: insert an issue to recreate with a changed title", rows: 1, sql: `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-21', 'CORE', 21, 'Buoy list', '{"kind":"user","id":"alice"}', 'f')`},
+	{name: "C: delete the issue and retain its embedding", rows: 1, sql: `
+		delete from issues where key = 'CORE-21'`},
+	{name: "C: insert a fresh issue before recreating an issue with a changed title", rows: 2, sql: `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-22', 'CORE', 22, 'Channel bearings', '{"kind":"user","id":"alice"}', 'g'),
+			('CORE-21', 'CORE', 21, 'Revised buoy list', '{"kind":"user","id":"alice"}', 'f')`},
+	{name: "E: match the embedding for CORE-3", rows: 1, owner: true, sql: `
+		update embeddings set embedded_hash = content_hash, model = 'fixture-model',
+			embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector
+		where kind = 'issue' and id = 'CORE-3'`, check: `
+		select exists (select from search_coverage_issues where key = 'CORE-3' and matched and not dead)`},
+	{name: "E: mark the embedding for CORE-2 dead", rows: 1, owner: true, sql: `
+		update embeddings set dead = true where kind = 'issue' and id = 'CORE-2'`, check: `
+		select exists (select from search_coverage_issues where key = 'CORE-2' and dead and not matched)`},
+	{name: "E: write a primary spec for the matched issue before the dead issue", rows: 2, sql: `
+		insert into artifact_versions (id, artifact_id, number, markdown, authors) values
+			('00000000-0000-4000-8400-000000000003', '00000000-0000-4000-8000-000000000003', 2, 'Anchors renewed.', '[{"kind":"user","id":"alice"}]'),
+			('00000000-0000-4000-8400-000000000002', '00000000-0000-4000-8000-000000000002', 3, 'Contours renewed.', '[{"kind":"user","id":"alice"}]')`},
+	{name: "D: insert two issues for a direct embedding update", rows: 2, sql: `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-32', 'CORE', 32, 'Anchor log', '{"kind":"user","id":"alice"}', 'h'),
+			('CORE-33', 'CORE', 33, 'Current log', '{"kind":"user","id":"alice"}', 'i')`},
+	{name: "D: update retry state on two embeddings in one owner statement", rows: 2, owner: true, sql: `
+		update embeddings set confirmed_failures = confirmed_failures + 1, pending_since = now() - interval '1 hour'
+		where kind = 'issue' and id in ('CORE-32', 'CORE-33')`},
+	{name: "F: start with a matched and dead embedding for a primary spec", rows: 1, owner: true, sql: `
+		update embeddings set embedded_hash = content_hash, model = 'fixture-model', dead = true, dead_model = 'fixture-model',
+			embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector
+		where kind = 'issue' and id = 'CORE-4'`, check: `
+		select exists (select from search_coverage_issues where key = 'CORE-4' and matched and dead)`},
+	{name: "F: insert versions two and three of the same primary spec in one statement", rows: 2, sql: `
+		insert into artifact_versions (id, artifact_id, number, markdown, authors) values
+			('00000000-0000-4000-8200-000000000004', '00000000-0000-4000-8000-000000000004', 2, 'Signals before dawn.', '[{"kind":"user","id":"alice"}]'),
+			('00000000-0000-4000-8300-000000000004', '00000000-0000-4000-8000-000000000004', 3, 'Signals at dawn.', '[{"kind":"user","id":"alice"}]')`},
+	{name: "G: insert an issue for the update side of an issue upsert", rows: 1, sql: `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-41', 'CORE', 41, 'Breakwater log', '{"kind":"user","id":"alice"}', 'j')`},
+	{name: "G: upsert a fresh issue before changing an existing title", rows: 2, sql: `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-42', 'CORE', 42, 'Harbor lights', '{"kind":"user","id":"alice"}', 'k'),
+			('CORE-41', 'CORE', 41, 'Revised breakwater log', '{"kind":"user","id":"alice"}', 'j')
+		on conflict (key) do update set title = excluded.title`},
 }
 
 var searchWriteBatchTables = []string{

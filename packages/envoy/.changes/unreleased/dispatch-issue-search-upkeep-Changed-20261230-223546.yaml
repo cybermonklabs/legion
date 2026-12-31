@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch spends less time maintaining search coverage and upkeep when it writes issue embeddings.
+time: 2026-12-30T22:35:46Z
+custom:
+  Issue: INFRA-9347

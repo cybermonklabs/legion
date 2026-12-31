@@ -1,5 +1,0 @@
-kind: Changed
-body: Dispatch batches embedding and coverage maintenance when a statement inserts issues or primary specification versions, reducing the cost of bulk writes.
-time: 2026-12-30T22:35:46Z
-custom:
-  Issue: INFRA-9347

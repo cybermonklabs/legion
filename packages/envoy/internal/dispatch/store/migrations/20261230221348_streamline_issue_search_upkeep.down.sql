@@ -1,25 +1,123 @@
-set local lock_timeout = '500ms';
+CREATE OR REPLACE FUNCTION public.search_coverage_issue_refresh(p_key text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS $function$
+begin
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('search-coverage-issue'), pg_catalog.hashtext(p_key));
+  loop
+    perform 1 from public.search_coverage_issues where key = p_key for update;
+    exit when found;
+    insert into public.search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
+      select i.key, false, false, '', false, pg_catalog.now(), '' from public.issues i where i.key = p_key
+      on conflict (key) do nothing;
+    if not found then
+      perform 1 from public.issues where key = p_key;
+      if not found then return; end if;
+    end if;
+  end loop;
+  perform 1 from public.issues where key = p_key;
+  if not found then
+    delete from public.search_coverage_issues where key = p_key;
+    return;
+  end if;
+  update public.search_coverage_issues s
+  set has_text = issue.has_text, matched = issue.matched, model = issue.model,
+      dead = issue.dead, waited_since = issue.waited_since, inputs = issue.inputs
+  from (
+    select c.key, c.has_text, c.matched,
+           case when c.matched then coalesce(c.model, '') else '' end as model,
+           c.dead, c.waited_since, c.inputs
+    from (
+      select i.key,
+             (pg_catalog.ascii(i.title) between 33 and 126
+              or public.issue_embedding_text(i.title, public.issue_embedding_spec(i.key)) ~ '[^[:space:]]') as has_text,
+             coalesce(e.embedding is not null and e.embedded_hash = case
+               when r.source = src.issue_source then e.content_hash
+               else pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                 public.issue_embedding_text(i.title, public.issue_embedding_spec(i.key)), 'UTF8')), 'hex')
+             end, false) as matched,
+             e.model,
+             coalesce(e.dead, false) as dead,
+             greatest(e.pending_since, i.created_at) as waited_since,
+             public.search_coverage_issue_inputs(src.issue_source, i.created_at, e.id, e.xmin) as inputs
+      from public.issues i
+      left join lateral (
+        select v.id, v.xmin from public.artifact_versions v
+        where v.artifact_id = (select a.id from public.artifacts a where a.issue_key = i.key and a.is_primary)
+        order by v.number desc limit 1
+      ) spec on true
+      left join public.embeddings e on e.kind = 'issue' and e.id = i.key
+      left join public.embedding_issue_sources r on r.key = i.key
+      cross join lateral (
+        select coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::text, '-') || ':'
+          || coalesce(e.content_hash, '-') || ':' || i.title as issue_source
+      ) src
+      where i.key = p_key
+    ) c
+  ) issue
+  where s.key = issue.key
+    and (s.has_text, s.matched, s.model, s.dead, s.waited_since, s.inputs)
+      is distinct from (issue.has_text, issue.matched, issue.model, issue.dead, issue.waited_since, issue.inputs);
+end $function$;
 
-create or replace trigger issues_embeddings_enqueue after insert or update of title on public.issues
-  for each row execute function public.embeddings_enqueue_issue();
+CREATE OR REPLACE FUNCTION public.search_coverage_count_embeddings()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS $function$
+begin
+  if tg_op = 'INSERT' then
+    insert into public.search_coverage_deltas (kind, model, matched, dead, items)
+    select w.kind, case when w.matched then coalesce(w.model, '') else '' end, w.matched, w.dead, pg_catalog.count(*)
+    from (select r.kind, r.model, r.dead, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false) as matched
+          from new_rows r
+          where r.kind ~ '^(document_block|comment_block|message_block|ask_part)$' and r.text_snapshot ~ '[^[:space:]]') w
+    group by 1, 2, 3, 4;
+    perform public.search_coverage_issue_refresh(k.id)
+    from (select distinct r.id from new_rows r where r.kind = 'issue') k
+    order by k.id;
+  elsif tg_op = 'UPDATE' then
+    insert into public.search_coverage_deltas (kind, model, matched, dead, items)
+    select w.kind, case when w.matched then coalesce(w.model, '') else '' end, w.matched, w.dead, pg_catalog.sum(w.items)
+    from (select r.kind, r.model, r.dead, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false) as matched, -1 as items
+          from old_rows r
+          where r.kind ~ '^(document_block|comment_block|message_block|ask_part)$' and r.text_snapshot ~ '[^[:space:]]'
+          union all
+          select r.kind, r.model, r.dead, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false), 1
+          from new_rows r
+          where r.kind ~ '^(document_block|comment_block|message_block|ask_part)$' and r.text_snapshot ~ '[^[:space:]]') w
+    group by 1, 2, 3, 4
+    having pg_catalog.sum(w.items) <> 0;
+    perform public.search_coverage_issue_refresh(k.id)
+    from (select coalesce(o.id, n.id) as id
+          from (select r.id, r.embedding is null as unembedded, r.embedded_hash, r.model, r.dead, r.pending_since
+                from old_rows r where r.kind = 'issue') o
+          full join (select r.id, r.embedding is null as unembedded, r.embedded_hash, r.model, r.dead, r.pending_since
+                     from new_rows r where r.kind = 'issue') n on n.id = o.id
+          where (o.id, o.unembedded, o.embedded_hash, o.model, o.dead, o.pending_since)
+            is distinct from (n.id, n.unembedded, n.embedded_hash, n.model, n.dead, n.pending_since)) k
+    order by k.id;
+  else
+    insert into public.search_coverage_deltas (kind, model, matched, dead, items)
+    select w.kind, case when w.matched then coalesce(w.model, '') else '' end, w.matched, w.dead, -pg_catalog.count(*)
+    from (select r.kind, r.model, r.dead, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false) as matched
+          from old_rows r
+          where r.kind ~ '^(document_block|comment_block|message_block|ask_part)$' and r.text_snapshot ~ '[^[:space:]]') w
+    group by 1, 2, 3, 4;
+    perform public.search_coverage_issue_refresh(k.id)
+    from (select distinct r.id from old_rows r where r.kind = 'issue') k
+    order by k.id;
+  end if;
+  return null;
+end $function$;
 
-create or replace trigger search_coverage_issues_rows after delete or insert or update of title, created_at on public.issues
-  for each row execute function public.search_coverage_issues_refresh();
-
-drop trigger issues_embeddings_enqueue_insert on public.issues;
-
-create or replace trigger artifact_versions_issue_embeddings_enqueue after insert on public.artifact_versions
-  for each row execute function public.embeddings_enqueue_issue_spec();
-
-create or replace trigger search_coverage_artifact_versions_rows after delete or insert or update of markdown
-  on public.artifact_versions for each row execute function public.search_coverage_artifact_versions_refresh();
-
-drop function public.embeddings_enqueue_inserted_issue_specs();
-drop function public.embeddings_enqueue_inserted_issues();
-drop function public.embeddings_enqueue_issues(text[], text[]);
-
-create or replace function public.search_upkeep_embedding_rows() returns trigger
-language plpgsql as $$
+CREATE OR REPLACE FUNCTION public.search_upkeep_embedding_rows()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
 declare
   v_old_slots int[];
   v_new_slots int[];
@@ -275,4 +373,4 @@ begin
     perform pg_catalog.pg_notify('dispatch_upkeep', '');
   end if;
   return null;
-end $$;
+end $function$;

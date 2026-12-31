@@ -152,3 +152,85 @@ func TestRetainedCoverageRefreshBesideDeleteCleansStateAndCommittedDeltas(t *tes
 		t.Fatalf("committed cleanup rows=%d delta balance=%d (%v), want 0, 0", rows, balance, err)
 	}
 }
+
+func TestRetainedCoverageRefreshRereadsInputsAfterAnInsertConflict(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	retainedSearchIssue(t, database)
+	changeRow(t, database, `delete from search_coverage_issues where key = 'RETAIN-1'`)
+	ctx := t.Context()
+	holder := retainedSearchBegin(t, database)
+	refresher := retainedSearchBegin(t, database)
+	if err := SetViewer(ctx, holder, Viewer{Person: "carol", Sees: []string{"RETAIN"}, Open: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `
+		set local role dispatch_app;
+		insert into search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
+		values ('RETAIN-1', false, false, '', false, now(), 'concurrent coverage row');
+		reset role`); err != nil {
+		t.Fatalf("insert the conflicting coverage row: %v", err)
+	}
+	ended := startRowSecurityStatement(t, ctx, refresher, `select search_coverage_issue_refresh('RETAIN-1')`)
+	if err, early := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), refresher.Conn().PgConn().PID(), ended); early {
+		t.Fatalf("the refresh returned before the insert conflict: %v", err)
+	}
+	if tag, err := holder.Exec(ctx, `update embeddings set next_attempt_at = now() + interval '1 minute'
+		where kind = 'issue' and id = 'RETAIN-1'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change the issue embedding's retry time: %v, %v", tag, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the refresh after the conflicting insert commits", ended); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresher.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var current bool
+	if err := database.Pool.QueryRow(ctx, `
+		select c.has_text and split_part(c.inputs, ':', 3) = e.xmin::text
+		from search_coverage_issues c join embeddings e on e.kind = 'issue' and e.id = c.key
+		where c.key = 'RETAIN-1'`).Scan(&current); err != nil || !current {
+		t.Fatalf("coverage contains the committed embedding revision: %t, %v", current, err)
+	}
+}
+
+func TestRetainedCoverageRefreshLeavesEmbeddingsAloneForAnAbsentIssue(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	retainedSearchIssue(t, database)
+	changeRow(t, database, `
+		insert into search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
+		values ('RETAIN-2', false, false, '', false, now(), 'orphan coverage row')`)
+	ctx := t.Context()
+	holder := retainedSearchBegin(t, database)
+	if _, err := holder.Exec(ctx, `lock table public.embeddings in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	reader := retainedSearchBegin(t, database)
+	if _, err := reader.Exec(ctx, `set local lock_timeout = '500ms'`); err != nil {
+		t.Fatal(err)
+	}
+	control, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, liveErr := control.Exec(ctx, `select search_coverage_issue_refresh('RETAIN-1')`)
+	if err := control.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !ReadSQLState(liveErr).Is("55P03") {
+		t.Fatalf("the live issue must wait on the embeddings table: %v", liveErr)
+	}
+	for _, key := range []string{"RETAIN-2", "RETAIN-3"} {
+		if _, err := reader.Exec(ctx, `select search_coverage_issue_refresh($1)`, key); err != nil {
+			t.Fatalf("refresh coverage for absent issue %s without reading embeddings: %v", key, err)
+		}
+	}
+	var rows int
+	if err := reader.QueryRow(ctx, `select count(*) from search_coverage_issues where key in ('RETAIN-2', 'RETAIN-3')`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("absent issues retain %d coverage rows, want zero: %v", rows, err)
+	}
+}
