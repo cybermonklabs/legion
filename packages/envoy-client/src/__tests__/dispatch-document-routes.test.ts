@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { slugReadOf, textReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -89,23 +90,31 @@ function review(version: number) {
   };
 }
 
+function page(items: readonly unknown[]): Response {
+  return Response.json({ items, limit: 200, offset: 0, total: items.length });
+}
+
 async function dispatchAnswer(request: Request): Promise<Response> {
   const { pathname } = new URL(request.url);
   switch (`${request.method} ${pathname}`) {
-    case "GET /api/v1/projects/DSP/artifacts/runbook-md":
-      return Response.json({ ...RUNBOOK, versions: [VERSION] });
     case "GET /api/v2/projects/DSP/artifacts":
-      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
-    case "GET /api/v1/issues/DSP-1/artifacts":
-    case "GET /api/v1/artifacts/runbook-3/asks":
-    case "GET /api/v1/artifacts/runbook-3/comments":
-      return Response.json([]);
-    case "GET /api/v1/artifacts/runbook-3/versions/2":
+      return page(slugReadOf(request) === "projects/DSP/runbook-md" ? [RUNBOOK] : []);
+    case "GET /api/v2/issues/DSP-1/artifacts":
+    case "GET /api/v2/artifacts/runbook-3/asks":
+    case "GET /api/v2/artifacts/runbook-3/comments":
+      return page([]);
+    case "GET /api/v2/artifacts/runbook-3/versions":
+      return page([VERSION]);
+    case "GET /api/v2/artifacts/runbook-3/versions/2":
       return Response.json({ ...VERSION, markdown: "# Runbook\n" });
-    case "GET /api/v1/artifacts/runbook-3/text":
-      return Response.json({ markdown: "# Runbook\n", version: 2, token: "sha256:live" });
     case "GET /api/v2/artifacts/runbook-3":
-      return Response.json({ ...RUNBOOK, blocks: [{ id: "p-1", type: "paragraph" }] });
+      return Response.json({
+        ...RUNBOOK,
+        blocks: [{ id: "p-1", type: "paragraph" }],
+        ...(textReadOf(request) === undefined
+          ? {}
+          : { markdown: "# Runbook\n", version: 2, token: "sha256:live", delete_count: 1 }),
+      });
     case "GET /api/v2/artifacts/runbook-3/reviews":
       return reviewsPage(request, [review(2)]);
     case "POST /api/v2/markdown-round-trips":
@@ -144,9 +153,9 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         }),
         { status: 201 }
       );
-    case "POST /api/v1/artifacts/runbook-3/edits":
+    case "POST /api/v2/artifacts/runbook-3/edits":
       return Response.json(
-        routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+        routeAnswer("POST /api/v2/artifacts/{id}/edits", {
           applied: 1,
           changed: true,
           lost_ops: [],
@@ -281,7 +290,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
 
     expect(stdout).toBe("# Runbook\n\n\nApproval: approved v2 by alice at 2026-11-01T00:00:00Z\n");
     expect(code).toBe(0);
-    expect(routes("GET /api/v2/artifacts/")).toEqual([
+    expect(routes("GET /api/v2/artifacts/runbook-3/reviews")).toEqual([
       "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=0",
       "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=200",
     ]);
@@ -295,10 +304,13 @@ describe("a document command sends its call to /api/v2 and prints what it printe
       JSON.stringify([{ op: "delete", block: "p-1" }]),
     ]);
 
-    expect(stdout).toBe("Applied 1 ops (version 3)\nDocument token: sha256:edited\n");
+    expect(stdout).toBe(
+      "Applied 1 ops (version 3)\nDocument token: sha256:edited\nDelete count: 1\n"
+    );
     expect(code).toBe(0);
     expect(routes("GET /api/v2/artifacts/")).toEqual([
       "GET /api/v2/artifacts/runbook-3?include=blocks",
+      "GET /api/v2/artifacts/runbook-3?include=text",
     ]);
   });
 
@@ -322,10 +334,142 @@ describe("a document command sends its call to /api/v2 and prints what it printe
   });
 });
 
-test("a blank address of lenses is refused in the words of the one address that the command takes", async () => {
-  expect(await refusalOf(client().lenses(" "))).toBe(
+describe("doc-edit passes the caller's precondition and what Dispatch answers for it", () => {
+  const remove = [{ op: "delete", block: "p-1" }];
+  const editArgv = (...rest: readonly string[]) => [
+    "doc-edit",
+    "--project",
+    "DSP",
+    "--artifact",
+    "runbook-md",
+    "--ops-json",
+    JSON.stringify(remove),
+    ...rest,
+  ];
+
+  test("an answer with no document token says to read the document again", async () => {
+    answers.push((request) =>
+      request.method === "POST"
+        ? Response.json({
+            applied: 1,
+            changed: true,
+            lost_ops: [],
+            written: "",
+            version: { ...VERSION, number: 3 },
+          })
+        : undefined
+    );
+
+    const { code, stdout } = await run(editArgv());
+
+    expect(stdout).toStartWith("Applied 1 ops (version 3)\n");
+    expect(stdout).not.toContain("Document token:");
+    expect(stdout).toContain(
+      "This edit did not carry the document's token, so read the document again before a delete.\n"
+    );
+    expect(code).toBe(0);
+  });
+
+  test("a refusal of a delete that names no token keeps its code and message, and no token is sent for the caller", async () => {
+    const bodies: unknown[] = [];
+    answers.push(async (request) => {
+      if (request.method !== "POST") return undefined;
+      bodies.push(await request.clone().json());
+      return problem(428, "EDIT_PRECONDITION_REQUIRED", "a delete names the token that it read");
+    });
+
+    const { code, stdout } = await run(editArgv());
+
+    expect(stdout).toContain("EDIT_PRECONDITION_REQUIRED: a delete names the token that it read");
+    expect(code).toBe(1);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toHaveProperty("precondition");
+  });
+
+  test("a given precondition is sent unchanged", async () => {
+    const bodies: unknown[] = [];
+    answers.push(async (request) => {
+      if (request.method === "POST") bodies.push(await request.clone().json());
+      return undefined;
+    });
+    const precondition = { document: "sha256:mine" };
+
+    const { code, stdout } = await run(
+      editArgv("--precondition-json", JSON.stringify(precondition), "--delete-count", "1")
+    );
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("Document token: sha256:edited\n");
+    expect(bodies).toEqual([expect.objectContaining({ precondition, delete_count: 1 })]);
+  });
+});
+
+describe("a read of a block of a document", () => {
+  const argv = ["read", "--ref", "dispatch://DSP/artifact/runbook-md#b-p-1"];
+  const node = {
+    kind: "block",
+    id: "DSP/runbook-md#p-1",
+    block_id: "p-1",
+    ref: "dispatch://DSP/artifact/runbook-md#b-p-1",
+    changed_version: 2,
+    changed_at: AT,
+    text: "The page draws the asks.",
+  };
+  const answerBlocks = (blocks: () => Response) => {
+    answers.push((request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === "/api/v1/references") return Response.json({ node, edges: [] });
+      return searchParams.get("include") === "blocks" ? blocks() : undefined;
+    });
+  };
+
+  test("prints the type and the attributes that the list of documents gives", async () => {
+    const check = {
+      id: "p-1",
+      type: "check",
+      from: 0,
+      to: 9,
+      token: "sha256:p",
+      references: { comments: 0, asks: 0 },
+      attributes: [{ name: "surface", kind: "enum", value: "cli" }],
+    };
+    answerBlocks(() => page([{ ...RUNBOOK, blocks: [check] }]));
+
+    const { code, stdout } = await run(argv);
+
+    expect(stdout).toContain("Block: p-1\nType: check\n");
+    expect(stdout).toContain("\nsurface: cli\n");
+    expect(code).toBe(0);
+  });
+
+  test("fails with the refusal of the read of its blocks", async () => {
+    answerBlocks(() => problem(403, "FORBIDDEN", "this token may not read documents"));
+
+    const { code, stdout } = await run(argv);
+
+    expect(stdout).toContain("FORBIDDEN: this token may not read documents");
+    expect(code).toBe(1);
+  });
+});
+
+test("a list at a time before its issue existed is empty, and any other refusal of it is kept", async () => {
+  const asked = client();
+  answers.push(() => problem(404, "ISSUE_NOT_FOUND", "no issue DSP-1"));
+  expect(await asked.listIssueArtifacts("DSP-1", { asOf: AT })).toEqual([]);
+
+  answers = [() => problem(404, "ISSUE_NOT_FOUND", "issue not found")];
+  expect(await refusalOf(asked.listIssueArtifacts("DSP-1", { asOf: AT }))).toBe(
+    "ISSUE_NOT_FOUND: issue not found"
+  );
+});
+
+test("a blank --on of lenses is refused in the words of the one address that the command takes", async () => {
+  const { code, stdout } = await run(["lenses", "--on", " "]);
+
+  expect(stdout).toContain(
     "INVALID_QUERY: on is required: the dispatch:// address of the node whose lenses are read"
   );
+  expect(code).toBe(1);
   expect(sent).toEqual([]);
 });
 
@@ -339,6 +483,9 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
   };
   const rename = (dispatch: DispatchClient) =>
     dispatch.renameArtifact("runbook-3", { name: "guide.md", actor });
+  const edit = (dispatch: DispatchClient) => dispatch.docEdit("runbook-3", { ops: [], actor });
+  const requestApproval = (dispatch: DispatchClient) =>
+    dispatch.requestApproval("runbook-3", { summary: "The runbook is ready.", actor });
   const refusals: (readonly [
     string,
     (dispatch: DispatchClient) => Promise<unknown>,
@@ -383,6 +530,22 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       [409, "RUN_REPORT_CONFLICT", "the plan moved"],
       "STATE_STALE: the plan moved",
     ],
+    ...Object.entries({ "an edit": edit, "an approval request": requestApproval }).flatMap(
+      ([name, call]) => [
+        [
+          name,
+          call,
+          [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+          "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+        ] as const,
+        [
+          name,
+          call,
+          [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+          "STATE_STALE: the plan moved",
+        ] as const,
+      ]
+    ),
     [
       "an upload to an issue the caller cannot see, whose words are the same",
       uploads["an issue's upload"],
@@ -413,6 +576,9 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
         dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),
       "a suggestion": (dispatch: DispatchClient) =>
         dispatch.artifactSuggest("runbook-3", { replace_with: "Looks good.", actor }),
+      "an ask": (dispatch: DispatchClient) =>
+        dispatch.artifactAsk("runbook-3", { question: "Is the runbook ready?", actor }),
+      "an edit": edit,
     }).map(
       ([name, call]) =>
         [

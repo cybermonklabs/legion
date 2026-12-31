@@ -2,21 +2,16 @@ import { resolve as resolvePath } from "node:path";
 import type {
   Actor,
   Artifact,
-  ArtifactBlock,
   EditBlockPrecondition,
   EditOp,
   EditPrecondition,
   UploadPrecondition,
 } from "@legion/contracts";
 import { uploadStoredName } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api-v2";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { commandName } from "../dispatch-command";
-import {
-  type AsOfRead,
-  type DispatchClient,
-  DispatchServiceError,
-  type DocumentArtifact,
-} from "../dispatch-http";
+import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
@@ -117,10 +112,9 @@ async function listDocumentBlocks(
         ? `${points.slice(0, BLOCK_OPENING_CHARS).join("")}…`
         : flat;
     const { asOf } = read;
-    const id: string | undefined = block.id;
+    const { id, references } = block;
     const shownId = id === undefined ? `(id ${leftOutWords(asOf)})` : id;
     const token = block.token ?? (asOf === undefined ? "no token" : `token ${leftOutAt(asOf)}`);
-    const references: ArtifactBlock["references"] | undefined = block.references;
     const anchored =
       references === undefined
         ? `anchored comments and asks ${leftOutWords(asOf)}`
@@ -173,6 +167,9 @@ function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string
   const count = blocks.length === 1 ? `a ${kind}` : `${blocks.length} ${kind}s`;
   return `${count} the guard did not name: ${blocks.map((block) => `${block.id} (token ${block.token})`).join(", ")}`;
 }
+
+const NO_TOKEN_RETURNED =
+  "This edit did not carry the document's token, so read the document again before a delete.";
 
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
@@ -247,7 +244,10 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : [
           `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
         ];
-  const tokenTrailer = documentTrailer(edited.token, deleteCount);
+  const tokenTrailer = [
+    ...documentTrailer(edited.token, deleteCount),
+    ...(edited.token === undefined ? [NO_TOKEN_RETURNED] : []),
+  ];
   return withWriteRecipients(
     {
       text: [
@@ -289,6 +289,7 @@ export async function docReadCommand(
     return readUploadedFile(
       client,
       artifact,
+      await versionsOf(client, artifact, cut),
       { session: agentArtifact.session, artifact: artifact.slug },
       optionalNumber(args, "version") ?? agentArtifact.version,
       `agent/${agentArtifact.session}`,
@@ -327,12 +328,10 @@ export async function docReadCommand(
           : { issue: resolved.issue?.key },
     };
   }
-  let artifact = resolved.artifact;
-  const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (versionsOf(artifact) === undefined && kind === "doc" && version !== undefined) {
-    artifact = await client.getArtifact(artifact.id, cut);
-  }
-  const versions = versionsOf(artifact) ?? [];
+  const { artifact } = resolved;
+  const kind: string | undefined = artifact.kind;
+  const versions =
+    kind === "doc" && version === undefined ? [] : await versionsOf(client, artifact, cut);
   const probed =
     version !== undefined
       ? versions.find((entry) => entry.number === version)
@@ -343,7 +342,8 @@ export async function docReadCommand(
   if (kind === "file" || kind === "image" || storedAsBytes) {
     return readUploadedFile(
       client,
-      "versions" in artifact ? artifact : await client.getArtifact(artifact.id, cut),
+      artifact,
+      versions,
       resolved.owner.kind === "project"
         ? {
             project: artifact.project,
@@ -729,7 +729,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const held =
     (path !== undefined || !blank) &&
     (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
-      ? artifactUnderName<DocumentArtifact>(
+      ? artifactUnderName(
           artifactOwner.kind === "project"
             ? await client.listProjectDocuments(artifactOwner.project, {
                 reference: uploadStoredName(name),
@@ -744,7 +744,8 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     );
     throw new ToolInputError(input.tool, [
       artifactNameExistsProblem(
-        "versions" in held ? held : await client.getArtifact(held.id),
+        held,
+        await client.newestArtifactVersion(held.id),
         artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
         kind
       ),

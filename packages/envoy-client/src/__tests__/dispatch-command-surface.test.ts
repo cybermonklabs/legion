@@ -79,6 +79,10 @@ function response(body: unknown, status = 200): Response {
   });
 }
 
+function page(items: readonly unknown[]): Response {
+  return response({ items, limit: 200, offset: 0, total: items.length });
+}
+
 function writeRetry(): DispatchWriteRetry {
   let clock = 0;
   return {
@@ -286,12 +290,12 @@ function answerFor(
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
     if (rest === "artifacts" && query.get("include_deleted") === "true") {
-      return response([
+      return page([
         artifactBody("spec.md"),
         { ...artifactBody("design.md"), id: OTHER_UUID, deleted_at: AT, deleted_by: actor },
       ]);
     }
-    if (rest === "artifacts") return response([artifactBody("spec.md")]);
+    if (rest === "artifacts") return page([artifactBody("spec.md")]);
     if (rest === "references") return response({ members: [], truncated: false });
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
@@ -322,12 +326,12 @@ function answerFor(
     if (rest === "steps") return response(stepsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
-    if (segments[1] === "v2" && rest === "" && method === "GET")
-      return response({ ...artifactBody("spec.md"), blocks: [] });
     if (rest === "" && method === "GET")
-      return response(
-        segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
-      );
+      return response({
+        ...(segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")),
+        ...(query.get("include") === "blocks" ? { blocks: [] } : {}),
+        ...(query.get("include") === "text" ? { markdown: "# Spec\n", version: 1 } : {}),
+      });
     if (rest === "" && method === "DELETE") return new Response(null, { status: 204 });
     if (rest === "restores") return response({ ...artifactBody("design.md"), id: OTHER_UUID });
     if (rest === "" && method === "PATCH") {
@@ -338,7 +342,6 @@ function answerFor(
         name: typeof sent.name === "string" ? sent.name : "",
       });
     }
-    if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
     if (rest === "spec-form") {
       return response({
@@ -425,9 +428,8 @@ function answerFor(
   }
   if (segments[2] === "projects" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
-      return response({ items: [], limit: 200, offset: 0, total: 0 });
+      return page(query.get("slug") === "guide" ? [projectDocumentBody(segments[3])] : []);
     }
-    if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
     if (rest === "artifacts" && method === "POST")
       return response(
         { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },

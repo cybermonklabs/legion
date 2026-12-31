@@ -106,7 +106,7 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   };
 
   const upload = (issue: string, name: string, content: string): Promise<UploadedDocument> =>
-    asPerson<UploadedDocument>("POST", `/api/v1/issues/${issue}/artifacts`, { name, content });
+    asPerson<UploadedDocument>("POST", `/api/v2/issues/${issue}/artifacts`, { name, content });
 
   const runAs = async (
     actingSession: string,

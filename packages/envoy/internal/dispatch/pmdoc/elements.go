@@ -22,7 +22,7 @@ const nodeGuard = 2
 // ErrTooManyElements is the refusal of markdown that makes more elements than one write may
 // (MaxDocumentElements), or whose reference-style links, spelled inline, add more bytes than a
 // document may hold (MaxDocumentBytes).
-var ErrTooManyElements = errors.New("document too large to store")
+var ErrTooManyElements = errors.New(contracts.DocumentTooLarge)
 
 type elementCount struct {
 	limit, made          int

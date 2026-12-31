@@ -33,6 +33,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
+import { slugReadOf, textReadOf } from "../../test/document-reads";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { moveNoRouteWaits, withRetryWaits } from "../../test/retry-waits";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
@@ -387,6 +388,12 @@ let roundTrip: (
   body: { readonly new_document?: unknown }
 ) => Response | Promise<Response> = keptText;
 let issueArtifacts: readonly object[] = [];
+const pageOf = (items: readonly object[]) => ({
+  items,
+  limit: 200,
+  offset: 0,
+  total: items.length,
+});
 let uploadRefusal: (() => Response) | undefined;
 
 const server = Bun.serve({
@@ -423,9 +430,12 @@ const server = Bun.serve({
         version: { number: 1 },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1/artifacts" && request.method === "GET") {
       requests.push({ method: request.method, path: pathname, body: undefined });
-      return Response.json(issueArtifacts);
+      return Response.json(pageOf(issueArtifacts));
+    }
+    if (pathname === `/api/v2/artifacts/${NOTES_HELD.id}/versions`) {
+      return Response.json(pageOf(NOTES_HELD.versions));
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
@@ -439,7 +449,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
-    if (pathname === "/api/v1/artifacts/doc-2/text") {
+    if (textReadOf(request) === "doc-2") {
       const listed = blocksServer.tableRows
         ? specBlocks
         : specBlocks.map(({ table: _, ...block }) => block);
@@ -447,13 +457,13 @@ const server = Bun.serve({
         markdown: spec,
         version: 3,
         token: "sha256:doc",
-        ...(searchParams.get("blocks") === "true" ? { blocks: listed } : {}),
+        ...(searchParams.get("include") === "text,blocks" ? { blocks: listed } : {}),
       });
     }
     if (pathname === "/api/v1/issues/DSP-5" && request.method === "GET") {
       return Response.json(codeIssue);
     }
-    if (pathname === "/api/v1/artifacts/doc-5/text") {
+    if (textReadOf(request) === "doc-5") {
       return Response.json({ markdown: storedCode, version: 1, token: "sha256:code" });
     }
     if (pathname === "/api/v1/issues/DSP-5/comments") {
@@ -578,19 +588,27 @@ const server = Bun.serve({
         { key: "SMOKE684", name: "Smoke", open_asks: 0, created_at: "2026-10-11T00:00:00Z" },
       ]);
     }
-    if (pathname === "/api/v1/agents/ses-pic/artifacts/shot-png") {
-      return Response.json({
-        id: "pic-1",
-        issue_key: null,
-        project: "",
-        session_id: "ses-pic",
-        slug: "shot-png",
-        name: "shot.png",
-        kind: "image",
-        versions: [{ number: 1, mime: "image/png", size: PNG.length }],
-      });
+    if (slugReadOf(request) === "agents/ses-pic/shot-png") {
+      return Response.json(
+        pageOf([
+          {
+            id: "pic-1",
+            issue_key: null,
+            project: "",
+            session_id: "ses-pic",
+            slug: "shot-png",
+            name: "shot.png",
+            kind: "image",
+            latest_version: 1,
+            version_count: 1,
+          },
+        ])
+      );
     }
-    if (pathname === "/api/v1/artifacts/pic-1/versions/1") {
+    if (pathname === "/api/v2/artifacts/pic-1/versions") {
+      return Response.json(pageOf([{ number: 1, mime: "image/png", size: PNG.length }]));
+    }
+    if (pathname === "/api/v2/artifacts/pic-1/versions/1") {
       return new Response(PNG, { headers: { "Content-Type": "image/png" } });
     }
     if (pathname === `/api/v1/messages/${LONG_THREAD}`) {
@@ -1018,7 +1036,7 @@ describe("the dispatch CLI", () => {
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
-          if (path === `/api/v1/artifacts/${artifactId}`) {
+          if (path === `/api/v2/artifacts/${artifactId}`) {
             return Response.json({
               id: artifactId,
               issue_key: null,
@@ -1059,7 +1077,7 @@ describe("the dispatch CLI", () => {
         expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
         expect(following).toEqual([
           command === "resolve-comment"
-            ? `GET /api/v1/artifacts/${artifactId}`
+            ? `GET /api/v2/artifacts/${artifactId}`
             : "PATCH /api/v1/issues/DSP-1",
         ]);
       } finally {
@@ -2180,7 +2198,7 @@ describe("the dispatch CLI", () => {
       expect(
         requests.map((request) => `${request.method} ${request.path}`),
         argv.join(" ")
-      ).toEqual([`POST ${asked}`, "GET /api/v1/issues/DSP-1/artifacts"]);
+      ).toEqual([`POST ${asked}`, "GET /api/v2/issues/DSP-1/artifacts"]);
       expect((await run([...argv, "--dry-run"], omp, stdin)).code, argv.join(" ")).toBe(0);
     }
   });
@@ -3319,7 +3337,7 @@ describe("the dispatch CLI", () => {
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
+    const reads = ["/api/v1/issues/DSP-2", "/api/v2/artifacts/doc-2"];
 
     test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
@@ -3383,9 +3401,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "shot.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual([
-        "/api/v1/agents/ses-pic/artifacts/shot-png",
-      ]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/agents/ses-pic/artifacts"]);
     });
 
     test("refuses a version, since only the live document's blocks are what an edit addresses", async () => {
@@ -3502,7 +3518,7 @@ describe("the dispatch CLI", () => {
     const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
+      if (request.method === "POST" && pathname === "/api/v2/artifacts/doc-2/edits") {
         sent = await request.json();
         return Response.json({ applied: 1, version: { number: 4 }, token: "sha256:read" });
       }
