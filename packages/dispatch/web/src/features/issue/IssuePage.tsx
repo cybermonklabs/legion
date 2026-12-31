@@ -34,8 +34,9 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import { holdsSpecDocument } from "../conversation-tree/tree-here";
-import type { TreeViewName } from "../conversation-tree/views/TreeView";
-import type { DocumentToolbar } from "../doc/ProofDocument";
+import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
+import type { EditorHandle } from "../doc/editor";
+import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
@@ -43,6 +44,8 @@ import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/re
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
+import { ServingSteps } from "../plan/ServingSteps";
+import { blockFragment } from "../refs/block-reference";
 import {
   buildIssuePath,
   type IssueRoute,
@@ -204,6 +207,7 @@ function RoleDocumentPanel({
   children,
   isClosed,
   issueKey,
+  onEditorHandle,
   onVersionChange,
   tab,
 }: {
@@ -215,6 +219,7 @@ function RoleDocumentPanel({
   children?: ReactNode;
   isClosed: boolean;
   issueKey: string;
+  onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
 }): ReactNode {
@@ -233,6 +238,7 @@ function RoleDocumentPanel({
             <ArtifactDocument
               artifact={artifact}
               firstTextTiming={PANEL_CONTENT}
+              onEditorHandle={onEditorHandle}
               onFirstText={setDocumentHasWords}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
@@ -358,6 +364,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
+  const planEditor = useRef<EditorHandle | undefined>(undefined);
   const theBoxThatScrollsIt = useCallback(
     () => (page.current === null ? null : whatScrolls(page.current)),
     []
@@ -597,7 +604,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     treeViews === "today" || (besideTree && holdsSpecDocument(artifact));
   const verificationWithoutTree = treeViews === "tree" && !conversationPage.works;
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
-  const treeView = (view: TreeViewName) =>
+  const planStepHref = (stepId: string) =>
+    `${buildIssuePath({ key: issueKey, kind: "plan" })}${keptConversationSwitch(search)}${blockFragment(stepId)}`;
+  const openPlanStep = (stepId: string) => {
+    navigate(planStepHref(stepId), { replace: hash === blockFragment(stepId) });
+    planEditor.current?.focusBlock(stepId);
+  };
+  const treeView = (view: TreeViewName, plan?: ViewPlan) =>
     activatedTabs[view] && (treeViews === "tree" || besideTree) ? (
       <React.Suspense fallback={null}>
         <TreeViewTab
@@ -608,6 +621,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
             navigate(treeRowHref(rowId));
           }}
+          plan={plan}
           view={view}
           visible={activeTab === view}
         />
@@ -748,9 +762,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           artifact={drawn.plan}
           isClosed={isClosed}
           issueKey={issueKey}
+          onEditorHandle={(editor) => {
+            planEditor.current = editor;
+          }}
           onVersionChange={selectDocumentVersion}
           tab="plan"
-        />
+        >
+          {drawn.plan === undefined ? null : (
+            <ServingSteps artifact={drawn.plan} issueKey={issueKey}>
+              {(steps) => treeView("plan", { hrefOf: planStepHref, onOpen: openPlanStep, steps })}
+            </ServingSteps>
+          )}
+        </RoleDocumentPanel>
         <KeptView
           className="space-y-6"
           id="issue-decisions-panel"

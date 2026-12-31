@@ -1,26 +1,22 @@
-import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
+import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { blockPointers } from "../doc/block-pointers";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
-import { addAskedReference } from "../refs/asked-references";
-import { withBlock } from "../refs/block-reference";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
-import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
+import { parseNodeReference } from "../refs/routes";
 import {
   StepHistory,
   StepReadNotice,
@@ -29,7 +25,9 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
+import { useKeepPlanPlace } from "./keep-plan-place";
 import { newestRun, planRuns } from "./plan-runs";
+import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 
 function BlockLink({
   reference,
@@ -218,13 +216,6 @@ function Task({
   );
 }
 
-interface PlanTask {
-  readonly id: string;
-  readonly reference: string;
-  readonly serves: readonly string[];
-  readonly needs: readonly string[];
-}
-
 function Tasks({
   active,
   addressed,
@@ -255,37 +246,8 @@ function Tasks({
     enabled: artifact !== undefined,
   });
   const data = blocks.isError ? undefined : blocks.data;
-  const tasks = useMemo<readonly PlanTask[]>(() => {
-    if (data === undefined || artifact === undefined) {
-      return [];
-    }
-    const document = documentRoute(artifact);
-    return data
-      .filter((block) => block.type === "plan_task")
-      .flatMap((block) => {
-        const route = withBlock(document, block.id);
-        return route === undefined
-          ? []
-          : [
-              {
-                id: block.id,
-                reference: buildDispatchReference(route),
-                serves: blockPointers(block, "serves"),
-                needs: blockPointers(block, "needs"),
-              },
-            ];
-      });
-  }, [artifact, data]);
-  const names = useMemo(() => {
-    const asked = new Set<string>();
-    for (const task of tasks) {
-      const serves = task.serves.filter((reference) => !isRequirementNodeAddress(reference));
-      for (const reference of [task.reference, ...serves, ...task.needs]) {
-        addAskedReference(asked, reference);
-      }
-    }
-    return referenceTargetsQuery([...asked]);
-  }, [tasks]);
+  const tasks = useMemo(() => planTasks(artifact, data), [artifact, data]);
+  const names = useMemo(() => planTaskNamesQuery(tasks), [tasks]);
   const named = useQuery({ ...names, ...EVENT_FRESH }).data;
   const targets = useMemo(
     () => new Map(named?.targets.map((target) => [target.ref, target])),
@@ -447,6 +409,8 @@ export function PlanTab({
       addressPosition.readerMoved = true;
     });
   }, [addressPosition]);
+  const [written, setWritten] = useState<HTMLElement | null>(null);
+  useKeepPlanPlace(written, documentHasWords !== undefined);
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
@@ -472,7 +436,7 @@ export function PlanTab({
   }
 
   return (
-    <section className="space-y-4" data-testid="plan-tab">
+    <section className="space-y-4" data-testid="plan-tab" ref={setWritten}>
       <div className="flex flex-wrap items-center gap-2" data-testid="plan-approval">
         <ApprovalChip artifact={artifact} />
       </div>
