@@ -87,7 +87,7 @@ func (r rulesBothWays) message(t *testing.T, repositories *edgeRepositories, pro
 		read = &edgeRepositories{now: time.Now}
 	}
 	delivery := &sessionDelivery{}
-	delivery.admissions.admit(r.sessionID, projects)
+	delivery.admissions.admitUnstored(r.sessionID, projects)()
 	requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: read}, r.sessionID, msg,
 		edgeFrameVerdict(read, projects, messageScope(r.sessionID, msg)))
 	for name, list := range map[string]*privateProjects{
