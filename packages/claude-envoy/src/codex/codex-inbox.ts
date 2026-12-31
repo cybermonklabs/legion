@@ -1,13 +1,20 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity"
+import {
+  type HandledIdentity,
+  HandledIdentitySchema,
+  sayingRepeat,
+} from "@legion/envoy-client/host/identity"
+import type { StatusLine } from "@legion/envoy-client/host/records-outage"
 import { z } from "zod"
+import type { CameBy } from "../came-by-move"
 import { readKeptFile, readKeptFileSync } from "../kept-file"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage, type TakenMessage } from "../taken-messages"
+import { hasProcessEnded } from "./codex-process-reads"
 import { claimRuns } from "./codex-run-claims"
 import { hasCodexHostRecords } from "./codex-thread-id"
 
@@ -20,10 +27,23 @@ export interface CodexInboxItem {
   readonly take?: TakenMessage
   readonly identity?: HandledIdentity
   readonly cardIdentity?: HandledIdentity
-  /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
+  /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
-  readonly cameByMove?: true
+  readonly line?: StatusLine
+  readonly cameBy?: CameBy
+  readonly mayBeRepeat?: true
 }
+
+export const asPossibleRepeat = (item: CodexInboxItem): CodexInboxItem => ({
+  ...item,
+  mayBeRepeat: true,
+})
+
+export const withRepeatOf = (item: CodexInboxItem, other: CodexInboxItem): CodexInboxItem =>
+  other.mayBeRepeat === true ? asPossibleRepeat(item) : item
+
+export const shownContent = ({ content, mayBeRepeat }: CodexInboxItem): string =>
+  mayBeRepeat === true ? sayingRepeat(content) : content
 
 export const itemIdentity = ({
   identity,
@@ -33,6 +53,17 @@ export const itemIdentity = ({
 export type CodexInboxTaker = "hook" | "server"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
+
+interface InboxTake {
+  readonly as: CodexInboxTaker
+  readonly accepts: (item: CodexInboxItem) => boolean
+}
+
+const TAKES: Record<CodexInboxTaker | "prompt hook", InboxTake> = {
+  hook: { as: "hook", accepts: () => true },
+  "prompt hook": { as: "hook", accepts: ({ status }) => status === true },
+  server: { as: "server", accepts: ({ status }) => status !== true },
+}
 
 const INBOXES = "codex-inbox"
 
@@ -120,7 +151,7 @@ const NotedProcess = z.object({ pid: z.number().int().positive(), started: z.str
 
 const HookTakeNote = z.object({
   hook: NotedProcess,
-  codex: NotedProcess,
+  codex: NotedProcess.extend({ generation: z.string().optional() }),
   turnId: z.string().nullable(),
   toolUseId: z.string().nullable(),
 })
@@ -238,6 +269,28 @@ export function retryHookTake(directory: string, name: string): void {
   renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
 }
 
+async function linesWithHooks(directory: string): Promise<readonly string[]> {
+  return (await itemsWithHooks(directory)).flatMap(({ name, item }) =>
+    item.status === true ? [name] : [],
+  )
+}
+
+async function returnLostLines(directory: string): Promise<void> {
+  for (const name of await linesWithHooks(directory)) {
+    const takes = await hookTakes(directory, name)
+    const ended = await Promise.all(takes.map(({ hook }) => hasProcessEnded(hook)))
+    if (ended.length > 0 && ended.every(Boolean)) retryHookTake(directory, name)
+  }
+}
+
+export function markPossibleRepeat(directory: string, name: string): void {
+  const taken = join(directory, TAKEN_DIRECTORY.hook, name)
+  const item: CodexInboxItem = JSON.parse(readFileSync(taken, "utf8"))
+  const temporary = join(directory, `.${name}.tmp`)
+  writeFileSync(temporary, JSON.stringify(asPossibleRepeat(item)), { mode: 0o600 })
+  renameSync(temporary, taken)
+}
+
 export function returnServerTake(directory: string, name: string): void {
   renameSync(join(directory, TAKEN_DIRECTORY.server, name), join(directory, "waiting", name))
 }
@@ -246,6 +299,11 @@ export async function discardWaiting(
   directory: string,
   keep: (name: string) => boolean | Promise<boolean> = () => false,
 ): Promise<number> {
+  const lines = await linesWithHooks(directory).catch((error: unknown) => {
+    sayUnread(join(directory, "takes"), error)
+    return []
+  })
+  for (const name of lines) forgetHookTakes(directory, name)
   const waiting = join(directory, "waiting")
   let names: string[]
   try {
@@ -264,6 +322,13 @@ export async function discardWaiting(
   return removed
 }
 
+export async function discardStatusLines(directory: string): Promise<void> {
+  await discardWaiting(directory, async (name) => {
+    const item = await readWaiting(directory, name).catch(() => undefined)
+    return item?.status !== true || item.line?.isOver === true
+  })
+}
+
 export const HOOK_CONTEXT_MAX_BYTES = 10_000
 
 const unread = new Set<string>()
@@ -276,7 +341,7 @@ function sayUnread(path: string, error: unknown): void {
 
 export async function takeInbox(
   directory: string,
-  taker: CodexInboxTaker,
+  taker: keyof typeof TAKES,
   maxContextBytes?: number,
   prepareTake?: (
     name: string,
@@ -285,6 +350,12 @@ export async function takeInbox(
   returnTake: (name: string, item: CodexInboxItem) => Promise<void> = async (name) =>
     retryHookTake(directory, name),
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
+  const { as, accepts } = TAKES[taker]
+  if (as === "hook") {
+    await returnLostLines(directory).catch((error: unknown) =>
+      sayUnread(join(directory, "takes"), error),
+    )
+  }
   const waiting = join(directory, "waiting")
   let names: readonly string[]
   try {
@@ -294,7 +365,7 @@ export async function takeInbox(
     return []
   }
   if (names.length === 0) return []
-  const destination = join(directory, TAKEN_DIRECTORY[taker])
+  const destination = join(directory, TAKEN_DIRECTORY[as])
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
@@ -305,7 +376,7 @@ export async function takeInbox(
       sayUnread(join(waiting, name), error)
       continue
     }
-    if (item === undefined || (taker === "server" && item.status === true)) continue
+    if (item === undefined || !accepts(item)) continue
     const items = [...taken.map(({ item }) => item), item]
     if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes)
       break
@@ -335,7 +406,7 @@ export async function takeInbox(
     }
     taken.push({ item, name })
   }
-  if (taker === "hook" && taken.length > 0) {
+  if (as === "hook" && taken.length > 0) {
     try {
       await recordContext(
         directory,
@@ -406,8 +477,8 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
-        ? item.content
-        : `${dispatchItemLabel(item)}\n${item.content}`,
+        ? shownContent(item)
+        : `${dispatchItemLabel(item)}\n${shownContent(item)}`,
     ),
   ].join("\n\n")
 }
@@ -429,14 +500,16 @@ interface SentRecord extends CodexQueuedDelivery {
 export interface CodexDeliveries {
   context(text: string): readonly CodexInboxItem[] | undefined
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
+  followed(at: number): boolean
 }
 
 export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
+  followed: () => false,
   queued: () => undefined,
 }
 
-function digestOf(text: string): string {
+export function inputDigest(text: string): string {
   return createHash("sha256").update(text).digest("hex")
 }
 
@@ -446,9 +519,15 @@ const ContextFile = z.object({ items: z.array(z.unknown()) })
 
 const asSent = (value: unknown): readonly unknown[] => SentFile.parse(value).sent
 
+function writeRecord(directory: string, name: string, value: unknown): void {
+  const temporary = join(directory, `.${randomBytes(4).toString("hex")}.tmp`)
+  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 })
+  renameSync(temporary, join(directory, name))
+}
+
 async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
   await writeAtomicStateFile(
-    join(directory, "contexts", `${digestOf(inboxContext(items))}.json`),
+    join(directory, "contexts", `${inputDigest(inboxContext(items))}.json`),
     JSON.stringify({ items }),
   )
 }
@@ -463,8 +542,8 @@ export function recordQueued(
 ): string | undefined {
   const sentDirectory = join(directory, "sent")
   mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
-  const file = join(sentDirectory, `${digestOf(text)}.json`)
-  const kept = (readKeptFileSync(file, asSent) ?? []) as readonly SentRecord[]
+  const name = `${inputDigest(text)}.json`
+  const kept = (readKeptFileSync(join(sentDirectory, name), asSent) ?? []) as readonly SentRecord[]
   const { identity } = item
   const own =
     identity?.person === undefined ? undefined : { runId: runId ?? randomUUID(), identity }
@@ -473,7 +552,7 @@ export function recordQueued(
     {
       at,
       ...(clientId === undefined ? {} : { clientId }),
-      ...(text === item.content ? {} : { cut: true as const }),
+      ...(text === shownContent(item) ? {} : { cut: true as const }),
       ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
       ...(item.dispatchMessageId === undefined
         ? {}
@@ -484,9 +563,7 @@ export function recordQueued(
       ...own,
     },
   ]
-  const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
-  writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
-  renameSync(temporary, file)
+  writeRecord(sentDirectory, name, { sent })
   return own?.runId
 }
 
@@ -542,6 +619,34 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
   return runs
 }
 
+const openFollowings = new Set<string>()
+
+function unlessCode(code: string, act: () => void): void {
+  try {
+    act()
+  } catch (error) {
+    if (!hasErrnoCode(error, code)) throw error
+  }
+}
+
+export function recordFollowing(directory: string): () => void {
+  const followings = join(directory, "following")
+  const from = Date.now()
+  const name = `${from}-${randomBytes(4).toString("hex")}.json`
+  const file = join(followings, name)
+  for (const each of [dirname(directory), directory, followings]) {
+    unlessCode("EEXIST", () => mkdirSync(each, { mode: 0o700 }))
+  }
+  writeRecord(followings, name, { from })
+  openFollowings.add(file)
+  return () => {
+    if (!openFollowings.delete(file)) return
+    unlessCode("ENOENT", () =>
+      writeFileSync(file, JSON.stringify({ from, until: Date.now() }), { flag: "r+" }),
+    )
+  }
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -576,7 +681,7 @@ export function contextOfAnyThread(
   text: string,
 ): readonly CodexInboxItem[] | undefined {
   const inboxes = join(stateDirectory, INBOXES)
-  const digest = digestOf(text)
+  const digest = inputDigest(text)
   return namesInSync(inboxes)
     .values()
     .map((name) => {
@@ -591,13 +696,27 @@ export function contextOfAnyThread(
 }
 
 export function inboxDeliveries(directory: string): CodexDeliveries {
+  const followings = join(directory, "following")
+  const ended = new Map<string, { readonly from: number; readonly until: number }>()
+  const following = (name: string, at: number): boolean => {
+    let span = ended.get(name)
+    if (span === undefined) {
+      const file = join(followings, name)
+      const { from, until } = readKeptFileSync(file, record) ?? {}
+      if (typeof from !== "number") return false
+      if (typeof until !== "number") return at > from && openFollowings.has(file)
+      span = { from, until }
+      ended.set(name, span)
+    }
+    return at > span.from && at < span.until
+  }
   return {
     context: (text) =>
       text.startsWith(INBOX_CONTEXT_HEADER)
-        ? indexedContext(directory, digestOf(text), text)
+        ? indexedContext(directory, inputDigest(text), text)
         : undefined,
     queued(text, clientId) {
-      const digest = digestOf(text)
+      const digest = inputDigest(text)
       const sent = readKeptFileSync(join(directory, "sent", `${digest}.json`), asSent)
       if (sent === undefined) return undefined
       const runs = sent.map(record).flatMap((fields) => {
@@ -619,6 +738,15 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
         ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
       }
     },
+    followed(at) {
+      let names: string[]
+      try {
+        names = readdirSync(followings)
+      } catch {
+        return false
+      }
+      return names.some((name) => name.endsWith(".json") && following(name, at))
+    },
   }
 }
 
@@ -633,6 +761,7 @@ export function viewDeliveries(directory: string): CodexDeliveries {
   }
   return {
     context: (text) => orNone(() => kept.context(text)),
+    followed: (at) => orNone(() => kept.followed(at)) ?? false,
     queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
   }
 }

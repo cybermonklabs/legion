@@ -536,8 +536,6 @@ An echo that reaches the other pod, after a take-over say, finds no forward reco
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
 
-An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
-
 ### When a session can see a message twice
 
 The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
