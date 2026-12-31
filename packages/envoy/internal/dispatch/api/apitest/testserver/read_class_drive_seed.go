@@ -94,7 +94,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 	world.Caller = &BrokerCaller{Caller: caller, Jkt: caller.JKT()}
 	var tracer pgx.QueryTracer
 	if trace {
-		tracer = world.Tracer
+		tracer = store.WithIssueCreateProfileTiming(world.Tracer)
 	}
 	sessions := make([]string, 0, samples)
 	interests := make(map[string][]string, samples)

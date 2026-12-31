@@ -21,6 +21,11 @@ func withRequestTime(tracer pgx.QueryTracer) pgx.QueryTracer {
 	return multitracer.New(requestTimer{}, tracer)
 }
 
+// WithIssueCreateProfileTiming adds the request timer to a test rig's replacement tracer.
+func WithIssueCreateProfileTiming(tracer pgx.QueryTracer) pgx.QueryTracer {
+	return withRequestTime(tracer)
+}
+
 type timedSpan struct {
 	context.Context
 	timing     *accesslog.Timing
