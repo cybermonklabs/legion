@@ -11,6 +11,15 @@ type AskedForTest struct {
 	Fillable           bool
 }
 
+func FieldsForTest(catalogue goingapi.Catalogue, operation goingapi.Operation) []string {
+	f := &filler{ctx: context.Background(), catalogue: catalogue, operation: operation}
+	var names []string
+	for _, field := range f.fields() {
+		names = append(names, field.name)
+	}
+	return names
+}
+
 func QuestionsForTest(catalogue goingapi.Catalogue, operation goingapi.Operation) []AskedForTest {
 	f := &filler{ctx: context.Background(), catalogue: catalogue, operation: operation, path: map[string]string{}, query: map[string]string{},
 		body: map[string]any{}, issues: map[string]*Issue{}, found: map[string]*finding{}}

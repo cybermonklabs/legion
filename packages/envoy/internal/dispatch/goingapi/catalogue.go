@@ -28,8 +28,10 @@ import (
 // on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Same,
 // on a write, names another write of the catalogue, as its method and pattern, that makes the change
 // this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone,
-// and this one where the catalogue holds no such write; and Edits says the write changes a
-// document's text by a batch the bar builds from a person's words.
+// and this one where the catalogue holds no such write; Beyond, beside Same, names the body members
+// that only this write carries ("include_children"), so the bar offers it too, for a change that
+// asks for one of them; and Edits says the write changes a document's text by a batch the bar
+// builds from a person's words.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -48,6 +50,7 @@ type Declared struct {
 	Words         map[string]string
 	Example       string
 	Same          string
+	Beyond        []string
 	Edits         Edits
 }
 
@@ -111,6 +114,10 @@ const (
 // KeptMadeProject is the body member of a KeptMade route that names the project its new issue is
 // made in. The row shows that project as its item.
 const KeptMadeProject = "project"
+
+// TrialMember is the body or query member by which a write only tries its change and writes
+// nothing. The bar never fills it: a person who approves such a row would get nothing written.
+const TrialMember = "dry_run"
 
 // Undo is the call that takes a change of this route back. Earlier names the body members whose
 // value, as the row read it before the change, the call writes back. Answer names the member of
@@ -184,9 +191,9 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, People, Label, Of, Noun, Row, Words, Example, Same and Edits are as the route declares
-// them, Records naming each read and Same a write by the name of its operation in the catalogue, and
-// Of a served pattern.
+// Records, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and Edits are as the route
+// declares them, Records naming each read and Same a write by the name of its operation in the
+// catalogue, and Of a served pattern.
 type Operation struct {
 	Name          string
 	Method        string
@@ -215,6 +222,7 @@ type Operation struct {
 	Words         map[string]string
 	Example       string
 	Same          string
+	Beyond        []string
 	Edits         Edits
 }
 
@@ -293,6 +301,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
 		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
 			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
+		case len(operation.Beyond) != 0 && operation.Same == "":
+			return Catalogue{}, fmt.Errorf("%s names the members %v that only it carries, and no write that makes its other changes", operation.Name, operation.Beyond)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
