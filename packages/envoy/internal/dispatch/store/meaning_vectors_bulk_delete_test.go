@@ -33,8 +33,6 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 		select 'document_block', '33333333-3333-4333-8333-333333333333#b' || g, 'text ' || g, 'h' || g, 'h' || g,
 		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
 		  from generate_series(1, 2000) g`
-	// This private fixture has no competing writers in other partitions. Its inserts can
-	// reuse their plans, then restore the function before either removal starts.
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{
 			`alter function public.meaning_vectors_sync(text, text, text) set plan_cache_mode = force_generic_plan`,
