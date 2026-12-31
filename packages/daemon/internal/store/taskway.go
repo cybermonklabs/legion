@@ -107,10 +107,10 @@ const (
 )
 
 // TakenWait is a wait that an agent saved in a turn that has ended, and that Dispatch took.
+// Turn is the number of that turn.
 type TakenWait struct {
-	Turn       string
-	Generation uint64
-	OwnJob     bool
+	Turn   uint64
+	OwnJob bool
 }
 
 // KeepTakenWait keeps that Dispatch took the wait of an agent, and whether the agent waits for a job of its own.
@@ -135,7 +135,7 @@ func (s *Store) TakenWaits(ctx context.Context, session string) (map[string]Take
 		if err := treelock.ProjectRead(ctx); err != nil {
 			return nil, err
 		}
-		rows, err := tx.Query(ctx, `select taken.event_id, ended.turn, ended.generation, taken.source = $2 from taskway_turn_ends ended
+		rows, err := tx.Query(ctx, `select taken.event_id, ended.number, taken.source = $2 from taskway_turn_ends ended
 			cross join lateral jsonb_array_elements_text(ended.record->'saved') as saved(key)
 			join processed_events taken on taken.source in ($2, $3) and taken.event_id = saved.key
 			where ended.session = $1`, session, takenOwnJobWait, takenWait)
@@ -144,9 +144,10 @@ func (s *Store) TakenWaits(ctx context.Context, session string) (map[string]Take
 		}
 		waits := map[string]TakenWait{}
 		var id string
-		var wait TakenWait
-		_, err = pgx.ForEachRow(rows, []any{&id, &wait.Turn, &wait.Generation, &wait.OwnJob}, func() error {
-			waits[id] = wait
+		var turn int64
+		var ownJob bool
+		_, err = pgx.ForEachRow(rows, []any{&id, &turn, &ownJob}, func() error {
+			waits[id] = TakenWait{Turn: uint64(turn), OwnJob: ownJob}
 			return nil
 		})
 		return waits, err
