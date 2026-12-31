@@ -3,6 +3,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -73,6 +74,6 @@ func WriteDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		WriteError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
 		slog.Warn("dispatch: a document test hook failed", apirefusal.LogFields(err)...)
-		WriteError(w, r, apicode.TestHookFailed, "the document test hook failed")
+		WriteError(w, r, apicode.TestHookFailed, cmp.Or(unreadableDocumentWords(err), "the document test hook failed"))
 	}
 }

@@ -4,8 +4,10 @@ package routes_test
 
 import (
 	"cmp"
+	"crypto/rand"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -23,21 +25,31 @@ import (
 
 const heldGroups = 4
 
-// Every /api/v2 row in the problem form is held to its policy (routeRefusalPolicy) by the
-// requests that reach it: each step's own request and the refusals the tour draws of each step (a
+// Every /api/v2 row of the table has a policy (routeRefusalPolicy) and is held to it by the
+// requests that reach it. Those of a row in the problem form are each step's own request and the refusals the tour draws of each step (a
 // query key the route does not declare, each path value naming no stored object, no credential,
 // and tourRefusals). Each request carries a receiver of the violations its writes make (sendHeld),
 // so a handler that writes a code its row does not declare, or a layer that writes one the
 // document does not name for its row, fails the request's subtest, naming the route, the scope of
 // the write and the code. A row in the problem form that no request reaches fails too. The requests
 // run in heldGroups subtests beside each other, each on a route tour of its own, which keeps the
-// case within the 60-second cap of a Bazel test case. A row in the plain form is held to no policy.
+// case within the 60-second cap of a Bazel test case. The route tour has no step for a row in the
+// plain form, so holdPlainRow sends each of those rows its requests.
 func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
 	rows := map[string]core.ApiRouteForTest{}
+	var plain []core.ApiRouteForTest
 	for _, route := range apptest.ReadOnlyTable() {
-		if api.RouteRefusalPolicyForTest(route) != nil {
+		if route.Version != core.ApiV2ForTest || !route.Columns {
+			continue
+		}
+		if api.RouteRefusalPolicyForTest(route) == nil {
+			t.Errorf("%s %s is held to no refusal policy", route.Method, route.Pattern)
+		}
+		if core.ApiRouteV2BoundForTest(route) {
 			rows[route.Method+" "+route.Pattern] = route
+		} else {
+			plain = append(plain, route)
 		}
 	}
 	first := map[string]testserver.TourStep{}
@@ -69,6 +81,13 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	}
 	t.Logf("%d rows in the problem form, %d steps and %d routes of tourRefusals reach them", len(rows), len(steps), len(refused))
 
+	t.Run("the rows in the plain form", func(t *testing.T) {
+		t.Parallel()
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+		for _, route := range plain {
+			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) { holdPlainRow(t, tour, route) })
+		}
+	})
 	for group := range heldGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, heldGroups), func(t *testing.T) {
 			t.Parallel()
@@ -90,6 +109,54 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func holdPlainRow(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) {
+	setup := testserver.TourRequest{Path: map[string]string{"key": tour.Project(t)}, As: testserver.TourPerson("alice")}
+	if route.Method != http.MethodGet {
+		setup.Body = map[string]any{}
+	}
+	limited := func(says func(token, jkt string)) func(*testserver.TourRequest) {
+		return func(request *testserver.TourRequest) {
+			caller, token := testserver.NewBrokerCaller(t), "a-plain-row-token-"+rand.Text()
+			says(token, caller.Jkt)
+			request.As = testserver.TourCaller{Token: token, Broker: caller}
+		}
+	}
+	refused := 0
+	for _, sent := range []struct {
+		name   string
+		change func(*testserver.TourRequest)
+	}{
+		{"its own request", func(*testserver.TourRequest) {}},
+		{"a past time", func(request *testserver.TourRequest) {
+			request.Query = apitest.WithQueryValue(request.Query, core.AsOfParameter, "2026-01-01T00:00:00Z")
+		}},
+		{"an undeclared query key", func(request *testserver.TourRequest) {
+			request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
+		}},
+		{"a key that is no project key", func(request *testserver.TourRequest) { request.Path = map[string]string{"key": "no key"} }},
+		{"a project that does not exist", func(request *testserver.TourRequest) { request.Path = map[string]string{"key": "NOPE"} }},
+		{"a body that is no object", func(request *testserver.TourRequest) { request.Body = []string{"no object"} }},
+		{"no credential", func(request *testserver.TourRequest) { request.As = testserver.TourCaller{} }},
+		{"a read-only token", limited(func(token, jkt string) { tour.BrokerTokens.Says(token, apitest.ReadOnlyToken(jkt)) })},
+		{"a results-only token", limited(func(token, jkt string) {
+			tour.BrokerTokens.Says(token, apitest.ResultsOnlyToken(jkt, setup.Path["key"]))
+		})},
+		{"a deploys-only token", limited(func(token, jkt string) { tour.BrokerTokens.Says(token, apitest.DeploysOnlyToken(jkt)) })},
+		{"a service's token", limited(func(token, jkt string) { tour.BrokerTokens.Says(token, apitest.ServiceOnlyToken(jkt)) })},
+	} {
+		request := setup
+		sent.change(&request)
+		t.Run(sent.name, func(t *testing.T) {
+			if response := sendHeld(t, tour, route, request); response.Code >= http.StatusBadRequest {
+				refused++
+			}
+		})
+	}
+	if refused == 0 {
+		t.Errorf("no request of this test is refused by %s %s", route.Method, route.Pattern)
 	}
 }
 

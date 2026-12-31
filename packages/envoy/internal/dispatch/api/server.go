@@ -766,7 +766,7 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
-	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+	if heldToRefusals(route) {
 		handler = withinHandlerScope(handler)
 	}
 	for _, layer := range layers {

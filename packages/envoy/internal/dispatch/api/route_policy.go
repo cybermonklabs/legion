@@ -48,20 +48,28 @@ func fenceRefuses(p core.Policy, facts RouteFacts) bool {
 	return facts.Method != http.MethodGet && !callerRuleRaisesFence(p.Caller)
 }
 
+func heldToRefusals(route core.ApiRoute) bool {
+	return route.Version == core.ApiV2 && route.Columns
+}
+
 func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
-	if route.RefusalFormForAPI() != apirefusal.V2Problem {
+	if !heldToRefusals(route) {
 		return nil
 	}
 	p, facts := mountedPolicy(route), routeFactsOf(route)
 	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
+	layerCodes := slices.Concat(operationCodes(p, facts), []apicode.Code{
+		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
+	}, slowWriteLayerCodes())
+	if !route.Decoded() {
+		layerCodes = append(layerCodes, apicode.AsOfNotServed)
+	}
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
 		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
-		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
-			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
-		}, slowWriteLayerCodes())...),
-		CheckLayer: true,
-		Report:     routePolicyReport,
+		LayerCodes:   apicode.NewSet(layerCodes...),
+		CheckLayer:   true,
+		Report:       routePolicyReport,
 	}
 }
 

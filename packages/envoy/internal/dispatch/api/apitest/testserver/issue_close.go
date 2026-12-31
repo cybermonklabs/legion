@@ -126,7 +126,7 @@ func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome strin
 func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) issues.IssueCloseRefusalBodyForTest {
 	t.Helper()
 	body := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, response)
-	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
+	if response.Code != code.Status() || body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
 		body.Reason == "" || body.Error != body.Reason {
 		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
 	}

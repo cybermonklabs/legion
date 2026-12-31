@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -17,15 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-// TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument: the guard the test binary puts around
-// every /api/v2 route (heldV2Answers) keeps each refusal body a route in the problem form answers,
+// TestTheV2GuardHoldsEachRoutesRefusalToItsDocument: the guard the test binary puts around
+// every /api/v2 route (heldV2Answers) keeps each refusal body a route of either form answers,
 // and the check that ends the run (takeHeldV2Refusals) fails on a body that holds to no schema the
 // route's operation declares at its status, naming the route, its status and its code, and passes
-// a body that holds to one. A route in the plain form is not held, so its body is kept nowhere.
-// The probe routes copy a bound GET row at paths of their own, the document is rendered with the
-// problem-form probe in it, and the test takes the probes' bodies back so the run's own check never
-// sees them.
-func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
+// a body that holds to one. The probe routes copy a bound GET row at paths of their own, one of
+// them in the plain form, the document is rendered with both in it, and the test takes the probes'
+// bodies back so the run's own check never sees them.
+func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	t.Parallel()
 	routes := api.OpenAPIRoutesForTest(core.ApiV2ForTest)
 	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
@@ -36,8 +36,8 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 	}
 	problem, plain := routes[index], routes[index]
 	problem.Pattern = "/api/v2/refusal-guard-probe"
-	plain.Pattern, plain.OfINFRA979 = "/api/v2/refusal-guard-probe-plain", true
-	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem}, false)
+	plain.Pattern, plain.OfINFRA979, plain.Query = "/api/v2/refusal-guard-probe-plain", true, nil
+	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem, plain}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,38 +45,40 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const malformed = `{"code":"INTERNAL","error":"the probe's malformed problem"}`
+	const malformed = `{"code":"INTERNAL","error":"the probe's malformed refusal","undeclared":true}`
 	answer := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("body") == "malformed" {
-			w.Header().Set("Content-Type", apirefusal.ProblemContentType)
+			w.Header().Set("Content-Type", r.URL.Query().Get("type"))
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(malformed))
 			return
 		}
 		core.WriteErrorForTest(w, r, apicode.InternalError, "the probe's own fault")
 	}
-	for _, route := range []core.ApiRouteForTest{problem, plain} {
+	load := func() (*testserver.TourContract, error) { return contract, nil }
+	for _, probe := range []struct {
+		route       core.ApiRouteForTest
+		contentType string
+	}{{problem, apirefusal.ProblemContentType}, {plain, "application/json"}} {
+		route := probe.route
 		served := api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, answer)
 		for _, body := range []string{"malformed", "well-formed"} {
-			served(httptest.NewRecorder(), httptest.NewRequest(route.Method, route.Pattern+"?body="+body, nil))
+			query := url.Values{"body": {body}, "type": {probe.contentType}}
+			served(httptest.NewRecorder(), httptest.NewRequest(route.Method, route.Pattern+"?"+query.Encode(), nil))
 		}
-	}
-	if kept := testserver.TakeHeldV2RefusalsOf(plain.Method, plain.Pattern); len(kept) != 0 {
-		t.Errorf("the guard kept %d bodies of a route in the plain form, want none", len(kept))
-	}
-	held := testserver.TakeHeldV2RefusalsOf(problem.Method, problem.Pattern)
-	if len(held) != 2 {
-		t.Fatalf("the guard kept %d bodies of the route in the problem form, want its two", len(held))
-	}
-	load := func() (*testserver.TourContract, error) { return contract, nil }
-	for refusal, count := range held {
-		report, failed := testserver.HeldV2Report(map[testserver.HeldV2Refusal]int{refusal: count}, load)
-		named := fmt.Sprintf("%s %s %d INTERNAL", problem.Method, problem.Pattern, http.StatusInternalServerError)
-		switch {
-		case refusal.Body == malformed && (!failed || !strings.Contains(report, named)):
-			t.Errorf("the guard's check of the malformed problem failed=%t, want a failure naming %q:\n%s", failed, named, report)
-		case refusal.Body != malformed && failed:
-			t.Errorf("the guard's check of the well-formed problem %s failed:\n%s", refusal.Body, report)
+		held := testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern)
+		if len(held) != 2 {
+			t.Fatalf("the guard kept %d bodies of %s, want its two", len(held), route.Pattern)
+		}
+		for refusal, count := range held {
+			report, failed := testserver.HeldV2Report(map[testserver.HeldV2Refusal]int{refusal: count}, load)
+			named := fmt.Sprintf("%s %s %d INTERNAL", route.Method, route.Pattern, http.StatusInternalServerError)
+			switch {
+			case refusal.Body == malformed && (!failed || !strings.Contains(report, named)):
+				t.Errorf("the guard's check of the malformed refusal failed=%t, want a failure naming %q:\n%s", failed, named, report)
+			case refusal.Body != malformed && failed:
+				t.Errorf("the guard's check of the well-formed refusal %s failed:\n%s", refusal.Body, report)
+			}
 		}
 	}
 }

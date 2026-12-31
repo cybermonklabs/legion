@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1020,6 +1021,24 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 	api.ServerDepsForTest(served).Docs = originalDocs
 	rows.RecordChanged(t, testHookTextReplaced, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response)
 	rows.RecordChanged(t, testHookTextReplaced, "v1/test-hook-failed", "TEST_HOOK_FAILED", 500, v1Response)
+	issue := apitest.CreateInteractionIssue(t, handler, "HOOK", "Documents a hook cannot read", "Spec.\n")
+	hooking := docs.New(docs.Deps{Store: database, Persistence: docs.NewPgVersioned(database), Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
+	apitest.ShutDownAtEnd(t, hooking)
+	for _, unreadable := range []struct {
+		name    string
+		corrupt func(context.Context, *store.Store, string) error
+	}{
+		{"newer-content", docs.AppendUnknownElementForTest},
+		{"outside-schema", docs.OutsideSchemaCorruptionsForTest[0].Corrupt},
+	} {
+		document := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, unreadable.name+".md", unreadable.corrupt)
+		api.ServerDepsForTest(served).Docs = hooking
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+document.ID+"/ask-attributes", nil, "alice")
+		v1Response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/_test/ask-attributes", nil, "alice")
+		api.ServerDepsForTest(served).Docs = originalDocs
+		rows.Record(t, "v2/test-hook-"+unreadable.name, "TEST_HOOK_FAILED", 500, response)
+		rows.Record(t, "v1/test-hook-"+unreadable.name, "TEST_HOOK_FAILED", 500, withLinkID(v1Response, document.ID))
+	}
 
 	frame := map[string]any{"responding": true}
 	v1Stream := "/api/v1/agents/" + apitest.PlannerSessionID + "/stream/_test/publish?as=responder"

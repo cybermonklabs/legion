@@ -68,7 +68,7 @@ import (
 // tests (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's. It then
 // fails the binary if any request of a test wrote a refusal code its route does not declare,
 // listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
-// does, still fails the run. It also holds the body of each refusal a route in the problem form
+// does, still fails the run. It also holds the body of each refusal an /api/v2 route
 // answers (a status of 400 or more, or an application/problem+json answer) to the schema the
 // committed /api/v2 document declares for its operation at that status (heldV2Answers,
 // holdV2Answers): a request only keeps its body, and once the tests end each distinct body is

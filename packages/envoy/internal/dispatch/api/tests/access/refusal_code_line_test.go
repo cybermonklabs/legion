@@ -5,6 +5,7 @@ package access_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,7 +25,6 @@ func TestARefusalsAccessLogLineNamesTheCodeItsBodyCarries(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger, ParentStatusRuleProjects: []string{apitest.RuleProject}})
-	apitest.CreateTestProject(t, handler, apitest.RuleProject)
 	parent := testserver.CreateTestIssue(t, handler, apitest.RuleProject, "A parent the status change refuses")
 
 	read := func(path string) func() *httptest.ResponseRecorder {
@@ -58,9 +58,9 @@ func TestARefusalsAccessLogLineNamesTheCodeItsBodyCarries(t *testing.T) {
 		{"a missing issue on /api/v1", read("/api/v1/issues/NOPE-1"), http.StatusNotFound, "NOT_FOUND"},
 		{"a missing issue on /api/v2", read("/api/v2/issues/NOPE-1"), http.StatusNotFound, "ISSUE_NOT_FOUND"},
 		{"a keyed write on /api/v1", keyedCreate("v1"), http.StatusBadRequest, "INVALID_ISSUE"},
-		{"its repeat", keyedCreate("v1"), http.StatusBadRequest, "INVALID_ISSUE"},
+		{"a keyed write on /api/v1, repeated", keyedCreate("v1"), http.StatusBadRequest, "INVALID_ISSUE"},
 		{"a keyed write on /api/v2", keyedCreate("v2"), http.StatusBadRequest, "INVALID_ISSUE"},
-		{"its repeat", keyedCreate("v2"), http.StatusBadRequest, "INVALID_ISSUE"},
+		{"a keyed write on /api/v2, repeated", keyedCreate("v2"), http.StatusBadRequest, "INVALID_ISSUE"},
 		{"a refusal whose body the drain read to its end", otherLogin(512), http.StatusConflict, "LOGIN_CHANGED"},
 		{"the same refusal over a body past the bound", otherLogin(core.MaxJSONRequestBytesForTest + 1), http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE"},
 		{"a status change", func() *httptest.ResponseRecorder {
@@ -75,6 +75,9 @@ func TestARefusalsAccessLogLineNamesTheCodeItsBodyCarries(t *testing.T) {
 		line := apitest.OneAccessLogLine(t, logged, before)
 		if response.Code != row.status || apitest.RefusalCode(response.Body.Bytes()) != row.code {
 			t.Errorf("%s: answered %d %s, want %d %q", row.name, response.Code, response.Body, row.status, row.code)
+		}
+		if replayed, repeat := response.Header().Get("Idempotency-Replayed") != "", strings.HasSuffix(row.name, ", repeated"); replayed != repeat {
+			t.Errorf("%s: Idempotency-Replayed is %q, so replayed = %t, want %t", row.name, response.Header().Get("Idempotency-Replayed"), replayed, repeat)
 		}
 		if got := accesslogtest.Field(line, "code"); got != row.code {
 			t.Errorf("%s: the access-log line names the code %q, want %q: %s", row.name, got, row.code, line)

@@ -329,27 +329,19 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		message := docs.ErrServiceUnavailable.Error()
-		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
-			if errors.Is(err, changed) {
-				message = changed.Error()
-			}
-		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
-		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		var newer *docs.NewerContentError
-		message := docs.ErrDocNewerContent.Error()
 		var elements []string
 		if errors.As(err, &newer) {
-			message = newer.Error()
 			elements = newer.Elements
 		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		s.Log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
@@ -656,4 +648,24 @@ type ambiguousIDError struct {
 	Candidates []refs.Candidate `json:"candidates"`
 	Code       string           `json:"code"`
 	Error      string           `json:"error"`
+}
+
+func unreadableDocumentWords(err error) string {
+	var newer *docs.NewerContentError
+	var outside *docs.OutsideSchemaError
+	switch code, _ := docs.RefusalCode(err); {
+	case code == apicode.DocNewerContent && errors.As(err, &newer):
+		return newer.Error()
+	case code == apicode.DocSchema && errors.As(err, &outside):
+		return outside.Error()
+	}
+	for _, own := range []error{
+		docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite, docs.ErrServiceUnavailable,
+		docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema, pmdoc.ErrSchemaChangedTwice,
+	} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+	return ""
 }

@@ -36,7 +36,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true})
 			apitest.CreateReferenceAPIProject(t, handler, "CORE")
 			issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-			cited := "dispatch://" + apitest.CreateReferenceAPIIssue(t, handler, "CORE").Key
+			cited := "dispatch://" + apitest.CreateOutcomeIssue(t, handler, "CORE", "The issue the paragraph cites")
 			paragraph := "A plain paragraph reads the note[^k1] too, as " + cited + " says."
 			notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Intro paragraph.\n\n"+paragraph+"\n\n"+apitest.FootnoteDefinedOutside)
 			paragraphID := testserver.BlockIDsByText(t, handler, notes.ID)[paragraph]

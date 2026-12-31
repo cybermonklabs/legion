@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // The docs site's page of problem types is generated from what `envoy-dispatch problem-types`
@@ -42,9 +43,9 @@ func TestProblemTypesPrintsAnEntryForEachV2Code(t *testing.T) {
 			t.Errorf("%s's type = %v, want %s", code, item["type"], dispatchwire.ProblemType(code))
 		}
 	}
-	for _, code := range []string{"ISSUE_NOT_FOUND", "QUERY_KEY_UNKNOWN", "ANSWER_NOT_KEPT"} {
-		if !seen[code] {
-			t.Errorf("envoy-dispatch problem-types names no %s", code)
+	for _, code := range apicode.All() {
+		if code.InV2() && !seen[code.Name()] {
+			t.Errorf("envoy-dispatch problem-types names no %s", code.Name())
 		}
 	}
 }

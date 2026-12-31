@@ -8,7 +8,9 @@ body: |-
   the unsubscribe requests of an agent. So do the router's own refusals at a `/api/v2` path: the
   answer to a path no route serves (`NO_ROUTE`), the cookie write from another origin,
   `FORWARDED_FOR_INVALID`, `HOST_MISMATCH`, `NOT_READY` and the refusals of `/api/v2/rum`. A client
-  that reads `code` and `error` needs no change.
+  that reads `code` and `error` needs no change. A keyed write's refusal names the steps of its
+  invocation under `invocation_steps`, which was `steps`: a problem's own `steps` list the writes
+  of a refused write of several.
 
   These keep `{code, error}` under `application/json`: the refusals of their own that the Legion
   board, daemon and observations routes of a project and `/api/v2/settings/delivery` answer, the

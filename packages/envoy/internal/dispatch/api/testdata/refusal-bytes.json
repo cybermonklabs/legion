@@ -1415,6 +1415,26 @@
       "pull_request": 11667
     }
   },
+  "v1/test-hook-newer-content": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/_test/artifacts/{id}/ask-attributes\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document (outside Proof schema: node \\\"test_newer_block\\\")\"}\n"
+  },
+  "v1/test-hook-outside-schema": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/_test/artifacts/{id}/ask-attributes\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"document is outside the Proof schema: outside Proof schema: typed block \\\"callout\\\" content \\\"block+\\\" requires one or more blocks. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document\"}\n"
+  },
   "v1/test-hook-stream-unavailable": {
     "status": 503,
     "content_type": "application/json",
@@ -2338,6 +2358,18 @@
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
     }
+  },
+  "v2/test-hook-newer-content": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document (outside Proof schema: node \\\"test_newer_block\\\")\"}\n"
+  },
+  "v2/test-hook-outside-schema": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"document is outside the Proof schema: outside Proof schema: typed block \\\"callout\\\" content \\\"block+\\\" requires one or more blocks. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document\"}\n"
   },
   "v2/test-hook-stream-unavailable": {
     "status": 503,
