@@ -844,7 +844,7 @@ describe("a Stop says only what it knows", () => {
         expect([inbox, later].map(host.settled)).toEqual([["done"], ["done"]]);
         const told = [
           ...(mail.mode === "btw" ? [[2, undefined]] : []),
-          ...(card === "still queued" ? [] : [[1, STOP_WITHDREW]]),
+          card === "still queued" ? [2, OMP_STOP_NOT_KNOWN] : [1, STOP_WITHDREW],
         ];
         await until(
           "Dispatch to hear of each attempt",

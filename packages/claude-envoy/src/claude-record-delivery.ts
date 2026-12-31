@@ -1002,7 +1002,10 @@ export function createClaudeRecordDelivery(
       const candidate = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
       const isLateQuestion = late === true && target?.mode === "btw"
       const by = cameBy(rendered, frame, identity.sessionId)
-      const isOpen = (): boolean => isAnswered || (isNoted && !isGivenBack) || lifetime.isOpen()
+      const isOpen = (): boolean => {
+        if (isAnswered) return true
+        return isNoted ? !isGivenBack && input.stopping?.() !== true : lifetime.isOpen()
+      }
       const check = (): void => {
         if (!isOpen() || recipient !== input.identity.id) {
           throw new DeliveryVisitEndedError()

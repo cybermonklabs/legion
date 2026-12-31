@@ -167,7 +167,8 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
       let leave: (() => void) | undefined;
       const refuse = (answer: Unavailable, askedAt: number): void => {
         waiting = true;
-        options.refused?.(answer, silence.refused(askedAt));
+        const silentFrom = silence.refused(askedAt);
+        options.refused?.(answer, silentFrom);
       };
       const answered = async <T>(work: Promise<T>, askedAt: number): Promise<T> => {
         let silentMs = 0;

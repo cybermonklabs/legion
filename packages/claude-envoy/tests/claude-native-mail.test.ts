@@ -900,7 +900,7 @@ test.each([
   expect(await process.stop()).toEqual([])
   expect(await word).toBe("handled")
   expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: "stop-not-known" })
-  expect(await process.asksToWrite(door)).toEqual({ saved: false, ended: true })
+  expect(await process.asksToWrite(door)).toEqual({ saved: false, ended: true, stopped: true })
 })
 
 test.each([

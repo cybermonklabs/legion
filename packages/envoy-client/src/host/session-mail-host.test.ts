@@ -2632,6 +2632,7 @@ describe("a person's message", () => {
 
   test.each([
     ["an earlier process may have shown", {}],
+    ["a replaced session, whose record is gone, may have shown", {}],
     ["another session may have handled", { mail: { handled_elsewhere: "maybe" } }],
     ["another session has handled", { mail: { handled_elsewhere: "yes" } }],
   ] as const)(
@@ -2639,6 +2640,8 @@ describe("a person's message", () => {
     async (what, item) => {
       for (const isPlaced of [false, true]) {
         const world = new World(replaced());
+        const isGone = what === "a replaced session, whose record is gone, may have shown";
+        if (!isGone) world.earlier.set("old-a", new World());
         const process = await world.start();
         world.isBusy = true;
         world.mayHaveSeen = what === "an earlier process may have shown";
@@ -2650,7 +2653,7 @@ describe("a person's message", () => {
         expect((await stopping).map(({ end }) => end)).toEqual(["not-known"]);
         await world.becomeFree();
         expect(process.answerTo(key)).toMatch(/^handled/);
-        const first = world.mayHaveSeen ? `${MAY_BE_A_REPEAT}\nfirst` : "first";
+        const first = isGone || world.mayHaveSeen ? `${MAY_BE_A_REPEAT}\nfirst` : "first";
         expect(world.read).toEqual(isPlaced ? [] : [first]);
         const { completions } = await world.view();
         expect(completions.map(({ outcome }) => outcome.kind)).toContain("stop-not-known");

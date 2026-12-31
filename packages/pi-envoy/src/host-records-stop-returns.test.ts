@@ -1439,7 +1439,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
   );
 
   test(
-    "leaves the person's on an Oh My Pi that keeps no tag on a card and drops the card at the abort, and it shows",
+    "tells the person on an Oh My Pi that keeps no tag on a card that the outcome is not known, and a card that the abort drops still shows",
     inRow(async () => {
       const host = await bootRecordedHost("card-untagged", new ConfirmedJournal(), {
         dispatch: acceptedBefore(),
@@ -1462,9 +1462,9 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         await settle();
       }
       expect(reached(host)).toBe(1);
-      expect(host.dispatch.replies).toEqual([]);
+      expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
       await settlement(host, inbox);
-      expect(recorded(host.journal(), 2)).toBe("conversation");
+      expect(recorded(host.journal(), 2)).toBe("stop-not-known");
     })
   );
 
