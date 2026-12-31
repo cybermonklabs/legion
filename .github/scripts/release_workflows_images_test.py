@@ -238,6 +238,26 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_listener_smoke_checks_the_selected_revision(self):
         check_listener_smoke_source(WORKFLOWS, self.work)
 
+    def test_listener_contract_generation_uses_the_selected_sources_script(self):
+        job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
+        [step] = [s for s in job["steps"] if s.get("name") == "Generate Go contracts"]
+        old, web, fails = "printf 'old\\n' >> generated", "printf 'web\\n' >> generated", "; exit 23"
+        for name, scripts, status, generated in (
+            ("old", {"gen:go": old}, 0, "old\n"),
+            ("old-failure", {"gen:go": old + fails}, 23, "old\n"),
+            ("current", {"gen:go": old, "gen:go:envoy-web": web}, 0, "web\n"),
+            ("current-failure", {"gen:go": old, "gen:go:envoy-web": web + fails}, 23, "web\n"),
+        ):
+            with self.subTest(source=name):
+                contracts = self.work / name / step["working-directory"]
+                contracts.mkdir(parents=True)
+                (contracts / "package.json").write_text(json.dumps({"scripts": scripts}))
+                output = contracts / "generated"
+                output.touch()
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=contracts, capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result)
+                self.assertEqual(output.read_text(), generated, result)
+
 
 class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_newer_bare_tags_do_not_supersede_but_public_releases_gate_each_family(self):

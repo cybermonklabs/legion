@@ -440,6 +440,7 @@ func consumerCallAnswered(err error) bool {
 	var api *jetstream.APIError
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
+		errors.Is(err, bus.ErrOldStreamEnd) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
 }
