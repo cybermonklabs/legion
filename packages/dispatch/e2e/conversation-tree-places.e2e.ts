@@ -137,6 +137,10 @@ test("a row written between two others is still between them after a reload and 
   }
 });
 
+function rowWith(page: Page, words: string): Locator {
+  return treeOf(page).locator("[data-tree-row]").filter({ hasText: words });
+}
+
 async function openRowAfter(page: Page, id: string): Promise<void> {
   await rowOf(page, id).focus();
   await page.keyboard.press("Enter");
@@ -167,6 +171,7 @@ test("tree-line-person: a row whose save got no answer and a draft never sent ar
     await openRowAfter(page, top);
     await page.keyboard.type(ALICES);
     await page.keyboard.press("Escape");
+    await expect(rowWith(page, ALICES), "the row that was left takes the focus").toBeFocused();
     await expect.poll(() => logins.length).toBeGreaterThan(0);
     await openRowAfter(page, top);
     await page.keyboard.type(DRAFT);
@@ -298,8 +303,9 @@ test("tree-line-two-tabs-typing: a new row opened again before its save is answe
     await openRowAfter(page, top);
     await page.keyboard.type(begun);
     await page.keyboard.press("Escape");
+    await expect(rowWith(page, begun)).toBeFocused();
     await expect.poll(written).toEqual([begun]);
-    await page.keyboard.press("e");
+    await page.keyboard.press("Enter");
     const field = treeOf(page).getByRole("textbox");
     await expect(field).toBeFocused();
     await page.keyboard.type(more, { delay: 40 });

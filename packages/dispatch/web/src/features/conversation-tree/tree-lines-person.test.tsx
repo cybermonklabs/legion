@@ -17,10 +17,12 @@ import { keptLinesEntry, rowLineKey } from "./kept-lines";
 import { conversationPage, KEY, onShortWait, READER, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
+  type LinesPage,
   NEW_POST_PAUSE_MS,
   POST_PAUSE_MS,
   RETRY_MS,
   resetTreeLineStores,
+  treeLineStore,
 } from "./tree-line-store";
 import { keepLines, type Line, type LineKind, readLines, rowLine } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
@@ -2028,6 +2030,112 @@ for (const kept of [undefined, "Words from before."]) {
       view.unmount();
       get.mockRestore();
       who.mockRestore();
+    }
+  });
+}
+
+function tabOf(nodes: ConversationNode[]) {
+  const store = treeLineStore("alice", KEY);
+  forgetTreeLineStores();
+  const page: { current: LinesPage } = {
+    current: {
+      client: new QueryClient(),
+      live: null,
+      readAgain: () => undefined,
+      readAt: 1,
+      treeNow: { current: assembleTree(nodes) },
+    },
+  };
+  const live = (key: string | null) => {
+    page.current = { ...page.current, live: key };
+  };
+  return { attach: () => store.attach(page), live, store };
+}
+
+for (const kind of ["post", "requirement"] as const) {
+  const top = treeNode({
+    author: [READER],
+    id: "top",
+    kind: "comment",
+    made_at: "2026-12-30T10:00:00Z",
+    text: "A post.",
+  });
+  const line: Line = {
+    after: null,
+    key: "line:begun",
+    kind,
+    parent: "comment/top",
+    text: "",
+  };
+  const answer =
+    kind === "requirement"
+      ? { nodes: [{ address: "dispatch://requirement/n1", revision: "1", state: "proposed" }] }
+      : { id: "c1" };
+  const heard = () =>
+    window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) }));
+  const words = ({ store }: ReturnType<typeof tabOf>) =>
+    store.snapshot().lines.map((each) => each.text);
+  const begin = ({ live, store }: ReturnType<typeof tabOf>) => {
+    store.open(line);
+    live(line.key);
+    store.type(line.key, "Begun.");
+    live(null);
+    store.leave(line.key);
+    live(line.key);
+  };
+
+  test(`a new ${kind} that is saved while it is open leaves a second tab until a letter is typed, and the second tab takes neither the row nor the letter away`, async () => {
+    const held = Promise.withResolvers<unknown>();
+    const { restore, sent } = server(() => held.promise);
+    const [first, second] = [tabOf([top]), tabOf([top])];
+    const closes = [first.attach(), second.attach()];
+    try {
+      begin(first);
+      heard();
+      expect(sent).toHaveLength(1);
+      expect(words(second)).toEqual(["Begun."]);
+      held.resolve(answer);
+      await Bun.sleep(5);
+      heard();
+      expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
+      expect(words(second), "the saved row still stands in the second tab").toEqual([]);
+
+      first.store.type(line.key, "Begun. M");
+      second.store.drop([line.key]);
+      heard();
+      expect(words(first), "the second tab took the letter away").toEqual(["Begun. M"]);
+      expect(words(second)).toEqual(["Begun. M"]);
+    } finally {
+      for (const close of closes) close();
+      restore();
+    }
+  });
+
+  test(`a new ${kind} that is open again while its save has no answer stays in its tab when a second tab, loaded meanwhile, gets the answer first`, async () => {
+    const [own, others] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const { restore, sent, state } = server(() => own.promise);
+    const first = tabOf([top]);
+    const closes = [first.attach()];
+    try {
+      begin(first);
+      state.answer = () => others.promise;
+      const second = tabOf([top]);
+      closes.push(second.attach());
+      expect(sent.map(({ key }) => key)).toEqual([sent[0]?.key, sent[0]?.key] as string[]);
+
+      others.resolve(answer);
+      await Bun.sleep(5);
+      heard();
+      expect(words(first), "the open row is gone").toEqual(["Begun."]);
+      own.resolve(answer);
+      await Bun.sleep(5);
+      expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
+      first.store.type(line.key, "Begun. M");
+      heard();
+      expect(words(first)).toEqual(["Begun. M"]);
+    } finally {
+      for (const close of closes) close();
+      restore();
     }
   });
 }
