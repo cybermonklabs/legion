@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"testing"
 
@@ -26,10 +27,42 @@ type treeRun struct {
 	Ended                    bool
 }
 
+func TestAStopOfARootLeavesOneThatAPersonLinkedToItAfterwards(t *testing.T) {
+	t.Parallel()
+	const linked = "LEGION-570"
+	for name, steps := range map[string][]rootStep{"the label alone": {unlabelled}, "then a backlog": {unlabelled, parkRoot}, "then a done": {unlabelled, otherClose}} {
+		for _, late := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, delivered: %t", name, late), func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, renameOfAFreeRoot)
+				run := h.runsATreeBeneath(xpRoot)
+				h.exec(`update issues set parent = null where key = $1`, linked)
+				before := run()
+				hints := h.storeAll(steps)
+				hint := h.board.store(linked, "issue.updated", gcPerson, map[string]any{"key": linked, "title": linked, "rank": "Z", "resolved_repo": gcRepo,
+					"status": "in_progress", "labels": []string{dispatch.LegionLabel}, "changed": []string{"parent"}, "parent": xpRoot})
+				hint.ParentChanged, hint.Lifecycle = true, false
+				if late {
+					h.deliver(append(hints, hint)...)
+				}
+				for range 2 {
+					h.list(false)
+					h.admit()
+				}
+				if root := h.end(); root.Ends != "stopped" || root.StoppedBy != xpRoot || root.Failing != "" {
+					t.Fatalf("premise: the root that lost its label ends at %+v", root)
+				}
+				if got := run(); got != before || got.Runs != 1 {
+					t.Errorf("the root linked after the stop ends at %+v, want it to run on as %+v", got, before)
+				}
+			})
+		}
+	}
+}
+
 func TestAListingThatShowsTheLabelGoneEndsTheRunsOfTheWholeTree(t *testing.T) {
 	t.Parallel()
 	const member = "LEGION-560"
-	unlabelled := rootStep{unlabels: true}
 	for _, tc := range []struct {
 		name   string
 		steps  []rootStep
@@ -104,7 +137,6 @@ func (h *historyRig) runsATreeBeneath(parent string) func() treeRun {
 func TestARemovedLabelEndsATreeBehindAnIssueLegionDoesNotRecord(t *testing.T) {
 	t.Parallel()
 	const unrecorded = "LEGION-569"
-	unlabelled := rootStep{unlabels: true}
 	for name, steps := range map[string][]rootStep{"the label alone": {unlabelled}, "then a backlog": {unlabelled, parkRoot}, "then a done": {unlabelled, otherClose}} {
 		for read, listed := range map[string]bool{"delivered": false, "only in a listing": true} {
 			t.Run(name+", "+read, func(t *testing.T) {
@@ -130,7 +162,7 @@ func TestARemovedLabelEndsATreeBehindAnIssueLegionDoesNotRecord(t *testing.T) {
 	}
 }
 
-func TestARootThatWaitsForItsFirstSlotKeepsItsPlaceWhenItsLabelGoes(t *testing.T) {
+func TestARootThatWaitsForItsFirstSlotIsStoppedWhereItStandsWhenItsLabelGoes(t *testing.T) {
 	t.Parallel()
 	const waiting = "LEGION-571"
 	for read, listed := range map[string]bool{"delivered": false, "only in a listing": true} {
@@ -249,6 +281,41 @@ func TestAListingThatShowsTheLabelGoneAndAParkReleasesOnce(t *testing.T) {
 				}
 				if got := leaves(t, stopped, status, true); !maps.Equal(got, want) {
 					t.Errorf("a listing that shows both changes leaves\n%+v\nwant, as the delivered events leave it,\n%+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAStopOfARootLeavesOneThatAPersonUnlinkedFromItBefore(t *testing.T) {
+	t.Parallel()
+	const unlinked = "LEGION-570"
+	for name, steps := range map[string][]rootStep{"the label alone": {unlabelled}, "then a backlog": {unlabelled, parkRoot}, "then a done": {unlabelled, otherClose}} {
+		for read, deliver := range map[string]func(*historyRig, []intake.IssueHint){
+			"its events arrive late":    func(h *historyRig, late []intake.IssueHint) { h.deliver(late...) },
+			"only its last event":       func(h *historyRig, late []intake.IssueHint) { h.deliver(late[len(late)-1]) },
+			"only listings show a stop": func(*historyRig, []intake.IssueHint) {},
+		} {
+			t.Run(name+", "+read, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, renameOfAFreeRoot)
+				run := h.runsATreeBeneath(xpRoot)
+				h.board.mu.Lock()
+				h.board.issues[unlinked].parent = ""
+				h.board.mu.Unlock()
+				h.board.store(unlinked, "issue.updated", gcPerson, map[string]any{"key": unlinked, "title": unlinked, "rank": "Z", "resolved_repo": gcRepo,
+					"status": "in_progress", "labels": []string{dispatch.LegionLabel}, "changed": []string{"parent"}, "parent": nil})
+				before := run()
+				deliver(h, h.storeAll(steps))
+				for range 2 {
+					h.list(false)
+					h.admit()
+				}
+				if root := h.end(); root.Ends != "stopped" || root.StoppedBy != xpRoot || root.Failing != "" {
+					t.Fatalf("premise: the root that lost its label ends at %+v", root)
+				}
+				if got := run(); got != before || got.Runs != 1 {
+					t.Errorf("the root unlinked before the stop ends at %+v, want it to run on as %+v", got, before)
 				}
 			})
 		}

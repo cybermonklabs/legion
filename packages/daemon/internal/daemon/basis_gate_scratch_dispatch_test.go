@@ -259,7 +259,10 @@ func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, basi
 	posted := len(r.daemonPosts(root.Key))
 	r.patch(root.Key, asPerson, map[string]any{"parent": parent.Key})
 	if !live {
-		r.quiet(root.Key)
+		testwait.Eventually(t, "the record of "+root.Key+" to name "+parent.Key+" as its parent", func() bool {
+			under := r.record(root.Key).Parent
+			return under != nil && *under == parent.Key
+		})
 		return
 	}
 	told := func(line map[string]any) bool { return line["issue"] == root.Key && line["parent"] == parent.Key }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 var linkToATask = rootEdit{name: "a link to a task", field: "parent", after: liveParent, binds: true}
@@ -25,9 +26,13 @@ func TestARootATaskBindsTakesThePersonsStopsAndTodos(t *testing.T) {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			for order := range readOrders {
+				if history.closeUnreadWhereBound && order != "in order" {
+					continue
+				}
+				free := endOfHistory(t, renameOfAFreeRoot, history, order)
 				for _, edit := range append([]rootEdit{{name: "a link from a task to no parent", field: "parent", before: liveParent, bound: true, unbinds: true}}, taskEdits...) {
-					if got, want := endOfHistory(t, edit, history, order), history.endsIn(order); got.Ends != want || got.Failing != "" {
-						t.Errorf("read %s, with %s the root ends at\n%+v\nwant it %s", order, edit.name, got, want)
+					if got, want := endOfHistory(t, edit, history, order), history.endsIn(order); got.Ends != want || got.Failing != "" || got.Kept == free.Kept && got.Carried != free.Carried {
+						t.Errorf("read %s, with %s the root ends at\n%+v\nwant it %s, and as many kept failures carried as with no task,\n%+v", order, edit.name, got, want, free)
 					}
 				}
 			}
@@ -50,7 +55,7 @@ func (unreadableLogBoard) EventsPage(context.Context, string, int64) (dispatch.E
 	return dispatch.EventPage{}, errors.New("the log cannot be read")
 }
 
-func TestADeliveredStopOfARootATaskBindsNeedsNoReadOfItsLog(t *testing.T) {
+func TestTheHandlersTakeAStopOfARootATaskBindsWithoutItsHistory(t *testing.T) {
 	t.Parallel()
 	for name, stop := range map[string]rootStep{"a park": parkRoot, "a move to triage": {status: "triage"}, "the label removed": {unlabels: true}} {
 		for _, root := range []struct {
@@ -79,6 +84,25 @@ func TestADeliveredStopOfARootATaskBindsNeedsNoReadOfItsLog(t *testing.T) {
 				applyFact(t, h.pool, "dispatch", intake.DispatchEventID(hint.Event), prepared, h.w.handlers...)
 				if got := h.end(); got.Ends != root.ends {
 					t.Errorf("after the event of the stop the root ends at\n%+v\nwant it %s", got, root.ends)
+				}
+			})
+		}
+	}
+}
+
+func TestACloseThatAListingShowsIsTakenWhileTheLogCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, closes := range map[string]rootStep{"a person's close": otherClose, "a verified close": verifiedClose} {
+		for _, edit := range []rootEdit{renameOfAFreeRoot, linkUnderALiveTree} {
+			t.Run(name+", "+edit.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				h.w.dispatch = unreadableLogBoard{h.served}
+				h.storeAll([]rootStep{editRoot, closes})
+				h.list(false)
+				h.admit()
+				if got := h.end(); got.Ends != "stopped" || got.Status != record.DoneStatus {
+					t.Errorf("a listing that shows the close while the log is silent leaves %+v, want the root closed", got)
 				}
 			})
 		}

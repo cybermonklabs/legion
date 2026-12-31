@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -262,8 +263,9 @@ func tellsItsParentOnce(t *testing.T, listed bool) {
 	stage := func(name string) {
 		t.Helper()
 		want := before
-		want.Parent, want.ToldParent = record.ParentOf(parent), parent
-		if got, told := r.issue(), outboxWrites(t, r.pool, xpRoot, record.OutboxKindReparentSeed); told != 1 || !reflect.DeepEqual(got, want) {
+		got, told := r.issue(), outboxWrites(t, r.pool, xpRoot, record.OutboxKindReparentSeed)
+		want.Parent, want.ToldParent, want.RowVersion, want.PrioritySeq = record.ParentOf(parent), parent, got.RowVersion, got.PrioritySeq
+		if told != 1 || !reflect.DeepEqual(got, want) {
 			t.Errorf("after %s, %d reads of the new parent are queued, want 1, and the record is\n%+v\nwant\n%+v", name, told, got, want)
 		}
 	}
@@ -303,4 +305,88 @@ func tellsItsParentOnce(t *testing.T, listed bool) {
 	r.read(link)
 	list()
 	stage("a restart, a third delivery and a listing")
+}
+
+func TestTheControllersTodoReopensAVerifiedCloseOnlyStraightFromDone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                  string
+		steps                 []rootStep
+		ends                  string
+		closeUnreadWhereBound bool
+	}{
+		{"straight from done", []rootStep{verifiedClose, controlTodo, editRoot}, "runs", false},
+		{"straight from done, after the edit", []rootStep{verifiedClose, editRoot, controlTodo}, "runs", false},
+		{"after a person's park", []rootStep{verifiedClose, parkRoot, controlTodo, editRoot}, "stopped", false},
+		{"after the controller's own park", []rootStep{verifiedClose, {status: "backlog", session: "ses_controller", role: "controller"}, controlTodo, editRoot}, "stopped", false},
+		{"after a person's in_progress", []rootStep{verifiedClose, begunByPerson, controlTodo, editRoot}, "stopped", true},
+		{"after a session's in_progress", []rootStep{verifiedClose, begunBySome, controlTodo, editRoot}, "stopped", true},
+	} {
+		for _, edit := range slices.Concat([]rootEdit{renameOfAFreeRoot}, linkEdits, taskEdits) {
+			t.Run(tc.name+", "+edit.name, func(t *testing.T) {
+				t.Parallel()
+				for _, order := range []string{"in order", "late", "late, after a listing", "by a listing after each step", "only by listings"} {
+					if tc.closeUnreadWhereBound && (edit.binds || edit.bound) && order != "in order" {
+						continue
+					}
+					if got := endOfHistory(t, edit, rootHistory{steps: tc.steps}, order); got.Ends != tc.ends || got.ClosedOnChecks && got.Generation == 1 != (tc.ends == "stopped") || got.Failing != "" {
+						t.Errorf("read %s, the root ends at\n%+v\nwant it %s", order, got, tc.ends)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAParkedRootWhoseParentAPersonTakesAwayStartsOnTheNextTodo(t *testing.T) {
+	t.Parallel()
+	for _, parent := range []struct{ name, key string }{
+		{"in another project", xpParent},
+		{"in our project with a live tree", liveParent},
+		{"in our project that Legion does not run", idleParent},
+	} {
+		for name, read := range map[string]func(*historyRig){
+			"in order": func(h *historyRig) {
+				h.deliver(h.store(editRoot))
+				h.admit()
+				h.deliver(h.store(todoRoot))
+			},
+			"the removal after the todo": func(h *historyRig) {
+				removal, todo := h.store(editRoot), h.store(todoRoot)
+				h.deliver(todo)
+				h.admit()
+				h.deliver(removal)
+			},
+			"the removal seen only by a listing": func(h *historyRig) {
+				h.store(editRoot)
+				h.list(false)
+				h.admit()
+				h.deliver(h.store(todoRoot))
+			},
+			"the removal never seen": func(h *historyRig) {
+				h.store(editRoot)
+				h.deliver(h.store(todoRoot))
+			},
+			"both seen only by a listing": func(h *historyRig) {
+				h.storeAll([]rootStep{editRoot, todoRoot})
+			},
+		} {
+			t.Run("a parent "+parent.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, rootEdit{field: "parent", before: parent.key})
+				h.deliver(h.store(parkRoot))
+				h.admit()
+				if got := h.end(); got.Ends != "stopped" || got.StoppedBy != xpRoot {
+					t.Fatalf("premise: the park leaves the root at\n%+v", got)
+				}
+				read(h)
+				h.list(false)
+				h.admit()
+				got, kept := h.end(), h.issue().Parent
+				if got.Ends != "runs" || got.Start != "starts" || got.Generation != 2 || got.Failing != "" || kept != nil {
+					t.Errorf("the root ends at\n%+v\nunder %q, want it started once more with no parent", got, intake.ParentKey(kept))
+				}
+			})
+		}
+	}
 }

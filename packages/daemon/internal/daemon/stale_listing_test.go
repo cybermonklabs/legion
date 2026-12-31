@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestAStartNamesARootThatNothingStarts(t *testing.T) {
@@ -61,9 +63,40 @@ func (b *overtakenBoard) ListChildren(ctx context.Context, parent string) ([]dis
 	return children, err
 }
 
+type overtakenSnapshotBoard struct{ *overtakenBoard }
+
+func (b overtakenSnapshotBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := b.overtakenBoard.WorkflowSnapshot(ctx, key)
+	if key == xpRoot && b.overtaken.CompareAndSwap(false, true) {
+		b.newer()
+	}
+	return snapshot, err
+}
+
+func TestAListingOvertakenByANewerLinkLeavesThatLink(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, linkUnderALiveTree)
+	recordOutboxWrites(t, h.pool)
+	board := &overtakenBoard{historyBoard: h.served}
+	board.newer = func() {
+		h.edit = rootEdit{field: "parent", after: idleParent}
+		h.deliver(h.store(editRoot))
+	}
+	h.w.dispatch, h.queue.client = board, overtakenSnapshotBoard{board}
+	h.store(editRoot)
+	h.list(false)
+	if !board.overtaken.Load() {
+		t.Fatal("premise: the listing read no workflow of the root, so no event came between")
+	}
+	told := outboxWrites(t, h.pool, xpRoot, record.OutboxKindReparentSeed)
+	if got := h.issue(); intake.ParentKey(got.Parent) != idleParent || got.ToldParent != "" || told != 0 {
+		t.Fatalf("the older listing leaves the root under %q, told of %q with %d notices, want it under %s and no notice of its older parent",
+			intake.ParentKey(got.Parent), got.ToldParent, told, idleParent)
+	}
+}
+
 func TestAStopFromAListingLeavesTheRunOfATodoTakenMeanwhile(t *testing.T) {
 	t.Parallel()
-	unlabelled, relabelled := rootStep{unlabels: true}, rootStep{labels: true}
 	for _, tc := range []struct {
 		name         string
 		shown, newer []rootStep

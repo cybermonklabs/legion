@@ -357,7 +357,7 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 		}
 	}
 	retitleWaiting := retitled(intake.DispatchIssue{Key: queued, Rank: "A", TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 3}})
-	retitle := retitled(intake.DispatchIssue{Key: carried, Parent: ended, Rank: "B"})
+	retitle := retitled(intake.DispatchIssue{Key: carried, Parent: ended, Rank: "B", TaskRootHistory: &intake.TaskRootHistoryRead{After: 2, Through: 3}})
 	question := &record.RootAsk{Issue: queued, Ask: "ask-old", Kind: record.AskQuestion, Open: true, Seq: 10, WaitingOn: "human", WaitingOnSeq: 10, ByTree: true}
 	pending := record.DesignGate{Issue: queued, Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 3, Basis: &record.GateBasis{Issue: pendingAncestor,
 		ArtifactID: pendingAncestorDoc, Version: 4, Session: treeArchitect.ID, RegisteredAt: fixedNow, Pending: &record.PendingBasis{Ask: pendingAsk}}}
