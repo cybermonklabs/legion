@@ -298,12 +298,18 @@ func (b *liveDispatch) show(key, status string) {
 	b.place(key, status, "", true)
 }
 
+// place stands key at status under parent, handed to Legion or not. A status that makes a held issue done is its
+// close, which the board stores and publishes for a child a task plan delegates to (closeDelegatedChildLocked).
 func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	held := b.issues[key]
+	held, existed := b.issues[key]
+	closes := existed && held.status != record.DoneStatus && status == record.DoneStatus
 	held.status, held.parent, held.handed = status, parent, handed
 	b.issues[key] = held
+	if closes {
+		b.closeDelegatedChildLocked(key)
+	}
 }
 
 // create holds a new issue as Dispatch does. Dispatch numbers an issue's first event, its
