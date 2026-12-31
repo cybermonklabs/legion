@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -1125,7 +1126,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	d := startTaggedRole(t, database, "past-d", "worker", options)
 	d.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 
-	step := keywordFillStepper(t, database)
+	step := keywordFillStepper(t, database, "past-c")
 	var comment model.Comment
 	if err := json.Unmarshal(a.call(t, http.MethodPost, "/api/v1/issues/"+textversionstest.Issue+"/comments",
 		`{"body":"The signing keys of region 9 rotate on Monday."}`, http.StatusCreated), &comment); err != nil {
@@ -1429,7 +1430,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
 	github, webhook := takeoverGitHub(t, architecture.server.URL)
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, SettleDelay: time.Hour}
 	a := startTaggedRole(t, database, "takeover-a", "api,rooms", options)
 	a.waitHealthy(t)
 	roleProcessID(t, a)
@@ -1747,7 +1748,9 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 		return countLease(p, leaseRan, row.name) > 0
 	})
 	before := countLease(p, leaseRan, row.name)
-	if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
+	if row.wake == events.EventsChannel {
+		commitUnownedEvent(testwait.Context(r.t), r.t, r.database)
+	} else if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
 		r.t.Fatalf("wake %s: %v", row.name, err)
 	}
 	testwait.Eventually(r.t, row.name+" pass after the wake", func() bool {
@@ -2751,6 +2754,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
+	r.exec(`alter index search_items_bm25_message reset (compaction)`)
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
@@ -3371,7 +3375,7 @@ func (r *workerAloneRig) checkGitHubReads() {
 		answer := r.p.readHealthz(r.t, r.ctx)
 		read := answer.reads["architecture_import"]
 		return answer.status == http.StatusOK && read.State == "failed" &&
-			read.Cause != nil && *read.Cause == "the worker-alone stored failure"
+			read.Cause != nil && *read.Cause == githubreads.PublicCause("the worker-alone stored failure")
 	})
 }
 
@@ -4802,7 +4806,8 @@ func awaitTwoLoadReadsOfEachFill(t *testing.T, database *store.Store, p *dispatc
 	seen := map[string][]time.Time{sessionName(t, p, tag): nil, sessionName(t, p, tag+"/dispatch-leases"): nil}
 	testwait.Until(t, "the keyword fill and the BM25 fill to read the database load two more times each", func() (map[string][]time.Time, bool) {
 		rows, err := database.Pool.Query(t.Context(), `select application_name, max(query_start) from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and query = $2
+			where datname = current_database() and application_name = any($1)
+			  and query = left($2, (select setting::int - 1 from pg_settings where name = 'track_activity_query_size'))
 			group by application_name`, slices.Collect(maps.Keys(seen)), textversions.LoadSignalStatement)
 		if err != nil {
 			t.Fatalf("read when the fills last read the load: %v", err)
@@ -4985,7 +4990,7 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	owesBM25Counts(t, database)
 	owesLongBM25Comments(t, database, "bm25-load-01", "bm25-load-02", "bm25-load-03")
 	ids := writeKeywordFillComments(t, database, 2000)
-	step := keywordFillStepper(t, database)
+	step := keywordFillStepper(t, database, tag)
 	gate, blocker := lockBM25Comment(t, database, "bm25-load-02")
 	p := startTaggedRole(t, database, tag, "worker", dispatchOptions{
 		Env: map[string]string{"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8"},
@@ -5115,7 +5120,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		textversionstest.SeedIssue(t, database)
 		ids := writeKeywordFillComments(t, database, 4000)
 		writes := recordKeywordFillWrites(t, database)
-		step := keywordFillStepper(t, database)
+		step := keywordFillStepper(t, database, "fill-take-c")
 		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
 		c.waitHealthy(t)
 		first := keywordFillHolder(t, c)

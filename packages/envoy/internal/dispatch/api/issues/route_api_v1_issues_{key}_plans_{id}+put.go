@@ -21,10 +21,25 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"where place starts at 1. An empty list means none; an omitted needs or attesters list reads back as null. " +
 		"A newer version replaces the plan; a write of the same version can fill missing attesters and block identities without overwriting held values. " +
 		"A default plan counts as version 0. The first write sets the generation. An unchanged write appends nothing. " +
-		"A plan that lists tasks gives each task a role instead of steps. The proven daemon of the issue's project selects this plan. " +
+		"A plan that lists tasks gives each task a role instead of steps. Before Dispatch records the issue's plan task, only the issue's proven " +
+		"daemon selects it, naming no plan_attempt (403 ROLE_HOLDER_FORBIDDEN if it names one), and Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the task's current " +
+		"holder can: the holding team's " +
+		"proven daemon, relaying the current plan_attempt and architect_session, or that architect's own proven session in the holding " +
+		"team's project. The holding team needs a proven current architect and, when it is this issue's own team, an active Legion issue; " +
+		"a team of another issue needs its run's current plan grant on its own active issue. " +
+		"After the record, a 409 STATE_STALE from the plan task's custody check means the custody that the write names or that " +
+		"Dispatch read is not current, for example while the plan task has no current holder or when plan_attempt names another " +
+		"attempt: read the plan task again before you retry. Its 403 ROLE_HOLDER_FORBIDDEN means the writer does not act for the plan " +
+		"task's current holder, or that holder cannot write the plan now, for example when the issue's own daemon writes, with no " +
+		"plan_attempt or the current one, while another project's team holds the plan task under the plan grant it recorded. " +
 		"It may name the plan group, task placement and attestations, and archives for removed work. " +
-		"A plan that lists steps cannot replace the selected task plan. A dependency graph that changed during selection must be read again. " +
-		"The actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
+		"A first plan of tasks in the owner-alone plan group must be a default plan that the issue's proven daemon writes: " +
+		"once the route's other checks admit a write, any other is 403 ROLE_HOLDER_FORBIDDEN. " +
+		"A plan that lists steps cannot replace the selected task plan. A 409 STATE_STALE from the graph check means the selected plan or " +
+		"its task graph changed while the write was being selected: read the plan again. A write of a plan of tasks can also be 409 " +
+		"STATE_STALE when evidence that it checks again changed while the write was being selected: the issue repository that a task's " +
+		"pull request inherits, the head or branch of a task's pull request, or the issue that gets a removed task's notice. " +
+		"For a plan that lists steps, the actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
 		"of another project with legion-status. A credential with no proven session and no person may name the issue project's daemon. " +
 		"A person or a broker session without legion-status cannot write (403 STEP_WRITER). " +
 		planEventText + " Returns the stored plan with 200. " +

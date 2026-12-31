@@ -169,13 +169,18 @@ func holdersOf(answer native.RoleHoldersAnswer) map[string]string {
 	return held
 }
 
-func (p speaker) sends(t *testing.T, id string, role rolelease.Role, fields map[string]any) native.RoleSendAnswer {
+func (p speaker) request(t *testing.T, id string, role rolelease.Role, fields map[string]any) native.RoleSendRequest {
 	t.Helper()
 	stated := map[string]any{"topic": contracts.RoleTopicPrefix + role.Key(), "source_session": nil}
 	maps.Copy(stated, fields)
 	request := sendOf(t, id, native.CanonicalScope{}, stated)
 	request.Role, request.Project, request.Projects, request.Authority = role.Name, role.Project, nil, p.authority
-	answer := p.send(t, request)
+	return request
+}
+
+func (p speaker) sends(t *testing.T, id string, role rolelease.Role, fields map[string]any) native.RoleSendAnswer {
+	t.Helper()
+	answer := p.send(t, p.request(t, id, role, fields))
 	require.Empty(t, answer.code, "%+v", answer)
 	return answer.RoleSendAnswer
 }
@@ -689,6 +694,32 @@ func TestAnUnnamedSendIsStoredOnceAndReadByTheHolder(t *testing.T) {
 	require.Equal(t, []string{first.EventID, "read this", ""}, []string{item.EventID, item.PayloadSummary, item.SourceSession})
 	require.Nil(t, item.Sender, "the message names a session that did not send it")
 	require.Contains(t, scrape(t, s.base), seriesOf("unnamed", "delivered", "")+"2\n")
+}
+
+func TestASendThatAListenerPassesOnMeetsTheRulesOfEverySend(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, hub := acme("reviewer"), s.listener(t, hubListener)
+	s.seen(t, "ses_a", "p1")
+	hub.forSession("ses_a", named("ACME")).takes(t, role)
+	for kind, through := range map[string]speaker{
+		native.RoleCallerSession: hub.forSession("ses_b", named("ACME")),
+		native.RoleCallerUnnamed: hub.naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerUnnamed, Identity: native.RoleUnnamedIdentity, Scope: public(native.RoleUnverified)}),
+	} {
+		before := s.written(t)[native.RoleMailboxStream]
+		steers := through.sends(t, "publish.steer."+kind, role, map[string]any{"payload": `{"delivery":{"mode":"steer"}}`})
+		require.Equal(t, []string{native.RoleSendOutcomeRefused, native.RoleSendRefusalForbiddenMode}, []string{steers.Outcome, steers.Reason}, "a mode that the holder does not take, from a caller of kind %s", kind)
+
+		request := through.request(t, "publish.twice."+kind, role, nil)
+		request.Envelope = append([]byte(`{"payload_summary":"read that",`), request.Envelope[1:]...)
+		twice := through.send(t, request)
+		require.Equal(t, "400", twice.code, "a field that stands twice, from a caller of kind %s: %+v", kind, twice)
+		require.Contains(t, twice.text, "the envelope states a field in two ways")
+		require.Equal(t, before, s.written(t)[native.RoleMailboxStream], "a refused message is stored")
+
+		plain := through.sends(t, "publish.plain."+kind, role, nil)
+		require.Equal(t, native.RoleSendOutcomeDelivered, plain.Outcome, "%+v", plain)
+	}
 }
 
 func answersQuestions(t *testing.T, conn *nats.Conn, answer func(question *nats.Msg) []byte) <-chan native.RolePassRead {

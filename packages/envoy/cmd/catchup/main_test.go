@@ -142,7 +142,7 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 	listed, err := os.ReadFile(file)
 	require.NoError(t, err)
 	require.Equal(t, strings.TrimSpace(string(listed)), strings.Join(served, "\n"),
-		"go test -run '^TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops$' ./cmd/catchup/ -update writes the list again")
+		"go test $(scripts/nats-server-stamp.sh) -run '^TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops$' ./cmd/catchup/ -update writes the list again")
 
 	stop()
 	require.Zero(t, testwait.Receive(t, "the program to stop", code), "its log:\n%s", logs)

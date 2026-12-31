@@ -6,8 +6,8 @@ import {
   conversationViewsDrawn,
   holdsNodes,
   holdsRequirement,
-  holdsSpecDocument,
   holdsWork,
+  isWritten,
   type TreeIssue,
   type TreeViewsDrawn,
   threadsShown,
@@ -32,12 +32,17 @@ export interface ConversationPage {
   readonly threads: boolean | undefined;
   readonly tree: boolean | undefined;
   readonly views: TreeViewsDrawn;
+  readonly works: boolean;
+  readonly written: boolean;
 }
 
 export function useConversationPage(
   issueKey: string,
   issue: TreeIssue | undefined,
-  spec: Artifact | undefined,
+  documents: {
+    readonly spec: Artifact | undefined;
+    readonly verification: Artifact | undefined;
+  },
   search: string
 ): ConversationPage {
   const asked = useConversationAsked(search);
@@ -54,10 +59,10 @@ export function useConversationPage(
   });
   const unfilled = filled.isError && filled.data === undefined;
   const answered = conversationTreeAnswered(asked, issue, works, filled.data, unfilled);
-  const specHeld = holdsSpecDocument(spec);
+  const written = isWritten(documents.spec, documents.verification);
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
-    enabled: specHeld && (asked === "tree" || (asked === undefined && works)),
+    enabled: written && (asked === "tree" || (asked === undefined && works)),
     refetchOnMount: false,
     refetchOnWindowFocus: false,
     select: holdsRequirement,
@@ -66,7 +71,9 @@ export function useConversationPage(
   return {
     threads: threadsShown(search, answered),
     tree: answered,
-    views: conversationViewsDrawn(asked, works, specHeld, read.data, failed),
+    views: conversationViewsDrawn(asked, answered, works, written, read.data, failed),
+    works,
+    written,
   };
 }
 
