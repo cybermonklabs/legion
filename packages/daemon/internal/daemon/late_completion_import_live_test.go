@@ -495,7 +495,7 @@ func (r *lateCompletionLive) retainedLaunchOf(held api.OperatorClaim) retainedLa
 	var served *dispatch.TaskImportAttempt
 	for i := range input.Attempts {
 		if slices.ContainsFunc(input.Attempts[i].Launches, func(l dispatch.TaskImportLaunch) bool {
-			return !l.Retired && l.Session == held.Session && l.Number == held.Generation && l.Agent == string(token)
+			return !l.Retired && l.Session == held.Session && uint64(l.Number) == held.Generation && l.Agent == string(token)
 		}) {
 			served = &input.Attempts[i]
 			break
@@ -519,7 +519,7 @@ func (r *lateCompletionLive) retainedLaunchOf(held api.OperatorClaim) retainedLa
 	view := r.workflowView()
 	attempt, found := taskAttemptOf(view, served.ID)
 	if !found || !attempt.Current || !slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
-		return l.Session == held.Session && l.Number == held.Generation && l.Agent == string(token) && !l.Retired
+		return l.Session == held.Session && uint64(l.Number) == held.Generation && l.Agent == string(token) && !l.Retired
 	}) {
 		t.Fatalf("Dispatch holds %+v for attempt %s of %s, want the current attempt whose launch is the implementer's registered session %q at process generation %d",
 			attempt, served.ID, r.key, held.Session, held.Generation)

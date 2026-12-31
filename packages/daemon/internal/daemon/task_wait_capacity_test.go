@@ -538,27 +538,27 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 	parked := create("Parked test task", root, "backlog")
 	idle := create("No selected work", root, "in_progress")
 	client := typedPlanDispatchClient(t, cfg)
-	plan := func(issue string, tasks ...dispatch.WorkflowTask) {
+	plan := func(issue string, tasks ...report.PlanTaskInput) {
 		t.Helper()
-		if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
-			Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+		if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), report.PlanWrite{
+			Generation: new(int64(1)), Source: new("default"), PlanGroup: "owner", Tasks: tasks,
 		}); err != nil {
 			t.Fatalf("select plan for %s: %v", issue, err)
 		}
 	}
 	at, returningRole := phase.Testing, claim.RoleTester
 	for _, key := range []string{returned, fresh, parked} {
-		task := dispatch.WorkflowTask{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)}
+		task := report.PlanTaskInput{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: &[]string{}, Merges: new(false)}
 		if rankCase == nativeMergerReturns && key == returned {
 			at, returningRole = phase.Merging, claim.RoleMerger
 			task.Role, task.Type, task.Agent = string(returningRole), "merge", "merger"
 		}
 		plan(key, task)
 	}
-	var delegates []dispatch.WorkflowTask
+	var delegates []report.PlanTaskInput
 	for i, key := range []string{returned, fresh, parked, idle} {
-		delegates = append(delegates, dispatch.WorkflowTask{ID: "child-" + string(rune('a'+i)), ChildIssue: key,
-			Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)})
+		delegates = append(delegates, report.PlanTaskInput{ID: "child-" + string(rune('a'+i)), ChildIssue: key,
+			Role: "implementer", Type: "implementation", Needs: &[]string{}, Merges: new(false)})
 	}
 	plan(root, delegates...)
 	retained := func(key, status string, stands phase.Phase) record.Issue {
@@ -930,19 +930,19 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		t.Fatal(err)
 	}
 	cfg.DispatchURL = front.URL
-	var tasks []dispatch.WorkflowTask
+	var tasks []report.PlanTaskInput
 	for _, id := range []string{"a", "b", "c", "prerequisite"} {
-		task := dispatch.WorkflowTask{ID: id, Role: "tester", Type: "testing", Agent: "tester-" + id, Needs: []string{}, Merges: new(false)}
+		task := report.PlanTaskInput{ID: id, Role: "tester", Type: "testing", Agent: "tester-" + id, Needs: &[]string{}, Merges: new(false)}
 		if id == "c" {
-			task.Needs = []string{"prerequisite"}
+			task.Needs = &[]string{"prerequisite"}
 		}
 		if id == "prerequisite" {
 			task.Role, task.Type, task.Agent = "planner", "planning", "planner"
 		}
 		tasks = append(tasks, task)
 	}
-	if _, err := client.PutTaskPlan(ctx, issue.Key, workflow.PlanID(issue.Key, 1), dispatch.TaskPlanWrite{
-		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+	if _, err := client.PutTaskPlan(ctx, issue.Key, workflow.PlanID(issue.Key, 1), report.PlanWrite{
+		Generation: new(int64(1)), Source: new("default"), PlanGroup: "owner", Tasks: tasks,
 	}); err != nil {
 		t.Fatal(err)
 	}

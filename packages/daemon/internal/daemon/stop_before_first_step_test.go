@@ -89,7 +89,7 @@ func TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch(t *testing.T) {
 			attempt, ok := taskAttemptOf(before, start.Run)
 			_, agent, named := worker.token.Cut()
 			if !ok || !named || !slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
-				return launch.Number == start.Launch && launch.Session == worker.session && launch.Agent == string(agent)
+				return uint64(launch.Number) == start.Launch && launch.Session == worker.session && launch.Agent == string(agent)
 			}) {
 				t.Fatalf("the Dispatch workflow lacks the original launch, session and agent: %+v", attempt)
 			}

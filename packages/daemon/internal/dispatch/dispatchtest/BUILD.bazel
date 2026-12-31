@@ -5,5 +5,8 @@ go_library(
     srcs = ["dispatchtest.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/envoy/dispatchwire"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
+    ],
 )

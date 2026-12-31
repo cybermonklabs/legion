@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -38,7 +41,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
 				Issue: issue, Project: "LEGION", Open: true,
-				Plan:     &dispatch.WorkflowPlan{ID: "authored", Generation: 1, Group: "owner"},
+				Plan:     &dispatch.WorkflowPlan{ID: "authored", Generation: 1, PlanGroup: "owner"},
 				PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: attempt},
 				Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue}},
 			})
@@ -96,7 +99,7 @@ func TestRegisterTaskPlanRelaysDocumentReferences(t *testing.T) {
 	const issue = "LEGION-208"
 	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
 	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
-		issue: {Issue: issue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, Group: "owner"}},
+		issue: {Issue: issue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, PlanGroup: "owner"}},
 	}, "")
 	seedTree(t, h, issue, "LEGION-209")
 	documents.documents[planDoc] = issue
@@ -143,8 +146,8 @@ func TestRegisterTaskPlanRelaysDocumentReferences(t *testing.T) {
 				t.Fatalf("Dispatch got %+v, want prepare and work", got.Tasks)
 			}
 			task := got.Tasks[1]
-			if !slices.Equal(task.Needs, tc.needs) || task.ChildIssue != tc.child {
-				t.Fatalf("Dispatch got needs %q and child %q, want needs %q and child %q", task.Needs, task.ChildIssue, tc.needs, tc.child)
+			if task.Needs == nil || !slices.Equal(*task.Needs, tc.needs) || task.ChildIssue != tc.child {
+				t.Fatalf("Dispatch got needs %v and child %q, want needs %q and child %q", task.Needs, task.ChildIssue, tc.needs, tc.child)
 			}
 		})
 	}
@@ -217,7 +220,7 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 	for _, tc := range cases {
 		snapshot := dispatch.WorkflowSnapshot{
 			Issue: tc.issue, Project: tc.project, Open: true, Status: "backlog", Revision: 42,
-			Plan:     &dispatch.WorkflowPlan{ID: selected, Generation: 7, Group: "owner-alone"},
+			Plan:     &dispatch.WorkflowPlan{ID: selected, Generation: 7, PlanGroup: "owner-alone"},
 			PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: attempt, TeamRun: teamRun},
 			Attempts: []dispatch.WorkflowAttempt{{
 				ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: team, TeamProject: "LEGION", TeamRun: teamRun,
@@ -261,8 +264,8 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 			if path := "/api/v2/issues/" + tc.issue + "/plans/" + tc.planID; got.path != path {
 				t.Errorf("Dispatch got path %q, want %q", got.path, path)
 			}
-			if got.Generation != tc.generation || got.Group != tc.group || got.Source != "owner" ||
-				got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 1 {
+			if uint64(*got.Generation) != tc.generation || got.PlanGroup != tc.group || *got.Source != "owner" ||
+				got.ArtifactID == nil || *got.ArtifactID != planDoc || got.Version == nil || *got.Version != 1 {
 				t.Error("Dispatch did not get the source plan's generation, group and document version")
 			}
 			if got.PlanAttempt != attempt || got.ArchitectSession != architect.session {
@@ -304,7 +307,7 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 	for _, issue := range []string{parent, child, unheldParent, unheldChild, quietChild} {
 		snapshot := dispatch.WorkflowSnapshot{
 			Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Revision: 42,
-			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: treeGeneration, Group: "owner", Tasks: selectedTasks[issue]},
+			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: treeGeneration, PlanGroup: "owner", Tasks: selectedTasks[issue]},
 		}
 		if attempt := attempts[issue]; attempt != "" {
 			snapshot.PlanTask = &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: attempt, TeamRun: teamRun}
@@ -382,7 +385,7 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
 		issue: {
 			Issue: issue, Project: "LEGION", Open: true,
-			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, Group: "owner",
+			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, PlanGroup: "owner",
 				Source: "owner", ArtifactID: &artifact, Version: &positionalVersion},
 		},
 	}, "")
@@ -415,7 +418,7 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 			}
 			got := requireTaskPlanWrite(t, writes)
 			if got.path != "/api/v2/issues/"+issue+"/plans/"+selected ||
-				got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 2 || got.Generation != 1 {
+				got.ArtifactID == nil || *got.ArtifactID != planDoc || got.Version == nil || *got.Version != 2 || *got.Generation != 1 {
 				t.Fatalf("Dispatch got the wrong selected plan or document version: %s %s", got.path, got.body)
 			}
 			var wire map[string]json.RawMessage
@@ -460,7 +463,7 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 }
 
 type taskPlanWireWrite struct {
-	dispatch.TaskPlanWrite
+	report.PlanWrite
 	Actor struct{ ID string } `json:"actor"`
 	path  string
 	body  json.RawMessage
@@ -538,12 +541,13 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 				_ = json.NewEncoder(w).Encode(Failure{Code: "RUN_REPORT_CONFLICT", Error: "the run or launch is not current"})
 				return
 			}
-			if got.PlanDocument == nil {
+			if got.ArtifactID == nil || got.Version == nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{
-				ID: id, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
+				ID: id, Generation: *got.Generation, PlanGroup: got.PlanGroup, ArtifactID: got.ArtifactID, Version: got.Version,
+				Tasks: dispatchtest.SelectedTasks(got.Tasks),
 			})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)

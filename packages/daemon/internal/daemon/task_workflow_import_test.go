@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -54,7 +55,7 @@ func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(imported.Attempts) != 0 || imported.Plan == nil || len(imported.Plan.Tasks) != 2 ||
-		!slices.Equal(imported.Plan.Tasks[1].Needs, []string{"a"}) {
+		!slices.Equal(orZero(imported.Plan.Tasks[1].Needs), []string{"a"}) {
 		t.Fatalf("expected the carried dependency without an earlier attempt, got %+v", imported)
 	}
 	payload, err := json.Marshal(imported)
@@ -118,7 +119,7 @@ func TestTaskWorkflowImportCarriesAnEarlierMergeOnceAndItsDeliveryAsDone(t *test
 			if !bytes.Equal(first, second) {
 				t.Fatalf("a second conversion of the same stage changed the import:\n%s\n%s", first, second)
 			}
-			var mergers []dispatch.TaskImportPlanTask
+			var mergers []dispatch.WorkflowTask
 			if imported.Plan != nil {
 				for _, task := range imported.Plan.Tasks {
 					if task.Role == "merger" {
@@ -340,12 +341,12 @@ func TestTaskWorkflowImportKeepsCompletedPlannerHandoff(t *testing.T) {
 				!r.Facts.SameAs(report.Facts{Summary: "planned", Body: body}) {
 				t.Fatalf("the original planner did not retain its non-commit completion: attempt %+v, report %+v", attempt, r)
 			}
-			if len(attempt.Launches) != 1 || attempt.Launches[0].Number != row.launch || attempt.Launches[0].Session != session ||
+			if len(attempt.Launches) != 1 || uint64(attempt.Launches[0].Number) != row.launch || attempt.Launches[0].Session != session ||
 				!attempt.Launches[0].Retired || row.bound != "" && attempt.Launches[0].BindingID != binding ||
 				len(source.processes(issue, imported)) != 0 {
 				t.Fatalf("the completed planner gained live launch authority or lost its launch identity: %+v", attempt.Launches)
 			}
-			if imported.Plan == nil || len(imported.Plan.Tasks) != 2 || !slices.Equal(imported.Plan.Tasks[1].Needs, []string{"planning"}) {
+			if imported.Plan == nil || len(imported.Plan.Tasks) != 2 || !slices.Equal(orZero(imported.Plan.Tasks[1].Needs), []string{"planning"}) {
 				t.Fatalf("the native implementer lost its dependency on the planner: %+v", imported.Plan)
 			}
 		})
@@ -378,7 +379,7 @@ func TestTaskWorkflowImportKeepsOnlyTheRecordedOwnerAloneAssignment(t *testing.T
 				t.Fatal(err)
 			}
 			imported, err := convertTaskWorkflow("LEGION-209", stage, id, source, nil)
-			if err != nil || imported.Plan == nil || imported.Plan.Group != tc.group || len(imported.Plan.Tasks) != 2 {
+			if err != nil || imported.Plan == nil || imported.Plan.PlanGroup != tc.group || len(imported.Plan.Tasks) != 2 {
 				t.Fatalf("imported plan = %+v (%v), want fixed tasks with recorded group %q", imported.Plan, err, tc.group)
 			}
 		})
@@ -794,29 +795,33 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	}
 }
 
+func importedLaunch(launch dispatch.TaskImportLaunch) dispatch.WorkflowLaunch {
+	return dispatch.WorkflowLaunch{
+		Number: launch.Number, Session: launch.Session, Retired: launch.Retired, Agent: launch.Agent, Placement: launch.Placement, BindingID: launch.BindingID,
+	}
+}
+
 func importedWorkflowReadback(issue, project string, input dispatch.TaskWorkflowImport) dispatch.WorkflowSnapshot {
-	plan := input.Plan.WorkflowPlan
+	plan := input.Plan.PlanRecord
 	if input.Plan.ProductionCheckRole != nil {
 		plan.ProductionCheckRole = *input.Plan.ProductionCheckRole
 	}
 	plan.Tasks = make([]dispatch.WorkflowTask, 0, len(input.Plan.Tasks))
 	definitions := make(map[string]dispatch.WorkflowTask, len(input.Plan.Tasks))
 	for _, task := range input.Plan.Tasks {
-		definition := task.WorkflowTask
-		definition.Text = task.Text
-		definitions[task.ID] = definition
-		plan.Tasks = append(plan.Tasks, definition)
+		definitions[task.ID] = task
+		plan.Tasks = append(plan.Tasks, task)
 	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: 1, Plan: &plan}
 	for _, saved := range input.Attempts {
 		attempt := dispatch.WorkflowAttempt{
 			ID: saved.ID, Task: saved.Task, TeamRun: saved.TeamRun, PlanID: plan.ID,
-			Definition: definitions[saved.Task], Current: saved.Current, Previous: saved.Previous, Inputs: saved.Inputs,
+			Definition: dispatchtest.AttemptTask(definitions[saved.Task]), Current: saved.Current, Previous: saved.Previous, Inputs: saved.Inputs,
 			PreparedPlacement: saved.PreparedPlacement, LegacyReviewID: saved.LegacyReviewID,
-			Report: saved.Report, Decision: saved.Decision, CheckSerial: saved.CheckSerial,
+			Report: saved.Report, Decision: report.TaskDecision(saved.Decision), CheckSerial: saved.CheckSerial,
 		}
 		for _, launch := range saved.Launches {
-			attempt.Launches = append(attempt.Launches, launch.WorkflowLaunch)
+			attempt.Launches = append(attempt.Launches, importedLaunch(launch))
 		}
 		snapshot.Attempts = append(snapshot.Attempts, attempt)
 	}

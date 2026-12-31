@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -654,7 +656,7 @@ func (b *childArchitectBoard) OutsideTaskGrants(context.Context, string) ([]disp
 	return nil, nil
 }
 
-func (b *childArchitectBoard) PutTaskPlan(_ context.Context, issue, id string, _ dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (b *childArchitectBoard) PutTaskPlan(_ context.Context, issue, id string, _ report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	return dispatch.WorkflowPlan{}, fmt.Errorf("the rig's Dispatch takes no task plan, here %s of %s", id, issue)
 }
 

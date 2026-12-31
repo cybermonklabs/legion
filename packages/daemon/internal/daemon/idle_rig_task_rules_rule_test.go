@@ -22,7 +22,7 @@ import (
 func TestTheIdleRigsDispatchFakeHoldsDispatchsTaskLaunchRules(t *testing.T) {
 	t.Parallel()
 	launch := func(number uint64, retired bool, binding string) dispatch.WorkflowLaunch {
-		return dispatch.WorkflowLaunch{Number: number, Retired: retired, BindingID: binding}
+		return dispatch.WorkflowLaunch{Number: int64(number), Retired: retired, BindingID: binding}
 	}
 	t.Run("a bind", func(t *testing.T) {
 		t.Parallel()

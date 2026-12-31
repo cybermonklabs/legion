@@ -58,11 +58,11 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]string{"default_repository": repo.name}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	roles := stepplan.BuiltinRoles()
-	tasks := make([]dispatch.WorkflowTask, 0, 3)
+	tasks := make([]report.PlanTaskInput, 0, 3)
 	for _, role := range []string{"implementer", "tester", "reviewer"} {
-		task := dispatch.WorkflowTask{ID: role, Role: role, Type: string(roles[role].Type), Agent: role, Needs: []string{}, Merges: new(false)}
+		task := report.PlanTaskInput{ID: role, Role: role, Type: string(roles[role].Type), Agent: role, Needs: &[]string{}, Merges: new(false)}
 		if role != "implementer" {
-			task.Needs = []string{"implementer"}
+			task.Needs = &[]string{"implementer"}
 			task.Attests = []string{"implementer"}
 		}
 		if role == "reviewer" && assignedReview {
@@ -70,8 +70,8 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 		}
 		tasks = append(tasks, task)
 	}
-	if selected, err := client.PutTaskPlan(t.Context(), issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
-		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+	if selected, err := client.PutTaskPlan(t.Context(), issue, workflow.PlanID(issue, 1), report.PlanWrite{
+		Generation: new(int64(1)), Source: new("default"), PlanGroup: "owner", Tasks: tasks,
 	}); err != nil || len(selected.Tasks) != len(tasks) {
 		t.Fatalf("select the implementation and its two checks for %s: plan %+v, error %v", issue, selected, err)
 	}
@@ -120,13 +120,13 @@ func firstMessageImplementationReport(t *testing.T, r *rig, client *dispatch.HTT
 		if err != nil {
 			t.Fatalf("read the saved launch: %v", err)
 		}
-		if !found || local.Launch != launch.Number || local.Session != launch.Session {
+		if !found || local.Launch != uint64(launch.Number) || local.Session != launch.Session {
 			return false
 		}
 		binding = local.BindingID
 		return binding != ""
 	})
-	return attempt, report.Submission{Launch: launch.Number, BindingID: binding, Session: launch.Session,
+	return attempt, report.Submission{Launch: uint64(launch.Number), BindingID: binding, Session: launch.Session,
 		Facts: report.Facts{Summary: "Implemented and ready for the checks.", Commit: head,
 			Body: fmt.Sprintf(`{"head":%q,"note":"Check the work at this revision."}`, head)}}
 }

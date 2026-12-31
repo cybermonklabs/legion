@@ -84,7 +84,7 @@ func taskWaitLaunchCurrent(snapshot dispatch.WorkflowSnapshot, launch store.Save
 			continue
 		}
 		last := attempt.Launches[len(attempt.Launches)-1]
-		return last.Number == launch.Launch && !last.Retired && last.Session == launch.Session
+		return uint64(last.Number) == launch.Launch && !last.Retired && last.Session == launch.Session
 	}
 	return false
 }

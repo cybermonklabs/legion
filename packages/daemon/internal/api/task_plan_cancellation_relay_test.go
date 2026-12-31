@@ -30,7 +30,7 @@ func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issue+"/workflow":
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
-				Plan: &dispatch.WorkflowPlan{ID: planID, Generation: 1, Group: "owner"}})
+				Plan: &dispatch.WorkflowPlan{ID: planID, Generation: 1, PlanGroup: "owner"}})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+issue+"/plans/"+planID:
 			var got struct {
 				ArtifactID    string                  `json:"artifact_id"`
@@ -64,7 +64,7 @@ func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
 				return
 			}
 			recorded = &request
-			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: planID, Generation: 1, Group: "owner",
+			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: planID, Generation: 1, PlanGroup: "owner",
 				ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks})
 		default:
 			t.Errorf("unexpected Dispatch route %s %s", r.Method, r.URL.Path)

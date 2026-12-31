@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -70,7 +71,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
-	work := dispatch.WorkflowTask{ID: unrelated, Role: "reviewer", Agent: agent, Needs: []string{"input"}}
+	work := dispatch.WorkflowTask{ID: unrelated, Role: "reviewer", Agent: agent, Needs: &[]string{"input"}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 6,
 		Admission: dispatch.WorkflowAdmission{Eligible: true},
 		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", ProductionCheckRole: "tester", Tasks: []dispatch.WorkflowTask{
@@ -86,7 +87,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 			{ID: "source-attempt", TaskKey: "source", Current: true, PassStands: true, Delivered: true},
 			{ID: "input-attempt", TaskKey: "input", Current: true},
 			{ID: custodyTestAttempt, TaskKey: production, TeamRun: team, Current: true, Inputs: []dispatch.WorkflowInput{{Attempt: "source-attempt"}},
-				Definition: dispatch.WorkflowTask{ID: production, Role: "tester", Type: "production"},
+				Definition: report.AttemptPlanTask{ID: production, Role: "tester", Type: "production"},
 				Launches:   []dispatch.WorkflowLaunch{{Number: 1, Session: "pending-production-tester"}}},
 		},
 	}
@@ -116,7 +117,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	snapshot.Tasks[3] = dispatch.WorkflowTaskSlot{ID: unrelated, Key: unrelated, Role: "reviewer", TeamRun: team,
 		Attempt: unrelatedAttempt, ReadinessRevision: 8, LaunchReady: true}
 	snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: unrelatedAttempt, TaskKey: unrelated,
-		TeamRun: team, Current: true, Definition: work, Inputs: []dispatch.WorkflowInput{{Attempt: "input-attempt"}}})
+		TeamRun: team, Current: true, Definition: dispatchtest.AttemptTask(work), Inputs: []dispatch.WorkflowInput{{Attempt: "input-attempt"}}})
 	apply()
 	expected, err := claim.AgentToken(r.project, custodyTestIssue, agent)
 	if err != nil {

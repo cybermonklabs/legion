@@ -27,14 +27,8 @@ type TaskWorkflowImport struct {
 }
 
 type TaskImportPlan struct {
-	WorkflowPlan
-	ProductionCheckRole *string              `json:"production_check_role,omitempty"`
-	Tasks               []TaskImportPlanTask `json:"tasks"`
-}
-
-type TaskImportPlanTask struct {
-	WorkflowTask
-	Text string `json:"text,omitempty"`
+	report.PlanRecord
+	ProductionCheckRole *string `json:"production_check_role,omitempty"`
 }
 
 type TaskImportAttempt struct {
@@ -61,8 +55,12 @@ type TaskImportAttempt struct {
 }
 
 type TaskImportLaunch struct {
-	WorkflowLaunch
-	BindingID string `json:"binding_id"`
+	Number    int64             `json:"number"`
+	Session   string            `json:"session,omitempty"`
+	Retired   bool              `json:"retired"`
+	Agent     string            `json:"agent_key,omitempty"`
+	Placement *report.Placement `json:"placement,omitempty"`
+	BindingID string            `json:"binding_id"`
 }
 
 type TaskImportWait struct {

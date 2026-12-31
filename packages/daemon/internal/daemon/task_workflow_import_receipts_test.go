@@ -61,7 +61,7 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 				case "GET /api/v2/issues/" + issue + "/workflow":
 					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
 						Issue: issue, Project: project, Revision: 1, Open: true,
-						Attempts: []dispatch.WorkflowAttempt{{ID: run, Current: true, Decision: row.decision, Report: &saved,
+						Attempts: []dispatch.WorkflowAttempt{{ID: run, Current: true, Decision: report.TaskDecision(row.decision), Report: &saved,
 							Launches: []dispatch.WorkflowLaunch{{Session: session, Number: 3, Retired: row.retired}}}},
 					})
 				case "PUT /api/v2/issues/" + issue + "/runs/" + run + "/report-applications/" + id:

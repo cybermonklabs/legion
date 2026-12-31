@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -40,7 +42,7 @@ func TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch(t *testing.T) {
 		t.Fatalf("processed_events holds no (%s, %s), want the boot's catch-up to have applied the answer", catchUpSource, catchUpMark(key, 1, 9))
 	}
 	testwait.Eventually(t, "the daemon's selection of the answered root's default task plan", func() bool {
-		return slices.ContainsFunc(r.board.taskPlansOf(key), func(plan dispatch.TaskPlanWrite) bool { return plan.Source == "default" })
+		return slices.ContainsFunc(r.board.taskPlansOf(key), func(plan report.PlanWrite) bool { return *plan.Source == "default" })
 	})
 }
 

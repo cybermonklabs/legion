@@ -136,7 +136,7 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 	bound := &dispatch.WorkflowPlan{ID: "default-parent", Source: "default", Tasks: []dispatch.WorkflowTask{
 		{ID: "independent", Role: "implementer"},
 		{ID: "delegate", Role: "implementer", ChildIssue: cfFirst},
-		{ID: "dependent", Role: "tester", Needs: []string{"delegate"}},
+		{ID: "dependent", Role: "tester", Needs: &[]string{"delegate"}},
 	}}
 	for _, tc := range []struct {
 		name     string
@@ -146,7 +146,7 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 		keeps    bool
 	}{
 		{name: "default plan with a bound open child", plan: bound, keeps: true,
-			children: []dispatch.WorkflowChild{{TaskKey: "default/delegate", WorkflowIssueState: dispatch.WorkflowIssueState{
+			children: []dispatch.WorkflowChild{{TaskKey: "default/delegate", TaskChild: dispatch.WorkflowIssueState{
 				Issue: cfFirst, Status: "in_progress", Open: true,
 			}}}},
 		{name: "default plan with an unbound open child", keeps: true, plan: &dispatch.WorkflowPlan{

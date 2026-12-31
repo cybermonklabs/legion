@@ -49,7 +49,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
+			Definition: report.AttemptPlanTask{ID: task, Role: "implementer"}, Current: true}}}
 	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(taskAgentKey(snapshot, snapshot.Attempts[0])))
 	if err != nil {
@@ -207,7 +207,7 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
+			Definition: report.AttemptPlanTask{ID: task, Role: "implementer"}, Current: true}}}
 	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatalf("start the Dispatch-confirmed task: %v", err)
@@ -331,7 +331,7 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
-					Definition: dispatch.WorkflowTask{ID: task, Role: tc.role}, Current: true}}}
+					Definition: report.AttemptPlanTask{ID: task, Role: tc.role}, Current: true}}}
 			slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 			launched := w.launchSelectedTask(ctx, snapshot, slot)
 			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
@@ -434,7 +434,7 @@ func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *tes
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
+			Definition: report.AttemptPlanTask{ID: task, Role: "implementer"}, Current: true}}}
 	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)

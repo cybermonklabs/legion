@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -576,7 +577,7 @@ func (r *stepRecordsRig) tokenOf(issue string, role claim.Role) claim.Token {
 		for _, step := range r.cfg.Projects[r.cfg.Project].RunsByDefault() {
 			if step.Role == string(role) {
 				task := dispatch.WorkflowTask{ID: step.Role, Role: step.Role, Agent: step.Key}
-				agent := taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{TaskKey: importedTaskKey(task), Definition: task})
+				agent := taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{TaskKey: importedTaskKey(task), Definition: dispatchtest.AttemptTask(task)})
 				token, err = claim.AgentToken(r.project, issue, claim.Agent(agent))
 				break
 			}

@@ -288,7 +288,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 		TeamRun: team, ProcessGeneration: claimState.Generation, ProcessLocator: &locator}
 	place := &report.Placement{Workspace: "worktree", PlaceKey: issue + "/build", Repository: "example-org/source"}
 	attempt := dispatch.WorkflowAttempt{ID: identity.Attempt, TaskKey: identity.Task,
-		Launches: []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: claimState.Session, Placement: place}}}
+		Launches: []dispatch.WorkflowLaunch{{Number: int64(identity.Launch), Session: claimState.Session, Placement: place}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	if !taskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, held, attempt, place.Repository) {
 		t.Fatal("the matching bound process cannot be reused")

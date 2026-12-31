@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,7 +21,7 @@ type heldChildPlans struct {
 	puts atomic.Int64
 }
 
-func (p *heldChildPlans) PutTaskPlan(context.Context, string, string, dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (p *heldChildPlans) PutTaskPlan(context.Context, string, string, report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	p.puts.Add(1)
 	return dispatch.WorkflowPlan{}, nil
 }

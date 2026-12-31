@@ -120,7 +120,7 @@ func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
 					w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 						outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true }}
 					attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-						Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: c.WorkingRepository.StringOrEmpty()}}
+						Definition: report.AttemptPlanTask{ID: "build", Role: "implementer", Repository: c.WorkingRepository.StringOrEmpty()}}
 					snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Plan: tc.plan, Attempts: []dispatch.WorkflowAttempt{attempt}}
 					slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 					if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {

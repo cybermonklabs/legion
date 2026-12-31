@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -54,7 +55,7 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 				w.WriteHeader(int(status))
 				return true
 			}
-			definition := dispatch.WorkflowTask{ID: "build", BlockID: key, Role: "implementer", Agent: "borrowed-runner", Needs: []string{}}
+			definition := dispatch.WorkflowTask{ID: "build", BlockID: key, Role: "implementer", Agent: "borrowed-runner", Needs: &[]string{}}
 			if roleUnavailable.Load() {
 				definition.Role = "missing/source-role"
 			}
@@ -71,7 +72,7 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 			if takes.Load() != 0 {
 				slot.Attempt, slot.TeamRun, slot.Ready = attempt, run, false
 				view.Attempts = []dispatch.WorkflowAttempt{{ID: attempt, Task: slot.ID, TaskKey: key,
-					TeamIssue: team, TeamProject: r.cfg.Project, TeamRun: run, Current: true, Definition: definition}}
+					TeamIssue: team, TeamProject: r.cfg.Project, TeamRun: run, Current: true, Definition: dispatchtest.AttemptTask(definition)}}
 			}
 			view.Tasks = []dispatch.WorkflowTaskSlot{slot, {ID: "unrelated", Key: "untaken", Ready: true}}
 			writeOutsideTaskTestJSON(t, w, view)

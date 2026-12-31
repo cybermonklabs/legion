@@ -87,7 +87,7 @@ func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) 
 	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
+			Definition: report.AttemptPlanTask{ID: "build", Role: "implementer"}}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	func() {
 		defer func() {
@@ -207,15 +207,15 @@ func TestTheImportedLaunchKeepsItsExistingTaskBranch(t *testing.T) {
 	withoutHead.Starts, withoutHead.StartCommit = 2, ""
 	source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Runs: []store.LegacyTaskRun{old, withoutHead}}}
 	input := dispatch.TaskWorkflowImport{ID: bootStoreImportID,
-		Plan: &dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}}}
+		Plan: &dispatch.TaskImportPlan{PlanRecord: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}}}
 	for _, run := range source.Runs {
 		place := source.placement(custodyTestIssue, legacyTaskDefinition{}, run)
 		place.Repository = repo
 		input.Attempts = append(input.Attempts, dispatch.TaskImportAttempt{
 			ID: run.ID(custodyTestIssue), Task: "build", TeamRun: team, Current: true,
-			Launches: []dispatch.TaskImportLaunch{{BindingID: bootStoreQueuedDelivery, WorkflowLaunch: dispatch.WorkflowLaunch{
-				Number: 1, Agent: string(worker), Placement: place,
-			}}},
+			Launches: []dispatch.TaskImportLaunch{{
+				BindingID: bootStoreQueuedDelivery, Number: 1, Agent: string(worker), Placement: place,
+			}},
 		})
 	}
 	recordSealedTaskWorkspaceImport(t, st, source, input)
@@ -231,7 +231,7 @@ func TestTheImportedLaunchKeepsItsExistingTaskBranch(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			attempt := dispatch.WorkflowAttempt{ID: row.attempt, Task: "build", TeamRun: team,
-				PlanID: bootStoreImportID, Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}
+				PlanID: bootStoreImportID, Definition: report.AttemptPlanTask{ID: "build", Role: "implementer"}}
 			place := report.Placement{Workspace: "worktree", PlaceKey: row.key, Revision: row.revision, Repository: repo}
 			launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, custodyTestIssue, place)
 			if err != nil {
@@ -301,9 +301,9 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 					sealedID = bootStoreQueuedDelivery
 				}
 				recordSealedTaskWorkspaceImport(t, st, source, dispatch.TaskWorkflowImport{ID: bootStoreImportID,
-					Plan: &dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}},
+					Plan: &dispatch.TaskImportPlan{PlanRecord: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}},
 					Attempts: []dispatch.TaskImportAttempt{{ID: custodyTestAttempt, Task: task, TeamRun: take.TeamRun, Current: true,
-						Launches: []dispatch.TaskImportLaunch{{BindingID: sealedID, WorkflowLaunch: prior}},
+						Launches: []dispatch.TaskImportLaunch{{BindingID: sealedID, Number: prior.Number, Agent: prior.Agent, Placement: prior.Placement}},
 					}},
 				})
 			}
@@ -315,7 +315,7 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 				outbox: &outbox{supervisor: rig.sup}}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task, TaskKey: task, TeamRun: take.TeamRun,
 				PlanID: bootStoreImportID, Current: true, Launches: []dispatch.WorkflowLaunch{prior},
-				Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}}
+				Definition: report.AttemptPlanTask{ID: task, Role: "implementer"}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 				Attempts: []dispatch.WorkflowAttempt{attempt}}
 			slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
@@ -334,7 +334,7 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 				if err != nil || !allowed {
 					t.Fatalf("the previous stored binding did not establish the retained pull for the replacement: %v", err)
 				}
-				prior.Number = replacement.Launch
+				prior.Number = int64(replacement.Launch)
 				attempt.Launches = append(attempt.Launches, prior)
 				allowed, err = w.revisionlessImportedPull(ctx, snapshot, attempt, custodyTestIssue, replacement, pullBinding)
 				if err != nil || !allowed {
@@ -406,9 +406,9 @@ func TestTmuxRevisionlessImportRetiresWithoutChargingWorker(t *testing.T) {
 	placement := report.Placement{Workspace: worktree, PlaceKey: branch, Repository: repo, PullRequest: pull}
 	prior := dispatch.WorkflowLaunch{Number: 1, Agent: string(worker), Placement: &placement}
 	recordSealedTaskWorkspaceImport(t, st, legacyTaskWorkflow{}, dispatch.TaskWorkflowImport{ID: bootStoreImportID,
-		Plan: &dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}},
+		Plan: &dispatch.TaskImportPlan{PlanRecord: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}},
 		Attempts: []dispatch.TaskImportAttempt{{ID: custodyTestAttempt, Task: task, TeamRun: take.TeamRun, Current: true,
-			Launches: []dispatch.TaskImportLaunch{{BindingID: binding.BindingID, WorkflowLaunch: prior}},
+			Launches: []dispatch.TaskImportLaunch{{BindingID: binding.BindingID, Number: prior.Number, Agent: prior.Agent, Placement: prior.Placement}},
 		}},
 	})
 	client := &nativeTaskPlacementClient{placements: map[string]report.Placement{custodyTestAttempt: placement}}
@@ -416,7 +416,7 @@ func TestTmuxRevisionlessImportRetiresWithoutChargingWorker(t *testing.T) {
 		outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task, TaskKey: task, TeamRun: take.TeamRun,
 		PlanID: bootStoreImportID, Current: true, Launches: []dispatch.WorkflowLaunch{prior},
-		Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Workspace: &worktree, Repository: repo}}
+		Definition: report.AttemptPlanTask{ID: task, Role: "implementer", Workspace: &worktree, Repository: repo}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: pull}}, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}

@@ -361,7 +361,7 @@ func (d *apiDocument) checkValue(value any, schema *apiSchema, at string, fault 
 	case map[string]any:
 		of, open := s.additional()
 		for _, name := range s.Required {
-			if _, ok := value[name]; !ok && !d.named.has(notSent, s.name+"."+name) {
+			if _, ok := value[name]; !ok {
 				fault("%s lacks %s, which the document requires", at, name)
 			}
 		}
@@ -549,8 +549,6 @@ func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
 	switch {
 	case actor:
 		reason = holdsActor
-	case g.named.exported[s.name]:
-		reason = exportedUnused
 	case g.named.joinsExported(s.name):
 		reason = joinsAnswers
 	case g.actor:
@@ -608,7 +606,7 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 	}
 	for _, name := range s.Required {
 		at := slices.IndexFunc(fields, func(field jsonField) bool { return field.name == name })
-		if (at < 0 || fields[at].omitempty) && !g.named.has(notSent, s.name+"."+name) {
+		if at < 0 || fields[at].omitempty {
 			g.fault("the document requires %s.%s, and the Go type %s can leave it out", s.name, name, t)
 		}
 	}

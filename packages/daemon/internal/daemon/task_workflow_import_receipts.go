@@ -35,7 +35,7 @@ func (w *workflowRuntime) importedReportLaunch(ctx context.Context, launch recor
 	}
 	attempt := findImportAttempt(imported.Attempts, launch.Run)
 	if attempt == nil || !slices.ContainsFunc(attempt.Launches, func(original dispatch.TaskImportLaunch) bool {
-		return original.Number == launch.Launch && original.Session == launch.Session && original.BindingID == launch.BindingID
+		return uint64(original.Number) == launch.Launch && original.Session == launch.Session && original.BindingID == launch.BindingID
 	}) {
 		return true, fmt.Errorf("report of %s does not match imported run %s launch %d", launch.Issue, launch.Run, launch.Launch)
 	}
@@ -58,7 +58,7 @@ func (w *workflowRuntime) acknowledgeImportedReport(ctx context.Context, client 
 			continue
 		}
 		if !attempt.Current || !slices.ContainsFunc(attempt.Launches, func(current dispatch.WorkflowLaunch) bool {
-			return current.Number == launch.Launch && current.Session == launch.Session && !current.Retired
+			return uint64(current.Number) == launch.Launch && current.Session == launch.Session && !current.Retired
 		}) {
 			return receipt.Status == report.Applied, nil
 		}

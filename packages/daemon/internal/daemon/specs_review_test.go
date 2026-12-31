@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -162,7 +163,7 @@ func TestHostReviewUsesItsConfirmedComparisonWithoutInterveningHistory(t *testin
 	}
 	const repo = "acme/widgets"
 	ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
-		Definition: dispatch.WorkflowTask{Role: "reviewer"},
+		Definition: report.AttemptPlanTask{Role: "reviewer"},
 		Placement:  report.Placement{Repository: repo, Revision: head, PullRequest: 7}, ConfirmedReviewBase: &f.base,
 		ReviewComparison: &report.ReviewComparison{Repository: repo, RepositoryID: 47, PullRequest: 7,
 			Base: f.base, Head: head, MergeBase: f.ancestor, State: "proved"},
@@ -338,7 +339,7 @@ func newSelectedReviewRangeInFormat(t *testing.T, hostWorkspaces bool, format st
 			t.Fatal(err)
 		}
 		ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
-			Definition: definition,
+			Definition: dispatchtest.AttemptTask(definition),
 			Placement:  report.Placement{Repository: repo.String(), Revision: head, PullRequest: 7},
 			Snapshot: dispatch.WorkflowSnapshot{
 				Issue: issue, PullRequests: []dispatch.WorkflowPull{pull},

@@ -121,7 +121,7 @@ func (r *podUpdateTaskRig) latest() store.SavedTaskLaunch {
 func (r *podUpdateTaskRig) boundAndGiven(number uint64) *supervise.Delivery {
 	r.t.Helper()
 	worker := claim.RoleImplementer
-	r.snapshot.Attempts[0].Launches = append(r.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
+	r.snapshot.Attempts[0].Launches = append(r.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: int64(number), Placement: &r.client.placement})
 	r.reconcile(fmt.Sprintf("bind launch %d to its ready process", number))
 	given := r.awaitClaim(worker, fmt.Sprintf("the task of launch %d to be acknowledged", number), func(c supervise.Claim) bool {
 		return c.Pending != nil && !c.Pending.DeliveredAt.IsZero()
@@ -160,7 +160,7 @@ func aWorkerWithItsLaunchedTask(t *testing.T) (*podUpdateTaskRig, string) {
 			outbox: &outbox{supervisor: rig.sup}},
 		snapshot: dispatch.WorkflowSnapshot{Issue: podUpdateIssue, Project: "LEGION", Open: true,
 			Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: podUpdateTask, TeamRun: take.TeamRun, Current: true,
-				Definition: dispatch.WorkflowTask{ID: podUpdateTask, Role: string(worker), Agent: string(worker), Repository: podUpdateRepo}}}},
+				Definition: report.AttemptPlanTask{ID: podUpdateTask, Role: string(worker), Agent: string(worker), Repository: podUpdateRepo}}}},
 		slot: dispatch.WorkflowTaskSlot{Key: podUpdateTask, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}}
 
 	launched.reconcile("start the task's first process")

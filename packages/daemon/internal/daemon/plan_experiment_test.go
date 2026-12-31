@@ -250,7 +250,7 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 	if len(started) != 1 {
 		r.t.Fatalf("Dispatch started the tasks %v of %s's plan %+v, want its one first task", started, issue.key, selected.Plan)
 	}
-	issue.firstTask, issue.source, issue.group = started[0], selected.Plan.Source, selected.Plan.Group
+	issue.firstTask, issue.source, issue.group = started[0], selected.Plan.Source, selected.Plan.PlanGroup
 }
 
 func (r *personHandoverRig) launchedRoles(key string) []claim.Role {

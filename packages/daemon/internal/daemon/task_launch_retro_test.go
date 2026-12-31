@@ -180,7 +180,7 @@ func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRet
 	if r.client.placement == nil {
 		t.Fatal("the authenticated retro launch produced no confirmed placement")
 	}
-	r.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Placement: r.client.placement}}
+	r.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: int64(launch.Launch), Placement: r.client.placement}}
 	if err := r.w.launchSelectedTask(ctx, r.snapshot, r.slot); err != nil {
 		t.Fatalf("bind the registered retro session: %v", err)
 	}

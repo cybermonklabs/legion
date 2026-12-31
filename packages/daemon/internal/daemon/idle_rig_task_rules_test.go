@@ -38,14 +38,14 @@ func taskFakeBindRefusal(rows []dispatch.WorkflowLaunch, number uint64) string {
 		if number != 1 {
 			return fmt.Sprintf("launch %d is not the attempt's first launch", number)
 		}
-	case number > latest.Number:
+	case number > uint64(latest.Number):
 		if !latest.Retired {
 			return fmt.Sprintf("launch %d comes while launch %d is not retired", number, latest.Number)
 		}
-		if number != latest.Number+1 {
+		if number != uint64(latest.Number)+1 {
 			return fmt.Sprintf("launch %d is not the number after the attempt's launch %d", number, latest.Number)
 		}
-	case number < latest.Number:
+	case number < uint64(latest.Number):
 		return fmt.Sprintf("launch %d is older than the attempt's launch %d", number, latest.Number)
 	case latest.Retired:
 		return fmt.Sprintf("launch %d is retired", number)
@@ -142,7 +142,7 @@ func taskFakeLaunchMissing(of, task string) string {
 
 func taskFakeLaunchStale(given idleRigTaskGiven, slot idleRigTaskSlot, attempt string, rows []dispatch.WorkflowLaunch, number uint64) string {
 	latest := taskFakeLatestLaunch(rows)
-	if given.attempt != attempt || slot.closed || latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil {
+	if given.attempt != attempt || slot.closed || latest == nil || uint64(latest.Number) != number || latest.Retired || latest.ScopeEndedAt != nil {
 		return fmt.Sprintf("launch %d of the attempt %s is not the latest unretired launch of the current attempt of the open %s task", number, attempt, given.key)
 	}
 	return ""
@@ -173,7 +173,7 @@ func taskFakeExecutionInput(observed report.LaunchExecution) string {
 }
 
 func taskFakeLaunchAt(rows []dispatch.WorkflowLaunch, number uint64) (dispatch.WorkflowLaunch, int) {
-	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
+	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return uint64(row.Number) == number })
 	if at < 0 {
 		return dispatch.WorkflowLaunch{}, at
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -287,7 +288,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	unrelatedPath := "/api/v2/issues/" + unrelated
 	childHistoryPath := "/api/v2/issues/" + child + "/events"
 	childLaunchPath := childPath + "/runs/" + run + "/launches/1"
-	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
+	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: &[]string{}, Merges: new(false)}
 	plan := &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default", Tasks: []dispatch.WorkflowTask{definition}}
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		mu.Lock()
@@ -322,7 +323,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 				task.ReadinessRevision++
 				task.Attempt, task.TeamRun, task.Ready, task.LaunchReady = run, team, false, true
 				snapshot.Attempts = []dispatch.WorkflowAttempt{
-					{ID: run, Task: taskID, TaskKey: block, TeamRun: team, TeamProject: r.cfg.Project, PlanID: planID, Definition: definition, Current: true},
+					{ID: run, Task: taskID, TaskKey: block, TeamRun: team, TeamProject: r.cfg.Project, PlanID: planID, Definition: dispatchtest.AttemptTask(definition), Current: true},
 				}
 			}
 			snapshot.Tasks = []dispatch.WorkflowTaskSlot{task}

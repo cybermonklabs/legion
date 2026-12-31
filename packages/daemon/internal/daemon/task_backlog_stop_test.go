@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -294,7 +295,7 @@ func (backlogStopTasks) OutsideTaskGrants(context.Context, string) ([]dispatch.O
 	return nil, nil
 }
 
-func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	return dispatch.WorkflowPlan{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the stand-in Dispatch selects no plan for " + issue}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -226,7 +227,7 @@ func TestRepeatReviewBriefUsesTheConfirmedReceipt(t *testing.T) {
 	]}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	attempt := dispatch.WorkflowAttempt{Previous: "earlier-run", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}}
+	attempt := dispatch.WorkflowAttempt{Previous: "earlier-run", TaskKey: "default/review", Definition: report.AttemptPlanTask{Role: "reviewer"}}
 	for _, tc := range []struct {
 		name, previous, command string
 		proved                  *bool
@@ -317,7 +318,7 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	rig.conns.Register(worker, conn)
 	placement := report.Placement{Workspace: "issue", PlaceKey: snapshot.Issue, Repository: attempt.Definition.Repository}
 	previous := dispatch.WorkflowTask{ID: "previous", Role: string(role), Agent: "brief-worker", Model: attempt.Definition.Model, Repository: placement.Repository}
-	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: previous, Placement: placement})
+	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatchtest.AttemptTask(previous), Placement: placement})
 	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}

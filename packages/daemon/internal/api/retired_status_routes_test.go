@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -250,10 +251,10 @@ func TestRetiredTaskStopLeavesNativeAttemptRunning(t *testing.T) {
 	issue, task := rig.launch.Issue, rig.launch.Task
 	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: "tester", TeamRun: rig.proof.TeamRun,
 		Attempt: rig.launch.Attempt, LaunchReady: true}
-	originalLaunch := dispatch.WorkflowLaunch{Number: rig.launch.Launch, Session: worker.session, BindingID: rig.proof.BindingID}
+	originalLaunch := dispatch.WorkflowLaunch{Number: int64(rig.launch.Launch), Session: worker.session, BindingID: rig.proof.BindingID}
 	definition := dispatch.WorkflowTask{ID: task, Role: slot.Role}
 	attempt := nativeWaitAttemptOf(rig.launch.Attempt, rig.proof.TeamRun, true, originalLaunch)
-	attempt.Definition = definition
+	attempt.Definition = dispatchtest.AttemptTask(definition)
 	board := &taskStopDispatch{issue: issue, task: task, snapshot: &dispatch.WorkflowSnapshot{
 		Issue: issue, Project: testDispatchProject, Open: true, Labeled: true, Status: "in_progress",
 		Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}},

@@ -42,8 +42,7 @@ func outsideTaskSlot(source dispatch.WorkflowSnapshot, key string) (dispatch.Wor
 	return dispatch.WorkflowTaskSlot{}, dispatch.WorkflowTask{}, false
 }
 
-func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.WorkflowTask) (ghrepo.Repository, error) {
-	name := task.Repository
+func outsideTaskRepository(source dispatch.WorkflowSnapshot, name string) (ghrepo.Repository, error) {
 	if name == "" && source.Repository != nil {
 		name = *source.Repository
 	}
@@ -91,7 +90,7 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if !slot.Ready {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
-	repo, err := outsideTaskRepository(source, task)
+	repo, err := outsideTaskRepository(source, task.Repository)
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}
@@ -200,7 +199,7 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 			return err
 		}
 		if !owned || len(receipt.RetiredWithoutEnd) != 0 || len(receipt.Launches) != 1 || receipt.Launches[0].Attempt != launch.Attempt ||
-			receipt.Launches[0].Number != launch.Launch ||
+			uint64(receipt.Launches[0].Number) != launch.Launch ||
 			receipt.Launches[0].BindingID != "" && receipt.Launches[0].BindingID != launch.BindingID {
 			continue
 		}
@@ -224,7 +223,7 @@ func onlyUnregisteredOutsideLaunch(snapshot dispatch.WorkflowSnapshot, stopped s
 			if launch.Retired {
 				continue
 			}
-			if attempt.ID != stopped.Attempt || launch.Number != stopped.Launch || launch.Session != "" {
+			if attempt.ID != stopped.Attempt || uint64(launch.Number) != stopped.Launch || launch.Session != "" {
 				return false
 			}
 			count++

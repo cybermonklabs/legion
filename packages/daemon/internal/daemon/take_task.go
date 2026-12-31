@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -120,7 +122,9 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 				return fmt.Errorf("%w: the worker pod lacks %s", api.ErrTaskTakeRefused, lack.Names(agent, role))
 			}
 		}
-		launch := taskLaunchSpec{Definition: task, Outside: true}
+		launch := taskLaunchSpec{Definition: report.AttemptPlanTask{
+			ID: task.ID, BlockID: task.BlockID, Role: task.Role, Type: task.Type, Model: task.Model, RolePrompt: task.RolePrompt,
+		}, Outside: true}
 		if launch.usesRepositoryRole(role) {
 			var err error
 			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, 0, role)

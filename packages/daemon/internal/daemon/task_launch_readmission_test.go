@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -263,7 +264,7 @@ func (r *readmitTaskRig) take() {
 	if err != nil || team == "" {
 		r.t.Fatalf("the root's task team = %q, %v", team, err)
 	}
-	r.attempt = dispatch.WorkflowAttempt{ID: grants[granted], TaskKey: readmitTaskKey, TeamRun: team, Current: true, Definition: r.definition}
+	r.attempt = dispatch.WorkflowAttempt{ID: grants[granted], TaskKey: readmitTaskKey, TeamRun: team, Current: true, Definition: dispatchtest.AttemptTask(r.definition)}
 	r.snapshot.Attempts = []dispatch.WorkflowAttempt{r.attempt}
 }
 

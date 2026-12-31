@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -80,7 +81,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports boo
 	reviewerConn := fake.NewConn()
 	r.conns.Register(reviewer, reviewerConn)
 	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
-	reviewSpec := taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "review", Role: "reviewer",
+	reviewSpec := taskLaunchSpec{Definition: report.AttemptPlanTask{ID: "review", Role: "reviewer",
 		Agent: reviewerAgent, Repository: repo, Model: model}, Placement: place}
 	if err := prior.Handle(withTaskLaunch(ctx, reviewSpec), supervise.RequestSpawn{Claim: reviewer}); err != nil {
 		t.Fatal(err)
@@ -111,7 +112,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports boo
 		t.Fatal(err)
 	}
 	definition := dispatch.WorkflowTask{ID: task, Role: "tester", Type: "production", Repository: repo, PullRequest: pull, Model: model}
-	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(definition), Current: true}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true,
 		Attempts: []dispatch.WorkflowAttempt{attempt}, PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: pull,
 			Head: head, Merge: merge, State: "merged", Base: "main", Protected: true}}}

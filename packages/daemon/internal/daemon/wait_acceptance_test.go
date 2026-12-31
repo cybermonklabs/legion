@@ -107,12 +107,12 @@ func newAcceptedTaskWaitsWithClock(t *testing.T, now func() time.Time, ids ...st
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var tasks []dispatch.WorkflowTask
+	var tasks []report.PlanTaskInput
 	for _, id := range ids {
-		tasks = append(tasks, dispatch.WorkflowTask{ID: id, Role: "tester", Type: "testing", Agent: "tester-" + id, Needs: []string{}, Merges: new(false)})
+		tasks = append(tasks, report.PlanTaskInput{ID: id, Role: "tester", Type: "testing", Agent: "tester-" + id, Needs: &[]string{}, Merges: new(false)})
 	}
-	if _, err := walk.client.PutTaskPlan(ctx, walk.issue, workflow.PlanID(walk.issue, 1), dispatch.TaskPlanWrite{
-		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+	if _, err := walk.client.PutTaskPlan(ctx, walk.issue, workflow.PlanID(walk.issue, 1), report.PlanWrite{
+		Generation: new(int64(1)), Source: new("default"), PlanGroup: "owner", Tasks: tasks,
 	}); err != nil {
 		t.Fatalf("select the typed plan for %s: %v", walk.issue, err)
 	}

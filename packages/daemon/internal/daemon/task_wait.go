@@ -51,7 +51,7 @@ func (w *workflowRuntime) ownsStandingAdmissionWait(ctx context.Context, snapsho
 			continue
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
-		if !launch.Retired && launch.Number == taskWait.Launch && launch.Session == taskWait.Session {
+		if !launch.Retired && uint64(launch.Number) == taskWait.Launch && launch.Session == taskWait.Session {
 			return true, nil
 		}
 	}

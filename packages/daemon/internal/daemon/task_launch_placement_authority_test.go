@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -57,7 +58,7 @@ func TestTaskLaunchKeepsPlacementOnlyInDispatch(t *testing.T) {
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 41, Head: head}},
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", TeamRun: take.TeamRun,
-			Definition: definition, Current: true}},
+			Definition: dispatchtest.AttemptTask(definition), Current: true}},
 	}
 	slot := dispatch.WorkflowTaskSlot{Key: "review", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -129,7 +130,7 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		}
 		client.placements[attemptID] = place
 		attempt := dispatch.WorkflowAttempt{ID: attemptID, TaskKey: key, TeamRun: take.TeamRun, Current: true,
-			Definition: dispatch.WorkflowTask{ID: key, Agent: key, Role: string(role), Repository: repo, Workspace: choice}}
+			Definition: report.AttemptPlanTask{ID: key, Agent: key, Role: string(role), Repository: repo, Workspace: choice}}
 		snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 			Attempts: []dispatch.WorkflowAttempt{attempt}}
 		slot := dispatch.WorkflowTaskSlot{Key: key, TeamRun: take.TeamRun, Attempt: attemptID, LaunchReady: true, ReadinessRevision: 6}
@@ -268,8 +269,8 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 				client.placements[attemptID] = placement
 			}
 			attempt := dispatch.WorkflowAttempt{ID: attemptID, TaskKey: row.key, TeamRun: held[0].TeamRun, Current: true,
-				Definition: dispatch.WorkflowTask{ID: row.key, Agent: row.key, Role: "implementer", Repository: repo, Workspace: &worktree},
-				Launches:   []dispatch.WorkflowLaunch{{Number: held[0].Launch, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}}
+				Definition: report.AttemptPlanTask{ID: row.key, Agent: row.key, Role: "implementer", Repository: repo, Workspace: &worktree},
+				Launches:   []dispatch.WorkflowLaunch{{Number: int64(held[0].Launch), Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 			slot := dispatch.WorkflowTaskSlot{Key: row.key, TeamRun: attempt.TeamRun, Attempt: attemptID, LaunchReady: true, ReadinessRevision: 6}
 			launchErr := w.launchSelectedTask(ctx, snapshot, slot)
@@ -373,8 +374,8 @@ func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc
 		t.Fatalf("pane %s starts at %q (%v), want its assigned checkout %q", loc.Tmux.Pane, physical, err, dir)
 	}
 	attempt := dispatch.WorkflowAttempt{ID: initial.Attempt, TaskKey: initial.Task, TeamRun: initial.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: initial.Task, Agent: initial.Task, Role: "implementer", Repository: placement.Repository, Workspace: &placement.Workspace},
-		Launches:   []dispatch.WorkflowLaunch{{Number: initial.Launch, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}}
+		Definition: report.AttemptPlanTask{ID: initial.Task, Agent: initial.Task, Role: "implementer", Repository: placement.Repository, Workspace: &placement.Workspace},
+		Launches:   []dispatch.WorkflowLaunch{{Number: int64(initial.Launch), Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: initial.Issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{Key: initial.Task, TeamRun: initial.TeamRun, Attempt: initial.Attempt, LaunchReady: true, ReadinessRevision: 6}
 	if _, connected := r.conns.Conn(loc.Claim); connected {

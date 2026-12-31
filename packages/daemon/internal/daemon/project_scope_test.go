@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -706,12 +707,12 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		t.Fatal(err)
 	}
 	r.board.logEvents(own, finalized)
-	implement := dispatch.WorkflowTask{ID: "implement", Role: "implementer", Needs: []string{}, Merges: new(true)}
+	implement := dispatch.WorkflowTask{ID: "implement", Role: "implementer", Needs: &[]string{}, Merges: new(true)}
 	plan := &dispatch.WorkflowPlan{ID: "selected-" + own, Generation: 1, Source: "owner", ProductionCheckRole: "tester",
 		Tasks: []dispatch.WorkflowTask{implement}}
 	ended := time.Now().UTC().Add(-time.Hour)
 	delivered := dispatch.WorkflowAttempt{ID: implemented, Task: "implement", TaskKey: "implement", TeamRun: team,
-		TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: implement, Current: true, Decision: "pass", PassStands: true, Delivered: true,
+		TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: dispatchtest.AttemptTask(implement), Current: true, Decision: "pass", PassStands: true, Delivered: true,
 		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: implementer, EndedAt: &ended, ReportWriteRoute: report.DurableWriteRoute,
 			Placement: &report.Placement{Workspace: "issue", PlaceKey: own, Repository: liveRepo, Revision: base}}},
 		Report: &report.Receipt{ID: "implementation-result", Issue: own, Run: implemented, Launch: 1, Session: implementer,
@@ -719,7 +720,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 				Repository: liveRepo, Number: 1, RepositoryID: repositoryID, PullID: pullID}}}}
 	merged := dispatch.WorkflowPull{Repository: liveRepo, Number: 1, RepositoryID: repositoryID, PullID: pullID, Head: head,
 		Merge: merge, State: "merged", Base: "main", BaseCommit: base, Protected: true}
-	tester := dispatch.WorkflowTask{ID: production, Role: "tester", Type: "production", Needs: []string{}, Repository: liveRepo, PullRequest: 1}
+	tester := dispatch.WorkflowTask{ID: production, Role: "tester", Type: "production", Needs: &[]string{}, Repository: liveRepo, PullRequest: 1}
 	workflow := func(granted bool) dispatch.WorkflowSnapshot {
 		check := dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Serves: new("implement"),
 			ReadinessRevision: readiness, Ready: true}
@@ -733,7 +734,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			check.Ready, check.LaunchReady, check.Attempt, check.TeamRun = false, true, checking, team
 			check.ReadinessRevision = readiness + 1
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: checking, Task: production, TaskKey: production,
-				TeamRun: team, TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: tester, Current: true,
+				TeamRun: team, TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: dispatchtest.AttemptTask(tester), Current: true,
 				Inputs: []dispatch.WorkflowInput{{Attempt: implemented}}})
 		}
 		snapshot.Tasks = []dispatch.WorkflowTaskSlot{

@@ -162,7 +162,7 @@ func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
 		}
 		task := selected.Tasks[index]
 		if task.BlockID == "" || task.Role != expected.role || task.Agent != expected.agent ||
-			!slices.Equal(task.Needs, expected.needs) || !slices.Equal(task.Attests, expected.attests) {
+			!slices.Equal(orZero(task.Needs), expected.needs) || !slices.Equal(task.Attests, expected.attests) {
 			t.Fatalf("task %s = %+v, want role %q, agent %q, needs %v and attests %v", task.ID, task, expected.role, expected.agent, expected.needs, expected.attests)
 		}
 		if !reflect.DeepEqual(task.Merges, expected.merges) {

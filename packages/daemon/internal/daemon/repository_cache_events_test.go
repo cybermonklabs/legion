@@ -532,7 +532,7 @@ func TestOutsideTaskLaunchKeepsItsBranchWhenARepositoryEventOverlapsARateLimit(t
 			w := &workflowRuntime{defaultBranches: branches}
 			publish := publishRepositoryCacheEvents(t, w)
 			snapshot := dispatch.WorkflowSnapshot{Issue: "ACME-1"}
-			attempt := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{Repository: "acme/widgets"}}
+			attempt := dispatch.WorkflowAttempt{Definition: report.AttemptPlanTask{Repository: "acme/widgets"}}
 			launch := func() (string, error) {
 				spec, err := w.selectedTaskLaunchSpec(t.Context(), snapshot, attempt, "OTHER-7", report.Placement{})
 				return spec.DefaultBranch, err

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -193,7 +194,7 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
+			Definition: report.AttemptPlanTask{ID: "build", Role: "implementer"}}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
@@ -214,7 +215,7 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{
-		Number: saved.Launch, Placement: confirmed.Placement, ReportWriteRoute: confirmed.ReportWriteRoute,
+		Number: int64(saved.Launch), Placement: confirmed.Placement, ReportWriteRoute: confirmed.ReportWriteRoute,
 	}}
 	restarted := newIssueRig(t)
 	restarted.sup.store, restarted.sup.deps.Store = st, st
@@ -292,7 +293,7 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
+			Definition: report.AttemptPlanTask{ID: "build", Role: string(role)},
 			Launches:   []dispatch.WorkflowLaunch{{Number: 1}}, StartedAt: new(time.Unix(0, 0))}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -475,7 +476,7 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 	closing store.IssueClose, snapshot dispatch.WorkflowSnapshot) {
 	t.Helper()
 	ctx := t.Context()
-	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{snapshot.Attempts[0].Definition}}
+	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{dispatchtest.PlannedTask(snapshot.Attempts[0].Definition)}}
 	snapshot.Attempts[0].Current = true
 	name := "legion-legion-legion-209"
 	_, role, ok := c.Token.Cut()
@@ -706,12 +707,12 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 	closed := dispatch.TaskRelease{Task: key.Task, ReleaseID: custodyTestRelease, ClosedAt: &parkedAt,
 		Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true}
 	var wantOpen []dispatch.TaskLaunchEnd
-	census := []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: key.Launch}}
+	census := []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: int64(key.Launch)}}
 	if retired {
 		closed.RetiredWithoutEnd = census
 	} else {
 		closed.Launches = census
-		wantOpen = []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: key.Launch, BindingID: saved.BindingID}}
+		wantOpen = []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: int64(key.Launch), BindingID: saved.BindingID}}
 	}
 	var mu sync.Mutex
 	var puts, opens int

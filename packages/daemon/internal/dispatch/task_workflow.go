@@ -32,36 +32,52 @@ type TaskIssueClient interface {
 
 type TaskPlanClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
-	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
+	PutTaskPlan(context.Context, string, string, report.PlanWrite) (WorkflowPlan, error)
 }
 
-type TaskPlanWrite struct {
-	Generation          uint64  `json:"generation"`
-	Source              string  `json:"source"`
-	Group               string  `json:"plan_group,omitempty"`
-	PreviousVersion     *int    `json:"previous_version,omitempty"`
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
-	PlanAttempt         string  `json:"plan_attempt,omitempty"`
-	ArchitectSession    string  `json:"architect_session,omitempty"`
-	*PlanDocument
-	Tasks         []WorkflowTask                `json:"tasks"`
-	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
-	Transfers     []report.PlanTaskTransfer     `json:"transfers,omitempty"`
-	Archives      []report.TaskArchive          `json:"archives,omitempty"`
-}
-
-func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
+func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan report.PlanWrite) (WorkflowPlan, error) {
 	var selected WorkflowPlan
 	err := c.request(ctx, http.MethodPut, workflowIssuePath(issue)+"/plans/"+url.PathEscape(id), struct {
-		TaskPlanWrite
+		report.PlanWrite
 		Actor actor `json:"actor"`
-	}{TaskPlanWrite: plan, Actor: c.actor(issue)}, &selected)
-	ownerSelected := plan.Source == "default" && selected.Source == "owner" && selected.Generation >= int64(plan.Generation)
-	if err == nil && !ownerSelected && (selected.ID != id || selected.Generation != int64(plan.Generation)) {
+	}{PlanWrite: plan, Actor: c.actor(issue)}, &selected)
+	ownerSelected := *plan.Source == "default" && selected.Source == "owner" && selected.Generation >= *plan.Generation
+	if err == nil && !ownerSelected && (selected.ID != id || selected.Generation != *plan.Generation) {
 		err = fmt.Errorf("Dispatch returned another task plan for %s", issue)
 	}
 	return selected, err
 }
+
+type (
+	WorkflowOpeningGitHubReference = report.OpeningGitHubReference
+	WorkflowTaskReference          = report.WorkflowParentTask
+	WorkflowIssueState             = report.TaskChild
+	WorkflowChild                  = report.WorkflowChildSnapshot
+	WorkflowAdmission              = report.WorkflowAdmissionFacts
+	WorkflowPlan                   = report.PlanRecord
+	PlanAttemptSummary             = report.PlanAttemptSummary
+	WorkflowTask                   = report.PlanTask
+	WorkflowQualifiedNeed          = report.TaskNeed
+	WorkflowDependencyInput        = report.TaskDependencyResult
+	WorkflowTaskGuidance           = report.PlanTaskGuidance
+	WorkflowTaskSlot               = report.TaskSlot
+	WorkflowAttempt                = report.TaskAttempt
+	WorkflowInput                  = report.AttemptInput
+	WorkflowLaunch                 = report.AttemptLaunch
+	WorkflowFailureRound           = report.TaskFailureRound
+	WorkflowCheckSet               = report.TaskCheckSet
+	WorkflowCheck                  = report.TaskCheck
+	WorkflowPull                   = report.TaskPull
+	WorkflowDefect                 = report.TaskDefect
+	WorkflowCIFailure              = report.TaskCIFailure
+	TaskTake                       = report.TaskTake
+	TaskCapability                 = report.TaskCapability
+	TaskGrant                      = report.TaskGrant
+	TaskReleaseClose               = report.TaskCloseInput
+	TaskReleaseOpen                = report.TaskOpenInput
+	TaskRelease                    = report.TaskRelease
+	TaskLaunchEnd                  = report.LaunchEnd
+)
 
 type WorkflowSnapshot struct {
 	Issue                  string                          `json:"issue"`
@@ -90,29 +106,6 @@ type WorkflowSnapshot struct {
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
 }
 
-type WorkflowOpeningGitHubReference struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Kind       string `json:"kind,omitempty"`
-}
-
-type WorkflowTaskReference struct {
-	Issue   string `json:"issue"`
-	TaskKey string `json:"task_key"`
-}
-
-type WorkflowIssueState struct {
-	Issue  string `json:"issue"`
-	Status string `json:"status"`
-	Open   bool   `json:"open"`
-}
-
-type WorkflowChild struct {
-	WorkflowIssueState
-	TaskKey string `json:"task_key"`
-	Labeled bool   `json:"labeled"`
-}
-
 type WorkflowApprovalBasis struct {
 	Required bool                    `json:"required"`
 	Approved bool                    `json:"approved"`
@@ -131,187 +124,6 @@ type WorkflowApprovalInput struct {
 func (s WorkflowSnapshot) PositionalPlan() bool {
 	return s.Plan != nil && len(s.Plan.Tasks) != 0 &&
 		!slices.ContainsFunc(s.Plan.Tasks, func(task WorkflowTask) bool { return task.Role != "" })
-}
-
-type WorkflowAdmission struct {
-	Eligible  bool     `json:"eligible"`
-	Rank      *string  `json:"rank"`
-	BlockedBy []string `json:"blocked_by"`
-}
-
-type WorkflowPlan struct {
-	ID                  string               `json:"id"`
-	Generation          int64                `json:"generation"`
-	Source              string               `json:"source"`
-	Group               string               `json:"plan_group"`
-	ProductionCheckRole string               `json:"production_check_role,omitempty"`
-	ArtifactID          *string              `json:"artifact_id"`
-	Version             *int                 `json:"version"`
-	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
-	Tasks               []WorkflowTask       `json:"tasks"`
-	Attempts            []PlanAttemptSummary `json:"attempts,omitempty"`
-}
-
-type PlanAttemptSummary struct {
-	Task    string `json:"task"`
-	TaskKey string `json:"task_key"`
-	Attempt string `json:"attempt"`
-	State   string `json:"state"`
-}
-
-type WorkflowTask struct {
-	ID               string                    `json:"id"`
-	BlockID          string                    `json:"block_id,omitempty"`
-	Role             string                    `json:"role"`
-	Type             string                    `json:"type,omitempty"`
-	Agent            string                    `json:"agent,omitempty"`
-	Model            string                    `json:"model,omitempty"`
-	Needs            []string                  `json:"needs"`
-	QualifiedNeeds   []WorkflowQualifiedNeed   `json:"qualified_needs,omitempty"`
-	DependencyInputs []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
-	ChildIssue       string                    `json:"child_issue,omitempty"`
-	Attests          []string                  `json:"attests,omitempty"`
-	Workspace        *string                   `json:"workspace,omitempty"`
-	Merges           *bool                     `json:"merges,omitempty"`
-	Repository       string                    `json:"repository,omitempty"`
-	PullRequest      int                       `json:"pull_request,omitempty"`
-
-	Text        string               `json:"text,omitempty"`
-	Guidance    WorkflowTaskGuidance `json:"guidance,omitzero"`
-	RolePrompt  *string              `json:"role_prompt,omitempty"`
-	FixesDefect string               `json:"fixes_defect,omitempty"`
-}
-
-type WorkflowQualifiedNeed struct {
-	Reference string `json:"reference"`
-	Issue     string `json:"issue"`
-	TaskKey   string `json:"task_key,omitempty"`
-}
-
-type WorkflowDependencyInput struct {
-	Issue      string `json:"issue"`
-	TaskKey    string `json:"task_key,omitempty"`
-	Attempt    string `json:"attempt,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
-}
-
-type WorkflowTaskGuidance struct {
-	Skills string `json:"skills"`
-	Docs   string `json:"docs"`
-}
-
-type WorkflowTaskSlot struct {
-	ID                     string                    `json:"id"`
-	Key                    string                    `json:"key"`
-	Role                   string                    `json:"role"`
-	TakeRepository         string                    `json:"take_repository,omitempty"`
-	Serves                 *string                   `json:"serves"`
-	MergeOccurrence        *string                   `json:"merge_occurrence"`
-	ReadinessRevision      int64                     `json:"readiness_revision"`
-	Attempt                string                    `json:"attempt,omitempty"`
-	TeamRun                string                    `json:"team_run,omitempty"`
-	ReleaseID              string                    `json:"release_id,omitempty"`
-	ReleaseRequired        bool                      `json:"release_required,omitempty"`
-	ClosedAt               *time.Time                `json:"closed_at,omitempty"`
-	CompletedWithoutCommit bool                      `json:"completed_without_commit,omitempty"`
-	DeliveryReady          *bool                     `json:"delivery_ready,omitempty"`
-	Cancelled              bool                      `json:"cancelled"`
-	CancelReason           *string                   `json:"cancel_reason"`
-	Ready                  bool                      `json:"ready"`
-	LaunchReady            bool                      `json:"launch_ready"`
-	Child                  *WorkflowIssueState       `json:"child"`
-	DependencyInputs       []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
-}
-
-type WorkflowAttempt struct {
-	ID                string            `json:"id"`
-	Task              string            `json:"task"`
-	TaskKey           string            `json:"task_key"`
-	TeamRun           string            `json:"team_run"`
-	TeamProject       string            `json:"team_project"`
-	TeamIssue         string            `json:"team_issue,omitempty"`
-	PlanID            string            `json:"plan_id"`
-	PlanVersion       int               `json:"plan_version"`
-	Definition        WorkflowTask      `json:"definition"`
-	RoleType          string            `json:"role_type,omitempty"`
-	Previous          string            `json:"previous_attempt,omitempty"`
-	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
-	FixCheck          string            `json:"fix_check,omitempty"`
-	Inputs            []WorkflowInput   `json:"inputs"`
-	Launches          []WorkflowLaunch  `json:"launches"`
-	StartedAt         *time.Time        `json:"started_at,omitempty"`
-	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
-	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
-	Report            *report.Receipt   `json:"report,omitempty"`
-	Decision          string            `json:"decision,omitempty"`
-	CheckSerial       int64             `json:"check_serial,omitempty"`
-	TestedCommit      string            `json:"tested_commit,omitempty"`
-	ChecksNotPassed   []string          `json:"checks_not_passed,omitempty"`
-	Current           bool              `json:"current"`
-	PassStands        bool              `json:"pass_stands"`
-	Delivered         bool              `json:"delivered"`
-	Independent       []string          `json:"independent_for"`
-	Findings          []string          `json:"findings"`
-}
-
-type WorkflowInput struct {
-	Attempt string `json:"attempt"`
-	Attests bool   `json:"attests"`
-}
-
-type WorkflowLaunch struct {
-	Number           uint64            `json:"number"`
-	Session          string            `json:"session,omitempty"`
-	Retired          bool              `json:"retired"`
-	Agent            string            `json:"agent_key,omitempty"`
-	Placement        *report.Placement `json:"placement,omitempty"`
-	EndedAt          *time.Time        `json:"ended_at,omitempty"`
-	ScopeEndedAt     *time.Time        `json:"scope_ended_at,omitempty"`
-	BindingID        string            `json:"binding_id,omitempty"`
-	RoleType         string            `json:"role_type,omitempty"`
-	EndResult        string            `json:"result,omitempty"`
-	ReportWriteRoute string            `json:"report_write_route,omitempty"`
-}
-
-type WorkflowFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs"`
-	Members  []string `json:"members"`
-	Failed   []string `json:"failed"`
-	Reports  []string `json:"reports"`
-	Released []string `json:"released"`
-}
-
-type WorkflowCheckSet struct {
-	Repository string          `json:"repository"`
-	Head       string          `json:"head"`
-	Serial     int64           `json:"serial"`
-	Current    bool            `json:"current"`
-	Checks     []WorkflowCheck `json:"checks"`
-}
-
-type WorkflowCheck struct {
-	ID     string `json:"id"`
-	State  string `json:"state"`
-	Reason string `json:"reason"`
-	CI     string `json:"ci_case,omitempty"`
-	Cursor int64  `json:"event_cursor"`
-}
-
-type WorkflowPull struct {
-	Repository      string                  `json:"repository"`
-	Number          int                     `json:"number"`
-	RepositoryID    int64                   `json:"repository_id,omitempty"`
-	PullID          int64                   `json:"pull_id,omitempty"`
-	Head            string                  `json:"head"`
-	Merge           string                  `json:"merge,omitempty"`
-	State           string                  `json:"state"`
-	Base            string                  `json:"base"`
-	BaseCommit      string                  `json:"base_commit,omitempty"`
-	Protected       bool                    `json:"protected"`
-	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
 }
 
 type PreparedPullCheck struct {
@@ -343,23 +155,6 @@ func (c *HTTPClient) CheckPreparedPull(ctx context.Context, issue string, check 
 	var answer PreparedPullAnswer
 	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/workflow/prepared-pull-check", check, &answer)
 	return answer, err
-}
-
-type WorkflowDefect struct {
-	Attempt string `json:"attempt"`
-	Receipt string `json:"receipt"`
-}
-
-type WorkflowCIFailure struct {
-	Source     string  `json:"source"`
-	Fix        string  `json:"fix"`
-	Round      string  `json:"round"`
-	Repository string  `json:"repository"`
-	Head       string  `json:"head"`
-	Check      string  `json:"check"`
-	JobName    *string `json:"job_name"`
-	LogURL     *string `json:"log_url"`
-	Serial     int64   `json:"serial"`
 }
 
 type WorkflowPeople struct {
@@ -446,55 +241,6 @@ type WorkflowNotice struct {
 	Attempt         int       `json:"attempt,omitempty"`
 	Sequence        *int64    `json:"sequence,omitempty"`
 	ThreadVersion   *int64    `json:"thread_version,omitempty"`
-}
-
-type TaskTake struct {
-	TeamRun           string                    `json:"team_run"`
-	RequestID         string                    `json:"request_id"`
-	ReadinessRevision int64                     `json:"readiness_revision"`
-	TeamIssue         string                    `json:"team_issue,omitempty"`
-	ArchitectSession  string                    `json:"architect_session,omitempty"`
-	HeldAttempt       string                    `json:"held_attempt,omitempty"`
-	Capability        *TaskCapability           `json:"capability,omitempty"`
-	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
-}
-
-type TaskCapability struct {
-	Repository string `json:"repository"`
-	Role       string `json:"role"`
-}
-
-type TaskGrant struct {
-	Task    string `json:"task"`
-	Attempt string `json:"attempt"`
-	TeamRun string `json:"team_run"`
-}
-
-type TaskReleaseClose struct {
-	TeamRun   string `json:"team_run,omitempty"`
-	Attempt   string `json:"attempt,omitempty"`
-	ReleaseID string `json:"release_id,omitempty"`
-}
-
-type TaskReleaseOpen struct {
-	TeamRun   string          `json:"team_run,omitempty"`
-	ReleaseID string          `json:"release_id"`
-	Ended     []TaskLaunchEnd `json:"ended"`
-}
-
-type TaskRelease struct {
-	Task              string          `json:"task"`
-	ReleaseID         string          `json:"release_id"`
-	ClosedAt          *time.Time      `json:"closed_at"`
-	Launches          []TaskLaunchEnd `json:"launches"`
-	RetiredWithoutEnd []TaskLaunchEnd `json:"retired_without_end,omitempty"`
-	ScopeEndCensus    bool            `json:"scope_end_census,omitempty"`
-}
-
-type TaskLaunchEnd struct {
-	Attempt   string `json:"attempt"`
-	Number    uint64 `json:"number"`
-	BindingID string `json:"binding_id,omitempty"`
 }
 
 type OutsideTaskGrant struct {

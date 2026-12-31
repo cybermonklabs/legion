@@ -32,7 +32,7 @@ const cifdNoIncremental = "Do not pass a preceding revision to `\"$(which legion
 func cifdRepeatReviewBrief(base, head, mergeBase, previous string) string {
 	var text strings.Builder
 	snapshot := dispatch.WorkflowSnapshot{Issue: "LEGION-209"}
-	attempt := dispatch.WorkflowAttempt{Previous: "earlier-run", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}}
+	attempt := dispatch.WorkflowAttempt{Previous: "earlier-run", TaskKey: "default/review", Definition: report.AttemptPlanTask{Role: "reviewer"}}
 	writePrecedingTaskReview(&text, snapshot, attempt, report.Confirmation{
 		ReviewComparison: &report.ReviewComparison{
 			Repository: "acme/widgets", RepositoryID: 47, PullRequest: 17, State: "proved",
@@ -95,7 +95,7 @@ func TestCommitIDFormsTaskLaunchBriefNamesTheWholeRevisionAndBase(t *testing.T) 
 		t.Run(fmt.Sprintf("%d digits", width), func(t *testing.T) {
 			head, base := strings.Repeat("a", width), strings.Repeat("b", width)
 			got, err := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
-				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}},
+				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: report.AttemptPlanTask{Role: "reviewer"}},
 				store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
 				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}, ReviewBase: base}, taskTextOptions{})
 			if err != nil {
@@ -134,7 +134,7 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			brief, err := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
-				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: tc.role, Type: tc.roleType, BlockID: tc.block}},
+				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: report.AttemptPlanTask{Role: tc.role, Type: tc.roleType, BlockID: tc.block}},
 				store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
 				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: tc.revision, PullRequest: tc.pull, RepositoryID: tc.repositoryID, PullID: tc.pullID}}, taskTextOptions{CommentReviews: tc.comment})
 			if err != nil {
@@ -269,7 +269,7 @@ func TestCommitIDFormsPreparedPlacementBindsTheWholeRevision(t *testing.T) {
 	const repo = "acme/widgets"
 	bind := func(revision string, pulls ...dispatch.WorkflowPull) report.Binding {
 		attempt := dispatch.WorkflowAttempt{
-			Definition:        dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47},
+			Definition:        report.AttemptPlanTask{ID: "d", Repository: repo, PullRequest: 47},
 			PreparedPlacement: &report.Placement{Repository: repo, PullRequest: 47, Revision: revision},
 		}
 		return taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: pulls}, attempt,
@@ -313,7 +313,7 @@ func TestCommitIDFormsExactReviewLaunchKeepsOnlyABaseOfTheHeadsWidth(t *testing.
 	launch := func(t *testing.T, head, base string, confirmed bool) (reviewHead, reviewBase, envHead, envBase string) {
 		t.Helper()
 		task := taskLaunchSpec{
-			Definition: dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
+			Definition: report.AttemptPlanTask{Role: string(claim.RoleReviewer)},
 			Placement:  report.Placement{Repository: repo, Revision: head, PullRequest: 17},
 			Snapshot: dispatch.WorkflowSnapshot{Issue: issue,
 				PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 17, Head: head, Base: "main"}}},

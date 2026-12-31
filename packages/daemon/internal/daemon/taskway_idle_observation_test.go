@@ -112,7 +112,7 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 		}
 	}
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: "build", Agent: "same-agent", Role: "implementer", Repository: "acme/widgets"}}
+		Definition: report.AttemptPlanTask{ID: "build", Agent: "same-agent", Role: "implementer", Repository: "acme/widgets"}}
 	slot := dispatch.WorkflowTaskSlot{ID: "build", Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	client := &idleTaskDispatch{commandTaskConfirmation: commandTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}},
 		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 6, Attempts: []dispatch.WorkflowAttempt{attempt}, Tasks: []dispatch.WorkflowTaskSlot{slot}}}

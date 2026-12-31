@@ -82,7 +82,7 @@ type liveDispatch struct {
 	closeRefusals     map[string][]liveCloseRefusal
 	runReports        map[string]report.Receipt
 	workflows         map[string]dispatch.WorkflowSnapshot
-	taskPlans         map[string][]dispatch.TaskPlanWrite
+	taskPlans         map[string][]report.PlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
 	refusesListings   bool
@@ -160,7 +160,7 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
 		return
 	}
-	var write dispatch.TaskPlanWrite
+	var write report.PlanWrite
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
 		b.t.Errorf("decode the task plan write %s of %s: %v", id, key, err)
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -168,10 +168,11 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 	}
 	b.mu.Lock()
 	if b.taskPlans == nil {
-		b.taskPlans = map[string][]dispatch.TaskPlanWrite{}
+		b.taskPlans = map[string][]report.PlanWrite{}
 	}
 	b.taskPlans[key] = append(b.taskPlans[key], write)
-	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	selected := dispatch.WorkflowPlan{ID: id, Generation: *write.Generation, Source: *write.Source, PlanGroup: write.PlanGroup,
+		Tasks: dispatchtest.SelectedTasks(write.Tasks)}
 	if held, kept := b.selectedPlans[key]; !kept || held.Generation <= selected.Generation {
 		if b.selectedPlans == nil {
 			b.selectedPlans = map[string]dispatch.WorkflowPlan{}
@@ -184,7 +185,7 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 	}
 }
 
-func (b *liveDispatch) taskPlansOf(key string) []dispatch.TaskPlanWrite {
+func (b *liveDispatch) taskPlansOf(key string) []report.PlanWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.taskPlans[key])

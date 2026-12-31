@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 // PageLimit is the limit that Page assumes for a query that names none. Dispatch has a limit of its own
@@ -35,6 +36,42 @@ func RawPage(items []byte) []byte {
 	var rows []json.RawMessage
 	_ = json.Unmarshal(items, &rows)
 	return fmt.Appendf(nil, `{"items":%s,"total":%d,"limit":%d,"offset":0}`, items, len(rows), PageLimit)
+}
+
+// SelectedTasks is Dispatch's answer to the tasks of a plan that a write selects.
+func SelectedTasks(written []report.PlanTaskInput) []report.PlanTask {
+	selected := make([]report.PlanTask, len(written))
+	for i, task := range written {
+		selected[i] = report.PlanTask{
+			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
+			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
+			Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+			ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
+		}
+	}
+	return selected
+}
+
+// AttemptTask is the definition that Dispatch saves with an attempt of a plan's task.
+func AttemptTask(task report.PlanTask) report.AttemptPlanTask {
+	return report.AttemptPlanTask{
+		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
+		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
+		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
+		FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
+	}
+}
+
+// PlannedTask is the task of a plan whose attempt was saved with this definition.
+func PlannedTask(task report.AttemptPlanTask) report.PlanTask {
+	return report.PlanTask{
+		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
+		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
+		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
+		FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
+	}
 }
 
 func NoStoredEvents(t testing.TB, standIn, key string, id int64) (json.RawMessage, bool, error) {

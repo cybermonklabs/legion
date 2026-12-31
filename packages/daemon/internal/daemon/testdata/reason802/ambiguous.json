@@ -3,17 +3,23 @@
   "import_id": "c0d1b5a0-7b1a-4a23-9b60-0f3b6a4f2d11",
   "plan": {
     "id": "4a4565f3-b292-5ec5-8d2b-19ffa150c510",
+    "issue": "",
     "generation": 4,
     "source": "default",
-    "plan_group": "",
     "artifact_id": null,
     "version": null,
     "tasks": [
       {
         "id": "default",
-        "role": "planner",
         "needs": null,
-        "merges": true
+        "attesters": null,
+        "role": "planner",
+        "merges": true,
+        "guidance": {
+          "skills": "",
+          "docs": ""
+        },
+        "role_prompt": null
       }
     ]
   },

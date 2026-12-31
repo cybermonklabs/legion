@@ -377,7 +377,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					t.Fatalf("the %s prompt names a different selected attempt: %+v, slot %+v", id, attempt, slot)
 				}
 				for _, launch := range attempt.Launches {
-					if launch.Number != identity.Launch {
+					if uint64(launch.Number) != identity.Launch {
 						continue
 					}
 					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||

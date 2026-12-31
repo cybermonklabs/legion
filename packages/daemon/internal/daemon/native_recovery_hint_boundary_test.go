@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -74,7 +76,7 @@ func (c oneIssueSnapshots) WorkflowSnapshot(ctx context.Context, issue string) (
 	return c.nativeRecoverySnapshots.WorkflowSnapshot(ctx, issue)
 }
 
-func (oneIssueSnapshots) PutTaskPlan(context.Context, string, string, dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (oneIssueSnapshots) PutTaskPlan(context.Context, string, string, report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	return dispatch.WorkflowPlan{}, errors.New("the test board takes no task plan")
 }
 

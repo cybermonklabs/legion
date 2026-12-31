@@ -61,7 +61,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	}
 	implementation, tester, reviewer := view.Plan.Tasks[0], view.Plan.Tasks[1], view.Plan.Tasks[2]
 	if implementation.Role != "implementer" || tester.Role != "tester" || reviewer.Role != "reviewer" ||
-		!slices.Equal(tester.Needs, []string{implementation.ID}) || !slices.Equal(reviewer.Needs, []string{tester.ID}) ||
+		!slices.Equal(orZero(tester.Needs), []string{implementation.ID}) || !slices.Equal(orZero(reviewer.Needs), []string{tester.ID}) ||
 		!slices.Equal(reviewer.Attests, []string{implementation.ID}) {
 		t.Fatalf("the imported graph lost the predecessor's ordered implementation, test and review: %+v", view.Plan.Tasks)
 	}

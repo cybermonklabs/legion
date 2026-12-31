@@ -91,7 +91,7 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	current := &dispatch.WorkflowPlan{ID: "plan-after", Version: new(2), Tasks: []dispatch.WorkflowTask{
 		{ID: "build", BlockID: "build", Role: "implementer", Text: "The new selected instructions."}}}
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}
+		Definition: report.AttemptPlanTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}
 	board := &changingTaskTextBoard{commandTaskConfirmation: &commandTaskConfirmation{
 		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}, plan: old},
 		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Plan: old, Attempts: []dispatch.WorkflowAttempt{attempt}}}

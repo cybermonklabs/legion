@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
+func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) report.AttemptPlanTask {
 	definition := attempt.Definition
 	if snapshot.Plan == nil || attempt.TaskKey == "" {
 		return definition
@@ -248,7 +248,7 @@ func precedingReviewRevision(r report.Receipt, launches []dispatch.WorkflowLaunc
 		return r.Commit
 	}
 	for _, launch := range launches {
-		if launch.Number == r.Launch && launch.Placement != nil {
+		if uint64(launch.Number) == r.Launch && launch.Placement != nil {
 			return launch.Placement.Revision
 		}
 	}
@@ -270,6 +270,6 @@ func taskBriefReportPath(issue, attempt, receipt string) string {
 	return "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(attempt) + "/reports/" + url.PathEscape(receipt)
 }
 
-func taskUsesReviewRange(task dispatch.WorkflowTask) bool {
+func taskUsesReviewRange(task report.AttemptPlanTask) bool {
 	return !strings.HasPrefix(task.BlockID, "generated/production/") && report.IsReviewTaskRole(task.Role, task.Type)
 }

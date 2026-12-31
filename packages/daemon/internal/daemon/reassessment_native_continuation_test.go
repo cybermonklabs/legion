@@ -104,7 +104,7 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 	}
 	oldAttempt, found := taskAttemptOf(readTypedPlan(t, client, r.key), start.Run)
 	if !found || oldAttempt.Definition.Role != string(claim.RoleTester) || len(oldAttempt.Launches) != 1 ||
-		oldAttempt.Launches[0].Number != start.Launch || oldAttempt.Launches[0].Session != tester.session {
+		uint64(oldAttempt.Launches[0].Number) != start.Launch || oldAttempt.Launches[0].Session != tester.session {
 		t.Fatalf("Dispatch did not retain the same testing worker: %+v", oldAttempt)
 	}
 	if testKey := oldAttempt.Definition.ID; testKey != testingTask {

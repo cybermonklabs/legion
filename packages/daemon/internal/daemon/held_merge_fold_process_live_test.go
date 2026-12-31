@@ -173,7 +173,7 @@ func (r *heldMergeCloseLive) bindFoldWorker(rt *heldMergeFoldProcessRuntime, chi
 		t.Fatalf("read back the initial binding for %s at generation %d and locator %+v: %+v, error %v", token, generation, loc, launch, err)
 	}
 	worker := &heldMergeFoldWorker{child: child, runtime: rt, launch: launch, process: process, ticks: ticks,
-		confirmed: dispatch.WorkflowLaunch{Number: id.Launch, Session: session, Agent: agent,
+		confirmed: dispatch.WorkflowLaunch{Number: int64(id.Launch), Session: session, Agent: agent,
 			Placement: &report.Placement{Workspace: "issue", PlaceKey: child.key, Repository: liveRepo}}}
 	r.board.mu.Lock()
 	child.fold.worker = worker
@@ -375,7 +375,7 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 		slots = append(slots, dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Role: "implementer", Attempt: attempt,
 			TeamRun: take.TeamRun, ReadinessRevision: 2, LaunchReady: true})
 		snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: attempt, Task: task.key, TaskKey: task.key, TeamRun: take.TeamRun, Current: true,
-			Definition: dispatch.WorkflowTask{ID: task.key, BlockID: task.key, Role: "implementer", Type: "implementation", Agent: agent, Model: task.model}})
+			Definition: report.AttemptPlanTask{ID: task.key, BlockID: task.key, Role: "implementer", Type: "implementation", Agent: agent, Model: task.model}})
 	}
 	client := &foldStaleReleaseClient{first: slots[0], second: slots[1], st: st, agent: agent,
 		placement: report.Placement{Workspace: "issue", PlaceKey: snapshot.Issue, Repository: repository}}
@@ -431,7 +431,7 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 		if model := m.LastAnswer().Model; model != spec.Model {
 			t.Fatalf("%s answered with model %q, want %q", slot.Key, model, spec.Model)
 		}
-		snapshot.Attempts[i].Launches = []dispatch.WorkflowLaunch{{Number: bound.Launch, Agent: agent, Placement: &client.placement}}
+		snapshot.Attempts[i].Launches = []dispatch.WorkflowLaunch{{Number: int64(bound.Launch), Agent: agent, Placement: &client.placement}}
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 			t.Fatalf("deliver %s: %v", slot.Key, err)
 		}
@@ -612,6 +612,6 @@ func (c *foldStaleReleaseClient) CloseTaskRelease(ctx context.Context, issue, ta
 	at := time.Now()
 	c.closes++
 	c.closed = dispatch.TaskRelease{Task: task, ReleaseID: uuid.NewString(), ClosedAt: &at,
-		Launches: []dispatch.TaskLaunchEnd{{Attempt: launch.Attempt, Number: launch.Launch, BindingID: launch.BindingID}}}
+		Launches: []dispatch.TaskLaunchEnd{{Attempt: launch.Attempt, Number: int64(launch.Launch), BindingID: launch.BindingID}}}
 	return c.closed, nil
 }

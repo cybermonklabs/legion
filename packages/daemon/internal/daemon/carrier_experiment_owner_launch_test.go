@@ -103,7 +103,7 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	var delivered api.ClaimTaskResponse
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to select the recorded owner-alone plan", func() bool {
 		dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &selected)
-		return selected.Plan != nil && selected.Plan.Group == "owner-alone" && len(selected.Plan.Tasks) == 2
+		return selected.Plan != nil && selected.Plan.PlanGroup == "owner-alone" && len(selected.Plan.Tasks) == 2
 	})
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the original architect to receive the exact owner-alone implementation", func() bool {
 		for _, method := range []string{"Spawn", "Resume"} {
@@ -142,7 +142,7 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 		}
 		attempt, found := taskAttemptOf(selected, implementation.Attempt)
 		launchedToOwner := slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
-			return !launch.Retired && launch.Number == frame.TaskLaunch.Launch && launch.Session == architect.session
+			return !launch.Retired && uint64(launch.Number) == frame.TaskLaunch.Launch && launch.Session == architect.session
 		})
 		if frame.TaskLaunch.Attempt != implementation.Attempt || !found || attempt.Definition.Role != string(claim.RoleImplementer) || !launchedToOwner {
 			t.Fatalf("the original architect received a different implementation launch: frame %+v, selected attempt %+v", frame.TaskLaunch, attempt)
@@ -198,7 +198,7 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	}
 	var reopened dispatch.WorkflowSnapshot
 	dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &reopened)
-	if reopened.Plan == nil || reopened.Plan.ID != selected.Plan.ID || reopened.Plan.Group != selected.Plan.Group ||
+	if reopened.Plan == nil || reopened.Plan.ID != selected.Plan.ID || reopened.Plan.PlanGroup != selected.Plan.PlanGroup ||
 		len(reopened.Plan.Tasks) != len(selected.Plan.Tasks) {
 		t.Fatalf("restart selected a different plan after the draw changed: %+v", reopened.Plan)
 	}

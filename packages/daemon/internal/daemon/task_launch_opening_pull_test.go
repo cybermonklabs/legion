@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -26,7 +27,7 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 		{Repository: "acme/other", Number: number, Head: unrelatedHead},
 		{Repository: repo, Number: 42, Head: unrelatedHead},
 	}
-	attempt := dispatch.WorkflowAttempt{PlanID: "selected", Definition: check}
+	attempt := dispatch.WorkflowAttempt{PlanID: "selected", Definition: dispatchtest.AttemptTask(check)}
 	slot := dispatch.WorkflowTaskSlot{ReadinessRevision: 53}
 	for _, tc := range []struct {
 		name          string
@@ -76,7 +77,7 @@ func TestAnOrdinaryReviewWithACustomProductionTypeUsesThePullHead(t *testing.T) 
 	const head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
 	const merge = "a3e5818e9fa4d820128340a09f6fee2ad93594d8"
 	snapshot := dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{{Repository: "example/widgets", Number: 41, Head: head, Merge: merge}}}
-	attempt := dispatch.WorkflowAttempt{TaskKey: "audit", Definition: dispatch.WorkflowTask{
+	attempt := dispatch.WorkflowAttempt{TaskKey: "audit", Definition: report.AttemptPlanTask{
 		Role: "reviewer", Type: "production", Repository: "example/widgets", PullRequest: 41,
 	}}
 	if got := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "owner").Revision; got != head {
@@ -107,7 +108,7 @@ func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 		OpeningPullRequest: &report.ResultPullRequest{Repository: "acme/widgets", Number: 41},
 		PullRequests:       []dispatch.WorkflowPull{{Repository: "acme/widgets", Number: 41}},
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", PlanID: "selected",
-			TeamRun: take.TeamRun, Definition: check, Current: true}},
+			TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(check), Current: true}},
 	}
 	slot := dispatch.WorkflowTaskSlot{Key: "review", Role: "reviewer", TeamRun: take.TeamRun,
 		Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
@@ -164,7 +165,7 @@ func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
 	snapshot.Issue, snapshot.Project, snapshot.Open = custodyTestIssue, "LEGION", true
 	snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected", Source: "default", Tasks: []dispatch.WorkflowTask{check}}
 	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", PlanID: "selected",
-		TeamRun: take.TeamRun, Definition: check, Current: true}}
+		TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(check), Current: true}}
 	slot := dispatch.WorkflowTaskSlot{Key: "review", Role: "reviewer", TeamRun: take.TeamRun,
 		Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {

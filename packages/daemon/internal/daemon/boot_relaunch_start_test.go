@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -283,7 +284,7 @@ func launchReadyAtBoot(t *testing.T, st *store.Store, issue string, role claim.R
 			{ID: task, Key: task, Role: string(role), TeamRun: take.TeamRun, Attempt: attempt, ReadinessRevision: revision, LaunchReady: true},
 		},
 		Attempts: []dispatch.WorkflowAttempt{
-			{ID: attempt, TaskKey: task, Task: task, Definition: definition, TeamRun: take.TeamRun, TeamProject: "LEGION", PlanID: "selected", Current: true},
+			{ID: attempt, TaskKey: task, Task: task, Definition: dispatchtest.AttemptTask(definition), TeamRun: take.TeamRun, TeamProject: "LEGION", PlanID: "selected", Current: true},
 		},
 	}}
 }

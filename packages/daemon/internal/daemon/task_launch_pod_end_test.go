@@ -86,7 +86,7 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 		t.Fatalf("selected task team = %q, err = %v", team, err)
 	}
 	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: secondDeathTask, TeamRun: team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
+		Definition: report.AttemptPlanTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
 			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
 	slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	reconcile("start the task's process")

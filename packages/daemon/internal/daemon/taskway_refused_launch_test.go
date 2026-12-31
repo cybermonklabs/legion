@@ -178,7 +178,7 @@ func TestTheArchitectHearsOnceOfALaunchThatDispatchDoesNotConfirm(t *testing.T) 
 	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}}}
+			Definition: report.AttemptPlanTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	for range 2 {
 		w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: &forbiddenConfirmation{}, dispatchProject: "LEGION", projectID: "legion",

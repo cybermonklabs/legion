@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -56,15 +57,15 @@ func TestTaskReviewReplacesTheArchitectWhoAuthoredItsInputUnderTheOwnerKey(t *te
 	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		Plan: &dispatch.WorkflowPlan{ID: "selected", Group: "owner"},
+		Plan: &dispatch.WorkflowPlan{ID: "selected", PlanGroup: "owner"},
 		Attempts: []dispatch.WorkflowAttempt{
 			{ID: priorAttempt, TaskKey: "build", TeamRun: take.TeamRun, PlanID: "selected", Current: true,
-				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner"},
+				Definition: report.AttemptPlanTask{ID: "build", Role: "implementer", Agent: "owner"},
 				Launches:   []dispatch.WorkflowLaunch{{Number: 1, Agent: "owner", Session: authorSession}},
 				Report: &report.Receipt{ID: "implementation-report", Issue: custodyTestIssue, Run: priorAttempt, Launch: 1,
 					Session: authorSession, Status: report.Accepted, Facts: report.Facts{Commit: head}}},
 			{ID: custodyTestAttempt, TaskKey: "review", TeamRun: take.TeamRun, PlanID: "selected", Current: true,
-				Definition: dispatch.WorkflowTask{ID: "review", Role: "reviewer", Agent: "architect"},
+				Definition: report.AttemptPlanTask{ID: "review", Role: "reviewer", Agent: "architect"},
 				Inputs:     []dispatch.WorkflowInput{{Attempt: priorAttempt, Attests: true}}},
 		}}
 	slot := dispatch.WorkflowTaskSlot{Key: "review", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
@@ -157,7 +158,7 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		PullRequests: []dispatch.WorkflowPull{*f.pull},
-		Attempts:     []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", TeamRun: take.TeamRun, Current: true, Definition: definition}},
+		Attempts:     []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", TeamRun: take.TeamRun, Current: true, Definition: dispatchtest.AttemptTask(definition)}},
 	}
 	slot := dispatch.WorkflowTaskSlot{Key: "review", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -183,9 +184,9 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 
 func TestOwnerTaskUsesArchitectIdentityAndKeepsItsAlreadyConfirmedBinding(t *testing.T) {
 	t.Parallel()
-	snapshot := dispatch.WorkflowSnapshot{Plan: &dispatch.WorkflowPlan{Group: "owner-alone"}}
+	snapshot := dispatch.WorkflowSnapshot{Plan: &dispatch.WorkflowPlan{PlanGroup: "owner-alone"}}
 	attempt := dispatch.WorkflowAttempt{TaskKey: "build",
-		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner"},
+		Definition: report.AttemptPlanTask{ID: "build", Role: "implementer", Agent: "owner"},
 		Launches:   []dispatch.WorkflowLaunch{{Number: 1, Agent: "owner", Placement: &report.Placement{Workspace: "issue"}}}}
 	slot := dispatch.WorkflowTaskSlot{ReadinessRevision: 7}
 	agent := taskAgentKey(snapshot, attempt)

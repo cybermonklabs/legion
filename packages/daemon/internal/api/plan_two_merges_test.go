@@ -34,8 +34,8 @@ func TestThePlanRouteTakesAPlanInWhichTwoTasksMerge(t *testing.T) {
 	}
 	selected := client.snapshot.Plan
 	want := []dispatch.WorkflowTask{
-		{ID: "a", BlockID: issue + "/plan-md#a@1", Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(true)},
-		{ID: "b", BlockID: issue + "/plan-md#b@1", Role: "implementer", Type: "implementation", Needs: []string{"a"}, Merges: new(true)},
+		{ID: "a", BlockID: issue + "/plan-md#a@1", Role: "implementer", Type: "implementation", Needs: &[]string{}, Merges: new(true)},
+		{ID: "b", BlockID: issue + "/plan-md#b@1", Role: "implementer", Type: "implementation", Needs: &[]string{"a"}, Merges: new(true)},
 	}
 	if client.writes != 1 || selected == nil || !reflect.DeepEqual(selected.Tasks, want) {
 		t.Fatalf("Dispatch selected %+v after %d writes, want both merging tasks %+v", selected, client.writes, want)

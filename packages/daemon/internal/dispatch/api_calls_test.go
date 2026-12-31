@@ -518,7 +518,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"PutTaskPlan": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", sampled[dispatch.TaskPlanWrite](d, "PlanRecordInput")))
+			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", sampled[report.PlanWrite](d, "PlanRecordInput")))
 		},
 		answer: map[string]any{"id": "plan"},
 		routes: []string{"PUT /api/v2/issues/{key}/plans/{id}"},
@@ -695,16 +695,11 @@ const (
 	leftOut         exception = "a field that the document does not require"
 	nullReadsAsZero exception = "a field that can be null and that Go reads as a zero value"
 	neverNil        exception = "a member that Go would send as null and that is never nil"
-	notSent         exception = "a member that the document requires and that the daemon leaves out"
 )
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
 		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
-		"the Go type also reads the answer that has it, and the daemon sends none": {
-			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
-			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
-		},
 		"one Go type reads the asks and waits of an issue and those of its people": {
 			"WorkflowAskRead wait",
 			"WorkflowIssueWaitRead acknowledged ask_id current disposition link resolution task_wait",
@@ -722,26 +717,14 @@ var fieldExceptions = map[exception]map[string][]string{
 			"ArtifactV2 approval role",
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
-			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
-			"AttemptPlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
 			"ExternalLink kind",
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
-			"LaunchEnd binding_id",
-			"OpeningGitHubReference kind",
-			"PlanRecord attempts plan_group production_check_role text_edit_base_version",
-			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
+			"IssueWorkflowSnapshot attempts checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
-			"TaskCheck ci_case",
-			"TaskDependencyResult attempt evidence repository revision task_key",
-			"TaskNeed task_key",
-			"TaskPull base_commit github_readiness merge pull_id repository_id",
-			"TaskRelease closed_at retired_without_end scope_end_census",
-			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
 			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
@@ -770,20 +753,16 @@ var fieldExceptions = map[exception]map[string][]string{
 		"the daemon makes the list before it fills it":         {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
 		"a retained task without inputs is refused beforehand": {"PreparedPullCheckInput inputs"},
 	},
-	notSent: {
-		"Dispatch reads a task of an imported plan without it": {"PlanTask attesters guidance role_prompt"},
-	},
 }
 
 const (
-	holdsActor     = "it holds an actor of Dispatch's model"
-	besideActor    = "it holds no actor, and each answer or body that holds it holds one"
-	exportedUnused = "Dispatch exports its type, and the daemon does not use it yet"
-	untilExported  = "Dispatch does not export its type yet"
-	joinsAnswers   = "the route answers one of several types, and it reads them all"
+	holdsActor    = "it holds an actor of Dispatch's model"
+	besideActor   = "it holds no actor, and each answer or body that holds it holds one"
+	untilExported = "Dispatch does not export its type yet"
+	joinsAnswers  = "the route answers one of several types, and it reads them all"
 )
 
-var ownReasons = []string{besideActor, joinsAnswers, untilExported, exportedUnused, holdsActor}
+var ownReasons = []string{besideActor, joinsAnswers, untilExported, holdsActor}
 
 var documentedCommandReads = map[string]documentedCall{
 	"tree-waits issue": {
@@ -858,9 +837,7 @@ var ownStructs = map[string][]string{
 	},
 	besideActor: {
 		"dispatch.IssueLink",
-		"dispatch.PlanDocument",
 		"dispatch.RoleHolder",
-		"dispatch.TaskPlanWrite",
 		"dispatch.WorkflowApprovalBasis",
 		"dispatch.WorkflowApprovalInput",
 		"dispatch.WorkflowAskAnswer",
@@ -868,36 +845,6 @@ var ownStructs = map[string][]string{
 		"dispatch.versionBlockAnswer",
 		"unnamed AskAnswerWithTrees",
 		"unnamed BlockAttributeValue",
-	},
-	exportedUnused: {
-		"dispatch.PlanAttemptSummary",
-		"dispatch.TaskCapability",
-		"dispatch.TaskGrant",
-		"dispatch.TaskImportPlanTask",
-		"dispatch.TaskLaunchEnd",
-		"dispatch.TaskRelease",
-		"dispatch.TaskReleaseClose",
-		"dispatch.TaskReleaseOpen",
-		"dispatch.TaskTake",
-		"dispatch.WorkflowAdmission",
-		"dispatch.WorkflowCIFailure",
-		"dispatch.WorkflowCheck",
-		"dispatch.WorkflowCheckSet",
-		"dispatch.WorkflowChild",
-		"dispatch.WorkflowDefect",
-		"dispatch.WorkflowDependencyInput",
-		"dispatch.WorkflowFailureRound",
-		"dispatch.WorkflowInput",
-		"dispatch.WorkflowIssueState",
-		"dispatch.WorkflowLaunch",
-		"dispatch.WorkflowOpeningGitHubReference",
-		"dispatch.WorkflowPlan",
-		"dispatch.WorkflowPull",
-		"dispatch.WorkflowQualifiedNeed",
-		"dispatch.WorkflowTask",
-		"dispatch.WorkflowTaskGuidance",
-		"dispatch.WorkflowTaskReference",
-		"dispatch.WorkflowTaskSlot",
 	},
 	untilExported: {
 		"dispatch.Caller",

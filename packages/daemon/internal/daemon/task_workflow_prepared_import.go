@@ -404,7 +404,7 @@ func importedPreparedInputs(input *dispatch.TaskWorkflowImport, task legacyTaskD
 	}
 	var edges []dispatch.WorkflowInput
 	seen := make(map[string]bool)
-	for _, id := range slices.Concat(task.Needs, task.Attests) {
+	for _, id := range slices.Concat(orZero(task.Needs), task.Attests) {
 		attests := slices.Contains(task.Attests, id)
 		source := selectedPreparedAttempt(input, id)
 		if !preparedImportResult(source) {
@@ -464,7 +464,7 @@ func preparedImportResult(a *dispatch.TaskImportAttempt) bool {
 	// and its input attempts still stand when it commits the import.
 	return slices.ContainsFunc(a.Launches, func(l dispatch.TaskImportLaunch) bool {
 		p := l.Placement
-		return l.Number == r.Launch && l.Session == r.Session && p != nil &&
+		return uint64(l.Number) == r.Launch && l.Session == r.Session && p != nil &&
 			p.PullRequest == pull.Number && p.Revision == r.Commit && strings.EqualFold(p.Repository, pull.Repository)
 	})
 }

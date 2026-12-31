@@ -126,7 +126,7 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot, recorded []task
 		if repository == "" && snapshot.Repository != nil {
 			repository = *snapshot.Repository
 		}
-		attempt := dispatch.WorkflowAttempt{Task: task.ID, TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: task}
+		attempt := dispatch.WorkflowAttempt{Task: task.ID, TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: report.AttemptPlanTask{ID: task.ID}}
 		var placement report.Placement
 		if found, ok := taskAttemptOf(snapshot, slot.Attempt); ok {
 			if found.TaskKey != slot.Key || found.TeamIssue != "" && found.TeamIssue != snapshot.Issue {
@@ -156,7 +156,7 @@ func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatc
 		return !*task.Merges
 	}
 	return slices.ContainsFunc(snapshot.Plan.Tasks, func(other dispatch.WorkflowTask) bool {
-		return verificationBranchProducer(other) && (slices.Contains(other.Needs, task.ID) ||
+		return verificationBranchProducer(other) && (slices.Contains(orZero(other.Needs), task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need dispatch.WorkflowQualifiedNeed) bool {
 				return need.Issue == snapshot.Issue && need.TaskKey == slotKey
 			}))

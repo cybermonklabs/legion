@@ -47,7 +47,7 @@ func Of(issue, id string, generation int64) string {
 }
 
 // ProducesWork reports whether a task pushes work that a pull request delivers.
-func ProducesWork(task dispatch.WorkflowTask) bool {
+func ProducesWork(task report.AttemptPlanTask) bool {
 	return task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining"
 }
 

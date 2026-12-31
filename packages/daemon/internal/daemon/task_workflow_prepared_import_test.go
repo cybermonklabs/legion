@@ -197,7 +197,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 						t.Errorf("imported dependency = %+v, want current attempt %s at %s", source, preparedImportInputRun, inputHead)
 					}
 					var found bool
-					snapshot = dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 1, Plan: &input.Plan.WorkflowPlan}
+					snapshot = dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 1, Plan: &input.Plan.PlanRecord}
 					for _, a := range input.Attempts {
 						if a.Report != nil && a.Report.Commit == workHead {
 							t.Errorf("the separately proved work head became a report on %s", a.Task)
@@ -207,7 +207,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 							PreparedPlacement: a.PreparedPlacement, LegacyReviewID: a.LegacyReviewID,
 						}
 						for _, launch := range a.Launches {
-							actual.Launches = append(actual.Launches, launch.WorkflowLaunch)
+							actual.Launches = append(actual.Launches, importedLaunch(launch))
 						}
 						if a.Task == "d" && a.Current && a.ID != "" && a.PreparedPlacement != nil && a.PreparedPlacement.Repository == repo &&
 							a.PreparedPlacement.PullRequest == 47 && a.PreparedPlacement.Revision == head && len(a.Launches) == 0 && a.Report == nil {
@@ -215,7 +215,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 							if !slices.Equal(a.Inputs, []dispatch.WorkflowInput{{Attempt: preparedImportInputRun}}) {
 								t.Errorf("prepared attempt inputs = %+v, want only the reported dependency", a.Inputs)
 							}
-							actual.Definition = dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47}
+							actual.Definition = report.AttemptPlanTask{ID: "d", Repository: repo, PullRequest: 47}
 							if tc.stripDefinition {
 								actual.Definition.PullRequest = 0
 							}
@@ -362,7 +362,7 @@ func TestPreparedTaskFirstBindingRejectsConflictingPullObservations(t *testing.T
 	const repo = "acme/widgets"
 	const head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	attempt := dispatch.WorkflowAttempt{
-		Definition:        dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47},
+		Definition:        report.AttemptPlanTask{ID: "d", Repository: repo, PullRequest: 47},
 		PreparedPlacement: &report.Placement{Repository: repo, PullRequest: 47, Revision: head},
 	}
 	for _, tc := range []struct {
@@ -424,8 +424,8 @@ func TestPreparedTaskStartsAfterItsPriorResultAndKeepsDistinctInputs(t *testing.
 	definitions := []legacyTaskDefinition{
 		{WorkflowTask: dispatch.WorkflowTask{ID: "i", Type: "implementation"}, LegacyTask: "i", Place: 1, Generation: 1},
 		{WorkflowTask: dispatch.WorkflowTask{ID: "r", Type: "implementation"}, LegacyTask: "r", Place: 1, Generation: 1},
-		{WorkflowTask: dispatch.WorkflowTask{ID: "r-check", Type: "review", Needs: []string{"r"}}, LegacyTask: "r", Place: 2, Generation: 1},
-		{WorkflowTask: dispatch.WorkflowTask{ID: "d", Type: "review", Needs: []string{"r-check"}, Attests: []string{"r"}}, LegacyTask: "d", Place: 2, Generation: 1},
+		{WorkflowTask: dispatch.WorkflowTask{ID: "r-check", Type: "review", Needs: &[]string{"r"}}, LegacyTask: "r", Place: 2, Generation: 1},
+		{WorkflowTask: dispatch.WorkflowTask{ID: "d", Type: "review", Needs: &[]string{"r-check"}, Attests: []string{"r"}}, LegacyTask: "d", Place: 2, Generation: 1},
 	}
 	passing := func(id, task, head string) dispatch.TaskImportAttempt {
 		return dispatch.TaskImportAttempt{ID: id, Task: task, Current: true, Decision: "pass",
@@ -443,8 +443,8 @@ func TestPreparedTaskStartsAfterItsPriorResultAndKeepsDistinctInputs(t *testing.
 		{name: "refuse the right heads on the wrong imported attempts", implementationReport: checked, workReport: implementation, wantError: "stale_inputs for r-check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			input := dispatch.TaskWorkflowImport{Plan: &dispatch.TaskImportPlan{Tasks: []dispatch.TaskImportPlanTask{
-				{WorkflowTask: definitions[3].WorkflowTask},
+			input := dispatch.TaskWorkflowImport{Plan: &dispatch.TaskImportPlan{PlanRecord: dispatch.WorkflowPlan{
+				Tasks: []dispatch.WorkflowTask{definitions[3].WorkflowTask},
 			}}, Attempts: []dispatch.TaskImportAttempt{
 				passing("upstream-implementation", "i", inherited),
 				passing("direct-implementation", "r", tc.implementationReport),
@@ -486,8 +486,8 @@ func TestPreparedTaskKeepsTheOnePositionReviewAndSeparatelyProvedWork(t *testing
 	work := strings.Repeat("3", 40)
 	definitions := []legacyTaskDefinition{
 		{WorkflowTask: dispatch.WorkflowTask{ID: "i", Type: "implementation"}, LegacyTask: "i", Place: 1, Generation: 1},
-		{WorkflowTask: dispatch.WorkflowTask{ID: "r", Type: "review", Needs: []string{"i"}, Attests: []string{"i"}}, LegacyTask: "r", Place: 1, Generation: 1},
-		{WorkflowTask: dispatch.WorkflowTask{ID: "d", Type: "review", Needs: []string{"r"}}, LegacyTask: "d", Place: 1, Generation: 1},
+		{WorkflowTask: dispatch.WorkflowTask{ID: "r", Type: "review", Needs: &[]string{"i"}, Attests: []string{"i"}}, LegacyTask: "r", Place: 1, Generation: 1},
+		{WorkflowTask: dispatch.WorkflowTask{ID: "d", Type: "review", Needs: &[]string{"r"}}, LegacyTask: "d", Place: 1, Generation: 1},
 	}
 	for _, tc := range []struct {
 		name, reportHead string
@@ -523,7 +523,7 @@ func TestPreparedTaskKeepsOnlyTheExactPendingLegacyApproval(t *testing.T) {
 	head := strings.Repeat("2", 40)
 	definitions := []legacyTaskDefinition{
 		{WorkflowTask: dispatch.WorkflowTask{ID: "r", Role: "reviewer", Type: "review"}, LegacyTask: "r", Place: 1, Generation: 1},
-		{WorkflowTask: dispatch.WorkflowTask{ID: "d", Type: "review", Needs: []string{"r"}}, LegacyTask: "d", Place: 1, Generation: 1},
+		{WorkflowTask: dispatch.WorkflowTask{ID: "d", Type: "review", Needs: &[]string{"r"}}, LegacyTask: "d", Place: 1, Generation: 1},
 	}
 	for _, tc := range []struct {
 		name          string
@@ -540,8 +540,8 @@ func TestPreparedTaskKeepsOnlyTheExactPendingLegacyApproval(t *testing.T) {
 				Report: &report.Receipt{ID: "retained-report", Issue: issue, Run: reviewer, Launch: 1,
 					Session: session, HandoffID: "original-handoff", HandoffVersion: 1, Status: report.Historical,
 					Facts: report.Facts{Verdict: "pass", Commit: head, PullRequest: &report.ResultPullRequest{Repository: repo, Number: 47}}},
-				Launches: []dispatch.TaskImportLaunch{{WorkflowLaunch: dispatch.WorkflowLaunch{Number: 1, Session: session, Retired: true,
-					Placement: &report.Placement{Repository: repo, PullRequest: 47, Revision: head}}}},
+				Launches: []dispatch.TaskImportLaunch{{Number: 1, Session: session, Retired: true,
+					Placement: &report.Placement{Repository: repo, PullRequest: 47, Revision: head}}},
 			}
 			if tc.breakApproval != nil {
 				tc.breakApproval(&original)

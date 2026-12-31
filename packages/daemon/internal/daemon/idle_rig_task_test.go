@@ -465,14 +465,14 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 	if refused := taskFakeBindRefusal(rows, number); refused != "" {
 		return report.Placement{}, refused
 	}
-	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
+	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return uint64(row.Number) == number })
 	route := ""
 	if durable {
 		route = report.DurableWriteRoute
 	}
 	if at < 0 {
 		placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: binding.Revision}
-		rows = append(rows, dispatch.WorkflowLaunch{Number: number, Session: binding.Session, Agent: binding.AgentKey,
+		rows = append(rows, dispatch.WorkflowLaunch{Number: int64(number), Session: binding.Session, Agent: binding.AgentKey,
 			BindingID: binding.BindingID, Placement: &placement, ReportWriteRoute: route})
 		slices.SortFunc(rows, func(a, b dispatch.WorkflowLaunch) int { return cmp.Compare(a.Number, b.Number) })
 		w.launches[key] = rows
@@ -498,7 +498,7 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	rows := w.launches[issue+"/"+attempt]
-	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
+	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return uint64(row.Number) == number })
 	if at < 0 {
 		w.refuse(rw, req, http.StatusNotFound, fmt.Sprintf("attempt %s of %s holds no launch %d", attempt, issue, number))
 		return
@@ -708,13 +708,13 @@ func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.Workflo
 		snapshot.Tasks = append(snapshot.Tasks, held)
 		for _, earlier := range task.earlier {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: earlier, Task: task.key,
-				TaskKey: task.key, Definition: task.definition, TeamRun: w.teams[key+"/"+earlier], TeamProject: w.project,
+				TaskKey: task.key, Definition: dispatchtest.AttemptTask(task.definition), TeamRun: w.teams[key+"/"+earlier], TeamProject: w.project,
 				PlanID: plan.ID, Launches: slices.Clone(w.launches[key+"/"+earlier])})
 		}
 		folded = append(folded, task.earlier...)
 		if task.attempt != "" {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
-				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
+				TaskKey: task.key, Definition: dispatchtest.AttemptTask(task.definition), TeamRun: task.team, TeamProject: w.project,
 				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
 			folded = append(folded, task.attempt)
 		}

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon sends and reads Dispatch's records of plans, tasks, attempts and launches with the types
+  that Dispatch's routes declare. When it imports a retained workflow, each task of the plan names its
+  attesters, guidance and role prompt also where it has none; Dispatch stores the same import as before.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-10463

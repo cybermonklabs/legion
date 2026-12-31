@@ -994,7 +994,7 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 			for number := 1; number <= len(d.plannerLaunches); number++ {
 				launch := d.plannerLaunches[fmt.Sprintf("%s%d", launchPrefix, number)]
 				launches = append(launches, dispatch.WorkflowLaunch{
-					Number: uint64(number), Session: launch.binding.Session, Retired: launch.retired, Agent: launch.binding.AgentKey,
+					Number: int64(number), Session: launch.binding.Session, Retired: launch.retired, Agent: launch.binding.AgentKey,
 					Placement: &placement, BindingID: launch.binding.BindingID, ReportWriteRoute: report.DurableWriteRoute,
 				})
 			}
@@ -1002,8 +1002,8 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 				ID: subArchitectPlanRun, Task: slot.ID, TaskKey: slot.Key, TeamRun: slot.TeamRun, TeamProject: b.project,
 				PlanID: b.newestPlanLocked(issue)["id"].(string), Current: true,
 				Launches: launches,
-				Definition: dispatch.WorkflowTask{
-					ID: slot.ID, BlockID: slot.Key, Role: slot.Role, Agent: "planner", Type: "planning", Needs: []string{}, Merges: new(false),
+				Definition: report.AttemptPlanTask{
+					ID: slot.ID, BlockID: slot.Key, Role: slot.Role, Agent: "planner", Type: "planning", Needs: &[]string{}, Merges: new(false),
 				},
 			}}
 		}

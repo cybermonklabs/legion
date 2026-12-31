@@ -1233,7 +1233,7 @@ func heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) []intake.TaskCloseR
 			continue
 		}
 		retros = append(retros, intake.TaskCloseRetro{
-			TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: launch.Number},
+			TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: uint64(launch.Number)},
 			TeamRun:    attempt.TeamRun,
 			Session:    launch.Session,
 		})
@@ -3377,11 +3377,11 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	}
 	group := cmp.Or(selected.group, string(config.PlanGroupOwner))
 	graph := taskgraph.DefaultGraph(defaults, group == string(config.PlanGroupOwnerAlone), snapshot.OpeningPullRequest != nil)
-	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
+	tasks := make([]report.PlanTaskInput, 0, len(graph))
 	for _, task := range graph {
-		definition := dispatch.WorkflowTask{
+		definition := report.PlanTaskInput{
 			ID: task.ID, Role: task.Role.Name, Type: task.Role.Type, Agent: task.Role.Agent, Model: task.Role.Model,
-			Needs: append([]string{}, task.Needs...), Attests: task.Attests,
+			Needs: new(append([]string{}, task.Needs...)), Attests: task.Attests,
 		}
 		if task.MergeOpeningPull {
 			definition.Repository = snapshot.OpeningPullRequest.Repository
@@ -3394,8 +3394,8 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	if err != nil || !allowed {
 		return err
 	}
-	_, err = plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
-		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
+	_, err = plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), report.PlanWrite{
+		Generation: new(int64(generation)), Source: new("default"), PlanGroup: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
 		PlanAttempt: attempt, ArchitectSession: selected.architectSession,
 	})
 	return err
@@ -3482,7 +3482,7 @@ func taskCloseReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullR
 		return attempt.Report.PullRequest
 	}
 	for _, launch := range attempt.Launches {
-		if place := launch.Placement; launch.Number == attempt.Report.Launch && place != nil {
+		if place := launch.Placement; uint64(launch.Number) == attempt.Report.Launch && place != nil {
 			return &report.ResultPullRequest{Repository: place.Repository, Number: place.PullRequest}
 		}
 	}

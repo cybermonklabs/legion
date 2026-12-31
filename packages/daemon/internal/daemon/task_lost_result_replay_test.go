@@ -261,7 +261,7 @@ func newLostResultRig(t *testing.T, first supervise.Clock) *lostResultRig {
 	rig := &lostResultRig{t: t, ctx: ctx, st: st, r: r, sup: r.sup, clock: clock, client: client, worker: worker, machine: machine, conn: conn, reserves: reserves,
 		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Repository: new(lostResultRepository), Open: true,
 			Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: lostResultRepository}, Current: true}}},
+				Definition: report.AttemptPlanTask{ID: "build", Role: "implementer", Agent: "owner", Repository: lostResultRepository}, Current: true}}},
 		slot: dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}}
 	rig.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	if err := rig.w.launchSelectedTask(ctx, rig.snapshot, rig.slot); err != nil {

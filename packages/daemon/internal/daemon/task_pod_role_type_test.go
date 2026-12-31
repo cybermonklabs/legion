@@ -39,7 +39,7 @@ func TestTaskPodPreparationReceivesTheResolvedRepositoryRoleType(t *testing.T) {
 	prepared := 0
 	location := runtime.Locator{Claim: worker, Sandbox: &runtime.SandboxLocator{PodUID: "task-pod", Generation: 3}}
 	ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
-		Definition: dispatch.WorkflowTask{Role: string(role)}, Placement: report.Placement{Repository: repository.String()},
+		Definition: report.AttemptPlanTask{Role: string(role)}, Placement: report.Placement{Repository: repository.String()},
 		Snapshot: dispatch.WorkflowSnapshot{Issue: source}, Outside: true, WorkerIssue: issue, DefaultBranch: "main", PodUID: "task-pod",
 		RepositoryRole: &stepplan.PlanRole{Name: string(role), Type: stepplan.TypeTesting, Model: model, Prompt: "Check the original work."},
 		PreparePod: func(_ context.Context, loc runtime.Locator, roleType string) error {
