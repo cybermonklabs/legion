@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -163,10 +164,12 @@ type SpecGitHub struct {
 	WorkflowStatus int
 	Truncated      bool
 	Padding        int
+	ListedSize     int
 	CheckRunReads  int
 	TreeReads      int
 	BlobReads      int
 	WorkflowsAsked []string
+	GithubWords    string
 }
 
 func (g *SpecGitHub) Serve(t *testing.T) string {
@@ -185,7 +188,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.CheckRunReads++
 		if g.CheckRunStatus != 0 {
 			w.WriteHeader(g.CheckRunStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		var id int64
@@ -204,7 +207,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.TreeReads++
 		if g.FilesStatus != 0 {
 			w.WriteHeader(g.FilesStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
@@ -216,7 +219,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		}
 		var entries []map[string]any
 		for _, name := range slices.Sorted(maps.Keys(files)) {
-			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": len(files[name])})
+			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": cmp.Or(g.ListedSize, len(files[name]))})
 		}
 		for i := range g.Padding {
 			entries = append(entries, map[string]any{"path": fmt.Sprintf("nested-%04d-%s", i, strings.Repeat("d", 200)), "mode": "040000", "type": "tree", "sha": fmt.Sprintf("%040d", i)})
@@ -243,7 +246,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.WorkflowsAsked = append(g.WorkflowsAsked, commit+" "+path)
 		if g.WorkflowStatus != 0 {
 			w.WriteHeader(g.WorkflowStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		content, ok := g.Workflows[commit][path]
