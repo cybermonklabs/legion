@@ -606,9 +606,31 @@ type observedTerminal struct {
 	Verdict string `json:"verdict,omitempty"`
 }
 
+func (r *packageRun) selectedAncestorSkip(target testID) (observedTerminal, bool) {
+	if !r.complete() || !r.invocation.selectsTest(target.name) {
+		return observedTerminal{}, false
+	}
+	if o := r.tests[target.name]; o != nil && o.start != 0 {
+		return observedTerminal{}, false
+	}
+	for name := target.name; ; {
+		slash := strings.LastIndexByte(name, '/')
+		if slash < 0 {
+			return observedTerminal{}, false
+		}
+		name = name[:slash]
+		if o := r.tests[name]; o != nil && o.terminal == "skip" && o.problem() == "" && r.selected[testID{target.pkg, name}] {
+			return observedTerminal{name, r.file, o.end, "SKIP"}, true
+		}
+	}
+}
+
 func observedTerminals(runs []*packageRun, target testID) []observedTerminal {
 	var events []observedTerminal
 	for _, r := range runs {
+		if ancestor, skipped := r.selectedAncestorSkip(target); skipped {
+			events = append(events, ancestor)
+		}
 		root := r.tests[target.name]
 		if !r.complete() || root == nil || !r.selected[target] {
 			continue
@@ -695,12 +717,16 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			incomplete = true
 			files = append(files, r.file)
 		}
+		_, observed := r.selectedAncestorSkip(target)
 		for name := range r.tests {
 			if name == target.name || strings.HasPrefix(name, prefix) {
-				found = append(found, r)
-				files = append(files, r.file)
+				observed = true
 				break
 			}
+		}
+		if observed {
+			found = append(found, r)
+			files = append(files, r.file)
 		}
 	}
 	if len(found) == 0 && !incomplete {

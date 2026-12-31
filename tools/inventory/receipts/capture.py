@@ -15,6 +15,29 @@ def checked(args, cwd, env):
     return subprocess.check_output(args, cwd=cwd, env=env, text=True).strip()
 
 
+def check_checkout(root, source, tree, env):
+    identity = checked(['git', 'rev-parse', 'HEAD', 'HEAD^{tree}'], root, env).splitlines()
+    assert identity == [source, tree], identity
+    changes = checked(['git', 'status', '--porcelain', '--untracked-files=no'], root, env)
+    assert not changes, changes
+
+
+def capture_invocation(output, request, source, tree, root, scratch, env):
+    with tempfile.TemporaryDirectory(prefix='invocation-', dir=scratch) as tmp:
+        checkout = Path(tmp) / 'source'
+        checked(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.sparseCheckout=false',
+                 'worktree', 'add', '--quiet', '--detach', checkout, source], root, env)
+        try:
+            check_checkout(checkout, source, tree, env)
+            workspace = checkout / 'go.work'
+            use_workspace = env.get('GOWORK') != 'off' and workspace.is_file()
+            run_env = dict(env, GOWORK=str(workspace) if use_workspace else 'off')
+            write_run(output, request, source, tree, checkout / 'packages/envoy', run_env)
+            check_checkout(checkout, source, tree, env)
+        finally:
+            checked(['git', 'worktree', 'remove', '--force', checkout], root, env)
+
+
 def write_run(output, invocation, source, tree, module, env):
     name = invocation['name']
     package = invocation['package']
@@ -43,14 +66,10 @@ def write_run(output, invocation, source, tree, module, env):
     print(json.dumps(receipt, sort_keys=True), flush=True)
 
 
-expected_source, expected_tree, encoded = sys.argv[1:]
+source, tree, encoded = sys.argv[1:]
 root = Path.cwd()
-module = root / 'packages/envoy'
 env = {**os.environ, 'GOENV': 'off', 'GOFLAGS': '', 'GOTOOLCHAIN': 'local'}
-source = checked(['git', 'rev-parse', 'HEAD'], root, env)
-tree = checked(['git', 'rev-parse', 'HEAD^{tree}'], root, env)
-assert (source, tree) == (expected_source, expected_tree), (source, tree)
-assert checked(['git', 'status', '--porcelain', '--untracked-files=no'], root, env) == ''
+check_checkout(root, source, tree, env)
 requests = json.loads(base64.b64decode(encoded, validate=True))
 assert requests and len({request['name'] for request in requests}) == len(requests)
 assert all(set(request) == {'name', 'package', 'run'} for request in requests)
@@ -59,8 +78,8 @@ with tempfile.TemporaryDirectory(prefix='receipt-', dir=os.environ['TMPDIR']) as
     captured.mkdir()
     env.update(GOCACHE=str(Path(tmp) / 'go-cache'), GOMODCACHE=str(Path(tmp) / 'go-mod-cache'))
     for request in requests:
-        write_run(captured, request, source, tree, module, env)
-    assert checked(['git', 'status', '--porcelain', '--untracked-files=no'], root, env) == ''
+        capture_invocation(captured, request, source, tree, root, tmp, env)
+    check_checkout(root, source, tree, env)
     archive = Path('/work/out/receipts.tar.gz')
     with archive.open('xb') as stream, gzip.GzipFile(fileobj=stream, mtime=0, filename='') as compressed:
         with tarfile.open(fileobj=compressed, mode='w') as bundle:
