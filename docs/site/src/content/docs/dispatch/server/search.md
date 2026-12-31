@@ -562,7 +562,7 @@ When paging search records to a window's end, keep that end at least the search'
 Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
 An opened hit of a search record that the caller may not list gets the same `404 SEARCH_RECORD_NOT_FOUND` as an id that no record has, so neither a `403` nor a `409` tells the caller that such a search exists or what it found.
-The hit's read also takes a search that named no project and no issue key when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that named a project its maker may no longer see still gets the `404`.
+The hit's read also takes a search with no project filter, neither `project` nor `number_project`, when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that read an issue key directly still has to name only projects the caller sees, and a search that named a project its maker may no longer see still gets the `404`.
 A record does not say which personal token made it, so another personal token of the same person can also record a hit on that search; each hit is still checked against what that token may read now.
 
 ### Snippets

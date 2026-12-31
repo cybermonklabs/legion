@@ -122,7 +122,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
 // builds the index again, so a timed-out or killed build does not stop every later boot. A unique
 // build also fails, leaving the same leftover, when two rows of its table share a key; its error
-// then names that key (uniqueBuildError), and the next attempt fails the same way until the rows
+// then names that key (UniqueBuildError), and the next attempt fails the same way until the rows
 // no longer share it. A relation of that name that is not an index on the target table is refused
 // instead (*IndexNameTakenError), because the runner did not build it and IF NOT EXISTS would skip
 // over it, and so, for a unique build, is a valid index of that name there that is not unique.
@@ -156,7 +156,11 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // within the run's budget. A wait that timed out after IndexBuildLockTimeout has spent more than
 // LockTimeoutRetryBudget, so the next start runs the migration again.
 // A drop that outlasts its statement bound fails with Postgres's SQLSTATE 57014, prefixed with the
-// migration's file name. signIn has Exec's meaning.
+// migration's file name. A cancellation proven to precede the effective statement_timeout is
+// recognized by StatementCanceledBeforeBound. The executor reads that setting after Before and
+// measures the connection's Exec call alone, excluding setup, Answered and settings restoration.
+// Exec also waits for ReadyForQuery, so a delayed ready response can conservatively leave an early
+// cancellation unproven. signIn has Exec's meaning.
 // A Timeout or IndexBuildTimeout (timeoutRefusal) or a Migration.StatementTimeout
 // (statementTimeoutRefusal) that Postgres cannot take, and a statement bound declared on a build
 // (declarationRefusal), are refused first, before the settings are read, the session is pinned, a
@@ -196,6 +200,34 @@ type ExecOptions struct {
 // found an INVALID index of the build's own name on its target table. It leaves the index untouched
 // so its caller can defer.
 var ErrIndexBuildLeftover = errors.New("an INVALID index of this build's own name stands on its target table")
+
+type statementCanceledError struct {
+	err         error
+	beforeBound bool
+}
+
+func (e *statementCanceledError) Error() string { return e.err.Error() }
+
+func (e *statementCanceledError) Unwrap() error { return e.err }
+
+func (e *statementCanceledError) CanceledBeforeBound() bool { return e.beforeBound }
+
+// StatementCanceledBeforeBound reports whether the concurrent executor observed SQLSTATE 57014
+// before the effective statement_timeout, or with that timeout disabled. A raw PostgreSQL error,
+// an unread bound and a cancellation observed at or after the bound are not positive evidence.
+// The original PostgreSQL error remains available through errors.As.
+func StatementCanceledBeforeBound(err error) bool {
+	canceled, ok := errors.AsType[*statementCanceledError](err)
+	return ok && canceled.CanceledBeforeBound()
+}
+
+func statementCancellation(err error, beforeBound bool) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+		return err
+	}
+	return &statementCanceledError{err: err, beforeBound: beforeBound}
+}
 
 type IndexBuild struct {
 	Name                 string
@@ -394,7 +426,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		timedOut.Drop = true
 	}
 	if statement.Build.Unique {
-		return uniqueBuildError(execErr, statement.Build, options.DeferLeftover)
+		return UniqueBuildError(execErr, statement.Build.Idxname, options.DeferLeftover)
 	}
 	return execErr
 }
@@ -405,7 +437,10 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 
 const uniqueViolation = "23505"
 
-func uniqueBuildError(err error, index indexStatement, callerDrops bool) error {
+// UniqueBuildError adds the duplicate key's detail and repair to a unique build's failure.
+// Other errors are returned unchanged. Where callerDrops, the caller and no next attempt of the
+// runner drops the INVALID index.
+func UniqueBuildError(err error, index string, callerDrops bool) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
 		return err
@@ -418,7 +453,7 @@ func uniqueBuildError(err error, index indexStatement, callerDrops bool) error {
 	if callerDrops {
 		next = ": delete or change the rows that share a key before its next build"
 	}
-	return fmt.Errorf("%w: %sThe build left the index %s INVALID%s", err, detail, pgx.Identifier{index.Idxname}.Sanitize(), next)
+	return fmt.Errorf("%w: %sThe build left the index %s INVALID%s", err, detail, pgx.Identifier{index}.Sanitize(), next)
 }
 
 // IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name

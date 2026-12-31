@@ -1,6 +1,6 @@
 import type { EnvoyPresence, SessionMessageCopy } from "@legion/contracts/envoy-native";
 import type { SessionMailOptions as LibraryOptions } from "../native/follows";
-import type { HostWord, MailStatus, RoleGiven, RoleHost } from "../native/host";
+import type { HostWord, MailHost, MailStatus, RoleGiven } from "../native/host";
 import type { SignedIn } from "../native/role-links";
 import type { RoleMail } from "../native/role-mail";
 import type {
@@ -54,7 +54,7 @@ export type MailNotice =
   | { readonly kind: "receipts-silent"; readonly since: number }
   | { readonly kind: "receipts-answered" };
 
-export interface SessionMailHost extends Pick<RoleHost, "tell"> {
+export interface SessionMailHost extends Pick<MailHost, "tell"> {
   give(given: RoleGiven | SessionGiven): void | Promise<void>;
   tellSession(notice: MailNotice): void;
   save(news: SessionNews): Promise<void>;

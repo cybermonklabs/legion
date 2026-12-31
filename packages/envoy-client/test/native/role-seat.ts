@@ -1,4 +1,4 @@
-import type { RoleHost } from "../../src/native/host";
+import type { MailHost } from "../../src/native/host";
 import { RoleMail } from "../../src/native/role-mail";
 import { rightsTo } from "./role-bench";
 import type { Timeline } from "./role-mail-runs/timeline";
@@ -17,7 +17,7 @@ export function openRoleSeat(
   seat: {
     readonly session: string;
     readonly process: string;
-    readonly host: RoleHost;
+    readonly host: MailHost;
     readonly clock: Timeline;
     readonly capabilities: () => readonly string[];
   }

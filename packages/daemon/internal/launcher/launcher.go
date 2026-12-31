@@ -57,6 +57,7 @@ type Config struct {
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
 	Workspace                                         string
+	StateHome                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
@@ -140,7 +141,9 @@ func Run(ctx context.Context, cfg Config) error {
 	var address string
 	network := "tcp"
 	var err error
-	if strings.HasPrefix(cfg.Connect, "wss://") {
+	if socket, local := strings.CutPrefix(cfg.Connect, "unix://"); local {
+		address, network = socket, "unix"
+	} else if strings.HasPrefix(cfg.Connect, "wss://") {
 		address = cfg.Connect
 		network = "wss"
 		err = transport.ValidateAddress(address)
@@ -327,6 +330,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 }
 
 func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
+	defer m.takeReports(nil)
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -375,7 +379,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -412,6 +416,10 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	if err := m.state(); err != nil {
 		return true, err
 	}
+	m.sendReports(ctx)
+	connected, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	go m.watchReports(connected)
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills
@@ -807,6 +815,8 @@ type manager struct {
 	writer     *shimwire.Writer
 	mu         sync.Mutex
 	stateSend  sync.Mutex
+	told       reportCount
+	answered   map[string]bool
 	child      *child
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
@@ -849,7 +859,9 @@ type manager struct {
 	scopeMu sync.Mutex
 	// endOwed says that something of scope can be left although its end was ordered. Only a look that
 	// finds nothing clears it. scopeMu guards it.
-	endOwed bool
+	endOwed   bool
+	reporting *child
+	sender    *reportSender
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
@@ -899,6 +911,13 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 	return nil
 }
 
+func (m *manager) stateHome() string {
+	if m.cfg.StateHome == "" {
+		return RoleStateHome(m.role)
+	}
+	return filepath.Join(m.cfg.StateHome, m.role)
+}
+
 // state sends what is true now. Two calls send in the order in which they looked, because the daemon
 // believes the last state that it reads, and an agent at rest sends no other.
 func (m *manager) state() error {
@@ -917,6 +936,11 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
+	m.told = m.countReports()
+	if m.told.unknown != "" {
+		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
+	}
+	state.UnsentReports, state.UnsentReportsUnknown = m.told.unsent, m.told.unknown != ""
 	if writer == nil {
 		return nil
 	}
@@ -974,6 +998,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return refuse(err)
 		}
 	}
+	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
+		err = fmt.Errorf("%w; the launcher wrote no file of generation %d and started no process", err, command.Generation)
+		m.logf("launcher: refuse the start of generation %d of role %s: %v", command.Generation, m.role, err)
+		return refuse(err)
+	}
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
 		return refuse(err)
@@ -989,6 +1018,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	dir, err := m.writeFiles(command)
 	if err != nil {
 		return refuse(err)
+	}
+	if m.cfg.ReapOrphans {
+		// Plain `tmux` of the agent starts a server below the launcher, which ends with the run. It must not
+		// find the one of its pane, or one that somebody else uses. The directory of the run goes before the
+		// end of the run is proved, and tmux then takes the server of the user.
+		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
 	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
@@ -1558,6 +1593,15 @@ func generationDir(private string, generation uint64) string {
 	return filepath.Join(private, shimwire.GenerationDir(generation))
 }
 
+// roleGenerationDir is where the role's own processes see the files of a generation's start: role-init
+// binds the launcher's copy there in a namespaced role.
+func (m *manager) roleGenerationDir(generation uint64) string {
+	if m.namespaced {
+		return generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+	}
+	return generationDir(m.private, generation)
+}
+
 func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 	entries, err := os.ReadDir(m.private)
 	if err != nil {
@@ -1573,7 +1617,12 @@ func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 		return "", fmt.Errorf("make credential directory for generation %d: %v", command.Generation, err)
 	}
 	for name, content := range command.Files {
-		if err := writeCredential(filepath.Join(dir, name), content); err != nil {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return "", fmt.Errorf("make the directory of %s for generation %d: %v", name, command.Generation, err)
+		}
+		if err := writeCredential(file, content); err != nil {
 			_ = rolefile.RemoveTree(dir)
 			return "", fmt.Errorf("write credential %s for generation %d: %v", name, command.Generation, err)
 		}
