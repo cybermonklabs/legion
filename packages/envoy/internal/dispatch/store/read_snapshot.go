@@ -129,7 +129,7 @@ func (s *ReadSnapshot) Rollback(ctx context.Context) {
 	s.tx, s.conn = nil, nil
 	if conn == nil {
 		if tx != nil {
-			rollbackBounded(ctx, tx)
+			RollbackDetached(ctx, tx)
 		}
 		return
 	}
@@ -138,7 +138,5 @@ func (s *ReadSnapshot) Rollback(ctx context.Context) {
 	if pg := conn.Conn().PgConn(); tx == nil || pg.IsClosed() || pg.TxStatus() == 'I' {
 		return
 	}
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortedStatementBound)
-	defer cancel()
-	_ = tx.Rollback(rollback)
+	RollbackDetached(ctx, tx)
 }

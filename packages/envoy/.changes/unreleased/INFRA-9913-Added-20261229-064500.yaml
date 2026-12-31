@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The NATS auth service gives each listener the rights that it needs once roles move to the role
+  service. A `listener`, `webhook-listener` or `edge-listener` entry of `BROKER_NATS_SERVICES` may call
+  the role service on `envoy.roles.v1.<verb>.listener.<machine id>.<context id>` for `send`, `claim`,
+  `release`, `read` and `holders`, and takes the answers on
+  `_INBOX_envoy.listener.<machine id>.roles.<context id>.>` (`natsgrant.RoleListener`). The context id
+  names the projects of the entry (`natsgrant.RoleListenerScope`), so the hub refuses an edge listener
+  a call for every project or for another one. Such an entry also asks for the stream info of each
+  store of the role service, and reads the records that say who serves a role, in
+  `envoy_role_groups` and in their second copy, `envoy_role_groups_copy`. It writes none of these
+  stores. No listener of this release uses these rights: upgrade the auth service before the listener
+  that does.
+  A `listener` or `webhook-listener` entry of scope `*` also takes the role service's questions who
+  holds a role, on `envoy.roles.v1.pass.read` in the queue `envoy-role-pass` alone.
+  A `dispatch` entry may ask who holds a role on `envoy.roles.v1.read.dispatch.<machine id>`.
+  A session, the user that a host's sessions share and every other static user get none of these.
+time: 2026-12-29T06:45:00Z
+custom:
+  Issue: INFRA-9913

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -259,7 +259,7 @@
+ 
+ func (r *Result) number() uint64 {
+ 	if r.isGap() {
+-		return r.Gap.LastLostLogSeq
++		return 0
+ 	}
+ 	return r.Header.LogSeq
+ }

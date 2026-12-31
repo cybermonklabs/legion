@@ -43,7 +43,7 @@ func TestTheReadOfAProjectCountsStepsOnTheirSetModel(t *testing.T) {
 		"actor": daemon, "task": "default", "step": 0, "kind": "merge", "role": "merger", "generation": 1,
 		"result": "passed", "ended_at": apitest.At(60),
 	})
-	other := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Rotate the signing key"}, "alice").Key
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Rotate the signing key"}, "alice").Key
 	recordSteps(other,
 		map[string]any{"set_model": apitest.ModelA, "model": apitest.ModelA, "answers": []map[string]any{apitest.ModelCalls(apitest.ModelA, 7)}},
 		map[string]any{"set_model": apitest.ModelA, "model": apitest.ModelA, "answers": []map[string]any{apitest.ModelCalls(apitest.ModelA, 3)}},
