@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dispatchCreateKey } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -21,7 +22,7 @@ const dispatch = `#!/usr/bin/env bun
 const args = process.argv.slice(2);
 const route = new URL(args[args.indexOf('--path') + 1], 'http://dispatch.fixture.invalid');
 const state = await Bun.file(process.env.LEARNING_REVIEW_FIXTURE).json();
-const { review, ordinary, parent, closed, unreadable, history } = state;
+const { review, ordinary, parent, closed, unreadable, originalQuestion, history } = state;
 let body;
 if (route.pathname === '/api/v1/events/log') {
   body = route.searchParams.get('after') === '20' ? [
@@ -42,6 +43,13 @@ if (route.pathname === '/api/v1/events/log') {
   }
   body = ordinary.issue_key === review.issue_key && ordinary.artifact_id === review.artifact_id
     ? [ordinary, review] : [review];
+} else if (route.pathname === parent.slice(0, -5) + '/events') {
+  const id = Number(route.searchParams.get('ids'));
+  const ask = [review, ordinary].find((candidate) => candidate.opened_event_id === id);
+  if (!ask) throw new Error('Expected the native opening event ID');
+  body = [{ id, type: 'ask.opened', issue_key: ask.issue_key, artifact_id: ask.artifact_id,
+    actor: ask.author, payload: { ...ask, question: ask.id === review.id
+      ? originalQuestion : "Review the handoff notes." } }];
 } else if (route.pathname.startsWith('/api/v1/asks/')) {
   const id = route.pathname.split('/').at(-1);
   const ask = [review, ordinary].find((candidate) => candidate.id === id);
@@ -99,6 +107,7 @@ for (const scenario of [
         ...bindings,
         project: "SMOKE",
         id: reviewId,
+        opened_event_id: 12,
         kind: "question",
         created_at: opened,
         question: edited ? "Restore the old text if this principle is incorrect." : question,
@@ -112,6 +121,7 @@ for (const scenario of [
       const ordinary = {
         ...review,
         id: ordinaryId,
+        opened_event_id: 11,
         state: "open",
         author: edited ? author : { ...author, proven: false },
         question,
@@ -134,10 +144,6 @@ for (const scenario of [
             ],
           }
         : undefined;
-      await writeFile(
-        state,
-        JSON.stringify({ review, ordinary, parent, closed, unreadable, history })
-      );
       const ledger = openLedger(path);
       const agent = { session: author.id, actor: `agent:${author.id}` };
       const report = "dispatch://SMOKE/artifact/test-shadow-round-md@v1";
@@ -195,6 +201,13 @@ for (const scenario of [
           state: "local",
         })
       );
+      const key = dispatchCreateKey("learning-review", round.id, round.id);
+      const originalQuestion = `${question}\n\nOwner proxy review key: ${key}`;
+      if (!edited) review.question = originalQuestion;
+      await writeFile(
+        state,
+        JSON.stringify({ review, ordinary, parent, closed, unreadable, history, originalQuestion })
+      );
       const plan = await ledger.append(
         newEntry({
           ...agent,
@@ -206,7 +219,7 @@ for (const scenario of [
           target: file
             ? { kind: "file", path: join(dir, "principles.md") }
             : { kind: "document", ref },
-          review_intent: { parent, ref, question, owner, session: author.id },
+          review_intent: { parent, ref, question: originalQuestion, owner, session: author.id },
         })
       );
       if (file) {
@@ -283,7 +296,7 @@ for (const scenario of [
           })
         );
         expect(rows.some((row) => row.review_ask !== undefined)).toBe(false);
-        await writeFile(state, JSON.stringify({ review, ordinary, parent, closed }));
+        await writeFile(state, JSON.stringify({ review, ordinary, parent, closed, originalQuestion }));
         const recovered = await wake();
         expect(
           recovered.work.some((row: { item: string }) => row.item.endsWith(`/ask/${reviewId}`))
@@ -326,13 +339,18 @@ test.each(["published file", "interrupted file", "globally stopped"])(
       const ask = ${JSON.stringify({
         id: reviewId,
         kind: "question",
-        question,
+        issue_key: "SMOKE-297",
+        artifact_id: null,
+        opened_event_id: 12,
         author,
         asked_of: owner,
         state: "answered",
         answer: { user: owner, selected: ["Revert"] },
       })};
+      ask.question = process.env.FIXTURE_REVIEW_QUESTION;
       if (route === ${JSON.stringify(`${directParent}?state=all`)}) console.log(JSON.stringify([ask]));
+      else if (route === ${JSON.stringify(`${directParent.slice(0, -5)}/events?ids=12`)})
+        console.log(JSON.stringify([{ id: 12, type: 'ask.opened', issue_key: ask.issue_key, actor: ask.author, payload: ask }]));
       else if (route === ${JSON.stringify(`/api/v1/asks/${reviewId}`)}) console.log(JSON.stringify({ ask }));
       else process.exit(91);
     `,
@@ -356,6 +374,8 @@ test.each(["published file", "interrupted file", "globally stopped"])(
           answer_links: answerLinks,
         })
       );
+      const key = dispatchCreateKey("learning-review", principle.id, principle.id);
+      const originalQuestion = `${question}\n\nOwner proxy review key: ${key}`;
       const destination = { kind: "file", path: filePath };
       if (interrupted) {
         await ledger.append(
@@ -370,7 +390,7 @@ test.each(["published file", "interrupted file", "globally stopped"])(
             review_intent: {
               parent: directParent,
               ref: directRef,
-              question,
+              question: originalQuestion,
               owner,
               session: author.id,
             },
@@ -392,7 +412,12 @@ test.each(["published file", "interrupted file", "globally stopped"])(
       if (stopped)
         await ledger.append(newEntry({ ...agent, type: "stop", kind: "proxy", state: "stopped" }));
       const result = Bun.spawnSync([process.execPath, cli, "wake", "--config", config], {
-        env: { PATH: `${dir}:/usr/bin:/bin`, XDG_STATE_HOME: dir, OMP_SESSION_ID: "fixture" },
+        env: {
+          PATH: `${dir}:/usr/bin:/bin`,
+          XDG_STATE_HOME: dir,
+          OMP_SESSION_ID: "fixture",
+          FIXTURE_REVIEW_QUESTION: originalQuestion,
+        },
       });
       expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0);
       expect(JSON.parse(result.stdout.toString())).toMatchObject({
@@ -414,7 +439,9 @@ test.each(["published file", "interrupted file", "globally stopped"])(
         ]);
         expect(await Bun.file(filePath).text()).toBe(originalText);
         expect((await Bun.file(readLog).text()).trim().split("\n")).toEqual([
-          ...(interrupted ? [`${directParent}?state=all`] : []),
+          ...(interrupted
+            ? [`${directParent}?state=all`, `${directParent.slice(0, -5)}/events?ids=12`]
+            : []),
           `/api/v1/asks/${reviewId}`,
         ]);
       }

@@ -1,4 +1,9 @@
-import { captureKeyedDispatchCreate } from "./commands.ts";
+import {
+  captureCommand,
+  captureKeyedDispatchCreate,
+  type DispatchGet,
+  dispatchApiAnswer,
+} from "./commands.ts";
 import { DispatchDestinationRefused, DispatchPostOmitted } from "./dispatch-visible-write.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
@@ -6,17 +11,39 @@ import { appendRunReportOnce } from "./run-report-file.ts";
 
 const failureType = "dispatch_committed_unattributed";
 
+export const learningDispatchGet: DispatchGet = async (path) => {
+  const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs: 30_000 });
+  return dispatchApiAnswer(result.code, result.stdout, result.stderr);
+};
+
+export function learningWriter(value: unknown, session: string): boolean {
+  const actor = asObject(value);
+  if (actor?.kind !== "session" || actor.id !== session || actor.proven !== true) return false;
+  if (actor.act === undefined) return true;
+  const act = asObject(actor.act);
+  return (
+    act?.session === session &&
+    act.session_proven === true &&
+    (act.token_id === undefined || act.token_id === "")
+  );
+}
+
+type LearningCreateOutcome =
+  | { status: "receipt"; receipt: unknown }
+  | { status: "committed_no_receipt" }
+  | { status: "uncertain" };
+
 export interface LearningDispatchCreate {
   key: string;
   ref: string;
-  operation: "learning_snapshot" | "learning_review_ask";
+  operation: "learning_snapshot" | "learning_review_ask" | "review_repair";
 }
 
 export async function postLearningCreate(
   parent: string,
   { key, ref }: LearningDispatchCreate,
   body: Record<string, unknown>
-): Promise<"committed_no_receipt" | undefined> {
+): Promise<LearningCreateOutcome> {
   const options = { timeoutMs: 30_000, keyedOutcome: true } as const;
   const result = await captureKeyedDispatchCreate(parent, key, body, options);
   if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
@@ -26,15 +53,18 @@ export async function postLearningCreate(
   try {
     outcome = asObject(JSON.parse(result.stdout));
   } catch {
-    return;
+    return { status: "uncertain" };
   }
   if (outcome?.status === "refused") {
     const code = typeof outcome.code === "string" ? ` (${outcome.code})` : "";
     throw new Error(`Dispatch refused the write to ${ref}${code}`);
   }
-  if (result.timedOut || result.code !== 0) return;
+  if (result.timedOut || result.code !== 0) return { status: "uncertain" };
   if (outcome?.status === "in_flight") throw new Error(`The Dispatch write to ${ref} is in flight`);
-  if (outcome?.status === "committed_no_receipt") return outcome.status;
+  if (outcome?.status === "committed_no_receipt") return { status: outcome.status };
+  if (outcome?.status === "created" || outcome?.status === "replayed")
+    return { status: "receipt", receipt: outcome.receipt };
+  return { status: "uncertain" };
 }
 
 export function savedLearningCommit(

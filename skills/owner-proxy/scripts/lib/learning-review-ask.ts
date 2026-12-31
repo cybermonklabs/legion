@@ -1,9 +1,4 @@
-import {
-  captureCommand,
-  type DispatchGet,
-  dispatchApiAnswer,
-  dispatchCreateKey,
-} from "./commands.ts";
+import { dispatchCreateKey } from "./commands.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
@@ -14,102 +9,27 @@ import {
   reportCommittedLearningCreate,
   savedLearningCommit,
 } from "./learning-dispatch-create.ts";
-import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
+import { learningReviewAskId } from "./learning-review-ref.ts";
+import {
+  findReviewAsk,
+  type ReviewIntent,
+  reviewIntent,
+  type ReviewOptions,
+  reviewQuestion,
+  type ReviewReceipt,
+  sameReviewContainer,
+} from "./learning-review-source.ts";
 import type { Owner } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
 
-export const learningDispatchGet: DispatchGet = async (path) => {
-  const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs: 30_000 });
-  return dispatchApiAnswer(result.code, result.stdout, result.stderr);
-};
+export { learningDispatchGet } from "./learning-dispatch-create.ts";
 
-type ReviewIntent = {
-  parent: string;
-  ref: string;
-  question: string;
-  owner: string;
-  session: string;
-};
-type ReviewRequest = Omit<ReviewIntent, "session">;
-
-function reviewIntent(entry: ProxyEntry): ReviewIntent | undefined {
-  if (entry.type !== "principle_target") return;
-  const kind = asObject(entry.target)?.kind;
-  if (kind !== "file" && kind !== "document") return;
-  const { parent, ref, question, owner, session } = asObject(entry.review_intent) ?? {};
-  if (
-    typeof parent !== "string" ||
-    !/^\/api\/v1\/(?:issues\/[A-Z][A-Z0-9]*-\d+|artifacts\/[\da-f-]{36})\/asks$/.test(parent) ||
-    typeof ref !== "string" ||
-    !/^dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+|\/artifact\/[\w.-]+|\/spec)$/.test(ref) ||
-    typeof question !== "string" ||
-    typeof owner !== "string" ||
-    typeof session !== "string" ||
-    !session
-  )
-    return;
-  return { parent, ref, question, owner, session };
-}
-
-function sameReviewContainer(first: ReviewRequest, second: ReviewRequest) {
-  return first.parent === second.parent && first.ref === second.ref && first.owner === second.owner;
-}
-
-async function originalQuestion(ask: Record<string, unknown>, id: string) {
-  if (ask.edited_at == null) return ask.question;
-  const response = await learningDispatchGet(`/api/v1/asks/${id}`);
-  const body = asObject(response.body);
-  const current = asObject(body?.ask);
-  const edits = body?.edits;
-  const original = asObject(asObject(Array.isArray(edits) ? edits[0] : undefined)?.previous);
-  if (
-    response.status !== 200 ||
-    current?.id !== id ||
-    current.kind !== "question" ||
-    typeof original?.question !== "string"
-  )
-    throw new Error(`Cannot verify the original wording of review ask ${id}`);
-  return original.question;
-}
-
-async function findReviewAsk(intents: readonly ReviewIntent[]) {
-  const first = intents[0];
-  if (!first) return;
-  const response = await learningDispatchGet(`${first.parent}?state=all`);
-  const asks = asObject(response.body)?.asks ?? response.body;
-  if (response.status !== 200 || !Array.isArray(asks))
-    throw new Error(`Cannot read prior review asks for ${first.ref}`);
-  const container = first.parent.split("/").at(-2);
-  const containerField = first.parent.startsWith("/api/v1/issues/") ? "issue_key" : "artifact_id";
-  const matches = new Set<string>();
-  for (const value of asks) {
-    const ask = asObject(value);
-    const author = asObject(ask?.author);
-    const askContainer = ask?.[containerField];
-    const target = ask?.asked_of ?? ask?.waiting_on_person;
-    if (
-      ask?.kind !== "question" ||
-      (askContainer !== undefined && askContainer !== container) ||
-      typeof target !== "string" ||
-      target.toLowerCase() !== first.owner ||
-      author?.kind !== "session" ||
-      author.proven !== true ||
-      !intents.some((intent) => intent.session === author.id)
-    )
-      continue;
-    const ref = `${first.ref}/ask/${String(ask.id)}`;
-    const id = reviewAskId(ref);
-    if (!id) continue;
-    const question = await originalQuestion(ask, id);
-    if (intents.some((intent) => intent.session === author.id && intent.question === question))
-      matches.add(ref);
-  }
-  if (matches.size > 1)
-    throw new Error(`More than one native learning review ask exists for ${first.ref}`);
-  return matches.values().next().value;
-}
-
-async function saveIntent(ledger: Ledger, plan: ProxyEntry, intent: ReviewIntent, ask?: string) {
+async function saveIntent(
+  ledger: Ledger,
+  plan: ProxyEntry,
+  intent: ReviewIntent,
+  receipt?: ReviewReceipt
+) {
   const session = proxySession();
   return ledger.append(
     newEntry({
@@ -124,7 +44,8 @@ async function saveIntent(ledger: Ledger, plan: ProxyEntry, intent: ReviewIntent
       file_transaction: plan.file_transaction,
       previous_line: plan.previous_line,
       review_intent: intent,
-      review_ask: ask,
+      review_ask: receipt?.ref,
+      review_event_id: receipt?.eventId,
     })
   );
 }
@@ -145,16 +66,18 @@ function reviewWrite(plan: ProxyEntry, ref: string): LearningDispatchCreate {
   };
 }
 
-export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
-  return async (
-    parent: string,
-    ref: string,
-    question: string,
-    owner: Owner,
-    stop: () => Promise<void>,
-    options?: { label: string; description: string }[],
-    recoverOnly = false
-  ) => {
+export type ReviewPublisher = (
+  parent: string,
+  ref: string,
+  question: string,
+  owner: Owner,
+  stop: () => Promise<void>,
+  options?: ReviewOptions,
+  recoverOnly?: boolean
+) => Promise<string | undefined>;
+
+export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry): ReviewPublisher {
+  return async (parent, ref, question, owner, stop, options, recoverOnly = false) => {
     const all = await ledger.readDays();
     const records = all.filter((row) => reviewKey(row) === reviewKey(plan));
     const previous = records.flatMap((row) => reviewIntent(row) ?? []);
@@ -176,54 +99,65 @@ export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
         })
       );
     };
-    const saved = records.findLast(learningReviewAskId)?.review_ask;
-    if (typeof saved === "string") {
-      if (committed) {
-        await attributeCommittedLearningCreate(write, committed, async () => saved, recordCommit);
-      }
-      return saved;
+    const saved = records.findLast(
+      (row) => learningReviewAskId(row) && typeof row.review_event_id === "number"
+    );
+    if (saved && typeof saved.review_ask === "string") {
+      if (committed) await reportCommittedLearningCreate(write, committed);
+      return saved.review_ask;
     }
-    let ask = committed
+    let receipt = committed
       ? await attributeCommittedLearningCreate(
           write,
           committed,
-          () => findReviewAsk(previous),
+          () => findReviewAsk(write, previous),
           recordCommit
         )
-      : await findReviewAsk(previous);
-    if (!ask && recoverOnly) return undefined;
-    if (!ask && previous.length)
-      throw new Error(`Delivery of the owner review ask for ${ref} remains uncertain`);
-    const intent = previous[0] ?? { ...request, session: proxySession() };
-    if (!ask) {
+      : await findReviewAsk(write, previous);
+    if (!receipt && recoverOnly) return;
+    const origin = previous[0];
+    const session = proxySession();
+    const intent = {
+      ...request,
+      question: reviewQuestion(origin?.question ?? question, write.key),
+      session,
+      ...(origin?.options ? { options: origin.options } : options ? { options } : {}),
+    };
+    if (!receipt) {
       await stop();
-      await saveIntent(ledger, plan, intent);
+      const sending = previous.some(
+        (row) => row.session === session && row.question === intent.question
+      )
+        ? previous
+        : [...previous, intent];
+      if (sending !== previous) await saveIntent(ledger, plan, intent);
       await stop();
       const outcome = await postLearningCreate(parent, write, {
-        asked_of: owner.email,
+        asked_of: intent.owner,
         question: intent.question,
-        options,
-        actor: { kind: "session", id: intent.session },
+        options: intent.options,
       });
-      ask =
-        outcome === "committed_no_receipt"
-          ? await attributeCommittedLearningCreate(
-              write,
-              undefined,
-              () => findReviewAsk([intent]),
-              recordCommit
-            )
-          : await findReviewAsk([intent]);
+      if (outcome.status === "uncertain") {
+        receipt = await findReviewAsk(write, sending);
+      } else {
+        receipt = await attributeCommittedLearningCreate(
+          write,
+          undefined,
+          async () => {
+            if (outcome.status === "committed_no_receipt") return findReviewAsk(write, sending);
+            const native = asObject(outcome.receipt);
+            if (typeof native?.id !== "string" || typeof native.opened_event_id !== "number") return;
+            return findReviewAsk(write, sending, { id: native.id, eventId: native.opened_event_id });
+          },
+          recordCommit
+        );
+      }
     }
-    if (!ask) throw new Error(`The owner review ask for ${ref} did not read back`);
-    if (!records.some((row) => learningReviewAskId(row) === reviewAskId(ask))) {
-      await saveIntent(ledger, plan, intent, ask);
-    }
-    return ask;
+    if (!receipt) throw new Error(`The owner review ask for ${ref} did not read back`);
+    await saveIntent(ledger, plan, intent, receipt);
+    return receipt.ref;
   };
 }
-
-export type ReviewPublisher = ReturnType<typeof recordReviewIntent>;
 
 function reviewContainerIncludes(intent: ReviewIntent, item: string): boolean {
   if (item.startsWith(`${intent.ref}/ask/`)) return true;
@@ -260,15 +194,15 @@ export async function recoverReviewAsks(
     const write = reviewWrite(plan, intents[0].ref);
     const committed = savedLearningCommit(records, write);
     if (committed) await reportCommittedLearningCreate(write, committed);
-    let ask: string | undefined;
+    let receipt: ReviewReceipt | undefined;
     try {
-      ask = await findReviewAsk(intents);
+      receipt = await findReviewAsk(write, intents);
     } catch (error) {
       if (!unreadable) throw error;
       const intent = intents[0];
       await unreadable(intent.ref, (item) => reviewContainerIncludes(intent, item), error);
       continue;
     }
-    if (ask) records.push(await saveIntent(ledger, plan, intents[0], ask));
+    if (receipt) records.push(await saveIntent(ledger, plan, intents[0], receipt));
   }
 }

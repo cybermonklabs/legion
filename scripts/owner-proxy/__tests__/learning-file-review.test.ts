@@ -52,6 +52,7 @@ test.each([
         const cleanRestoreBeforeWrite = mode === 'recover a late publisher crash after a clean restore';
         const interruptAfterWrite = cleanRestoreBeforeWrite || mode === 'recover Revert after publication stops following the file write';
         const asks = [], rows = [];
+        const writer = { kind: 'session', id: process.env.OMP_SESSION_ID, proven: true };
         const docs = new Map();
         const snapshotKeys = new Map();
         const file = ${JSON.stringify(file)};
@@ -71,14 +72,29 @@ test.each([
           assert.equal(cmd[0], 'dispatch');
           const arg = (name) => cmd[cmd.indexOf(name) + 1];
           const response = (async () => {
+            if (cmd[1] === 'doc-edit') {
+              const doc = docs.get(arg('--ref').split('/').at(-1));
+              assert(doc);
+              assert.equal(arg('--precondition-json'), JSON.stringify({ document: 'snapshot' }));
+              assert.equal(doc.markdown, '');
+              const [edit] = JSON.parse(await options.stdin.text());
+              assert.equal(edit.op, 'insert');
+              doc.markdown = edit.markdown;
+              const summary = arg('--summary');
+              assert.equal(summary, 'Snapshot contents ' + doc.versions[0].summary);
+              doc.versions.push({ number: 2, summary, authors: [writer] });
+              return { body: {} };
+            }
             assert.equal(cmd[1], 'api');
             const path = arg('--path');
             if (path === '/api/v1/projects/SMOKE/artifacts' && arg('--method') === 'POST') {
               assert(cmd.includes('--keyed-outcome'));
-              const { name, content } = JSON.parse(await options.stdin.text());
+              const { name, summary, content } = JSON.parse(await options.stdin.text());
+              assert.equal(content, undefined);
               const slug = name.replace(/\\.md$/, '-md');
               const key = arg('--idempotency-key');
               assert.match(key, /^owner-proxy:[0-9a-f]{64}$/);
+              assert.equal(summary, key);
               const previous = snapshotKeys.get(slug);
               if (previous !== undefined) assert.equal(key, previous);
               snapshotKeys.set(slug, key);
@@ -86,9 +102,11 @@ test.each([
                 return { code: 1, status: 503, body: {} };
               assert(!docs.has(slug), 'a known snapshot must not be created again');
               const id = slug.endsWith('-new-md') ? artifact : 'da24ea29-422f-424d-9cd8-7c0c896ca329';
-              const doc = { id, name, slug, issue_key: null, project: 'SMOKE', kind: 'doc', versions: [{ number: 1 }] };
-              docs.set(slug, { ...doc, markdown: content });
-              return { body: { status: 'created', receipt: doc } };
+              const version = { number: 1, summary, authors: [writer] };
+              const doc = { id, name, slug, issue_key: null, project: 'SMOKE', kind: 'doc',
+                created_by: writer, versions: [version], markdown: '' };
+              docs.set(slug, doc);
+              return { body: { status: 'created', receipt: { artifact: doc, version } } };
             }
             if (path.startsWith('/api/v1/projects/SMOKE/artifacts/')) {
               const doc = docs.get(path.split('/').at(-1));
@@ -101,6 +119,10 @@ test.each([
               return { body: { markdown: doc.markdown, token: 'snapshot', blocks: [] } };
             }
             if (path === reviewPath + '?state=all') return { body: asks };
+            if (path === reviewPath.slice(0, -5) + '/events?ids=1') {
+              const payload = asks[0];
+              return { body: [{ id: 1, type: 'ask.opened', actor: writer, artifact_id: artifact, payload }] };
+            }
             if (path === reviewPath && arg('--method') === 'POST') {
               assert(cmd.includes('--keyed-outcome'));
               const key = arg('--idempotency-key');
@@ -109,8 +131,9 @@ test.each([
               if (mode === 'refuse a write when Dispatch refuses its review')
                 return { code: 1, body: { status: 'refused', code: 'FORBIDDEN' } };
               const payload = JSON.parse(await options.stdin.text());
+              assert(payload.question.endsWith('Owner proxy review key: ' + key));
               const row = { ...payload, asked_of: payload.asked_of.toLowerCase(), id: ask, kind: 'question',
-                issue_key: null, artifact_id: artifact, author: { ...payload.actor, proven: true } };
+                issue_key: null, artifact_id: artifact, author: writer, opened_event_id: 1, edited_at: null };
               asks.push(row);
               return { body: { status: 'created', receipt: row } };
             }

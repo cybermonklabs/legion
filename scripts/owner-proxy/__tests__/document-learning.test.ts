@@ -50,6 +50,7 @@ for (const [scope, key, reviewPath, reviewRef] of [
       const history = new Map([[1, markdown]]);
       const asks = [];
       const requests = [];
+      const reviewAuthor = { kind: 'session', id: 'publication-agent', proven: true };
       let hideAsk = false;
       const rows = [];
       const ledger = { readDays: async () => rows, append: async (entry) => { rows.push(entry); return entry; } };
@@ -85,19 +86,26 @@ for (const [scope, key, reviewPath, reviewRef] of [
           if (path.startsWith(${JSON.stringify(`/api/v1/artifacts/${artifact}/versions/`)}))
             return { code: 0, body: { markdown: history.get(Number(path.split('/').at(-1))) } };
           if (path === reviewPath + '?state=all') return { code: 0, body: hideAsk ? [] : asks };
+          if (path === reviewPath.slice(0, -5) + '/events?ids=1') {
+            const payload = asks[0];
+            return { code: 0, body: [{ id: 1, type: 'ask.opened', actor: reviewAuthor,
+              issue_key: payload.issue_key, artifact_id: payload.artifact_id, payload }] };
+          }
           if (path === reviewPath && arg('--method') === 'POST') {
             assert(cmd.includes('--keyed-outcome'));
             assert.match(arg('--idempotency-key'), /^owner-proxy:[0-9a-f]{64}$/);
             const payload = JSON.parse(await stdin.text());
             assert.equal(payload.asked_of, lesson.owner.email);
+            assert(payload.question.endsWith('Owner proxy review key: ' + arg('--idempotency-key')));
+            assert.equal(payload.actor, undefined);
             assert.ok(payload.question.includes(ref + '@v' + versions.at(-1).number));
             assert.equal(rows.at(-1).review_intent.question, payload.question);
             const row = {
               ...payload, id: asks.length === 0 ? ${JSON.stringify(ask)} : 'd77f829e-71e9-4ba5-96f8-6d3d7dd7b164',
-              kind: 'question', author: {...payload.actor, proven:true},
+              kind: 'question', author: reviewAuthor, opened_event_id: 1,
               issue_key: ${JSON.stringify(scope === "issues" ? key : null)},
               artifact_id: ${JSON.stringify(scope === "projects" ? artifact : null)},
-              waiting_on_person: payload.asked_of, asked_of: null
+              waiting_on_person: payload.asked_of, edited_at: null
             };
             asks.push(row);
             return { code: 0, body: { status: 'created', receipt: row } };
@@ -119,9 +127,9 @@ for (const [scope, key, reviewPath, reviewRef] of [
       const publish = () => publishDirect(target, lesson, async () => {}, recordReviewIntent(ledger, plan));
       if (scenario === 'uncertain ask') {
         hideAsk = true;
-        await assert.rejects(publish(), /did not read back/);
+        await assert.rejects(publish(), /committed.*attribute/i);
         assert.equal(asks.length, 1);
-        await assert.rejects(publish(), /review ask/);
+        await assert.rejects(publish(), /committed.*attribute/i);
         assert.equal(asks.length, 1, 'an ambiguous POST must not be sent again');
         hideAsk = false;
       }

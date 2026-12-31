@@ -1,15 +1,22 @@
-import { captureCommand, dispatchCreateKey } from "./commands.ts";
-import { asObject } from "./json.ts";
+import { captureCommand } from "./commands.ts";
+import { learningDispatchGet } from "./learning-dispatch-create.ts";
 import {
-  attributeCommittedLearningCreate,
-  type LearningDispatchCreate,
-  postLearningCreate,
-  savedLearningCommit,
-} from "./learning-dispatch-create.ts";
+  documentLessonReverted,
+  documentLessonVersion,
+  learningArtifact,
+} from "./learning-document.ts";
 import { type FileReviewJournal, publishReviewedFile } from "./learning-file-review.ts";
-import { learningDispatchGet, type ReviewPublisher } from "./learning-review-ask.ts";
+import type { ReviewPublisher } from "./learning-review-ask.ts";
+import { ensureSnapshot } from "./learning-snapshot.ts";
 import { type DirectDestination, type Lesson, renderLesson } from "./learning-types.ts";
 import { readDocumentText } from "./record-doc.ts";
+
+export { learningDispatchGet } from "./learning-dispatch-create.ts";
+export {
+  documentLessonReverted,
+  documentLessonVersion,
+  learningArtifact,
+} from "./learning-document.ts";
 
 export type DirectReceipt = {
   destination: DirectDestination;
@@ -20,173 +27,6 @@ export type DirectReceipt = {
   documentVersion?: number;
   ownerReverted?: true;
 };
-
-interface LearningDocument {
-  id: string;
-  versions: { number: number; authors: unknown; summary: unknown }[];
-  issue?: string;
-}
-
-interface ArtifactResponse {
-  status: number;
-  body: unknown;
-}
-
-export { learningDispatchGet } from "./learning-review-ask.ts";
-
-function artifactLocation(ref: string) {
-  const match =
-    /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)\/(?:artifact\/([A-Za-z0-9_.-]+)|(spec))$/.exec(ref);
-  const key = match?.[1];
-  if (!key) throw new Error("The principles document must be a live Dispatch document reference");
-  const issue = key.includes("-") ? key : undefined;
-  const collection = `/api/v1/${issue ? "issues" : "projects"}/${key}/artifacts`;
-  return { collection, path: `${collection}/${match[2] ?? match[3]}`, issue };
-}
-
-function readLearningDocument(
-  result: ArtifactResponse,
-  ref: string,
-  issue?: string
-): LearningDocument {
-  const artifact = asObject(result.body);
-  if (
-    result.status !== 200 ||
-    artifact?.kind !== "doc" ||
-    typeof artifact.id !== "string" ||
-    !Array.isArray(artifact.versions)
-  ) {
-    throw new Error(`Cannot read versions of ${ref} (Dispatch ${result.status})`);
-  }
-  const versions = artifact.versions
-    .flatMap((entry: unknown) => {
-      const version = asObject(entry);
-      return version && typeof version.number === "number"
-        ? [{ number: version.number, authors: version.authors, summary: version.summary }]
-        : [];
-    })
-    .sort((a, b) => a.number - b.number);
-  if (versions.length === 0) throw new Error(`Dispatch did not return a version of ${ref}`);
-  return { id: artifact.id, versions, issue };
-}
-
-export async function learningArtifact(ref: string): Promise<LearningDocument> {
-  const { path, issue } = artifactLocation(ref);
-  return readLearningDocument(await learningDispatchGet(path), ref, issue);
-}
-
-export function documentLessonVersion(document: LearningDocument, lessonId: string) {
-  return document.versions.find(
-    (version) => version.summary === `Review owner principle ${lessonId}`
-  )?.number;
-}
-
-export async function documentLessonReverted(
-  document: LearningDocument,
-  ref: string,
-  publishedVersion: number,
-  line: string,
-  owner: Lesson["owner"]
-) {
-  const versions = document.versions;
-  const published = versions.findIndex(({ number }) => number === publishedVersion);
-  if (published < 0) throw new Error(`Cannot find the reviewed version of ${ref}`);
-  const containsLine = async (version: number) => {
-    const response = await learningDispatchGet(
-      `/api/v1/artifacts/${document.id}/versions/${version}`
-    );
-    const markdown = asObject(response.body)?.markdown;
-    if (response.status !== 200 || typeof markdown !== "string")
-      throw new Error(`Cannot read ${ref}@v${version}`);
-    return markdown.split(/\r?\n/).includes(line);
-  };
-  for (let index = published + 1; index < versions.length; index++) {
-    const { authors, number } = versions[index];
-    const byOwner =
-      Array.isArray(authors) &&
-      authors.some((value) => {
-        const actor = asObject(value);
-        return (
-          actor?.kind === "user" &&
-          typeof actor.id === "string" &&
-          actor.id.toLowerCase() === owner.email.toLowerCase() &&
-          !actor.act
-        );
-      });
-    if (
-      byOwner &&
-      !(await containsLine(number)) &&
-      (index === published + 1 || (await containsLine(versions[index - 1].number)))
-    )
-      return true;
-  }
-  return false;
-}
-
-function normalizeSnapshotMarkdown(markdown: string) {
-  return markdown.replace(/\r\n?/g, "\n").trimEnd();
-}
-
-async function ensureSnapshot(
-  scope: string,
-  name: string,
-  content: string,
-  stop: () => Promise<void>,
-  journal: FileReviewJournal
-) {
-  const slug = name.replace(/\.md$/, "-md");
-  const ref = `dispatch://${scope}/artifact/${slug}`;
-  const { collection, path: route, issue } = artifactLocation(ref);
-  const write: LearningDispatchCreate = {
-    key: dispatchCreateKey("learning-snapshot", scope, name),
-    ref,
-    operation: "learning_snapshot",
-  };
-  const readSnapshot = async (result: ArtifactResponse, requireName = false) => {
-    const document = readLearningDocument(result, ref, issue);
-    const artifact = asObject(result.body);
-    if (
-      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(document.id) ||
-      !Array.isArray(artifact?.versions) ||
-      artifact.versions.length !== document.versions.length ||
-      document.versions.some(({ number }) => !Number.isSafeInteger(number) || number < 1) ||
-      ((requireName || artifact?.name !== undefined) && artifact?.name !== name) ||
-      (artifact?.slug !== undefined && artifact.slug !== slug) ||
-      (artifact?.issue_key !== undefined && artifact.issue_key !== (issue ?? null)) ||
-      (!issue && artifact?.project !== undefined && artifact.project !== scope)
-    ) {
-      throw new Error(`Dispatch did not return the named review snapshot ${ref}`);
-    }
-    const { markdown } = await readDocumentText(learningDispatchGet, document.id, ref);
-    if (normalizeSnapshotMarkdown(markdown) !== normalizeSnapshotMarkdown(content)) {
-      throw new Error(`The review snapshot ${ref} did not read back`);
-    }
-    return { ref, id: document.id };
-  };
-  const previous = savedLearningCommit(await journal.read(), write);
-  if (!previous) {
-    const first = await learningDispatchGet(route);
-    if (first.status === 200) return readSnapshot(first);
-    if (
-      first.status !== 404 &&
-      !String(asObject(first.body)?.error).startsWith("ARTIFACT_NOT_FOUND:")
-    ) {
-      throw new Error(`Cannot read the review snapshot ${ref}`);
-    }
-    await stop();
-    if (
-      (await postLearningCreate(collection, write, { name, content })) !== "committed_no_receipt"
-    ) {
-      return readSnapshot(await learningDispatchGet(route));
-    }
-  }
-  return attributeCommittedLearningCreate(
-    write,
-    previous,
-    async () => readSnapshot(await learningDispatchGet(route), true),
-    (fields) => journal.append(fields)
-  );
-}
 
 export async function publishUnverifiedReview(
   lesson: Lesson,

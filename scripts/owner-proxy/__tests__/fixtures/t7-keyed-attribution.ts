@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { learnEntry } from "../../../../skills/owner-proxy/scripts/lib/learning.ts";
-import { recoverReviewAsks } from "../../../../skills/owner-proxy/scripts/lib/learning-review-ask.ts";
+import {
+  recordReviewIntent,
+  recoverReviewAsks,
+} from "../../../../skills/owner-proxy/scripts/lib/learning-review-ask.ts";
 import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { attestDispatchFixture } from "./dispatch-attestation.ts";
 
@@ -48,6 +52,18 @@ const scenarios = [
   ["review ask preserves a definitive refusal without crediting existing readback", "ask-refused"],
   ["snapshot keeps an in-flight outcome distinct from a committed create", "snapshot-in-flight"],
   ["review ask keeps an in-flight outcome distinct from a committed create", "ask-in-flight"],
+  ["snapshot rejects a foreign document with the expected name and text", "snapshot-foreign"],
+  ["snapshot committed readback rejects the wrong checkpoint key", "snapshot-key-mismatch"],
+  ["snapshot committed readback rejects a token-bearing writer", "snapshot-token-mismatch"],
+  [
+    "snapshot committed readback rejects an upload after the first version",
+    "snapshot-receipt-mismatch",
+  ],
+  ["review ask ignores a foreign same-text row after a saved intent", "ask-foreign"],
+  ["review ask sends a saved intent after a restart before POST", "ask-before-post"],
+  ["review ask committed readback rejects the wrong checkpoint key", "ask-key-mismatch"],
+  ["review ask committed readback rejects a token-bearing writer", "ask-token-mismatch"],
+  ["review ask committed readback rejects an unrelated opening event", "ask-receipt-mismatch"],
 ] as const;
 
 type Scenario = (typeof scenarios)[number][1];
@@ -116,6 +132,13 @@ async function fixture(scenario: Scenario, directory: string) {
   const question = snapshotCase
     ? `Does this unverified proposed principle follow from your answer?\n\n[Proposed principle](${ref})`
     : `Review the learned principle. Keep it if it reflects your answer, or restore the previous version if it does not.\n\n[Principles edit](${publicationLink})`;
+  const expectedSnapshotKey = `owner-proxy:${createHash("sha256")
+    .update(JSON.stringify(["learning-snapshot", issue, name]))
+    .digest("hex")}`;
+  const askRestart = scenario === "ask-before-post" || scenario === "ask-foreign";
+  const actor = { kind: "session", id: session, proven: true };
+  const tokenAct = { session, session_proven: true, token_id: "foreign-token" };
+  const openingEvent = 301;
   const typed = scenario.endsWith("refused")
     ? "refused"
     : scenario.endsWith("in-flight")
@@ -130,6 +153,9 @@ async function fixture(scenario: Scenario, directory: string) {
       : scenario.endsWith("interrupted") || scenario.endsWith("missing")
         ? "missing"
         : "exact";
+  let snapshotMarkdown = "";
+  let populateSummary: string | undefined;
+  let populateCalls = 0;
   let snapshotSent = false;
   let askSent = false;
   const creates: { route: string; key: string; optedIn: boolean }[] = [];
@@ -140,12 +166,17 @@ async function fixture(scenario: Scenario, directory: string) {
     waiting_on_person: owner,
     issue_key: issue,
     artifact_id: null,
-    author: { kind: "session", id: session, proven: true },
+    asked_of: owner,
+    opened_event_id: openingEvent,
+    author: actor,
     question: "The owner edited the visible wording.",
     edited_at: new Date().toISOString(),
   };
   const decoy = { ...matchingAsk, edited_at: undefined, question };
+  let nativeQuestion = question;
+  let nativeAskKey = "";
   const wrongQuestion = "d67d25b2-2620-4bf9-9516-654cdd53378d";
+  const foreignAsk = "d67d25b2-2620-4bf9-9516-654cdd53378f";
   const encoded = (body: object, status = 200, exitCode = status >= 400 ? 1 : 0) => ({
     body,
     status,
@@ -194,6 +225,17 @@ async function fixture(scenario: Scenario, directory: string) {
     const arg = (key: string) => cmd[cmd.indexOf(key) + 1];
     const route = arg("--path");
     const response = (async () => {
+      if (cmd[1] === "doc-edit") {
+        populateCalls++;
+        assert.equal(arg("--ref"), ref);
+        assert.equal(arg("--precondition-json"), JSON.stringify({ document: "revision" }));
+        populateSummary = arg("--summary");
+        assert.equal(populateSummary, `Snapshot contents ${expectedSnapshotKey}`);
+        const edits = JSON.parse(await stdin.text());
+        assert.deepEqual(edits, [{ op: "insert", after: "end", markdown: snapshotText }]);
+        snapshotMarkdown = snapshotText;
+        return encoded({});
+      }
       assert.deepEqual(cmd.slice(0, 2), ["dispatch", "api"]);
       if (cmd.includes("POST")) {
         const key = arg("--idempotency-key");
@@ -203,21 +245,38 @@ async function fixture(scenario: Scenario, directory: string) {
         const payload = JSON.parse(await stdin.text());
         if (route === collection) {
           assert(snapshotCase);
-          assert.deepEqual(payload, { name, content: snapshotText });
+          assert.deepEqual(payload, { name, summary: expectedSnapshotKey });
+          assert.equal(key, expectedSnapshotKey);
+          assert(
+            (await ledger.readDays()).some(
+              (row) =>
+                row.type === "learning_snapshot_intent" &&
+                row.state === "create" &&
+                row.session === session &&
+                row.snapshot_key === key
+            )
+          );
+          if (scenario === "snapshot-foreign")
+            return encoded({ status: "refused", code: "ARTIFACT_INPUT" }, 200, 1);
           snapshotSent = true;
         } else {
           assert.equal(route, askRoute);
           assert.deepEqual(payload, {
             asked_of: owner,
-            question,
-            actor: { kind: "session", id: session },
+            question: `${question}\n\nOwner proxy review key: ${key}`,
           });
+          nativeQuestion = payload.question;
+          nativeAskKey = key;
           assert.equal(
-            (await ledger.readDays()).filter(
-              (row) => row.type === "principle_target" && row.review_intent && !row.review_ask
-            ).length,
+            (await ledger.readDays()).filter((row) => {
+              const intent = row.review_intent as { session?: string; question?: string } | undefined;
+              return (
+                intent?.session === process.env.OMP_SESSION_ID &&
+                intent?.question === payload.question
+              );
+            }).length,
             1,
-            "the original ask and current session must be saved before starting Dispatch"
+            "the current writer and exact original question must be saved before starting Dispatch"
           );
           askSent = true;
         }
@@ -228,8 +287,14 @@ async function fixture(scenario: Scenario, directory: string) {
       }
       reads.push(route);
       if (route === `${collection}/${slug}`) {
-        if (!snapshotSent || visibility === "missing") return encoded({}, 404);
+        if ((!snapshotSent && scenario !== "snapshot-foreign") || visibility === "missing")
+          return encoded({}, 404);
         if (visibility === "unavailable") return encoded({}, 503);
+        const writer = scenario === "snapshot-foreign"
+          ? { ...actor, id: "another-session" }
+          : visibility === "decoy" && scenario === "snapshot-token-mismatch"
+            ? { ...actor, act: tokenAct }
+            : actor;
         return encoded({
           id: document,
           name: scenario.endsWith("wrong-name") && visibility === "decoy" ? "other.md" : name,
@@ -237,8 +302,19 @@ async function fixture(scenario: Scenario, directory: string) {
           issue_key: issue,
           project,
           kind: "doc",
+          created_by: writer,
           versions: [
-            { number: scenario.endsWith("bad-schema") && visibility === "decoy" ? "1" : 1 },
+            {
+              number: visibility === "decoy" && scenario === "snapshot-bad-schema" ? "1" : 1,
+              summary: visibility === "decoy" && (
+                scenario === "snapshot-key-mismatch" || scenario === "snapshot-receipt-mismatch"
+              ) ? "another-key" : expectedSnapshotKey,
+              authors: [writer],
+            },
+            ...(visibility === "decoy" && scenario === "snapshot-receipt-mismatch"
+              ? [{ number: 2, summary: expectedSnapshotKey, authors: [actor] }]
+              : []),
+            ...(populateSummary ? [{ number: 2, summary: populateSummary, authors: [actor] }] : []),
           ],
         });
       }
@@ -254,14 +330,22 @@ async function fixture(scenario: Scenario, directory: string) {
         const markdown = snapshotCase
           ? scenario === "snapshot-mismatch" && visibility === "decoy"
             ? `${snapshotText}\n\nUnrelated material in the same named artifact.\n`
-            : `${snapshotText.replaceAll("\n", "\r\n")}\r\n`
+            : scenario === "snapshot-foreign"
+              ? `${snapshotText}\n`
+              : snapshotMarkdown.replaceAll("\n", "\r\n") + "\r\n"
           : `# Principles\n\n${publishedLine}\n`;
         return encoded({ markdown, token: "revision", blocks: [] });
       }
       if (route === `${askRoute}?state=all`) {
+        const foreign = { ...decoy, id: foreignAsk };
+        if (!askSent && scenario === "ask-foreign") return encoded([foreign]);
         if (!askSent || visibility === "missing") return encoded([]);
         if (visibility === "unavailable") return encoded({}, 503);
         if (visibility === "decoy") {
+          if (scenario === "ask-token-mismatch")
+            return encoded([matchingAsk]);
+          if (scenario === "ask-key-mismatch" || scenario === "ask-receipt-mismatch")
+            return encoded([matchingAsk]);
           return encoded([
             {
               ...decoy,
@@ -276,22 +360,46 @@ async function fixture(scenario: Scenario, directory: string) {
             {
               ...decoy,
               id: "d67d25b2-2620-4bf9-9516-654cdd53378c",
+              asked_of: "other@example.test",
               waiting_on_person: "other@example.test",
             },
             { ...decoy, id: "d67d25b2-2620-4bf9-9516-654cdd53378f", issue_key: "OTHER-2" },
-            { ...matchingAsk, id: wrongQuestion },
+            { ...matchingAsk, id: wrongQuestion, opened_event_id: openingEvent + 1 },
           ]);
         }
-        return encoded([matchingAsk]);
+        const current = { ...matchingAsk, author: { ...actor, id: process.env.OMP_SESSION_ID } };
+        return encoded(scenario === "ask-foreign" ? [foreign, current] : [current]);
       }
-      if (route === `/api/v1/asks/${ask}` || route === `/api/v1/asks/${wrongQuestion}`) {
-        const id = route.split("/").at(-1);
-        return encoded({
-          ask: { ...matchingAsk, id },
-          edits: [
-            { previous: { question: id === ask ? question : "A different original question." } },
-          ],
-        });
+      if (route.startsWith(`/api/v1/issues/${issue}/events?ids=`)) {
+        const eventId = Number(route.split("=").at(-1));
+        assert(eventId === openingEvent || eventId === openingEvent + 1);
+        const fault = visibility === "decoy";
+        const writer = {
+          ...actor,
+          id: process.env.OMP_SESSION_ID,
+          ...(fault && scenario === "ask-token-mismatch" && { act: tokenAct }),
+        };
+        return encoded([
+          {
+            id: eventId,
+            type: "ask.opened",
+            issue_key: issue,
+            artifact_id: null,
+            actor: writer,
+            payload: {
+              ...decoy,
+              id: eventId !== openingEvent || (fault && scenario === "ask-receipt-mismatch")
+                ? wrongQuestion
+                : ask,
+              author: writer,
+              question: eventId !== openingEvent
+                ? "A different original question."
+                : fault && scenario === "ask-key-mismatch"
+                  ? nativeQuestion.replace(nativeAskKey, "another-key")
+                  : nativeQuestion,
+            },
+          },
+        ]);
       }
       throw new Error(`Unexpected Dispatch fixture read ${route}`);
     })();
@@ -345,8 +453,11 @@ async function fixture(scenario: Scenario, directory: string) {
     assert.equal((await updates()).length, 1);
     assert.deepEqual(await learn(), result);
     assert(reads.includes(`${askRoute}?state=all`));
-    assert(reads.includes(`/api/v1/asks/${ask}`));
-    if (snapshotCase) assert(reads.includes(`/api/v1/artifacts/${document}/text?blocks=true`));
+    assert(reads.includes(`/api/v1/issues/${issue}/events?ids=${openingEvent}`));
+    if (snapshotCase) {
+      assert(reads.includes(`/api/v1/artifacts/${document}/text?blocks=true`));
+      assert.equal(populateCalls, 1);
+    }
     assert.deepEqual(
       creates.map(({ route }) => route),
       snapshotCase ? [collection, askRoute] : [askRoute]
@@ -357,6 +468,58 @@ async function fixture(scenario: Scenario, directory: string) {
     );
   };
 
+  if (scenario === "snapshot-foreign") {
+    await assert.rejects(learn(), /ARTIFACT_INPUT/);
+    assert.equal((await updates()).length, 0);
+    assert.deepEqual(creates.map(({ route }) => route), [collection]);
+    assert.equal(populateCalls, 0);
+    return;
+  }
+  if (askRestart) {
+    const plan = newEntry({
+      ...fields,
+      type: "principle_target",
+      kind: "proxy",
+      target: { kind: "document", ref: documentRef },
+      principle_id: proposal.id,
+      publication_id: answer.id,
+    });
+    const publish = () => recordReviewIntent(openLedger(ledgerPath), plan);
+    const target = { email: owner, github: "fixture-owner" };
+    await assert.rejects(
+      publish()(askRoute, `dispatch://${issue}`, question, target, async () => {
+        if ((await ledger.readDays()).some((row) => row.review_intent)) {
+          throw new Error("Interrupted after saving the review intent");
+        }
+      }),
+      /Interrupted after saving the review intent/
+    );
+    assert.equal(creates.length, 0);
+    await recoverReviewAsks(ledger, await ledger.readDays(), { item: askRef });
+    assert.equal((await ledger.readDays()).some((row) => row.review_ask), false);
+    assert.equal(
+      await publish()(
+        askRoute,
+        `dispatch://${issue}`,
+        question,
+        target,
+        async () => {},
+        undefined,
+        true
+      ),
+      undefined
+    );
+    assert.equal(creates.length, 0);
+    if (scenario === "ask-before-post") process.env.OMP_SESSION_ID = "restarted-learning-actor";
+    assert.equal(
+      await publish()(askRoute, `dispatch://${issue}`, question, target, async () => {}),
+      askRef
+    );
+    assert.deepEqual(creates.map(({ route }) => route), [askRoute]);
+    assert.equal((await commits()).length, 0);
+    assert.equal((await reports()).length, 0);
+    return;
+  }
   if (typed !== "committed_no_receipt") {
     const error = typed === "refused" ? /FORBIDDEN/ : /in.flight/i;
     await assert.rejects(learn(), error);

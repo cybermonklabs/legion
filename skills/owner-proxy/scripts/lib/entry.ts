@@ -67,6 +67,7 @@ const proxyTypes = [
   "principle_update",
   "learning_skipped",
   "learning_attribution",
+  "learning_snapshot_intent",
   "mode_hold",
   "mode_hold_cleared",
   "round",
