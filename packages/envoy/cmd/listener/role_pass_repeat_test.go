@@ -103,6 +103,48 @@ func TestADaemonsHandOverOfAMessageThatIsKeptAlreadyIsAnsweredWithThatCopy(t *te
 			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
 	})
 
+	for name, row := range map[string]struct {
+		gap    func(kept uint64) bus.KeptGap
+		status int
+	}{
+		"a copy in a gap of the lane's cursor":                 {gap: func(kept uint64) bus.KeptGap { return bus.KeptGap{From: kept, Through: kept} }, status: http.StatusAccepted},
+		"a copy that a record nobody can read may have passed": {gap: func(kept uint64) bus.KeptGap { return bus.KeptGap{Through: kept, Cursor: kept} }, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := setUp(t, privateRigOptions{})
+			item := daemonsTask()
+			item.SourceSession = passDaemonSession
+			first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			kept := streamLastSeqOn(t, rig.harness.client, bus.KeptRoleSubject(passRole))
+			later := keepUnended(t, rig.harness.client, passRole)
+			writeCursor(t, rig.harness.client, passRole, bus.KeptRoleCursor{Kept: later, Gaps: []bus.KeptGap{row.gap(kept)}}, 0)
+			finishKeptWalk(t, *rig.deps.delivery)
+			item.SourceSession = ""
+			again := handOver(t, rig, item).require(t, "the task, handed over", row.status)
+			if row.status == http.StatusAccepted {
+				again.requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
+			}
+		})
+	}
+
+	t.Run("a copy behind a block that NATS cannot read", func(t *testing.T) {
+		t.Parallel()
+		reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+		rig := setUp(t, privateRigOptions{url: reads.URL()})
+		older := streamLastSeqOn(t, rig.harness.client, bus.KeptRoleSubject(passRole))
+		item := daemonsTask()
+		item.SourceSession = passDaemonSession
+		first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		reads.Block(bus.KeptGap{From: older, Through: older})
+		finishKeptWalk(t, *rig.deps.delivery)
+		item.SourceSession = ""
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusAccepted).
+			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
+	})
+
 	t.Run("a copy far past the lane's cursor", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, privateRigOptions{})
