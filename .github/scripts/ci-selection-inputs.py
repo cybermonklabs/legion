@@ -189,9 +189,13 @@ def module_statements(text):
     if '\r' in text:
         return [text]
     module = ast.parse(text)
-    return ([ast.dump(module)]
-            + [ast.get_source_segment(text, node) for node in ast.walk(module)
-               if isinstance(node, ast.Constant)])
+    try:
+        statements = [ast.dump(module)]
+    except RecursionError:
+        # The module wrapper can exhaust Python's stack before a statement does.
+        statements = [ast.dump(statement) for statement in module.body]
+    return statements + [ast.get_source_segment(text, node) for node in ast.walk(module)
+                         if isinstance(node, ast.Constant)]
 
 
 def rc_lines(text):
