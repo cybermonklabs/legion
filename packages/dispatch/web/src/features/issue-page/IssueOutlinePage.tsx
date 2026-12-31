@@ -93,11 +93,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The slots, each given the same props: the header and the view row across the page; then the
   // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
-  // that holds the stage and the foot, 10 px under the row and inset 28 px each side (14 px
+  // that holds the stage and the foot, 12 px under the row and inset 24 px each side (12 px
   // below 768 px), at least the screen's height so the foot stands at the screen's foot however
   // short the stage is; then Details' slot, whose fill the shell draws in its drawer
   // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
-  // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
+  // under a view the stage has 1336 px inside its insets, and beside the 360 px pane 976 px.
   // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
   // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
   const props: SlotProps = { issue: issue.data, route };
@@ -108,7 +108,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       <div className="flex min-w-0 items-start" ref={setBody}>
         <IssueContentsPane {...props} width={contentsWidth} />
         <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-3 ${PAGE_INSET}`}
           data-testid="issue-column"
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >
