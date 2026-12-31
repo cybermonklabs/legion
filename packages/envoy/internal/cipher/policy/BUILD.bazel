@@ -88,6 +88,7 @@ go_test(
         "rollback_guard_test.go",
         "scopes_digest_test.go",
         "stores_test.go",
+        "tailscale_federation_test.go",
         "type_test.go",
         "userdata_test.go",
         "value_test.go",

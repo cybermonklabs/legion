@@ -261,6 +261,7 @@ func TestSettlingDoesNotStoreTheOldHashAfterAWrite(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	mustExec(t, tx, `update issues set title = 'Written meanwhile' where key = 'RACE-1'`)
+	mustExec(t, tx, holdEmbedderWrites)
 	type result struct {
 		stored, failed int
 		err            error
