@@ -126,9 +126,7 @@ func (r *hubRig) leavesWork(id string) {
 
 func (r *hubRig) work() (messages, notices int) {
 	r.Helper()
-	mail, err := r.world.Mail.Subjects(r.Context(), "")
-	require.NoError(r, err)
-	return len(mail), len(r.world.Notices())
+	return len(r.world.Mail.Stored()), len(r.world.Notices())
 }
 
 func (r *hubRig) awaitWorkDone(notices int) {
@@ -136,6 +134,25 @@ func (r *hubRig) awaitWorkDone(notices int) {
 	testwait.Eventually(r, "the pass to end the old message and to tell its sender", func() bool {
 		left, told := r.work()
 		return left == 0 && told > notices
+	})
+}
+
+func (r *hubRig) leavesALink() rolelease.Link {
+	r.Helper()
+	link := rolelease.Link{Session: "ses_new", Replaced: "ses_old", Principal: "person-1", At: time.Now().AddDate(0, 0, -31)}
+	text, err := rolelease.EncodeLink(link)
+	require.NoError(r, err)
+	landed, err := r.world.Links.Write(r.Context(), link.Key(), text, 0)
+	require.NoError(r, err)
+	require.True(r, landed)
+	return link
+}
+
+func (r *hubRig) awaitCleanUp(link rolelease.Link) {
+	r.Helper()
+	testwait.Eventually(r, "the first clean-up to delete the link that is over", func() bool {
+		record, err := r.world.Links.Read(r.Context(), link.Key())
+		return err == nil && !record.Found
 	})
 }
 
@@ -165,6 +182,7 @@ func TestNoRoleIsServedWhileTheRuleRefusesTheServerOfAConnection(t *testing.T) {
 			r.stores.movesTo(r.fixed)
 			moving.movesTo(r.stock)
 			r.leavesWork("waits.new")
+			link := r.leavesALink()
 			r.starts()
 			refusal := natsversion.ErrHubNotFixed.Error() + `: the hub runs nats-server "2.15.4"`
 			r.awaitNotReady(refusal)
@@ -177,6 +195,7 @@ func TestNoRoleIsServedWhileTheRuleRefusesTheServerOfAConnection(t *testing.T) {
 			moving.movesTo(r.fixed)
 			awaitReady(t, r.base, http.StatusOK)
 			r.awaitWorkDone(0)
+			r.awaitCleanUp(link)
 			require.Equal(t, native.RoleClaimResultHeld, r.claims())
 
 			moving.movesTo(r.stock)
