@@ -149,7 +149,7 @@ func (n *newSecret) Store(ctx context.Context, value string) error {
 	n.mayHoldValue.Store(true)
 	ctx, cancel := n.b.deadline.Bound(ctx)
 	defer cancel()
-	err := n.b.addVersion(ctx, n.name, value)
+	_, err := n.b.addVersion(ctx, n.name, value)
 	if err != nil && gcpDefiniteRefusal(err) {
 		n.mayHoldValue.Store(false)
 	}
