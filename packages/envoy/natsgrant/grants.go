@@ -60,7 +60,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 			return nil, err
 		}
 		for _, row := range rows {
-			if row.FixedName {
+			if row.NoGenerations {
 				continue
 			}
 			connection := row.Name + "/" + generation
