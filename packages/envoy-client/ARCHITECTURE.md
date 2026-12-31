@@ -508,6 +508,9 @@ The whole list carries both words of the newest `no_list`, `last_write` and `cam
 They are kept in memory alone, since the list can have been lost once more before a restart, and they say nothing of that loss; the first list then hears `no_list` again.
 A whole list that hears `no_list` goes again with the new words, at once the first time, then after 5, 10, 20 and every 30 seconds.
 The host is asked at most once for a recovery, and again only where a later `no_list` names another stay.
+A follow that the host has named goes no more once its next naming leaves the topic out (`withWhole`), since the agent can have ended it where the session was in between.
+A waiting follow that no naming has had still goes.
+The ids of a follow that was left out are kept (`leftOut`), so that the next word on its topic answers them too, or a host that still has that follow would hand it on again at its next start.
 The remembered list names, behind its own topics, each topic whose follow still waits, if the session had it before or the follow is one that the library made (`followsOfKnownTopics`).
 The service counts the mail that such a topic can have missed from the newest whole list that named it, so a list without it would lose that mail unseen.
 A follow without the mark `wasFollowed` goes in a call of its own.

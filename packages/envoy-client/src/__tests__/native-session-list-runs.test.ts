@@ -368,7 +368,7 @@ describe("MV3, second move: the session is here again, and the saved list is of 
   });
 
   test.each([
-    ["the program runs on", true],
+    ["the program runs on, and hears of its end", true],
     ["the program starts again", false],
   ])(
     "where no list has ever stood here the host is asked again, and T1 is not followed: %s",
@@ -388,6 +388,61 @@ describe("MV3, second move: the session is here again, and the saved list is of 
       host.saveAll(rig);
       expect(asks(rig)).toMatchObject({ whole: true, came_by: AGAIN });
       expect([...asks(rig).add].sort()).toEqual(["T2", "T4"]);
+    }
+  );
+
+  const namedTwice = (wasFollowed: { readonly wasFollowed?: true }) => {
+    const host = new SessionRecord({ changes: [], isNew: false });
+    const rig = host.start();
+    host.change(rig, [follow("OWN")]);
+    rig.answer("list", noList({ came_by: FIRST }));
+    const first = [follow("T1"), follow("T2")].map((word) => ({ ...word, ...wasFollowed }));
+    host.whole(rig, first);
+    host.saveAll(rig);
+    expect([...asks(rig).add].sort()).toEqual(["OWN", "T1", "T2"]);
+    reconnect(rig).answer("list", noList(back));
+    host.whole(rig, [
+      { ...follow("T2"), ...wasFollowed },
+      { ...follow("T4"), ...wasFollowed },
+    ]);
+    host.saveAll(rig);
+    return { host, rig };
+  };
+  const MARKS = [
+    ["with the mark wasFollowed", { wasFollowed: true }],
+    ["without it", {}],
+  ] as const;
+
+  test.each(MARKS)(
+    "a follow that the host has named goes no more once its next naming leaves the topic out, and one that the agent made still goes, %s",
+    (_name, wasFollowed) => {
+      const { host, rig } = namedTwice(wasFollowed);
+      expect(asks(rig)).toMatchObject({ whole: true, remove: [], came_by: AGAIN });
+      expect([...asks(rig).add].sort()).toEqual(["OWN", "T2", "T4"]);
+      const count = lists(rig);
+      host.saveAll(rig.answer("list", stored(listOf(11n, ["OWN", "T2", "T4"], back))));
+      rig.advance(120_000);
+      expect(lists(rig)).toBe(count);
+      expect(host.told()).toEqual({ on: [], off: [] });
+    }
+  );
+
+  test.each(MARKS)(
+    "an end of that topic just after the names answers the end and the old follow, %s",
+    (_name, wasFollowed) => {
+      const { host, rig } = namedTwice(wasFollowed);
+      expect(host.options.changes.map(({ id }) => id)).toContain("on-T1");
+      host.change(rig, [unfollow("T1")]);
+      host.saveAll(rig.answer("list", stored(listOf(11n, ["OWN", "T2", "T4"], back))));
+      expect(asks(rig)).toMatchObject({ whole: false, add: [], remove: ["T1"] });
+      host.saveAll(rig.answer("list", stored(listOf(12n, ["OWN", "T2", "T4"], back))));
+      expect(host.saved.flatMap(({ answered }) => answered)).toEqual(
+        expect.arrayContaining(["on-T1", "off-T1"])
+      );
+      expect(host.options.changes).toEqual([]);
+      const again = host.start().answer("list", stored(listOf(13n, ["OWN", "T2", "T4"], back)));
+      host.saveAll(again);
+      expect(lists(again)).toBe(1);
     }
   );
 
