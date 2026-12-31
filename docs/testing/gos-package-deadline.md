@@ -129,7 +129,7 @@ To run the store's Go tests with the same targets as CI, use the remote runner f
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`, and `part_count` to `_DOWN_FILE_PARTS` there.
 Each target starts its own PostgreSQL server, except `store_calibration_test`, which needs none.
 `store_builtin_ranker_test` runs a plain build on PostgreSQL 17; each `store_down_files_<part>_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
-The other targets run under the race detector on PostgreSQL 18.
+`store_policy_rule_postgres17_test` runs under the race detector on PostgreSQL 17, and the other targets do on PostgreSQL 18.
 To rerun a test in a separate part, use that part's Bazel label.
 For example, use `store_generated_sql_test` for `TestContentRowSecurityMigrationMatchesRegistry` because the shards skip it even when given a test name.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
@@ -156,7 +156,8 @@ Set `owner` to the login or team responsible for the run.
     part=$((part + 1))
   done
   for target in "$@" store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
-    store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test; do
+    store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test \
+    store_reader_grants_test store_autovacuum_test store_policy_rule_postgres17_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done

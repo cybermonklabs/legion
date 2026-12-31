@@ -743,6 +743,20 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_last_event_keys(array['cat-session'])`),
 	},
+	"dispatch_session_recorded": {
+		Rows: []string{
+			`insert into public.agent_sessions (id, seen_before) values ('cat-wrote', true), ('cat-acted', true), ('cat-tied', true) on conflict do nothing`,
+			`insert into public.events (seq, type, actor, payload, notify) values
+				(1, 'user_state.updated', '{"kind":"session","id":"cat-wrote"}', '{}', false),
+				(1, 'user_state.updated', '{"kind":"user","id":"a","act":{"session":"cat-acted"}}', '{}', false)`,
+			catalogueTiedSession,
+		},
+		Calls: ownerCalls(
+			`select public.dispatch_session_recorded('cat-wrote')`,
+			`select public.dispatch_session_recorded('cat-acted')`,
+			`select public.dispatch_session_recorded('cat-tied')`,
+		),
+	},
 	"dispatch_session_visible": {
 		Rows: []string{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,

@@ -304,6 +304,7 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, function := range []string{
+		"public.dispatch_session_recorded(text)",
 		"public.dispatch_session_visible(text)",
 		"public.dispatch_session_content_visible(text)",
 	} {

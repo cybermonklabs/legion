@@ -286,9 +286,10 @@ func PersonClause(loginExpr, viewerParam string) string {
 // a project that the viewer does not see: a project the session wrote in (session_projects) or
 // reached (session_reached_projects), one that its own row names (agent_sessions: the project that
 // the session belongs to, and each project that a credential of the session listed), or one that the
-// listener lists for it (route_roster_session_projects). Every other session with a pair, a tied
-// person (session_owners) or a row passes, and one without any of the three does not. An id longer
-// than store.MaxSessionIDBytes has no row to say what it used, so it does not pass either.
+// listener lists for it (route_roster_session_projects). Every other session that Dispatch has a
+// record of passes, and no other does: one with a pair, or one that dispatch_session_recorded finds.
+// A row that a migration made for a listed session is no such record. An id longer than
+// store.MaxSessionIDBytes has no row to say what it used, so it does not pass either.
 //
 // A viewer that is not open is passed a session that acted in a project the viewer sees, and never
 // one that acted in a private project the viewer does not see. While a project is private, a session
@@ -377,7 +378,8 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			when viewer.open_viewer then octet_length(listed.id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
 				and not coalesce(written.unseen, false) and not coalesce(used.unseen, false)
 				and reached.session_id is null and coalesce(listener.value <@ viewer.sees, true)
-				and coalesce(written.session_id, used.id, tied.session_id) is not null
+				and (coalesce(written.session_id, tied.session_id) is not null
+					or used.id is not null and public.dispatch_session_recorded(used.id))
 			when written.seen then not viewer.has_private or not coalesce(written.hidden, false)
 			when viewer.has_private and written.session_id is null then
 				listener.value <> '[]'::jsonb and listener.value <@ viewer.sees

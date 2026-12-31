@@ -57,6 +57,8 @@ type SessionUse struct {
 // The row also keeps each person whose credential without a list used the session, and an empty text for a credential of
 // no person (used_without_list_by). Such a use sees the public projects, and a limited member's only those that the member
 // sees. A row that the key fill or an older build made keeps null, for no recorded use, until such a use.
+// Every use leaves a person, a project or a list in the row, which is how dispatch_session_recorded tells it from the row
+// that a migration made for a session of the listener's list.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
