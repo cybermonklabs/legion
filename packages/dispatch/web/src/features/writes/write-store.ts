@@ -81,6 +81,7 @@ export interface WriteBase<D = unknown> {
   readonly target: string | undefined;
   readonly issue: string | undefined;
   readonly pressedAt: number;
+  readonly firstPressedAt?: number | undefined;
   readonly joined: number;
   readonly sent: boolean;
   readonly uploaded: number | undefined;
@@ -108,21 +109,28 @@ export function isRefused(row: Write): row is RefusedWrite {
   return row.status === "refused";
 }
 
+function firstPress({ firstPressedAt, pressedAt }: Write): number {
+  return firstPressedAt ?? pressedAt;
+}
+
 export function lastMadeOf<W extends Write>(rows: readonly W[]): W | undefined {
+  const later = (a: W, b: W) => firstPress(a) - firstPress(b) || a.id - b.id;
   return rows.reduce<W | undefined>(
-    (last, row) => (last === undefined || row.id > last.id ? row : last),
+    (last, row) => (last === undefined || later(row, last) > 0 ? row : last),
     undefined
   );
 }
 
 function baseOf<D>(write: Write<D>): WriteBase<D> {
-  const { about, detail, done, id, issue, joined, key, keyed, kind, label, login } = write;
+  const { about, detail, done, firstPressedAt, id, issue, joined, key, keyed, kind } = write;
+  const { label, login } = write;
   const { made, presentation, pressedAt, pressedKey, resumed, retried, sent } = write;
   const { signingOutElsewhere, stored, subject, target, unseen, uploaded } = write;
   return {
     about,
     detail,
     done,
+    firstPressedAt,
     id,
     issue,
     joined,
@@ -668,6 +676,7 @@ export class Writes {
     entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
+      firstPressedAt: firstPress(entry.write),
       joined: this.#nextJoin(),
       key,
       pressedAt: Date.now(),
@@ -1025,6 +1034,7 @@ export class Writes {
         about: kept.about,
         detail,
         done: kept.done,
+        firstPressedAt: kept.firstPressedAt,
         id: this.#nextId(),
         issue: kept.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
@@ -1482,6 +1492,7 @@ export class Writes {
         write.presentation === "composer" && kind?.keptInIndicator?.(write.detail) === true
           ? "indicator"
           : write.presentation,
+      ...(write.firstPressedAt === undefined ? {} : { firstPressedAt: write.firstPressedAt }),
       pressedAt: write.pressedAt,
       request: entry.request === null ? null : keptRequest(entry.request),
       sent: write.sent,

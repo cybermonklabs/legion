@@ -38,7 +38,7 @@ import {
 import type { WritePick } from "./write-groups";
 import "./kinds";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
-import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
+import { defineWriteKind, lastMadeOf, plainWrite, type Write, Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -2986,6 +2986,41 @@ test("a reload reads back whether each write goes under its key, with no request
         POST: true,
         PUT: false,
       });
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("after a Retry of the older of two writes and a reload, the newer one is still the last made, and the older one the last sent", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      const refused = () =>
+        Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "not yours" }));
+      for (const label of ["older", "newer"]) {
+        statusWrite(before, refused, { label }).catch(() => {});
+        await tick(1_000);
+      }
+      const lastSent = (writes: Writes) =>
+        [...writes.rows()].sort((a, b) => a.joined - b.joined).at(-1)?.label;
+      expect(lastMadeOf(before.rows())?.label).toBe("newer");
+      expect(lastSent(before)).toBe("newer");
+      for (const reload of ["the first reload", "the second reload"]) {
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        expect(writes.rows(), reload).toHaveLength(2);
+        expect(lastMadeOf(writes.rows())?.label, reload).toBe("newer");
+        expect(lastSent(writes), reload).toBe(reload === "the first reload" ? "newer" : "older");
+        if (reload === "the second reload") return;
+        spyOn(api, "send").mockImplementation(refused);
+        writes.retry(writes.rows().find(({ label }) => label === "older")?.id ?? 0);
+        await tick(1_000);
+        expect(lastMadeOf(writes.rows())?.label).toBe("newer");
+        expect(lastSent(writes)).toBe("older");
+      }
     } finally {
       tab.close();
     }

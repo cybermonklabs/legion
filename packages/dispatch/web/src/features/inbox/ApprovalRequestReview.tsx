@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -21,6 +21,7 @@ import {
   keptOfVersions,
   pressOfKeptRetry,
   pressOn,
+  refusedForOlderVersion,
   requestRefusalKey,
   setFormRefusal,
   settlePress,
@@ -219,7 +220,6 @@ export function ApprovalRequestReview({
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
-  const [olderRefusal, setOlderRefusal] = useState<Error | null>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const keptNotice = useRef<HTMLDivElement>(null);
   const chipRead = approvalRefusalRead(artifact);
@@ -237,7 +237,6 @@ export function ApprovalRequestReview({
     onError: (error, { ask: pressed, at }) => {
       const shown = { key: formRefusalKey, versions };
       if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at, shown)) return;
-      if (isSpecFormRefusal(error)) setOlderRefusal(error);
       if (!askEdited(error)) return;
       settlePress(at);
       invalidateRequestDocuments(queryClient, pressed.approval);
@@ -272,7 +271,7 @@ export function ApprovalRequestReview({
   const ownRefusal =
     approve.error !== null &&
     approve.variables?.ask.id === ask.id &&
-    (!isSpecFormRefusal(approve.error) || approve.error === olderRefusal)
+    (!isSpecFormRefusal(approve.error) || refusedForOlderVersion(approve.error))
       ? approve.error
       : undefined;
   const refusal = ownRefusal ?? (chipShowsFormRefusal ? undefined : formRefusal);

@@ -80,7 +80,9 @@ Each concern goes through one module (paths under `web/src/`):
 - What a Retry of an old line may change when it is refused or stopped: that line, and what the page shows of the version that the line was sent for.
   A note, a choice, an open change of an answer, the findings of the version on the page and the words about a newer line stay as they are, whichever place made the Retry.
   So the findings of a line fill the note and the choice only while both stand as that line sent them (`standsAsSent`), and a line about a question that changed gives the notice of it only on a page that still shows the question as it was (`answersThisQuestion`).
-  A place that draws one line of several takes the one made last (`lastMadeOf`), not the one sent last, since a Retry sends an older one again.
+  A place that draws the line of one question or one document takes, of several, the one made last (`lastMadeOf`), not the one sent last, since a Retry sends an older one again.
+  A line keeps the time of its first press (`firstPressedAt`), so which one was made last stays the same after a reload.
+  A list whose rows share one line, Unfollow on a question and Unsubscribe on an issue (`useListedWrite`), takes the one sent last.
   A Retry that lands changes the page as any answer does.
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.

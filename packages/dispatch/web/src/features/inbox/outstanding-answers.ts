@@ -412,7 +412,7 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
     inbox?.pressedBy(askId, surface) ?? false
   );
   if (inbox === undefined) return undefined;
-  const { about: _about, scope, variables, ...shown } = inbox.of(askId);
+  const { scope, variables, ...shown } = inbox.of(askId);
   return {
     ...shown,
     ...subject,

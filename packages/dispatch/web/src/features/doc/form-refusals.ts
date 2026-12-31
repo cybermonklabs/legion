@@ -92,6 +92,7 @@ export interface FormRefusalPress {
 }
 
 const refusals = new Map<string, FormRefusal>();
+const ofOlderVersions = new WeakSet<Error>();
 const listeners = keyedListeners();
 let moments = 0;
 const drawn = new Set<number>();
@@ -203,12 +204,19 @@ export function showFormRefusal(
   body?: unknown
 ): boolean {
   if (!isSpecFormRefusal(error)) return false;
-  if (key === shown.key && press.versions !== shown.versions) return false;
+  if (key === shown.key && press.versions !== shown.versions) {
+    if (press.byReader) ofOlderVersions.add(error);
+    return false;
+  }
   const writes = writesOf(client);
   const row = writes.refusedWith(error)?.id;
   const sent = row === undefined ? body : writes.requestOf(row)?.body;
   setFormRefusal(key, { error, press, row, sent });
   return true;
+}
+
+export function refusedForOlderVersion(error: Error | null): boolean {
+  return error !== null && ofOlderVersions.has(error);
 }
 
 export function showKeptRefusal({
