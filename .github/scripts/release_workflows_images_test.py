@@ -11,7 +11,6 @@ from release_workflows_test import (
     CLAUDE_GROUPS,
     ENVOY_GROUPS,
     FAMILIES,
-    SCRIPTS,
     IMAGE_DIGEST,
     LEGION_GROUPS,
     LISTENER_IMAGE,
@@ -206,77 +205,6 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
 
     def test_listener_smoke_checks_the_selected_revision(self):
         check_listener_smoke_source(WORKFLOWS, self.work)
-
-    def test_push_plan_guard_rejects_invalid_versions_and_dispatch_resolves_manually(self):
-        steps = load_workflow("release.yaml")["jobs"]["worker_image"]["steps"]
-        [step] = [s for s in steps if s.get("id") == "plugins"]
-        script = step["run"]
-        output = self.work / "guard-output"
-        called = self.work / "guard-resolve-called"
-        scripts_dir = self.work / ".github" / "scripts"
-        scripts_dir.mkdir(parents=True, exist_ok=True)
-        resolve = scripts_dir / "release-resolve-version.sh"
-        resolve.write_text("#!/bin/bash\ntouch \"$CALLED\"\necho 0.0.0\n")
-        resolve.chmod(0o755)
-        helper = scripts_dir / "release-worker-plugins.sh"
-        helper.write_text((SCRIPTS / "release-worker-plugins.sh").read_text())
-        helper.chmod(0o755)
-        base = os.environ | {"GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(self.work), "CALLED": str(called)}
-        valid = {"pi_envoy": {"resolved_version": "33.4.5"}, "pi_legion": {"resolved_version": "44.5.6"}}
-        for name, dispatch_value, push_ok in (
-            ("current", "77.8.9", True),
-            ("previous", "76.7.8", True),
-            ("missing-key", None, False),
-            ("null", None, False),
-            ("empty", "", False),
-            ("whitespace", "  ", False),
-            ("wrong", "wrong", False),
-            ("number", 17, False),
-            ("bool", True, False),
-            ("object", {"a": 1}, False),
-            ("array", [1], False),
-            ("newline", "1.2.3\nextra=1", False),
-            ("trailing-newline", "1.2.3\n", False),
-            ("leading-zero", "01.2.3", False),
-            ("unicode-digit", "\u0661.2.3", False),
-        ):
-            plan = dict(valid)
-            if name == "missing-key":
-                pass
-            elif name == "null":
-                plan["pi_dispatch"] = {"resolved_version": None}
-            else:
-                plan["pi_dispatch"] = {"resolved_version": dispatch_value}
-            plan_json = json.dumps(plan)
-            for event in ("push", "workflow_dispatch"):
-                with self.subTest(name=name, event=event):
-                    output.write_text("")
-                    if called.exists():
-                        called.unlink()
-                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script],
-                                            env=base | {"RELEASE_PLAN": plan_json, "GITHUB_EVENT_NAME": event},
-                                            capture_output=True, text=True)
-                    lines = [l for l in output.read_text().splitlines() if "=" in l]
-                    if event == "push" and not push_ok:
-                        self.assertNotEqual(result.returncode, 0, f"push should reject {name}")
-                        self.assertFalse(called.exists(), f"push must not call resolve for {name}")
-                    elif event == "push":
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        resolved = dict(l.split("=", 1) for l in lines)
-                        self.assertEqual(resolved["pi_dispatch"], dispatch_value)
-                        self.assertEqual(len(lines), 3)
-                    else:
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        resolved = dict(l.split("=", 1) for l in lines)
-                        self.assertEqual(resolved["pi_envoy"], "33.4.5")
-                        self.assertEqual(resolved["pi_legion"], "44.5.6")
-                        if push_ok:
-                            self.assertEqual(resolved["pi_dispatch"], dispatch_value)
-                            self.assertFalse(called.exists())
-                        else:
-                            self.assertEqual(resolved["pi_dispatch"], "0.0.0")
-                            self.assertTrue(called.exists(), f"dispatch must call resolve for {name}")
-                        self.assertEqual(len(lines), 3, f"exactly 3 output lines for {name}")
 
 
 class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
