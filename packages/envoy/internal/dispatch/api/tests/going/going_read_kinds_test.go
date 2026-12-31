@@ -3,12 +3,14 @@
 package going_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,7 +28,8 @@ func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t 
 	message := recordKind{core.SourceMessageForTest, "id", answered, answered}
 	issue := recordKind{core.SourceProjectForTest, "key", "VAULT-7", "VAULT"}
 	kinds := map[string]recordKind{
-		"AgentResponse": session, "ArtifactV2": document, "AskV2": ask,
+		"AgentResponse": session, "agentStateRow": session, "KnownSession": session, "agentPodRow": session,
+		"ArtifactV2": document, "AskV2": ask,
 		"ShapedComment": comment, "commentReadV2": comment,
 		"agentMessageV2": message, "messageThreadV2": message, "messageReadV2": message,
 		"issueReadV2": issue, "issueListItemV2": issue,
@@ -83,6 +86,163 @@ func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t 
 			t.Errorf("no read of the command bar answers %s records, so the walk would pass without reading one", name)
 		}
 	}
+}
+
+const (
+	readOfEveryCaller = "it answers every caller the same rows (SightDeployment), which belong to no project, so no reader can " +
+		"lose what an answer from it holds"
+	readOfThePerson = "it answers the caller's own rows, and the run records the read as that person's own (sourceOwn), so " +
+		"an answer from it is withheld from every reader but that person; a record of a project the answer names is " +
+		"recorded by its name all the same"
+	readOfRepositories = "the merge bot's records of a repository's branches and pull requests, which belong to no project " +
+		"and which every full member reads (open); an issue a branch names is recorded by its name"
+	readOfPeople = "people, whom every full member reads (open): a person is no project's record"
+	readOfCounts = "counts, which hold no words of any record"
+)
+
+var readsWithoutASource = map[string]string{
+	"/api/v2/ci-reconcile-passes":                          "the CI reconciler's passes, their counts and states, which hold no words of any record",
+	"/api/v2/credential-requests":                          "the deployment's pending credential requests, which belong to no project and which every full member reads (open); a project or issue their words name is recorded by its name",
+	"/api/v2/lenses":                                       "the lenses of one node: the on or chain query and every address of the answer is a dispatch:// address that names the node's issue or project, which the read records by its name",
+	"/api/v2/members":                                      readOfPeople,
+	"/api/v2/users":                                        readOfPeople,
+	"/api/v2/merge-bot/journal":                            readOfRepositories,
+	"/api/v2/merge-bot/tree-checks":                        readOfRepositories,
+	"/api/v2/merge-window/decisions":                       readOfRepositories,
+	"/api/v2/merge-window/labels":                          readOfRepositories,
+	"/api/v2/repositories/{owner}/{repo}/forward-merge":    readOfRepositories,
+	"/api/v2/repositories/{owner}/{repo}/app-installation": "whether the GitHub App is installed on one repository: " + readOfCounts,
+	"/api/v2/projects":                                     "the list of projects, which the read's offer judges: it records each listed project its reader saw",
+	"/api/v2/reference-row-count":                          "the number of links to one node: " + readOfCounts,
+	"/api/v2/references":                                   "nodes, each recorded by its kind, which TestAReadSaysWhatAnAnswerFromItIsMadeFrom feeds one by one: a built answer names no node's kind",
+	"/api/v2/related-check-stats":                          "related-check offers by outcome: " + readOfCounts,
+	"/api/v2/search-coverage":                              "the search index by kind of record: " + readOfCounts,
+	"/api/v2/words":                                        "the words one person asked about, which are that person's and no project's record",
+}
+
+func TestEveryReadOfTheCommandBarRecordsWhatItAnswersOrSaysWhyItNeedsNoSource(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	mounts, sources := catalogue.Mounts(), api.GoingReadSourcesForTest()
+	held := map[string]bool{core.SourceProjectForTest: true, core.SourceDocumentForTest: true, core.SourceCommentForTest: true,
+		core.SourceAskForTest: true, core.SourceMessageForTest: true, core.SourceSessionForTest: true, core.SourcePersonForTest: true, "unknown": true}
+	walked := make(map[string]int)
+	for _, route := range served {
+		if route.Method != http.MethodGet || !mounts[[2]string{route.Method, route.Pattern}] {
+			continue
+		}
+		rows := sources[route.Pattern]
+		reason, excused := readsWithoutASource[route.Pattern]
+		switch {
+		case core.GoingReadRowsNothingForTest(&rows):
+			walked[readOfEveryCaller]++
+			continue
+		case core.GoingReadRowsOwnForTest(&rows):
+			walked[readOfThePerson]++
+			continue
+		}
+		raw, err := json.Marshal(builtAnswer(reflect.TypeOf(route.ShapeForAPI().Response), "", 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := make(core.GoingSourcesForTest)
+		core.GoingSourcesReadFromForTest(made, sources, route.Pattern, filledPath(route.Pattern, "11111111-1111-4111-8111-111111111111"), raw)
+		recorded, err := json.Marshal(made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var byKind map[string][]string
+		if err := json.Unmarshal(recorded, &byKind); err != nil {
+			t.Fatal(err)
+		}
+		holds := false
+		for kind, ids := range byKind {
+			holds = holds || held[kind] && len(ids) != 0
+		}
+		switch {
+		case holds && excused:
+			t.Errorf("%s records %s, so readsWithoutASource need not say %q", route.Pattern, recorded, reason)
+		case !holds && !excused:
+			t.Errorf("%s answers %s and records %s: a person who loses a record it answers keeps an answer made from it", route.Pattern, raw, recorded)
+		case holds:
+			walked["records"]++
+		default:
+			walked[route.Pattern]++
+		}
+	}
+	for pattern := range readsWithoutASource {
+		if walked[pattern] == 0 {
+			t.Errorf("readsWithoutASource names %s, which is no read of the command bar that records nothing", pattern)
+		}
+	}
+	for _, class := range []string{readOfEveryCaller, readOfThePerson, "records"} {
+		if walked[class] == 0 {
+			t.Errorf("the walk met no read of the class %q, so it read nothing it could judge", class)
+		}
+	}
+}
+
+func builtAnswer(kind reflect.Type, name string, depth int) any {
+	if kind == nil || depth > 6 {
+		return nil
+	}
+	for kind.Kind() == reflect.Pointer {
+		kind = kind.Elem()
+	}
+	switch {
+	case kind == reflect.TypeFor[time.Time]():
+		return "2026-12-31T09:00:00Z"
+	case kind == reflect.TypeFor[json.RawMessage]():
+		return map[string]any{"words": "Harbour words of the vault"}
+	}
+	switch kind.Kind() {
+	case reflect.Struct:
+		object := make(map[string]any)
+		for _, field := range reflect.VisibleFields(kind) {
+			member, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if !field.IsExported() || field.Anonymous && member == "" || member == "-" {
+				continue
+			}
+			object[cmp.Or(member, field.Name)] = builtAnswer(field.Type, cmp.Or(member, field.Name), depth+1)
+		}
+		return object
+	case reflect.Slice, reflect.Array:
+		if kind.Elem().Kind() == reflect.Uint8 {
+			return "Harbour words of the vault"
+		}
+		return []any{builtAnswer(kind.Elem(), name, depth+1)}
+	case reflect.Map:
+		return map[string]any{"VAULT": builtAnswer(kind.Elem(), name, depth+1)}
+	case reflect.Bool:
+		return false
+	case reflect.String:
+		return builtText(strings.ToLower(name))
+	case reflect.Interface:
+		return "Harbour words of the vault"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32,
+		reflect.Uint64, reflect.Float32, reflect.Float64:
+		return 1
+	}
+	return nil
+}
+
+func builtText(member string) string {
+	switch {
+	case member == "project" || member == "project_key" || member == "projects" || strings.HasSuffix(member, "_project"):
+		return "VAULT"
+	case member == "key" || member == "keys" || member == "issue" || member == "parent" || member == "blocked_by" || member == "blocks" ||
+		strings.HasSuffix(member, "_key") || strings.HasSuffix(member, "_keys"):
+		return "VAULT-1"
+	case member == "session_id" || member == "session" || strings.HasSuffix(member, "_session_id"):
+		return "ses-vault"
+	case member == "id" || member == "ids" || strings.HasSuffix(member, "_id"):
+		return "33333333-3333-4333-8333-333333333333"
+	}
+	return "Harbour words of the vault"
 }
 
 func answeredRecord(answer reflect.Type) (reflect.Type, bool) {
