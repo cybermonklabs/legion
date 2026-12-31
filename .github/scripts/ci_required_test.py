@@ -819,7 +819,7 @@ sh_test rule //pkg/nested:unit
         rule = 'sh_test rule //:gazelle_test'
         tags = {'//:gazelle_test': ['manual']}
         self.results(rule, tags, path='gazelle')
-        rows = 'source file //pkg:BUILD.bazel\n'
+        rows = 'source file //pkg:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
         self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
         result = self.select(head, rows, fails=True)
@@ -1735,7 +1735,7 @@ sh_test rule //pkg/new:moved
         survivors = site_build + f'sh_test rule //{site}:renamed_test\n'
         self.results(survivors, path='present')
         result = self.select(head, survivors)
-        self.assertEqual(f'//{site}:renamed_test\n', result.stdout)
+        self.assertEqual(f'//:gazelle_test\n//{site}:renamed_test\n', result.stdout)
         self.assertIn(f'Approved change to required test: {check}\n', result.stderr)
         self.assertNotIn('selector names', result.stderr)
 
@@ -1775,7 +1775,7 @@ sh_test rule //pkg/new:moved
         rows = site_build + ''.join(f'sh_test rule {label}\n' for label in checks)
         self.comparison(rows)
         kept = self.select(head, rows)
-        self.assertEqual(f'{checks[1]}\n', kept.stdout)
+        self.assertEqual(f'//:gazelle_test\n{checks[1]}\n', kept.stdout)
         self.assertIn(f'Omitted from required check (fails on main): {checks[0]}\n', kept.stderr)
         survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
         self.results(survivors, path='present')
@@ -1820,7 +1820,7 @@ sh_test rule //pkg/new:moved
         head = self.commit()
         builds = f'source file //pkg:BUILD.bazel\nsource file //scripts:BUILD\nsource file //{gcp}:BUILD.bazel\n'
         workspace = self.comparison(builds + f'sh_test rule {shard}\n')
-        self.assertEqual('', self.select(head, builds + f'sh_test rule {shard}\n').stdout)
+        self.assertEqual('//:gazelle_test\n', self.select(head, builds + f'sh_test rule {shard}\n').stdout)
         for query in (workspace / 'query', self.root / 'query'):
             self.assertIn(f'//{gcp}:*', query.read_text())
         self.results(f'source file //{gcp}:BUILD.bazel\n', path='present')
