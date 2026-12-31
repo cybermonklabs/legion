@@ -76,15 +76,12 @@ export const MOVED_CONTROLS: readonly Control[] = [
   only(
     "44 a sign-in says that it has the whole list, and nobody asked for it",
     "whole",
-    lists("whole: true")
+    lists("whole: true, last_write: null, came_by: null")
   ),
   only(
     "45 a receipt names a gap that the host has not saved",
     "gap_not_saved",
-    receipts(
-      PAST_FIRST,
-      'gaps: [{ kind: "lost", session: turn.state.name, mailbox_id: request.request.mailbox_id, since: turn.now }]'
-    )
+    receipts(PAST_FIRST, 'gaps: [{ session: turn.state.name, gap_id: "0".repeat(32) }]')
   ),
   only(
     "46 the first read of a connection names a number",

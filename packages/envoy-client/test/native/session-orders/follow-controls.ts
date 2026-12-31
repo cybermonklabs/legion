@@ -103,8 +103,8 @@ export const FOLLOW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        '          !own.has(topic) &&\n          !asksTo(state, "follow", topic)))\n',
-        "          !own.has(topic)))\n",
+        '          !own.has(topic) &&\n          !asksTo(state, "follow", topic))\n',
+        "          !own.has(topic))\n",
       ],
     ],
     expects: /^follows: a topic is told as taken on, and the host explains it/,

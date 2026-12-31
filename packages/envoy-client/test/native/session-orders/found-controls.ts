@@ -26,7 +26,7 @@ export const FOUND_CONTROLS: readonly Control[] = [
   only(
     "192 a sign-in between two tries begins the pauses of a change anew",
     /^calls: a list that another program has overtaken again goes before its pause/,
-    ["session-answers.ts", "  if (list.changes.length > 0 || follows.changes.size === 0)\n", ""]
+    ["session-answers.ts", "  if (isStep || follows.changes.size === 0) update(", "  update("]
   ),
   only(
     "193 a late bad_request to a list that a sign-in has replaced counts",
