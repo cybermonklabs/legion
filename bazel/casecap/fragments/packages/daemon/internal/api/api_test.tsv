@@ -127,11 +127,8 @@
 ["TestARegisteredPlanStoresItsNeedsAsTaskIds"]	300
 ["TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt"]	300
 ["TestARegistrationOfTheAbandonedSessionItselfReplacesNone"]	300
-["TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused"]	300
-["TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact"]	300
 ["TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing"]	300
 ["TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable"]	300
-["TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact"]	300
 ["TestARelaunchRegistersTheResumedSession"]	300
 ["TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine"]	300
 ["TestAReleaseRecordsTheBootTokenItsClaimCarries"]	300
@@ -154,7 +151,6 @@
 ["TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle"]	300
 ["TestASecondCompactionOfAClaimBeingCompactedIsRefused"]	300
 ["TestASecondControllerSecretRevokesTheFirst"]	300
-["TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound"]	300
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute"]	300
 ["TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop"]	300
 ["TestAStampNumbersTheEntriesInItsOrder"]	300
@@ -224,8 +220,6 @@
 ["TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState"]	300
 ["TestAttestationFormAndReplayAreDecidedBeforeGitHub"]	300
 ["TestAwaitingChildrenNarrowsToAdmittedAndChildrenFirstBelowItsContract"]	300
-["TestBasisGateOpenings"]	300
-["TestBasisGateRefusals"]	300
 ["TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement"]	300
 ["TestBothClaimShapesCarryTheLeakCheckCause"]	300
 ["TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull"]	300
@@ -286,7 +280,6 @@
 ["TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture"]	300
 ["TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody"]	300
 ["TestEveryEntryHasOneFixture"]	300
-["TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact"]	300
 ["TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep"]	300
 ["TestEveryRecordedRequestFieldIsReadByName"]	300
 ["TestEveryRouteWriterTakesTheSharedBarrier"]	300
@@ -294,14 +287,6 @@
 ["TestEveryValueStripFollowsThePodsLowestContract"]	300
 ["TestEveryValueStripHoldsBackAValueNoRowDeclares"]	300
 ["TestFailureCausesGolden"]	300
-["TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows"]	300
-["TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows"]	300
-["TestGateRegistrationCarriesTheOpenRequestAndItsTurn"]	300
-["TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion"]	300
-["TestGateRegistrationIsItsOwnFactInEachGeneration"]	300
-["TestGateRegistrationReadsTheReviewListOnceAndOnlyWhereAStepIsGated"]	300
-["TestGateRegistrationRefusesAVersionDispatchDoesNotShow"]	300
-["TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue"]	300
 ["TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords"]	300
 ["TestGatedStepsAnswerEachConfiguredStepsOwnState"]	300
 ["TestGatedStepsOfAnIssueWithNoneAreLeftOffTheWire"]	300
@@ -313,7 +298,6 @@
 ["TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen"]	300
 ["TestHandoffCompleteRequestRatedGolden"]	300
 ["TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact"]	300
-["TestHashGateRegistrationsTakeDispatchVerdict"]	300
 ["TestHealthGolden"]	300
 ["TestHealthNamesTheDaemonsProject"]	300
 ["TestHealthzAnswersWithoutTheStore"]	300
@@ -382,8 +366,6 @@
 ["TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite"]	300
 ["TestRegisterAnswersAnEmptyPromptAgentsListWhenTheDaemonHasNone"]	300
 ["TestRegisterBeforeTheHelloRegisters"]	300
-["TestRegisterGateStepRefusals"]	300
-["TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead"]	300
 ["TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse"]	300
 ["TestRegisterPlanAnswersADocumentItCannotRead"]	300
 ["TestRegisterPlanAnswersAPlanOfManyCausesWithinABound"]	300
@@ -478,7 +460,6 @@
 ["TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads"]	300
 ["TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait"]	300
 ["TestTheCountOfClaimsLeftToRefreshIsServedAsANumber"]	300
-["TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument"]	300
 ["TestTheDaemonRegistersEachRoleSession"]	300
 ["TestTheDaemonRegistersTheIdItChose"]	300
 ["TestTheDefectCallsAnswerTheirGoldens"]	300
@@ -486,7 +467,6 @@
 ["TestTheEdgesOfTheContractACallerIsServed"]	300
 ["TestTheExemptionsFromTheStaleRefusalStandWithAHeader"]	300
 ["TestTheFailureRecordOverTheRoutes"]	300
-["TestTheGateBasisIsReadFromDispatchsBlocks"]	300
 ["TestTheGiveUpRoutesDiscardThroughBothDoors"]	300
 ["TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted"]	300
 ["TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping"]	300

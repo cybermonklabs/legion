@@ -74,7 +74,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged.
-The design gate is off, so `register_gate` opens the issue's work at once.
+The design gate is off, so the issue's work needs no approval, and Dispatch reads the approval of the issue's documents itself, so there is nothing to register.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
 The positive run requires `done` within 90 minutes and listener receipts for both GitHub merges.
@@ -84,7 +84,7 @@ The positive run requires `done` within 90 minutes and listener receipts for bot
 The run makes three issues with the shared runner: the roots P and Q, and C, which the rig's person (`dispatch_human`) puts under P before any of them starts.
 It stops the daemon before that move and starts it again after, so no consumer takes Dispatch's `issue.updated` of it, and takes that message out of the stream while the daemon is down ([`lib/tree-stop-events.ts`](lib/tree-stop-events.md) `withhold`), which proves it is held by the stream's own answer that the sequence is gone.
 C still reaches the daemon under P, since every Dispatch issue event carries the issue's parent and the person's start of C comes next.
-In this scenario the daemon's `admission_cap` is 3, so P, C and Q can each hold a slot, and the deployment's `instructions` tell every role to stand by: no plan, no gate, no write to any repository and no change to any issue.
+In this scenario the daemon's `admission_cap` is 3, so P, C and Q can each hold a slot, and the deployment's `instructions` tell every role to stand by: no plan, no write to any repository and no change to any issue.
 
 The run starts P, then C, then Q, and waits for a live session of each.
 The runner starts P and Q; the person starts C (status `todo` and the `legion` label), since Dispatch takes that change of a child in a Legion tree from a person and refuses it from an agent session other than the tree's architect, such as the runner's (`STATUS_WRITE_NOT_PERMITTED`).

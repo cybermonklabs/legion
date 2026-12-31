@@ -356,6 +356,9 @@ type LineFacts struct {
 	ReadyTaskWork       map[string]bool
 	StoppedIssues       map[string]bool
 	NativeTaskIssues    map[string]bool
+	// TaskTrees names the roots whose work Dispatch shows running as tasks. Dispatch's approval
+	// decides their work, so no local design gate holds their trees.
+	TaskTrees           map[string]bool
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
 	BlockerWaiters      []string
@@ -372,6 +375,12 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
 	return !f.StoppedIssues[issue.Key] && live && !root.Lingers() && f.KeepsSlot(issue)
+}
+
+// DesignGateHolds reports whether the root's local design gate holds the work of its tree. A root of
+// the earlier kind keeps that gate; the tree of a root whose work runs as tasks has none.
+func (f LineFacts) DesignGateHolds(tree string) bool {
+	return !f.TaskTrees[tree] && !f.Gates[tree].Open()
 }
 
 func (f LineFacts) InSlotlessPhase(issue Issue) bool {
@@ -761,7 +770,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			continue
 		}
 		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() &&
-			(issue.Key == issue.Tree || facts.Gates[issue.Tree].Open()) {
+			(issue.Key == issue.Tree || !facts.DesignGateHolds(issue.Tree)) {
 			returnsBeforeFirstWork[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning, ReadyTaskWork: true}, at: issue.MovedAt})
 			continue
@@ -799,11 +808,14 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		gate := facts.Gates[issue.Tree]
 		_, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
-			returned = append(returned, timed{entry: entry, at: gate.OpenedAt()})
+			at := facts.Gates[issue.Tree].OpenedAt()
+			if at.IsZero() {
+				at = issue.MovedAt
+			}
+			returned = append(returned, timed{entry: entry, at: at})
 			continue
 		}
 		starting = append(starting, entry)
@@ -856,7 +868,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	if root.AwaitingPerson() || line.Facts.DesignGateHolds(issue.Tree) {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {

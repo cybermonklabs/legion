@@ -78,21 +78,14 @@ send_agent() {
   dispatch_human POST "issues/$issue/messages" "$body" >/dev/null
   note "sent $role instruction to session $session"
 }
-gate_registered() {
-  daemon_state | jq -e --arg issue "$1" --arg artifact "$2" \
-    '.issues[$issue].designGate.artifactId == $artifact and .issues[$issue].designGate.currentVersion > 0'
-}
 architect_is_live() { issue_worker_live "$1" architect; }
 wait_for_architect() {
   until_true 300 "live architect on $1 to register" architect_is_live "$1"
   assert_claim_endpoints "$1" architect
 }
-architect_registers_gate() {
-  local issue=$1 label=$2 artifact
-  artifact=$(dispatch_get "issues/$issue" | jq -er .primary_artifact_id)
-  wait_for_architect "$issue"
-  until_true 300 "$label architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
-  until_true 900 "$label architect to register primary artifact $artifact on its own" gate_registered "$issue" "$artifact"
+architect_takes_catch_up() {
+  wait_for_architect "$1"
+  until_true 300 "$2 architect to be given its catch-up notice" notice_delivered "$1" architect "$(notice_needle catch-up "$1")"
 }
 
 notice_needle() { printf 'summary: %s on %s' "$1" "$2"; }

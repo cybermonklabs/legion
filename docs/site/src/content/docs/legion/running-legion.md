@@ -1039,7 +1039,7 @@ What each part is for:
   The line contains no command or key.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
   No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
-  A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
+  Dispatch reads those approvals itself, so nothing registers a step.
   The default is `[spec]`, which the word `root-issues` also means; the empty list `[]` skips the approval, which the word `off` also means.
   A list naming one step twice, and any other word, is refused at load.
   A list naming `decisions` is refused too: that step is gone, decisions are nodes of the spec, and the spec step holds them.
@@ -2284,11 +2284,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   made none),
   `designGate` (`currentVersion`, `approvedVersion`) with `gatedSteps` beside it
   (one entry per gated step: `step`, `artifactId`, `currentVersion`, `approvedVersion`, `status`
-  — `unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-  `pending_on_basis` — `changesReason`, and on the last two words `basis`: the ancestor `issue`,
-  its `artifactId`, the `version`, and `approver` and `approvedAt` for an approval or `askId` for a
-  request; `open_on_basis` is a step open on a person's approval of an ancestor's document, and its
-  `approvedVersion` is the root's version that its architect registered, which no person approved;
+  — `unregistered`, `waiting`, `approved`, `changes_requested`, and, recorded before this release
+  only, `open_on_basis` or `pending_on_basis` — `changesReason`, and on the last two words `basis`:
+  the ancestor `issue`, its `artifactId`, the `version`, and `approver` and `approvedAt` for an
+  approval or `askId` for a request; `open_on_basis` is a step open on a person's approval of an
+  ancestor's document, and its `approvedVersion` is the root's version that the step was recorded
+  at, which no person approved;
   `pending_on_basis` is a step closed until a person approves the ancestor's version that the open
   request names; a pod whose plugin is older than these fields gets no `treeRuns`, and no
   `gatedSteps` on an issue with a step on a basis), for a root in `awaiting_person`

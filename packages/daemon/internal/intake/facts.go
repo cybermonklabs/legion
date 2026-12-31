@@ -552,11 +552,10 @@ type BasisChangesRead struct {
 func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
+	Issue  string
+	Parent string
+	Tree   string
+	Ran    string
 }
 
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }

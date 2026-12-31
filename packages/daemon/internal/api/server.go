@@ -108,7 +108,6 @@ type Options struct {
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
-	GateRegistrationRead func(ctx context.Context, issue string)
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
@@ -197,7 +196,6 @@ type server struct {
 	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
-	gateRead                 func(ctx context.Context, issue string)
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
@@ -301,7 +299,6 @@ func newServer(opts Options) *server {
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
-		gateRead:                 opts.GateRegistrationRead,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
@@ -394,7 +391,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
-		{"POST /legion/v1/gates/register", s.gateRegister},
+		{"POST /legion/v1/gates/register", s.removedGateRoute},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
 		{"POST /legion/v1/tasks/stop", s.stopTask},

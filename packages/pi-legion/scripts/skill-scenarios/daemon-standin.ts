@@ -22,7 +22,6 @@ import {
   LegionControllerNoticeRequest,
   LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionHandoffCompleteRequest,
   LegionHealthResponse,
@@ -638,8 +637,6 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/gates/register":
-      return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:
       return undefined;
   }

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -724,6 +725,7 @@ type stepModelsLive struct {
 	compared                                        *stepModelsCompared
 	captures                                        map[string]*stepModelsCapture
 	failedAt                                        string
+	apply                                           func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -1235,6 +1237,9 @@ func (r *stepModelsLive) overrides() overrides {
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
 	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
 	return o
 }
 
@@ -1370,10 +1375,8 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.architectGrant(issue), Issue: issue.key, ArtifactID: issue.spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
+	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, issue.key, record.DesignStepSpec, issue.spec, 1); err != nil {
+		r.fails("the gate's registration", "%v", err)
 	}
 	var stands string
 	r.await(issue.key+" to leave admitted once its gate opened", stepModelsWait, func() bool {

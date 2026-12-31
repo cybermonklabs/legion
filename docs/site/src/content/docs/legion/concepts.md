@@ -419,7 +419,7 @@ so neither the place nor the wait is anything for you to act on. An
 agent's answer or resolution of another ask answers nothing, and an act of yours from before the
 wait began is one the architect already read. Taking the label off, or a person or an outside session
 claiming the root on Dispatch, takes it out of the workflow instead: Legion never resumes work
-another owner took. A root whose architect requested approval of its spec and registered that version waits the same way, on the design gate, until the person reviews the spec or a newer version hands the request back to the architect. A root's
+another owner took. A root whose design gate the daemon records waits the same way while you have its spec's approval request, until you review the spec or a newer version hands the request back to the architect. A root's
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
@@ -451,14 +451,14 @@ see [Supervision](#supervision) for the restart limit and how to request a retry
 ## The design gate
 
 By default (`gates.design: [spec]`), no phase starts until a person approves the root issue's
-spec, or the ancestor's spec that the root's spec is a view on (the last paragraph of this
-section). The architect settles the spec's ask blocks with you first, then asks for approval
-with a summary of what the tree will do. Where the tree builds a page you open, or changes one a
-lot, the architect shows you that page first — pictures, or a page you can click — and gets your
-answer before it asks you to approve the spec; a small change, such as a label or a style fix,
-usually carries no pictures, unless the architect is unsure what you want. You approve from the
-document's header or from the approval question in your Dispatch Inbox; **Request changes** sends
-it back with your reason.
+spec in Dispatch. Dispatch reads that approval itself, so nothing registers it, and the work that
+needs it starts when you approve. The architect settles the spec's ask blocks with you first, then
+asks for approval with a summary of what the tree will do. Where the tree builds a page you open,
+or changes one a lot, the architect shows you that page first — pictures, or a page you can click
+— and gets your answer before it asks you to approve the spec; a small change, such as a label or
+a style fix, usually carries no pictures, unless the architect is unsure what you want. You
+approve from the document's header or from the approval question in your Dispatch Inbox;
+**Request changes** sends it back with your reason.
 
 With a Dispatch that sends a digest verdict, the gate follows Dispatch's own verdict on whether your approval still stands for the spec's latest version.
 An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
@@ -485,17 +485,12 @@ Dispatch records an approval as a person's when a `user` with an id gives it as 
 An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate, end no step's wait on an ancestor's approval and queue no parked root, and the daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `criteria` is the issue's Verification document, and `spec` its primary document.
-The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.
-Under a list that names `spec` and not `criteria`, the default among them, the architect can also register the root's Verification document as `criteria`: that tree then waits for both documents, and one approval of a request made with `--include-verification` opens both.
+The tree starts only once a person has approved each listed document; each step closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.
 A deployment that does not want the gate sets `gates.design: []`, and the tree starts as soon as the architect has written its spec.
 
-A root under an approved ancestor can have a spec that is a view on the ancestor's spec: it delivers parts of the ancestor's requirements and states none of its own.
-Its architect then registers the step on your approval of the ancestor's version, and the step opens with no approval of the root's own spec.
-Where that version still waits for your approval, the step opens when you approve it.
-With a Dispatch that sends a digest verdict, such a step follows Dispatch's verdict on the ancestor's spec, not on the root's own: it closes when Dispatch reports your approval of the ancestor's spec no longer standing for that spec's latest version.
-`legion state` shows such a step as `open_on_basis` or `pending_on_basis` ([Troubleshooting](/legion/legion/troubleshooting/#a-tree-waits-on-a-person)).
-Registering a design gate on another root's approval does not block that root's acceptance or
-close. A parent still cannot close while an included child remains open.
+A step recorded before this release on an ancestor's approval, for a root whose spec is a view on the ancestor's spec, opens on a person's approval of the ancestor's version; nothing records such a step now.
+`legion state` shows it as `open_on_basis`, or as `pending_on_basis` while that version waits for approval ([Troubleshooting](/legion/legion/troubleshooting/#a-tree-waits-on-a-person)).
+Such a step does not block the ancestor's acceptance or close. A parent still cannot close while an included child remains open.
 
 ## Handoffs on the Dispatch issue
 

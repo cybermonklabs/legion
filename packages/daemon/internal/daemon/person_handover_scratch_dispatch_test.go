@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -239,6 +240,7 @@ type personHandoverRig struct {
 	tune             func(*overrides)
 	experimentSource func(uint64) (uint64, error)
 	daemonLog        io.Writer
+	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
 type rigArchitect struct {
@@ -440,6 +442,13 @@ func (r *personHandoverRig) bootFor(fail *testing.T) {
 	o.beforeStartTask = r.handovers.before
 	if r.tune != nil {
 		r.tune(&o)
+	}
+	handOver := o.supervising
+	o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+		if handOver != nil {
+			handOver(sup, apply)
+		}
 	}
 	hearOwedPasses := o.owedPasses
 	o.owedPasses = func(timer *owedPassTimer) {
@@ -1168,13 +1177,15 @@ func (r *personHandoverRig) ready(key string) {
 	}
 }
 
-func (r *personHandoverRig) registerGate(key, artifactID string, grant func() string) {
+// registerGate applies the registration of version 1 of artifactID, key's primary document, to the
+// old phase engine's design gate through the daemon's own fact intake. The grant parameter stays
+// for composed_workflows_capture_test.go, which also compiles in the pinned producer release, where
+// this helper posts the registration as key's architect.
+func (r *personHandoverRig) registerGate(key, artifactID string, _ func() string) {
 	t := r.t
 	t.Helper()
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: key, ArtifactID: artifactID, Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", key, status, answer)
+	if err := registerGateFact(t.Context(), r.apply, r.baseURL, r.scratch.token, key, record.DesignStepSpec, artifactID, 1); err != nil {
+		t.Fatal(err)
 	}
 	state, body := settled(t, r.d, "record the design gate of "+key, func(s api.State) bool {
 		return s.Issues[key].DesignGate != nil
@@ -1182,6 +1193,47 @@ func (r *personHandoverRig) registerGate(key, artifactID string, grant func() st
 	if gate := state.Issues[key].DesignGate; gate.ApprovedVersion != nil {
 		t.Fatalf("the design gate of %s opened at its registration, approved at %d, though nobody approved its document\nstate %s", key, *gate.ApprovedVersion, body)
 	}
+}
+
+// registerGateFact applies intake.GateRegistered for version of artifactID, the document of issue's
+// step, through apply: the daemon's own fact intake, which its supervising override gives a test at
+// boot. No route of the daemon takes this fact now, but the old phase engine still keeps its design
+// gate on it. The fact holds the issue's last sequence and the review that Dispatch at base shows on
+// the document now, read with the daemon's bearer token.
+func registerGateFact(ctx context.Context, apply func(context.Context, string, string, intake.Fact) (intake.Result, error),
+	base, token, issue string, step record.DesignStep, artifactID string, version int) error {
+	if apply == nil {
+		return fmt.Errorf("the daemon gave the test no fact intake at its boot, so the registration of %s cannot apply", issue)
+	}
+	client := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	shown, err := client.IssueRow(ctx, issue)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's issue %s before the registration of %s: %w", issue, artifactID, err)
+	}
+	approval, err := client.Approval(ctx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's approval of %s: %w", artifactID, err)
+	}
+	read := intake.ReadApproval(approval, shown.LastSeq, time.Now().UTC(), false)
+	fact := intake.GateRegistered{Issue: issue, Step: step, ArtifactID: artifactID, Version: version, DispatchVersion: approval.LatestVersion,
+		Since: record.EventMark{Seq: shown.LastSeq}, ReviewedBy: read.Actor, RequestAsk: approval.AskID,
+		RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
+		DigestOwed:          read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256}
+	switch read.Kind {
+	case intake.DispatchArtifactApproved:
+		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark
+	case intake.DispatchArtifactChangesRequested:
+		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
+	}
+	result, err := apply(ctx, "api", fmt.Sprintf("gate:%s:%s:%s:%d:%d", issue, step, artifactID, version, shown.LastSeq), fact)
+	switch {
+	case err != nil:
+		return fmt.Errorf("apply the registration of version %d of %s on %s: %w", version, artifactID, issue, err)
+	case result.Refusal != nil:
+		return fmt.Errorf("the daemon refused the registration of version %d of %s on %s: %s: %s",
+			version, artifactID, issue, result.Refusal.Code, result.Refusal.Message)
+	}
+	return nil
 }
 
 func (r *personHandoverRig) cleaned(key string) {

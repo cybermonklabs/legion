@@ -145,7 +145,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/project/p0-bound":                       reads("reason"),
 		"POST /legion/v1/project/p0-bound/clear":                 reads("reason"),
 		"POST " + checkRescheduleRoute:                           reads("issue"),
-		"POST /legion/v1/gates/register":                         reads("artifactId"),
+		"POST /legion/v1/gates/register":                         noBody,
 		"POST /legion/v1/plans/register":                         reads("artifactId"),
 		"POST /legion/v1/tasks/take":                             reads("task"),
 		"POST /legion/v1/tasks/stop":                             reads("task"),

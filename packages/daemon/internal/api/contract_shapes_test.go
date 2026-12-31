@@ -473,7 +473,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
 		AnswerEmptyObject: {
-			roots:  typesOf(EmptyResponse{}, GateRegisterResponse{}, PhaseBackwardResponse{}, SignOffResponse{}),
+			roots:  typesOf(EmptyResponse{}, PhaseBackwardResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
 		AnswerFreshSession: {roots: typesOf(FreshSessionResponse{}), bodies: []any{FreshSessionResponse{

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -58,6 +59,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = blockersGitHub(t)
 	o.controllerFirstWake = time.Hour
+	var daemonFacts func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		daemonFacts = apply
+	}
 	d := startDaemon(t, cfg, o)
 
 	blocker := createBlockersIssue(t, baseURL, cfg.Project, "The blocker", "", nil)
@@ -128,7 +133,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return false
 	})
-	grant := architectGrants(t, d, lastLaunch(t, rt, architect), free)
+	registerLaunch(t, d, lastLaunch(t, rt, architect))
 
 	late := createBlockersIssue(t, baseURL, cfg.Project, "Prerequisite work in flight", "", nil)
 	setDispatchStatus(t, baseURL, late, "todo")
@@ -183,10 +188,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			"whole work, so the link holds nothing yet\nstate %s", free, namedGateClosed, body)
 	}
 
-	if status, answer := d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: free, ArtifactID: dispatchPrimaryArtifact(t, baseURL, free), Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
+	if err := registerGateFact(t.Context(), daemonFacts, baseURL, token, free, record.DesignStepSpec, dispatchPrimaryArtifact(t, baseURL, free), 1); err != nil {
+		t.Fatal(err)
 	}
 	state, body = settled(t, d, "record the design gate of "+free+" open and its row given back", func(s api.State) bool {
 		gate := s.Issues[free].DesignGate
@@ -685,12 +688,6 @@ func childStatusNotices(t *testing.T, pool *store.Pool, issue string) []string {
 		t.Fatalf("read the child-status notices queued on %s: %v", issue, err)
 	}
 	return reasons
-}
-
-func architectGrants(t *testing.T, d *daemon, launch runtime.SpawnSpec, tree string) func() string {
-	t.Helper()
-	session, secret := registerLaunch(t, d, launch)
-	return sessionGrants(t, d, session, secret, tree)
 }
 
 func sessionGrants(t *testing.T, d *daemon, session, secret, tree string) func() string {

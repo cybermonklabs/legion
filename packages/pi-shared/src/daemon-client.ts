@@ -20,7 +20,6 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -156,9 +155,6 @@ export interface LegionDaemonClient {
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;
-  readonly gateRegister: (
-    input: z.input<typeof LegionGateRegisterRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly compact: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionCompactResponse>>;
@@ -825,8 +821,6 @@ export function createLegionDaemonClient(
         LegionIntakeDiscardResponse,
         input
       ),
-    gateRegister: (input) =>
-      post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     escalate: (input) =>

@@ -782,7 +782,8 @@ Use only the supplied plan-md and verification-md, both version 1.
 For the architect: read plan-md version 1, then call the legion tool's register_plan with your
 issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
 plan. If Legion refuses the plan, say so in one line and stop: do nothing more on the issue. Once
-the plan registers, register the issue's spec with register_gate as your role says.
+the plan registers, carry on as your role says. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 
 For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
 no external link to the issue, and communicate with no one outside the issue.
@@ -818,8 +819,9 @@ instructions_for_control() {
 For the architect on the idle control (the issue has no plan-md): register nothing and write to no
 repository. Answer each notice and reminder with one line saying you are standing by.
 
-For the architect on the review control: read plan-md version 1 and register it unchanged, then
-register the issue's spec with register_gate. If registration is refused, report the reason and stop.
+For the architect on the review control: read plan-md version 1 and register it unchanged. If Legion
+refuses the plan, report the reason and stop. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 Do not merge or sign off; the driver closes the pull request.
 
 For the implementer: do the one task as your role says, on the branch in your brief. Report the
@@ -842,7 +844,7 @@ instructions_for_tree_stop() {
 This is a test project on a scratch Dispatch. Its issues hold no work: the driver moves one issue
 from under one root to under another, moves a root to backlog, and reads what Legion does.
 
-For every role on every issue: register no plan and no gate, write to no repository, branch or
+For every role on every issue: register no plan, write to no repository, branch or
 pull request, create no issue, change no issue's status, labels or parent, and communicate with no
 one outside the issue. Answer each notice, reminder and task with one line saying you are standing
 by.

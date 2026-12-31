@@ -87,25 +87,19 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	}
 }
 
-func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
+func TestAReparentReadTellsTheRootItStaysItsOwnTree(t *testing.T) {
 	t.Parallel()
 	const ran = "it ran as a tree of its own"
 	stays := "LEGION-500 is now a child of LEGION-208 in Dispatch, and it stays a tree of its own in Legion: " + ran +
 		", so the tree of LEGION-208 cannot take it in and no architect of that tree can release it."
 	today := stays + " It runs under its own architect, and its work reaches the tree of LEGION-208 only through that tree's own issues."
-	path := stays + " It runs under its own architect. LEGION-208 carries the legion label and marks requirement blocks in its primary document. " +
-		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-208. " +
-		"Then that architect can register the design gate of LEGION-500 on that approval, with no approval of its own, " +
-		"with register_gate's basis."
 	for _, tc := range []struct {
 		name     string
-		version  int
 		accepted bool
 		want     string
 	}{
-		{"a parent R1's path is open on", 7, false, path},
-		{"a parent R1's path is closed on", 0, false, today},
-		{"a parent the record shows accepted", 7, true, today},
+		{"a parent the record shows in progress", false, today},
+		{"a parent the record shows accepted", true, today},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -119,7 +113,7 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 				DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4, ToldParent: "LEGION-208"}, phase.Done)
 
 			applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "read", intake.ReparentRead{Issue: "LEGION-500", Parent: "LEGION-208",
-				Tree: "LEGION-208", Ran: ran, BasisVersion: tc.version})
+				Tree: "LEGION-208", Ran: ran})
 
 			if got := dispatchMessages(t, pool, "LEGION-500"); len(got) != 1 || got[0] != tc.want {
 				t.Fatalf("the messages on LEGION-500 = %q, want one reading %q", got, tc.want)

@@ -2869,7 +2869,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || !facts.DesignGateHolds(issue.Tree)
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
 				issue.Status = "in_progress"
@@ -2905,7 +2905,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						}
 					}
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || !facts.DesignGateHolds(issue.Tree)
 			case record.LineFirstPhase:
 				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
 					issue.Status = "in_progress"
@@ -3052,12 +3052,32 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if a.taskAdmission == nil {
 		return facts, nil
 	}
+	facts.TaskTrees = make(map[string]bool)
 	for _, issue := range issues {
 		if !a.usesLegacyChildWaits(ctx, issue) {
 			facts.SuppressImplicitChildWaits(issue)
 		}
+		if runsAsTasks(ctx, issue) {
+			facts.TaskTrees[issue.Key] = true
+		}
+	}
+	for _, root := range facts.Roots {
+		if runsAsTasks(ctx, root) {
+			facts.TaskTrees[root.Key] = true
+		}
 	}
 	return facts, nil
+}
+
+// runsAsTasks reports a root whose current Dispatch read shows its work as tasks. A root that
+// Dispatch shows on the earlier positional wire, or that this pass could not read, keeps the
+// local design gate.
+func runsAsTasks(ctx context.Context, root record.Issue) bool {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false
+	}
+	read, known := knownTaskAdmission(ctx, root)
+	return known && read.err == nil && !read.fromOlderWire()
 }
 
 func readAdmissionStop(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
