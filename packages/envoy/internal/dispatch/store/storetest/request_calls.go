@@ -363,6 +363,7 @@ const (
 	catalogueMessageID       = "ca7a0000-0000-4000-8000-000000000005"
 	catalogueDirectMessageID = "ca7a0000-0000-4000-8000-000000000006"
 	catalogueGoingRequestID  = "ca7a0000-0000-4000-8000-000000000007"
+	catalogueFileID          = "ca7a0000-0000-4000-8000-000000000008"
 
 	catalogueProject = `insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`
 	catalogueSession = `insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`
@@ -383,6 +384,10 @@ const (
 	catalogueArtifactDeletion = `insert into public.artifact_deletions (artifact_id) values ('` + catalogueArtifactID + `') on conflict do nothing`
 	catalogueDocumentSearch   = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
+	catalogueFile = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
+		values ('` + catalogueFileID + `', 'catalogue-file', 'catalogue-file', 'file', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
+	catalogueFileText = `insert into public.file_text (artifact_id, number, state, text, project_key)
+		values ('` + catalogueFileID + `', 1, 'text', 'catalogueword', 'CAT') on conflict do nothing`
 	catalogueAsk = `insert into public.asks (id, issue_key, author, question, anchor, block_id, block_artifact_id, search, project_key)
 		values ('` + catalogueAskID + `', 'CAT-1', '{"kind":"session","id":"cat-session"}', 'catalogueword',
 			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'b1', '` + catalogueArtifactID + `', 'catalogueword', 'CAT') on conflict do nothing`
@@ -398,6 +403,7 @@ const (
 	catalogueSearchItems = `insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
 		select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
 		from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
+			('document', '` + catalogueFileID + `', 'user', 'a'),
 			('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
 			('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`
 	catalogueSearchItemTerms = `insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
@@ -443,11 +449,12 @@ const (
 
 var (
 	catalogueSearched = []string{
-		catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch, catalogueAsk,
+		catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
+		catalogueFile, catalogueFileText, catalogueAsk,
 		catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
 	}
 	catalogueSearchedTables = []string{
-		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "issues", "messages", "projects", "search_items",
+		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "file_text", "issues", "messages", "projects", "search_items",
 	}
 )
 
