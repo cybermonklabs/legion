@@ -158,18 +158,19 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	}
 	rig.seedOpenPull()
 
-	inputAttempt := rig.take("input")
+	inputKey, testKey := rig.taskKey("input"), rig.taskKey("test")
+	inputAttempt := rig.take(inputKey)
 	repositoryID, pullID := relaunchPullIDs()
-	inputBinding := rig.confirm("input", inputAttempt, "ses-input-worker", "implementer", report.Binding{Repository: relaunchRepo})
+	inputBinding := rig.confirm(inputKey, inputAttempt, "ses-input-worker", "implementer", report.Binding{Repository: relaunchRepo})
 	rig.submit(inputAttempt, inputBinding, "ses-input-worker", report.Facts{Summary: "Work published", Body: "{}", Commit: relaunchHead,
 		PullRequest: &report.ResultPullRequest{Repository: relaunchRepo, Number: relaunchPull, RepositoryID: repositoryID, PullID: pullID}})
 	merged := false
-	if slot, _ := relaunchSlot(rig.snapshot(), "test"); !slot.Ready {
+	if slot, _ := relaunchSlot(rig.snapshot(), testKey); !slot.Ready {
 		rig.seedMerge()
 		merged = true
 	}
-	testAttempt := rig.take("test")
-	testBinding := rig.confirm("test", testAttempt, "ses-test-worker", relaunchTester, report.Binding{Repository: relaunchRepo, Revision: relaunchHead})
+	testAttempt := rig.take(testKey)
+	testBinding := rig.confirm(testKey, testAttempt, "ses-test-worker", relaunchTester, report.Binding{Repository: relaunchRepo, Revision: relaunchHead})
 	tested := rig.submit(testAttempt, testBinding, "ses-test-worker",
 		report.Facts{Summary: "Test passed", Body: "{}", Commit: relaunchHead, Verdict: "pass"})
 	// Scratch Dispatch reads no CI, so the tester's report waits for check sets; the pass is recorded as
@@ -179,11 +180,11 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	if !merged {
 		rig.seedMerge()
 	}
-	if a, found := taskAttemptOf(rig.snapshot(), testAttempt); !found || !a.PassStands || !slices.Contains(a.Independent, "input") {
+	if a, found := taskAttemptOf(rig.snapshot(), testAttempt); !found || !a.PassStands || !slices.Contains(a.Independent, inputKey) {
 		t.Fatalf("setup: the tester's pass does not stand independent of the merged input: %+v, found %t\n%s", a, found, relaunchShow(rig.snapshot()))
 	}
 
-	production, found := relaunchProductionSlot(rig.snapshot())
+	production, found := relaunchProductionSlot(rig.snapshot(), inputKey)
 	if !found {
 		t.Fatalf("setup: the merged input yielded no production check:\n%s", relaunchShow(rig.snapshot()))
 	}
@@ -272,6 +273,23 @@ func (rig *dispatchRelaunchRig) snapshot() dispatch.WorkflowSnapshot {
 		rig.t.Fatalf("read %s's workflow from Dispatch: %v", rig.issue, err)
 	}
 	return snapshot
+}
+
+// taskKey answers the key of the slot Dispatch made for the plan task id. Dispatch keys a plan task's slot by
+// workflowstore's PlanTask.TaskKey, "default/" and the id for a task outside a block (envoy
+// workflowstore/task_plan.go:43-51, 343), and names the task by that key: the daemon takes the slot by it, an
+// attempt's independent_for holds it (task_snapshot.go:1772-1775), and a generated slot serves it
+// (task_generated_roles.go:56, 140).
+func (rig *dispatchRelaunchRig) taskKey(id string) string {
+	rig.t.Helper()
+	snapshot := rig.snapshot()
+	for _, slot := range snapshot.Tasks {
+		if slot.ID == id && slot.Key != "" {
+			return slot.Key
+		}
+	}
+	rig.t.Fatalf("setup: Dispatch holds no slot of the plan task %s:\n%s", id, relaunchShow(snapshot))
+	return ""
 }
 
 // take has the daemon take the ready task through its own take path (launchSelectedTask) and answers the
@@ -543,9 +561,10 @@ func relaunchSlot(snapshot dispatch.WorkflowSnapshot, key string) (dispatch.Work
 	return dispatch.WorkflowTaskSlot{}, false
 }
 
-func relaunchProductionSlot(snapshot dispatch.WorkflowSnapshot) (dispatch.WorkflowTaskSlot, bool) {
+// relaunchProductionSlot answers the generated production check that serves the task whose slot key is serves.
+func relaunchProductionSlot(snapshot dispatch.WorkflowSnapshot, serves string) (dispatch.WorkflowTaskSlot, bool) {
 	for _, slot := range snapshot.Tasks {
-		if strings.HasPrefix(slot.Key, "generated/production/") && slot.Serves != nil && *slot.Serves == "input" {
+		if strings.HasPrefix(slot.Key, "generated/production/") && slot.Serves != nil && *slot.Serves == serves {
 			return slot, true
 		}
 	}
