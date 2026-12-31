@@ -474,7 +474,7 @@ func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *tes
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
 			apitest.RequireCommandStatus(t, "read the plan", read, http.StatusOK)
 			apitest.RequireCommandStatus(t, "approve the plan", w.ApproveEveryRow(t, w.Bob, path, apitest.DecodeBody[goingplan.Plan](t, read)), http.StatusOK)
-			writes, called := (*api.ServerGoingWritesForTest(w.Server)), false
+			writes, called := testserver.GoingWritesOf(w.Server).Handler(), false
 			between := http.NewServeMux()
 			between.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				called = true
@@ -483,7 +483,7 @@ func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *tes
 				}
 				writes.ServeHTTP(out, r)
 			})
-			(*api.ServerGoingWritesForTest(w.Server)) = between
+			testserver.GoingWritesOf(w.Server).Put(between)
 			w.PlannerCarriesOut(t, 0)
 			var title string
 			if err := w.Db.Pool.QueryRow(t.Context(), `select title from issues where key = 'FERRY-1'`).Scan(&title); err != nil {

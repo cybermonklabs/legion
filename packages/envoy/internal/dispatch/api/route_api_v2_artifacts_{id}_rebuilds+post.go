@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -18,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"removed_checkpoints, removed_snapshots, removed_updates, source_version, validation_error}. A document a room " +
 			"holds open is 409 DOCUMENT_LIVE, one whose history loads 409 DOCUMENT_LOADS, markdown given to a closed issue's " +
 			"document 409 ISSUE_CLOSED, a file or an image 400 NOT_DOCUMENT; 404 ARTIFACT_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Rebuild the history of", Words: map[string]string{"delete_count": "count of deletes", "markdown": "text"}},
 		Handler:  (&server{Server: s}).rebuildArtifactV2,
 		Resource: "rebuilds", Kind: core.KindCollectionForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: rebuildArtifactInput{}},

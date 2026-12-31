@@ -27,6 +27,20 @@ interface WireRequest {
 
 const usual = ["unchanged", "open", "any", "none", "same"];
 
+const LINE_NOULS: Readonly<Record<string, readonly string[]>> = {
+  acts: ["do", "file"],
+  finds: ["search"],
+  phrased: ["ask", "do", "file"],
+};
+
+function lineWanted(): string {
+  const picked = decisions.picks.wants;
+  if (picked !== undefined) return picked;
+  const writes = decisions.yes.filter((id) => id.startsWith("op:"));
+  if (writes.length > 0) return writes.every((id) => id === "op:create") ? "file" : "do";
+  return decisions.yes.includes("asks") ? "ask" : "search";
+}
+
 const nothingDecided: FakeDecisions = { picks: {}, yes: [] };
 
 let decisions = nothingDecided;
@@ -35,16 +49,24 @@ let received = 0;
 
 function decide(id: string, question: WireQuestion): Record<string, unknown> {
   if (question.type === "noul") {
-    const yes = decisions.yes.includes(id);
+    const yes = decisions.yes.includes(id) || (LINE_NOULS[id]?.includes(lineWanted()) ?? false);
     return { confidence: 1, noul: yes ? 1 : 0, type: "noul" };
   }
   const options = Object.keys(question.criteria ?? {}).sort();
-  const picked = decisions.picks[id] ?? decisions.picks[`${id.split(":")[0]}:*`];
+  const picked =
+    id === "wants"
+      ? lineWanted()
+      : (decisions.picks[id] ?? decisions.picks[`${id.split(":")[0]}:*`]);
   const choice =
     picked !== undefined && options.includes(picked)
       ? picked
       : (usual.find((option) => options.includes(option)) ?? options[0] ?? "");
-  return { choice, confidence: 1, type: question.type ?? "choice" };
+  return {
+    choice,
+    confidence: 1,
+    probabilities: { [choice]: 1 },
+    type: question.type ?? "choice",
+  };
 }
 
 async function answer(incoming: Request): Promise<Response> {

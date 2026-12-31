@@ -2,11 +2,14 @@ package goingagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -324,6 +327,60 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			if tc.plans && !tc.replies && slices.ContainsFunc(wire.seen(), func(e event) bool { return e.frames != nil }) {
 				t.Errorf("a run whose words ask only for a change showed frames:\n%s", strings.Join(said, "\n"))
 			}
+			first := slices.IndexFunc(wire.seen(), func(e event) bool { return e.call != nil && e.call.Kind == agentwire.KindDecision })
+			if first < 0 {
+				t.Fatalf("the run made no typed decision:\n%s", strings.Join(said, "\n"))
+			}
+			asked := wire.seen()[first].call.Decision.Questions
+			for _, id := range []string{"wants", "acts", "op:create", "beyond", "records", "general"} {
+				if _, held := asked[id]; !held {
+					t.Errorf("the run's first typed decision asked %v, want %q among the questions of the line, the writes and the answer", slices.Sorted(maps.Keys(asked)), id)
+				}
+			}
 		})
+	}
+}
+
+func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
+	t.Parallel()
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindDecision:
+			answer := decided(nil, nil, request.Decision)
+			answer.CallsUsed = 4
+			return agentwire.CallAnswer{Status: 200, Decision: answer}, nil
+		case request.Kind == agentwire.KindGrant && request.Prose:
+			return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	agent := &Agent{Wire: wire, Writer: &boundWriter{written: changeplan.Written{Words: "The ferry leaves at noon."}}}
+	run := agentwire.ClaimedRun{ID: "run-calls", LeaseToken: "lease-calls", Words: "when does the ferry leave", Person: "person@example.com",
+		CallLimit: 6, BudgetUsed: agentwire.Budget{Calls: 1}}
+	asked := NewWork(agent, run).Question()
+	left := func(step string, want int) {
+		t.Helper()
+		if got, bounded := asked.CallsLeft(); !bounded || got != want {
+			t.Errorf("%s, the run has %d calls left (bounded %t), want %d", step, got, bounded, want)
+		}
+	}
+	left("as it is claimed after one call", 5)
+	state, questions := json.RawMessage(`{"request":"when does the ferry leave"}`), map[string]agentloop.Question{"asks": {Type: "noul", Instructions: "Does it ask?"}}
+	if _, err := asked.Decide(t.Context(), state, questions); err != nil {
+		t.Fatal(err)
+	}
+	left("after a decision the server counts as the fourth call", 2)
+	if _, err := asked.Decide(t.Context(), state, questions); err != nil {
+		t.Fatal(err)
+	}
+	left("after one more decision", 1)
+	if _, err := asked.Write(t.Context(), "Answer.", "when does the ferry leave", func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	left("after the answer's prose call", 0)
+	run.CallLimit = 0
+	if _, bounded := NewWork(agent, run).Question().CallsLeft(); bounded {
+		t.Error("a run that names no bound of calls says it has one")
 	}
 }

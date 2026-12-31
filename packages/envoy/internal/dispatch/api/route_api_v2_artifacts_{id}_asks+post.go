@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 )
 
@@ -21,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Ask about", Words: goingAskWords},
 		Handler:  (&server{Server: s}).openDocumentAskV2,
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskInput{}},

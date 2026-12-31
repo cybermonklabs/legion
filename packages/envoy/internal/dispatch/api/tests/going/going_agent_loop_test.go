@@ -122,7 +122,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		apitest.RequireCommandStatus(t, "approve the two changes", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 		process, restart := context.WithCancel(t.Context())
 		defer restart()
-		routes, writes, stopping := (*api.ServerGoingWritesForTest(w.Server)), new(atomic.Int32), http.NewServeMux()
+		routes, writes, stopping := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
 		stopping.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 			if writes.Add(1) != 1 {
 				routes.ServeHTTP(out, r)
@@ -132,7 +132,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 			restart()
 			core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
 		})
-		(*api.ServerGoingWritesForTest(w.Server)) = stopping
+		testserver.GoingWritesOf(w.Server).Put(stopping)
 		agent, first := testserver.AgentOf(w.Server, process)
 		agent.Instance, agent.RowTime = "first-owner", time.Hour
 		claim, refusal := core.AgentListenerClaimForTest(first, process, agentwire.ClaimRequest{Instance: agent.Instance})

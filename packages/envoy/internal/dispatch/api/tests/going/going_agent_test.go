@@ -5,8 +5,10 @@ package going_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
@@ -915,4 +918,73 @@ func TestAgentRefusalCodesAreReadBackByTheirFrameNames(t *testing.T) {
 			t.Errorf("the refusal of %s reads back as %s (%t)", code, got, ok)
 		}
 	}
+}
+
+// A claim that waits for a run ends with the agent that asked it and with the server that holds it:
+// once either goes, no goroutine of the server serves it any more, well before the claim's own wait
+// would have ended it.
+//
+//nolint:paralleltest // it counts the goroutines of the process that serve an agent call, so no other test may serve one meanwhile.
+func TestAClaimLeftOpenEndsWithItsAgentAndWithItsServer(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		end  func(listener *core.AgentListener, leave context.CancelFunc)
+	}{
+		{"the agent goes", func(_ *core.AgentListener, leave context.CancelFunc) { leave() }},
+		{"the server stops", func(listener *core.AgentListener, _ context.CancelFunc) {
+			listener.Close(clock.Real(), time.Now().Add(core.GoingClaimWaitForTest))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+			before, _ := agentCallGoroutines()
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			asked := time.Now()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}.Claim(ctx, agentwire.ClaimRequest{Instance: "left-open"})
+				answered <- err
+			}()
+			testwait.Until(t, "a claim that the server holds open", func() (string, bool) {
+				calls, claims := agentCallGoroutines()
+				return fmt.Sprintf("%d goroutines serve an agent call, %d of them in a claim, %d before", calls, claims, before), calls > before && claims > 0
+			})
+			row.end(listener, leave)
+			testwait.Until(t, "no goroutine serving the claim", func() (string, bool) {
+				calls, _ := agentCallGoroutines()
+				return fmt.Sprintf("%d goroutines serve an agent call, %d before", calls, before), calls == before
+			})
+			if waited := time.Since(asked); waited >= core.GoingClaimWaitForTest {
+				t.Fatalf("UNKNOWN: the claim ended %s after it was asked, when its own wait of %s could have ended it", waited, core.GoingClaimWaitForTest)
+			}
+			<-answered
+		})
+	}
+}
+
+func agentCallGoroutines() (calls, claims int) {
+	stacks := make([]byte, 1<<20)
+	for {
+		written := runtime.Stack(stacks, true)
+		if written < len(stacks) {
+			stacks = stacks[:written]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	for goroutine := range strings.SplitSeq(string(stacks), "\n\n") {
+		if strings.Contains(goroutine, "core.(*AgentListener).serve") {
+			calls++
+			if strings.Contains(goroutine, "core.(*AgentListener).claim(") {
+				claims++
+			}
+		}
+	}
+	return calls, claims
 }

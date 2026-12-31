@@ -680,7 +680,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 			apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 
-			canonical := (*api.ServerGoingWritesForTest(w.Server))
+			canonical := testserver.GoingWritesOf(w.Server).Handler()
 			failing := http.NewServeMux()
 			failing.HandleFunc("/", failure.write)
 			send := func() *httptest.ResponseRecorder {
@@ -690,9 +690,9 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 				w.Alice.ServeHTTP(res, req)
 				return res
 			}
-			(*api.ServerGoingWritesForTest(w.Server)) = failing
+			testserver.GoingWritesOf(w.Server).Put(failing)
 			broken := send()
-			(*api.ServerGoingWritesForTest(w.Server)) = canonical
+			testserver.GoingWritesOf(w.Server).Put(canonical)
 			if broken.Code != failure.status || broken.Header().Get("Retry-After") != failure.waitsFor {
 				t.Errorf("the reversal whose write %s: HTTP %d, Retry-After %q, %s, want %d and %q",
 					name, broken.Code, broken.Header().Get("Retry-After"), broken.Body, failure.status, failure.waitsFor)
@@ -724,7 +724,7 @@ func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
 		return apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
 	}
 
-	canonical := (*api.ServerGoingWritesForTest(w.Server))
+	canonical := testserver.GoingWritesOf(w.Server).Handler()
 	taken := http.NewServeMux()
 	taken.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		if reversed() == 1 {
@@ -733,7 +733,7 @@ func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
 		}
 		canonical.ServeHTTP(rw, r)
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = taken
+	testserver.GoingWritesOf(w.Server).Put(taken)
 	send := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -742,7 +742,7 @@ func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
 		return res
 	}
 	lost := send()
-	(*api.ServerGoingWritesForTest(w.Server)) = canonical
+	testserver.GoingWritesOf(w.Server).Put(canonical)
 	if code, _ := testserver.RefusalOf(t, lost); lost.Code != http.StatusConflict || code != apicode.KeyInFlight.Name() {
 		t.Fatalf("the reversal that lost its key: HTTP %d %s, want 409 %s", lost.Code, lost.Body, apicode.KeyInFlight.Name())
 	}
@@ -766,7 +766,7 @@ func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
 	apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 
-	canonical, edits := (*api.ServerGoingWritesForTest(w.Server)), 0
+	canonical, edits := testserver.GoingWritesOf(w.Server).Handler(), 0
 	edited := http.NewServeMux()
 	edited.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		edits++
@@ -774,7 +774,7 @@ func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
 			"/api/v2/issues/"+issue, map[string]any{"labels": []string{fmt.Sprintf("edit-%d", edits)}}, ""), http.StatusOK)
 		canonical.ServeHTTP(rw, r)
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = edited
+	testserver.GoingWritesOf(w.Server).Put(edited)
 	send := func(key string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -788,7 +788,7 @@ func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
 		t.Fatalf("after %d edits the reversal answered %s, want %s", edits, refused.Body, apicode.GoingPlanChanged.Name())
 	}
 
-	(*api.ServerGoingWritesForTest(w.Server)) = canonical
+	testserver.GoingWritesOf(w.Server).Put(canonical)
 	before := w.Issues(t)
 	again := send("reverse-a-changing-item")
 	if again.Code != http.StatusConflict || !apitest.Replayed(again) || !bytes.Equal(again.Body.Bytes(), refused.Body.Bytes()) {
@@ -1283,6 +1283,77 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	apitest.RequireCommandStatus(t, "the same key under a sign-in that stands", again, http.StatusOK)
 	if apitest.Replayed(again) {
 		t.Errorf("the reversal under a sign-in that stands replayed an answer: %s", again.Body)
+	}
+}
+
+func expiringSessionCookie(t *testing.T, cookie *http.Cookie, after time.Duration) (*http.Cookie, time.Time, func() bool) {
+	t.Helper()
+	parts := strings.Split(cookie.Value, ".")
+	if len(parts) != 5 {
+		t.Fatalf("the session cookie has %d parts, want 5", len(parts))
+	}
+	expiry := time.Now().Add(after).Truncate(time.Millisecond)
+	parts[3] = strconv.FormatInt(expiry.UnixMilli(), 10)
+	payload := strings.Join(parts[:4], ".")
+	signature := hmac.New(sha256.New, []byte("signing-key"))
+	signature.Write([]byte(payload))
+	ending := *cookie
+	ending.Value = payload + "." + hex.EncodeToString(signature.Sum(nil))
+	return &ending, expiry, func() bool {
+		_, valid := auth.VerifySession(ending.Value, apitest.TestSigningKey)
+		return valid
+	}
+}
+
+func TestTheUndoOfACallRowWritesNothingOnceTheSignInEndsBeforeItsCall(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	w := testserver.NewCookieCommandWitness(t, storetest.TracedStore(t, storetest.Open(t), gate), false)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	path, client := w.Propose(t, "Comment on the issue",
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "The ferry leaves at nine."}))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the comment", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	landed := func() (string, bool) {
+		t.Helper()
+		landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
+		if err != nil || len(landings) != 1 || landings[0].Effect == nil || landings[0].Effect.Kind != "made" {
+			t.Fatalf("the run kept the landings %+v (%v), want the comment it made", landings, err)
+		}
+		var deleted bool
+		if err := w.Db.Pool.QueryRow(t.Context(), `select deleted_at is not null from comments where id = $1::uuid`, landings[0].Effect.Item).Scan(&deleted); err != nil {
+			t.Fatal(err)
+		}
+		return landings[0].Effect.Item, deleted || landings[0].Reversal != nil
+	}
+	ending, expiry, verifies := expiringSessionCookie(t, w.AliceCookie, 3*time.Second)
+	reached := false
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "from delivery_intents d join events e")
+	}, func(context.Context, *pgx.Conn) {
+		reached = true
+		testwait.Span(t, time.Until(expiry), "the cookie's own expiry is a time on the server's clock, and nothing else ends it")
+		if verifies() {
+			t.Fatal("the cookie still verifies at its expiry")
+		}
+	})
+	request := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+	request.AddCookie(ending)
+	ended := httptest.NewRecorder()
+	w.Handler.ServeHTTP(ended, request)
+	if !reached {
+		t.Fatalf("the Undo answered HTTP %d %s before it read whether its comment's mentions were sent", ended.Code, ended.Body)
+	}
+	if code, _ := testserver.RefusalOf(t, ended); ended.Code != http.StatusConflict || code != apicode.GoingPlanChanged.Name() {
+		t.Errorf("an Undo whose sign-in ended before its call's write answered HTTP %d %s, want 409 %s", ended.Code, ended.Body, apicode.GoingPlanChanged.Name())
+	}
+	if comment, reversed := landed(); reversed {
+		t.Errorf("an Undo whose sign-in ended before its call's write deleted the comment %s or kept a reversal", comment)
+	}
+	apitest.RequireCommandStatus(t, "the Undo under a sign-in that stands", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	if comment, reversed := landed(); !reversed {
+		t.Errorf("the control: the Undo under a sign-in that stands left the comment %s", comment)
 	}
 }
 

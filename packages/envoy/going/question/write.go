@@ -59,11 +59,11 @@ const rules = `You answer a person's question about the work in Dispatch, an iss
 
 ` + recordsAlone + `
 
-- Your first sentence answers the question, the way a colleague would say it: "DEMO has 11 closed issues." Then add only what supports it or what the person needs next. Be brief: a few short paragraphs or a short list. Use Markdown.
+- Your first sentence answers the question, the way a colleague would say it: "DEMO has 11 closed issues." Then add only what supports it or what the person needs next. Be brief: a few short paragraphs or a short list. Use Markdown, and bold at most a few words that the person must not miss: never a whole sentence, paragraph or list item.
 - Never say what Dispatch read, searched, counted or looked at, or how many items it read. Never name a route, a tool, a status code of Dispatch's own reads or any other internal part of Dispatch. A code or number that people or logs wrote in the items, such as an error code a person saw, is a fact like any other: keep it when it explains the answer.
 - Link each item you use, once, where you first use it: write [words](N), where N is the item's number in brackets below. For an issue, the words are its key, such as [DEMO-7](4). Link no other address, and use no image and no HTML.
 - Every number you write must appear in the facts, the items or the question. Never count, add or work out a number, a span of time or the week a date falls in yourself.
-- When a table or chart is shown with your answer, it is the answer. Under it, write one sentence that says what it shows, and name no group and no count of its rows: the person reads them in it. Add nothing more, unless one thing in the table or chart itself calls for an action the question is about; then add one sentence. Never write "beside this answer" or "below".
+- When a table or chart is shown with your answer, it is the answer, and the person reads its rows in it: never list its rows, its groups or its columns again in words. Under it, write in one or two short sentences what the person learns from it that a glance does not show, from the facts alone: how many there are, and what stands out, such as the one P1 among them or how many have no assignee. When nothing stands out, write only how many there are, from the facts. Never count its rows yourself. Add one sentence more only when one thing in it calls for an action the question is about. Never write "beside this answer" or "below".
 - Write dates and times as the items give them, such as 17 November, 15:00 UTC. A date that labels a week is the Monday of that week: write "the week of 28 September".
 - Name a person by the address the items give, and an agent by its session title.
 - When the facts and items do not answer the question, write "` + NoAnswer + `" and, in the same sentence, what was looked for, such as "` + NoAnswer + `: nothing in it mentions a ferry cafe." When no item bears on the question, that one sentence is the whole answer, or the whole of its part about Dispatch: never list items that do not bear on the question. Add an item only when it does bear on the question, with what it holds and its link. Never write it when a table or a chart is shown with your answer, and never when a fact says a read did not answer: say instead what the block holds, and which part could not be read.
@@ -73,7 +73,7 @@ var generalRules = strings.Replace(rules, recordsAlone, generalToo, 1)
 
 const generalAloneRules = `You answer a person's question in Dispatch, an issue tracker shared by people and AI agents. The question asks only what general knowledge answers, such as what a term means or how something works, or it asks you to write text for the person to read.
 
-- Answer it in full from what you know, as an expert colleague would, and write such text whole. Your first sentence answers the question. Use Markdown, and write only what the question needs.
+- Answer it in full from what you know, as an expert colleague would, and write such text whole. Your first sentence answers the question. Use Markdown, and write only what the question needs. Bold at most a few words: never a whole sentence, paragraph or list item.
 - When the question follows on from the earlier turns, read words such as it or that as those turns give them.
 - Write nothing of Dispatch or GitHub: not what they hold, not that they hold no answer and not where the answer comes from. Name no issue, project or person of theirs.
 - Link no address, and use no image and no HTML.`
@@ -157,11 +157,18 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	if err := a.findAnswering(ctx); err != nil {
 		return Outcome{}, err
 	}
+	a.sayUncalled()
 	refusal, kept, opening := "", "", NoAnswer
 	var cutOff going.ProseFault
 	cut := false
 	link := a.linker()
 	for try := range 2 {
+		if !a.spare(0) {
+			if try == 0 {
+				opening = noCallLeft
+			}
+			break
+		}
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
 		written, err := a.run.Write(ctx, a.writerRules(), a.input(refusal), stream.add)
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
@@ -232,6 +239,10 @@ func (a *answer) findAnswering(ctx context.Context) error {
 	if a.shaped || a.listed || len(a.cites) == 0 {
 		return nil
 	}
+	if !a.spare(a.kept() - 1) {
+		a.unjudged = true
+		return nil
+	}
 	checked := a.cites[:min(len(a.cites), answeringChecked)]
 	state := a.state()
 	questions := make(map[string]agentloop.Question, len(checked))
@@ -268,7 +279,7 @@ func (a *answer) findAnswering(ctx context.Context) error {
 func (a *answer) answeringOfDispatch() []string {
 	var refs []string
 	for _, cited := range a.cites {
-		if !cited.outside && slices.Contains(a.answering, cited.ref) {
+		if !cited.outside && (a.unjudged || slices.Contains(a.answering, cited.ref)) {
 			refs = append(refs, cited.ref)
 		}
 	}

@@ -82,7 +82,7 @@ func (w CommandWitness) Ends(t *testing.T, path string) api.GoingRunWithPlanForT
 }
 
 func (w CommandWitness) FailWrites(fails func(*http.Request) bool) {
-	routes, intercept := (*api.ServerGoingWritesForTest(w.Server)), http.NewServeMux()
+	routes, intercept := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	intercept.HandleFunc("/", func(out http.ResponseWriter, req *http.Request) {
 		if fails(req) {
 			core.WriteJSON(out, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "Dispatch is busy"})
@@ -90,13 +90,13 @@ func (w CommandWitness) FailWrites(fails func(*http.Request) bool) {
 		}
 		routes.ServeHTTP(out, req)
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = intercept
+	GoingWritesOf(w.Server).Put(intercept)
 }
 
 // LoseAnswers carries out each write that lost matches and then answers it with 503, as a server
 // that stopped right after the write committed would.
 func (w CommandWitness) LoseAnswers(lost func(*http.Request) bool) {
-	routes, intercept := (*api.ServerGoingWritesForTest(w.Server)), http.NewServeMux()
+	routes, intercept := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	intercept.HandleFunc("/", func(out http.ResponseWriter, req *http.Request) {
 		if lost(req) {
 			routes.ServeHTTP(httptest.NewRecorder(), req)
@@ -105,7 +105,7 @@ func (w CommandWitness) LoseAnswers(lost func(*http.Request) bool) {
 		}
 		routes.ServeHTTP(out, req)
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = intercept
+	GoingWritesOf(w.Server).Put(intercept)
 }
 
 func (w CommandWitness) VaultBlock(t *testing.T, spec string) (string, func(func(string, ...any))) {

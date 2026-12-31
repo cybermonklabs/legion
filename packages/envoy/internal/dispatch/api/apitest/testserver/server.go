@@ -426,6 +426,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		register = api.RegisterForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	installGoingWrites(served, atEnd)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
