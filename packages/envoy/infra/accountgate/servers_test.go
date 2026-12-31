@@ -479,7 +479,8 @@ func TestAccountGateCompareCountsAServerWithoutAPod(t *testing.T) {
 }
 
 // Until the controller has seen the last write of the StatefulSet, its status names the revision of before,
-// which each pod still has. So a deploy waits for it, and then finds that no server has the template.
+// which each pod still has. So a deploy waits for it, and then finds that no server has the template. After
+// a minute it fails, and does not go on to the longer wait for the servers.
 func TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -495,6 +496,15 @@ func TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite(t *testing.T) 
 	}()
 	s.requireRefused(text, accountgatetest.Members...)
 	<-seen
+	require.Empty(t, s.lines)
+
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++ })
+	now, ended := clocktest.Held(), make(chan error, 1)
+	s.clock = now
+	go func() { ended <- s.gate(text, 0) }()
+	testwait.Eventually(t, "the gate waits for the controller, or ends", func() bool { return len(now.Armed()) >= 2 || len(ended) > 0 })
+	now.Advance(time.Minute)
+	require.ErrorContains(t, <-ended, "has not observed its last change within a minute")
 	require.Zero(t, s.Jobs())
 }
 
@@ -618,7 +628,7 @@ func TestAccountGateCompareRunsAfterAWriteThatLeavesTheTemplate(t *testing.T) {
 		set.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: new(int32(1))}
 	})
 	s.requireCompared(text)
-	write(func(set *appsv1.StatefulSet) { set.Spec.Replicas = new(int32(2)) })
+	write(func(set *appsv1.StatefulSet) { set.Spec.Replicas, set.Status.Replicas = new(int32(2)), 2 })
 	s.Limit = shortLimit
 	s.requireRefused(text, accountgatetest.Members[2])
 	require.Equal(t, 1, s.Jobs())

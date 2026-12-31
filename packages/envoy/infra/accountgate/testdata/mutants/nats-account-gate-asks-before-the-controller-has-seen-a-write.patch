@@ -1,4 +1,4 @@
-# nats-account-gate-asks-before-the-controller-has-seen-a-write: the revision that each pod must have is read from a status of before the last write of the StatefulSet.
+# nats-account-gate-asks-before-the-controller-has-seen-a-write: a deploy does not wait for the controller on its own bound of a minute, so it goes on to the ten minutes that it gives the servers.
 # package: ./infra/accountgate/
 # must fail: TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite
 --- a/packages/envoy/infra/accountgate/roll.go
