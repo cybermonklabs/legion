@@ -31,8 +31,7 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 	for {
 		for h.runDue(g) {
 		}
-		h.judge(g)
-		now := h.Clock.Now()
+		now := h.judge(g)
 		h.mu.Lock()
 		next, ok := h.nextWakeLocked(g, now)
 		h.mu.Unlock()

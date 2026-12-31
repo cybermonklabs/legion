@@ -1736,6 +1736,68 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 	conn.Empty(t, "the frame clearing the stale sources")
 }
 
+// TestAStaleLimitThatPassesWhileTheWorkerReadsTheClockIsStillSent moves the clock past the limit of the last
+// reconcile right after one of the worker's readings that follow a recompute. The view's own timer woke the worker,
+// so no timer for the limit stands: where the worker judged just before the limit, only a timer for a moment that
+// has passed since makes it judge again.
+func TestAStaleLimitThatPassesWhileTheWorkerReadsTheClockIsStillSent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		reading int32
+	}{{"after the look for a view that is due", 1}, {"after the judgement", 2}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := testserver.NewStillHubClock()
+			reconciled := clock.Now()
+			limit := reconciled.Add(core.DeliveryStaleAfterForTest + time.Second)
+			var watching atomic.Bool
+			var left atomic.Int32
+			clock.On = clocktest.WithNow(clock.Fake, func() time.Time {
+				at := clock.Fake.Now()
+				if left.Load() > 0 && left.Add(-1) == 0 {
+					clock.Fake.Set(limit)
+				}
+				return at
+			})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			apitest.SeedHubSettings(t, database)
+			if err := delivery.RecordReconcileSuccess(t.Context(), database.Pool, reconciled); err != nil {
+				t.Fatalf("record a reconcile: %v", err)
+			}
+			rig := testserver.HubOn(t, handler, database, deps, clock, func(hub *core.DeliveryHubForTest) {
+				observe := *core.DeliveryHubObserveForTest(hub)
+				*core.DeliveryHubObserveForTest(hub) = func(note core.DeliveryHubNoteForTest) {
+					observe(note)
+					if core.DeliveryHubNoteWhatForTest(&note) == "recompute end" && watching.CompareAndSwap(true, false) {
+						left.Store(row.reading)
+					}
+				}
+			})
+			conn := testserver.NewFakeLiveConn()
+			rig.Hub.Subscribe(conn, testserver.SubscribeFrame("p", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+			conn.Snapshot(t, "p")
+			rig.WaitConnected(t)
+			rig.WaitFreshnessHeard(t, "the hub to hear the reconcile", reconciledAt(reconciled))
+			rig.SettlePastQuiet(t)
+
+			due := limit.Add(-2 * time.Second)
+			clock.Set(due.Add(-core.ViewQuietForTest))
+			apitest.UpsertPR(t, database, apitest.HubPR(1, clock.Now().Add(-time.Hour)))
+			rig.Settle(t)
+			clock.AwaitArmedAt(t, "the hub's timer for the view that the pull request changed", due)
+			conn.Empty(t, "the reconcile and the pull request, before the view is due")
+			watching.Store(true)
+			clock.Set(due)
+			conn.Delta(t, "p")
+			stale := conn.Freshness(t, "the freshness frame naming the stale sources")
+			if !slices.Equal(stale.Stale, []string{"prs", "runs", "ci"}) {
+				t.Fatalf("the stale freshness frame names %v, want [prs runs ci]", stale.Stale)
+			}
+		})
+	}
+}
+
 func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)

@@ -89,13 +89,14 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
 }
 
-func (h *DeliveryHub) judge(g *hubGeneration) {
+func (h *DeliveryHub) judge(g *hubGeneration) time.Time {
 	for try := 0; ; try++ {
 		h.mu.Lock()
-		withheld := h.judgeLocked(g, h.Clock.Now(), try == subViewerReads)
+		now := h.Clock.Now()
+		withheld := h.judgeLocked(g, now, try == subViewerReads)
 		h.mu.Unlock()
 		if !withheld {
-			return
+			return now
 		}
 		h.recheckViews()
 	}
