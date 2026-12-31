@@ -1975,7 +1975,7 @@ test("under Open, a folded suggestion that another person rejected first stays i
     expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
     expect(screen.queryByText(/^Resolved by/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
     expect(write).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -2179,7 +2179,7 @@ test.each([
       expect(decisionRead).not.toHaveBeenCalled();
       expect(within(place).getAllByRole(next.role, { name: next.name })[0]).toHaveFocus();
 
-      const retry = screen.getByRole("button", { name: "Retry" });
+      const retry = screen.getByRole("button", { name: "Retry loading the comments" });
       list.mockReturnValue(reread.promise);
       const reads = list.mock.calls.length;
       act(() => retry.focus());
@@ -2198,7 +2198,7 @@ test.each([
       expect(within(place).queryByText(/^Resolved by/)).toBeNull();
       expect(decisionRead).toHaveBeenCalledTimes(1);
       expect(list.mock.calls.length).toBe(reads + 1);
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
       reread.resolve(commentThreadPage([decided]));
@@ -2285,7 +2285,7 @@ test.each(CONVERSATION_READS)(
     try {
       expect((await screen.findByText(failedLoad(what))).closest('[role="alert"]')).not.toBeNull();
       expect(screen.queryByText("No conversations yet.")).toBeNull();
-      const retry = screen.getByRole("button", { name: "Retry" });
+      const retry = screen.getByRole("button", { name: `Retry loading the ${what}` });
       read.mockReturnValue(again.promise);
       const before = readCounts();
       act(() => retry.focus());
@@ -2299,7 +2299,7 @@ test.each(CONVERSATION_READS)(
       await screen.findByText(words.late);
       await afterFrameAndTasks();
       expect(screen.queryByText(failedLoad(what))).toBeNull();
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
       expect(document.activeElement).not.toBe(document.body);
       expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
         document.activeElement as HTMLElement
@@ -2339,7 +2339,7 @@ test.each(CONVERSATION_READS)(
       await afterFrameAndTasks();
       expect(screen.getAllByText(failedRefresh(what))).toHaveLength(1);
 
-      const retry = screen.getByRole("button", { name: "Retry" });
+      const retry = screen.getByRole("button", { name: `Retry loading the ${what}` });
       read.mockReturnValue(again.promise);
       const before = readCounts();
       act(() => retry.focus());
@@ -2352,7 +2352,7 @@ test.each(CONVERSATION_READS)(
       await screen.findByText(words.late);
       await afterFrameAndTasks();
       expect(screen.queryByText(failedRefresh(what))).toBeNull();
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
       expect(document.activeElement).not.toBe(document.body);
       expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
         document.activeElement as HTMLElement
@@ -2407,7 +2407,7 @@ test("a refresh of the comments that failed is still told once a later page of t
     expect(screen.getAllByText(COMMENTS_FAILED)).toHaveLength(1);
 
     down = false;
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(screen.getByRole("button", { name: "Retry loading the comments" }));
     await waitFor(() => expect(screen.queryByText(COMMENTS_FAILED)).toBeNull());
   } finally {
     second.resolve(commentThreadPage([]));
@@ -2446,7 +2446,7 @@ test("a decided suggestion whose decision could not be read says Rejected and wh
     expect(screen.getByText("Rejected")).toBeVisible();
     expect(screen.getAllByText(DECIDED_WORDS)).toHaveLength(1);
     expect(screen.queryByText(COMMENTS_FAILED)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
     await afterFrameAndTasks();
     expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
 
@@ -2489,7 +2489,7 @@ test("each of four failed reads has its own line, and a Retry takes away its lin
       thread(message("late")),
     ]);
     const before = readCounts();
-    act(() => within(line).getByRole("button", { name: "Retry" }).focus());
+    act(() => within(line).getByRole("button", { name: "Retry loading the messages" }).focus());
     await user.keyboard("{Enter}");
     await screen.findByText("Body of late");
     await afterFrameAndTasks();
@@ -2543,7 +2543,7 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
     expect(await screen.findByText(/^Accepted by/)).toHaveTextContent("Accepted by bob");
     expect(screen.queryByText(/^Resolved by/)).toBeNull();
     expect(screen.queryByText(/may have been saved/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
   } finally {
     view.unmount();
     client.clear();

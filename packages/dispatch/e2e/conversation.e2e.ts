@@ -356,7 +356,7 @@ test("a decided suggestion whose thread could not be read again says so once, an
     ).toBe("bob");
 
     reads = "held";
-    const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
+    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();
@@ -413,7 +413,7 @@ test("a refresh of the messages that failed says so beside the old rows, and its
     await expect(turn(page, "Sent during the fault")).toHaveCount(0);
 
     reads = "held";
-    const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
+    const retry = conversation.getByRole("button", { name: "Retry loading the messages" });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();

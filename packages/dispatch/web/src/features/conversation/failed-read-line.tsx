@@ -26,6 +26,7 @@ export function useFailedReadLine(
           : `Could not refresh the ${what}. Showing what was last loaded.`
       }
       onRetry={() => read.refetch({ cancelRefetch: false })}
+      retryName={`Retry loading the ${what}`}
       retrying={read.isFetching}
     />
   );
