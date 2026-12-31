@@ -5,12 +5,12 @@
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -167,7 +167,7 @@
+@@ -172,7 +172,7 @@
+ 		if len(undeclared) > 0 {
+ 			cause = beside(cause, errors.New(strings.Join(undeclared, "; ")))
  		}
+-		return reading{files: r.files, cause: cause}
++		return reading{cause: cause}
  	}
- 	if failure != nil {
--		return reading{files: r.files, cause: fmt.Errorf("read the servers' accounts: %w", failure)}
-+		return reading{cause: fmt.Errorf("read the servers' accounts: %w", failure)}
- 	}
+ 	causes = append(undeclared, causes...)
  	if r.complete {
- 		for _, name := range servers {
