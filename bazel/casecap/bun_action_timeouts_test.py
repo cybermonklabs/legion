@@ -14,12 +14,19 @@ from unittest import TestCase, main, mock
 from uuid import uuid4
 
 from bazel_patterns import RuleGraph
+from casecap import bun_action_timeouts
+from casecap.ast_server_test_helper import AstServers, serve_ast_answers
 from casecap.bun_action_timeouts import (
     OwnershipSources, action_defaults, check, command_timeout, fixture_hook_grants, graph_commands, parse_sources,
     runtime_findings, syntax_inputs,
 )
+from casecap.bun_action_timeouts import ast_answers as ast_answers_alone
 from casecap.capture_bun_registrations_test import write_build_events
 from casecap.registrations import Unknown, UnresolvedCallbacks, compare_target, source_positions, valid_receipt
+
+
+def setUpModule():
+    serve_ast_answers()
 
 
 _DEPLOYS_PATH = "packages/activity/server/surfaces/overview/deploys.test.ts"
@@ -46,6 +53,31 @@ class BunActionTimeoutTest(TestCase):
 
     def parse(self, sources):
         return parse_sources(sources, self.compiler())
+
+    def test_the_ast_server_answers_as_the_script_run_alone(self):
+        """Every other batch of this module goes to the server that setUpModule starts. This control runs
+        the script alone as well and fails when the two answers differ."""
+        self.assertIsInstance(bun_action_timeouts.ast_answers, AstServers)
+        compiler = self.compiler()
+        entry = "pkg/entry.test.ts"
+        text = ('import { beforeAll, describe, setDefaultTimeout, test } from "bun:test";\n'
+                'import { rows } from "./relay";\nsetDefaultTimeout(20_000);\nbeforeAll(setup, 20_000);\n'
+                'describe("scope", () => {\n  test.skipIf(!rows)("row", async () => {\n'
+                '    await Bun.file("./rows.json").json();\n  }, 5_000);\n});\n')
+        files = {
+            entry: text,
+            "pkg/relay.ts": 'export { rows } from "./data";\n',
+            "pkg/data.ts": 'export const rows = await Bun.file("./rows.json").json();\n',
+        }
+        scan = {"base": [entry, text, [[3, 1], [4, 1]]], "head": [entry, text.replace("20_000", "19_999"), []]}
+        for batch, ownership in ((scan, False), ({path: [path, source] for path, source in files.items()}, True)):
+            with self.subTest(ownership=ownership):
+                alone = ast_answers_alone(compiler, batch, ownership=ownership)
+                self.assertEqual(alone.keys(), batch.keys())
+                self.assertEqual(bun_action_timeouts.ast_answers(compiler, batch, ownership=ownership), alone)
+        with self.assertRaises(subprocess.CalledProcessError):
+            bun_action_timeouts.ast_answers(compiler, {"broken": 1})
+        self.assertEqual(bun_action_timeouts.ast_answers(compiler, scan), ast_answers_alone(compiler, scan))
 
     def test_literal_body_edit_keeps_its_site_across_other_input_changes(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"

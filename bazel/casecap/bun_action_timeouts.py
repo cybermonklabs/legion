@@ -94,14 +94,17 @@ def preload_paths(directory, words, files, exports):
     return tuple(dict.fromkeys(paths))
 
 
+def ast_answers(compiler, batch, ownership=False):
+    """Run the syntax-tree script over one batch of [file, text] or [file, text, positions] inputs."""
+    return json.loads(subprocess.check_output(
+        ["node", str(CHECKER / "bun-action-timeout-ast.cjs"), str(compiler),
+         *(["--ownership-inputs"] if ownership else [])],
+        input=json.dumps(batch), text=True,
+    ))
+
+
 def parse_sources(sources, compiler):
-    if not sources:
-        return {}
-    raw = subprocess.check_output(
-        ["node", str(CHECKER / "bun-action-timeout-ast.cjs"), str(compiler)],
-        input=json.dumps(sources), text=True,
-    )
-    return json.loads(raw)
+    return ast_answers(compiler, sources) if sources else {}
 
 
 def syntax_inputs(old_files, old, head, *, positions=None):
@@ -329,11 +332,7 @@ class OwnershipSources:
             batch = {path: [path, text] for path, text in files.items()}
             self.cache.update(dict.fromkeys(missing))
             if batch:
-                output = subprocess.check_output(
-                    ["node", str(CHECKER / "bun-action-timeout-ast.cjs"), str(self.compiler), "--ownership-inputs"],
-                    input=json.dumps(batch), text=True,
-                )
-                self.cache.update(json.loads(output))
+                self.cache.update(ast_answers(self.compiler, batch, ownership=True))
         return {path: self.cache[path] for path in paths}
 
     def module_paths(self, importer, specifier, declared):
