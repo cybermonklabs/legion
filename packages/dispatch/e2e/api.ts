@@ -436,7 +436,7 @@ export function putProjectAccessPerson(project: string, email: string, options: 
 }
 
 export async function mintAgentToken(name: string, login: string): Promise<string> {
-  const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
+  const minted = await post("/api/v2/me/agent-tokens", { body: { name } }, { login });
   return minted.token;
 }
 
