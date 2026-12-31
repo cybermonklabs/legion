@@ -70,7 +70,7 @@ func requirePageStillOpen(t *testing.T, p *statusFramePage) {
 	statuses := len(p.statuses)
 	probe := newDocumentCopy()
 	testcleanup.Add(t, probe.Destroy)
-	m := probe.GetMap("page-check-barrier")
+	m := probe.GetMap(marksMapName)
 	update := docspeer.Transact(probe, func(tx *crdt.Transaction) { m.Set(tx, "barrier", true) })
 	p.sendSync(ygsync.EncodeUpdate(update))
 	p.readUntil("page's barrier answer", func() bool { return len(p.statuses) > statuses })
