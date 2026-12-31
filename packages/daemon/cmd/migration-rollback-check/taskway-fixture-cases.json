@@ -1,0 +1,11 @@
+{
+  "//packages/daemon/cmd/migration-rollback-check:migration-rollback-check_test": [
+    "TestEachShippedRecordMatchesItsMigrationAtThisCommit",
+    "TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record",
+    "TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_version",
+    "TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path",
+    "TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_SHA-256",
+    "TestEachShippedRecordAcceptsEachOfItsFindingsOnce",
+    "TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord"
+  ]
+}
