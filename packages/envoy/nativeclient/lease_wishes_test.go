@@ -93,8 +93,10 @@ func TestLeaseK21EighthALookFromBeforeTheLastWordEndsNoForce(t *testing.T) {
 	if call := h.tried(claim).call; call.mode != "hard" || call.seen != 2 {
 		t.Errorf("the claim goes as %+v", call)
 	}
-	h.answered(claim, leaseHeldAnswer(3), scriptTime(11.5))
-	h.heardLast(heardHeld, leaseHolder{})
+	out := h.answered(claim, leaseHeldAnswer(3), scriptTime(11.5))
+	if len(out.words) != 1 || out.words[0].kind != heardHeld || out.epoch != 3 {
+		t.Errorf("the claim takes the role from B, and out comes %+v", out)
+	}
 }
 
 func TestLeaseK21NinthTheRoleWasAwayForASecond(t *testing.T) {
@@ -505,15 +507,18 @@ func TestLeaseK22SixthALaterTryWithoutAnAnswerKeepsNoWishOpen(t *testing.T) {
 	}
 }
 
-func TestLeaseRule8ADoneThatIsOlderThanALowerEpochBringsALook(t *testing.T) {
+func TestLeaseRule8ALowerEpochBesideADoneIsGivenBack(t *testing.T) {
 	h := newHeldLease(t, 2)
 	h.letsGo(false, scriptTime(1000))
 	release := h.goesAt(1000, "release")
 	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(1001)), leaseOf(leaseMine, 1), scriptTime(1001.25))
 	h.answered(release, leaseAnswer{result: "done"}, scriptTime(1002))
-	h.answered(h.goesAt(1002, "read"), leaseOf(leaseMine, 1), scriptTime(1002.25))
-	if call := h.tried(h.goesAt(1002.25, "release")).call; call.epoch != 1 {
-		t.Errorf("the release names %d", call.epoch)
+	for beat := 1080.0; beat < 1422; beat += 90 {
+		h.beats(scriptTime(beat))
+		h.servesUntil(beat, beat+1, map[string]leaseAnswer{"read": leaseOf(leaseMine, 1), "release": {result: "done"}})
+	}
+	if release := h.latest("release"); release.call.epoch != 1 {
+		t.Errorf("seven minutes later the last release names %d", release.call.epoch)
 	}
 }
 
@@ -1447,12 +1452,12 @@ func TestLeaseAWaitLeavesTheWishToATryThatNoReadHasSettled(t *testing.T) {
 	}
 }
 
-func TestLeaseALookThatCrossesWithTheReleaseIsNotTheLast(t *testing.T) {
+func TestLeaseTheSlowLookFindsWhatALookBesideTheReleaseMissed(t *testing.T) {
 	playLeaseScripts(t, []leaseScript{
-		{"X1 a restore between the release and the last look", "held", 90, "release@714-715 lost, release@719-722 answers +1.2, read@720 answers +3", "3 save, 714.9 host release, 719.97 restored", 1300, "held@1", "", "", "release 3"},
-		{"X2 the same with a hand-back", "held", 90, "release@714-715 lost, release@719-722 answers +1.2, read@720 answers +3", "3 save, 714.9 host back, 719.97 restored", 1300, "held@1", "me", "", "release 3"},
-		{"X3 the lease is gone, and the restore brings it back", "held", 90, "release@714-715 lost, release@719-722 answers +1.2, read@720 answers +3", "3 save, 710 gone, 714.9 host release, 719.97 restored", 1300, "held@1", "", "", "release 3"},
-		{"X4 the look was served before the release", "held", 90, "release@714-715 lost, release@719-722 arrives +0.5 answers +1.2, read@720 answers +3", "714.9 host release", 1300, "held@1", "", "", "exactly release 2"},
+		{"X1 a restore between the release and the last look", "held", 90, "release@714-715 lost, release@719-722 answers +1.2, read@720 answers +3", "3 save, 714.9 host release, 719.97 restored", 1500, "held@1", "", "", "release 3"},
+		{"X2 the same with a hand-back", "held", 90, "release@714-715 lost, release@719-722 answers +1.2, read@720 answers +3", "3 save, 714.9 host back, 719.97 restored", 1500, "held@1", "me", "", "release 3"},
+		{"X3 the lease is gone, and the restore brings it back", "held", 90, "release@714-715 lost, release@719-722 answers +1.2, read@720 answers +3", "3 save, 710 gone, 714.9 host release, 719.97 restored", 1500, "held@1", "", "", "release 3"},
+		{"X4 the look was served before the release", "held", 90, "release@714-715 lost, release@719-722 arrives +0.5 answers +1.2, read@720 answers +3", "714.9 host release", 1500, "held@1", "", "", "exactly release 2"},
 		{"X5 hours after the last claim", "held", 90, "release@7194-7195 lost, release@7199-7202 answers +1.2, read@7200 answers +3", "3 save, 7194.9 host release, 7199.97 restored", 8000, "held@1", "", "", "release 3"},
 	})
 	for _, word := range []string{"release", "back"} {
@@ -1460,11 +1465,16 @@ func TestLeaseALookThatCrossesWithTheReleaseIsNotTheLast(t *testing.T) {
 			for restored := 718.9; restored < 721.5; restored += 0.25 {
 				for _, late := range []string{"", ", release@719-722 answers +1.2", ", release@719-722 answers +3.5"} {
 					for _, look := range []string{"read@720 answers +0.4", "read@720 answers +2", "read@720 answers +4"} {
-						s := leaseScript{starts: "held", beats: 90, calls: "release@713-716 lost, " + look + late, steps: fmt.Sprintf("3 save, %g host %s, %g restored", let, word, restored), until: 1300}
+						s := leaseScript{starts: "held", beats: 90, calls: "release@713-716 lost, " + look + late, steps: fmt.Sprintf("3 save, %g host %s, %g restored", let, word, restored), until: restored + 420}
 						p := playLeaseScript(t, s, 0)
-						looked := p.sentAt["read"][len(p.sentAt["read"])-1]
-						if p.isMine() && !p.held.handedBack && looked.Add(scriptLag).After(scriptTime(restored)) {
-							t.Fatalf("the role stays held: %+v\n%s", s, strings.Join(p.trace, "\n"))
+						if p.isMine() && !p.held.handedBack {
+							t.Fatalf("the role stays held for seven minutes: %+v\n%s", s, strings.Join(p.trace, "\n"))
+						}
+						if mode := map[string]string{"release": "release", "back": "hand_back"}[word]; slices.ContainsFunc(p.modes, func(m string) bool { return m != mode }) {
+							t.Fatalf("the role is given up by %v, not by %s: %+v", p.modes, mode, s)
+						}
+						if !slices.Equal(p.heard, []string{"held"}) {
+							t.Fatalf("the host has let the role go, and it hears %q: %+v", p.heard, s)
 						}
 					}
 				}
@@ -1630,31 +1640,6 @@ func TestLeaseAHandBackCountsAgainstAReadWithoutIt(t *testing.T) {
 	}
 }
 
-func TestLeaseOnlyALookFromBehindTheReleaseBringsOneMore(t *testing.T) {
-	for _, isBehind := range []bool{false, true} {
-		for _, isSecond := range []bool{false, true} {
-			h := newHeldLease(t, 1)
-			look, release := uint64(0), uint64(0)
-			if !isBehind {
-				look = h.sent(leaseCall{verb: "read"}, 0, scriptTime(7.7))
-			}
-			h.letsGo(false, scriptTime(7.7))
-			release = h.goesAt(12.7, "release")
-			if isBehind {
-				look = h.sent(leaseCall{verb: "read"}, 0, scriptTime(12.72))
-			}
-			h.answered(release, leaseAnswer{result: "done"}, scriptTime(12.75))
-			if isSecond {
-				h.sent(leaseCall{verb: "read"}, 0, scriptTime(13.64))
-			}
-			h.answered(look, leaseOf(leaseMine, 1), scriptTime(14.6))
-			if due := h.dueAt(14.6); (due.call.verb == "read") != isBehind {
-				t.Errorf("the look went out behind the release %v, another one is out %v: %+v goes at once", isBehind, isSecond, due.call)
-			}
-		}
-	}
-}
-
 func TestLeaseALaterReadThatSaysNobodyLeavesTheClaimsOut(t *testing.T) {
 	for _, isLater := range []bool{true, false} {
 		h := newLeaseHand(t)
@@ -1703,8 +1688,8 @@ func TestLeaseNobodyAloneEndsNoWish(t *testing.T) {
 func TestLeaseALookGoesBehindADenialToo(t *testing.T) {
 	const before = "3 save, 5 B takes, 6 push, 8 free, 9 host claim, "
 	playLeaseScripts(t, []leaseScript{
-		{"X6 the role is not allowed, and a restore comes before its release", "held", 90, "release@1200-1201 arrives 1203", before + "1200 page not_allowed, 1202 restored", 1600, "held@1, lost B@6.3, held@9.2, not_allowed@1200", "", "", "release 2"},
-		{"X7 a look behind the slow release names the older epoch", "held", 90, "release@1250-1251 arrives 1251 answers +12, release@1254-1257 lost", before + "1250 page not_allowed, 1258 restored", 1600, "held@1, lost B@6.3, held@9.2, not_allowed@1250", "", "", "release 3"},
+		{"X6 the role is not allowed, and a restore comes before its release", "held", 90, "release@1200-1201 arrives 1203", before + "1200 page not_allowed, 1202 restored", 1750, "held@1, lost B@6.3, held@9.2, not_allowed@1200", "", "", "release 2"},
+		{"X7 a look behind the slow release names the older epoch", "held", 90, "release@1250-1251 arrives 1251 answers +12, release@1254-1257 lost", before + "1250 page not_allowed, 1258 restored", 1750, "held@1, lost B@6.3, held@9.2, not_allowed@1250", "", "", "release 3"},
 	})
 }
 
@@ -1930,4 +1915,149 @@ func TestLeaseALeaseThatGoesBackToAnOlderValue(t *testing.T) {
 		{"B it goes back twice, and the first release is lost", "held", 90, "release@95-97 lost", two, 400, heard + ", lost@101, held@400", "me", "", ""},
 		{"B it goes back twice, and the answers to the releases are lost", "held", 90, "release@95-106 unheard", two, 400, heard + ", lost@101, held@400", "me", "", ""},
 	})
+}
+
+func TestLeaseALookTellsThatALostRoleIsPending(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(0))
+	older := h.goesAt(0, "claim")
+	h.claim(false, scriptTime(1))
+	claim := h.goesAt(5, "claim")
+	h.answered(older, leaseHeldAnswer(1), scriptTime(5.25))
+	h.answered(claim, refusalBy(leasePast), scriptTime(5.5))
+	h.endsAt(5.75, "superseded")
+	h.goesAt(5.75, "read")
+	h.waited(scriptTime(10.75))
+	h.heardLast(heardLost, leaseHolder{})
+	if !h.isWishOpen() {
+		t.Fatal("the loss of the old hold ends the wish")
+	}
+	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(90)), leaseOf(leasePast, 2), scriptTime(90.25))
+	h.heardLast(heardPending, leasePast)
+}
+
+func TestLeaseAnOvertakenForceRefusedWithoutANameGoesOnSoftly(t *testing.T) {
+	for _, isNamed := range []bool{false, true} {
+		h := newLeaseHand(t)
+		h.claim(true, scriptTime(0))
+		first := h.goesAt(0, "read")
+		h.claim(true, scriptTime(1))
+		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(1)), leaseOf(leaseC, 1), scriptTime(1.25))
+		force := h.goesAt(1.25, "claim")
+		h.answered(first, leaseOf(leaseB, 2), scriptTime(6.25))
+		if isNamed {
+			h.answered(force, refusalBy(leaseB), scriptTime(6.5))
+			h.heardLast(heardLost, leaseB)
+			h.noClaimFrom(6.5)
+			continue
+		}
+		h.answered(force, refusalBy(leaseHolder{}), scriptTime(6.5))
+		if call := h.callAt(6.5, "claim"); call.mode != "soft" || call.word != h.word.number {
+			t.Fatalf("behind the refusal %+v goes", call)
+		}
+	}
+}
+
+func TestLeaseTheLastSessionIsPendingOnceTheRoleWasHeld(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.previous = leaseLast.session
+	h.endsAt(10, "superseded")
+	h.answered(h.goesAt(10, "read"), leaseOf(leaseLast, 2), scriptTime(10.25))
+	h.heardLast(heardLost, leaseLast)
+	h.claim(false, scriptTime(20))
+	h.answered(h.goesAt(20, "claim"), refusalAway(leaseLast, false), scriptTime(20.25))
+	h.heardLast(heardPending, leaseLast)
+	h.nextClaimAt(20.25, 25.25)
+}
+
+func TestLeaseARoleThatNobodyWantsIsLookedAtEachFiveMinutes(t *testing.T) {
+	for _, c := range []struct {
+		name, calls, steps, heard string
+		at                        []float64
+	}{
+		{"let go", "", "5 host release", "held", []float64{1080, 1440, 1800}},
+		{"handed back", "", "5 host back", "held", []float64{1080, 1440, 1800}},
+		{"lost, and the holder changes", "", "5 B takes, 5 push, 1000 C takes, 1300 D takes", "held lost B", []float64{1080, 1440, 1800}},
+		{"denied", "", "5 page not_allowed, 1000 C takes", "held not_allowed", []float64{1080, 1440, 1800}},
+		{"the look says that the role is denied", "", "5 host release, 6 B takes, 800 hides", "held", []float64{1080, 1440, 1800}},
+		{"a look has no answer", "read@1080-1180 lost", "5 host release", "held", []float64{1080, 1170, 1260, 1620}},
+		{"a look has to wait", "read@1080 waits 100", "5 host release", "held", []float64{1080, 1180.1, 1530, 1890}},
+		{"the host asks again", "", "5 host release, 900 host claim, 1300 host release", "held held", nil},
+	} {
+		p := playLeaseScript(t, leaseScript{starts: "held", beats: 90, calls: c.calls, steps: c.steps, until: 1900}, 0)
+		if got := strings.Join(p.heard, " "); got != c.heard {
+			t.Errorf("%s: the host hears %q", c.name, got)
+		}
+		var at []float64
+		for _, went := range p.sentAt["read"] {
+			if seconds := went.Sub(leaseStart).Seconds(); seconds > 721 {
+				at = append(at, seconds)
+			}
+		}
+		if c.at != nil && !slices.Equal(at, c.at) {
+			t.Errorf("%s: the looks go at %v, not at %v", c.name, at, c.at)
+		}
+	}
+	h := newLeaseHand(t)
+	h.beats(scriptTime(5000))
+	if due := h.dueAt(5000); due.call.verb != "" {
+		t.Errorf("a role that was never claimed is looked at: %+v", due.call)
+	}
+}
+
+func TestLeaseAnOlderLeaseIsGivenBackWheneverItComes(t *testing.T) {
+	for name, how := range map[string]string{
+		"let go": "%g host release", "handed back": "%g host back", "denied": "%g page not_allowed", "lost": "%g C takes, %[1]g push",
+	} {
+		for _, before := range []string{"3 save, ", "3 save, 5 B takes, 6 push, 8 free, 9 host claim, "} {
+			for _, at := range []float64{100, 1200} {
+				for _, after := range []float64{0.5, 3, 30, 100, 780, 3600, 10800} {
+					for _, faults := range []string{"", "release@%g-%g answers +6", "release@%g-%g lost", "read@%g-%g lost"} {
+						s := leaseScript{starts: "held", beats: 90, until: at + after + 420}
+						s.steps = before + fmt.Sprintf(how, at) + fmt.Sprintf(", %g restored", at+after)
+						if faults != "" {
+							s.calls = fmt.Sprintf(faults, at-1, at+20)
+						}
+						p := playLeaseScript(t, s, 0)
+						if p.isMine() && !p.held.handedBack {
+							t.Fatalf("%s: the older lease is held seven minutes after it came back: %+v\n%s", name, s, strings.Join(p.trace, "\n"))
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestLeaseALookGoesBehindADenialInItsPlace(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.isNotAllowed(h.changes, scriptTime(10))
+	went := h.goesAll(10)
+	h.answered(went["read"], leaseOf(leaseMine, 1), scriptTime(10.25))
+	if went["release"] == 0 {
+		went = h.goesAll(10.25)
+	}
+	h.answered(went["release"], leaseAnswer{result: "superseded"}, scriptTime(10.5))
+	at := scriptTime(10.5)
+	if due := h.next(at, leaseMail{}); due.call.verb == "" && !due.at.IsZero() {
+		at = due.at
+	}
+	if due := h.next(at, leaseMail{}); due.call.verb != "read" || at.After(scriptTime(16)) {
+		t.Errorf("the epoch is superseded, and at %v %+v goes to ask who has the role", at.Sub(leaseStart), due.call)
+	}
+}
+
+func TestLeaseALostRoleIsPendingWithTheReadThatNamesTheProcess(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(false, scriptTime(10))
+	h.goesAt(10, "claim")
+	h.endsAt(11, "superseded")
+	h.goesAt(11, "read")
+	h.waited(scriptTime(16))
+	h.heardLast(heardLost, leaseHolder{})
+	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(17)), leaseOf(leasePast, 2), scriptTime(17.25))
+	h.heardLast(heardPending, leasePast)
+	if !h.isWishOpen() {
+		t.Error("another process of the session ends the wish")
+	}
 }

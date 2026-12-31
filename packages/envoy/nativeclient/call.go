@@ -88,7 +88,7 @@ func (h *holder) send(c *call, now time.Time) {
 	h.noteTry(c.key, now)
 	c.went, c.link, c.epoch, c.rights = now, h.link, epoch, h.lease.rightsNumber()
 	if c == h.reading {
-		h.pushedNow = false
+		h.pushedNow, h.readAt = false, now
 	}
 	c.tries++
 	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost*4/5))
@@ -205,8 +205,16 @@ func (h *holder) newRead(now time.Time) *call {
 		h.forget(c)
 		switch result {
 		case native.RoleCatchupResultPage:
-			if at := time.UnixMilli(int64(page.GapAt)); page.GapAt != 0 && at.After(h.savedGap) && !c.over {
-				h.row.owes(Item{Role: h.role, Gap: at}, after)
+			isNew := page.GapAt != 0 && !c.over && h.showsGap(page.GapAt)
+			if isNew {
+				h.row.owes(Item{Role: h.role, Gap: time.UnixMilli(int64(page.GapAt))}, after)
+			}
+			if isNew && !c.stale {
+				h.row.numbersAnew(after != 0)
+				if after != 0 {
+					h.dropsPage(now)
+					return
+				}
 			}
 			if !c.stale {
 				h.page(page, after, anew)
@@ -218,6 +226,17 @@ func (h *holder) newRead(now time.Time) *call {
 		}
 	}
 	return c
+}
+
+const mostShownGaps = 8
+
+func (h *holder) showsGap(at uint64) (isNew bool) {
+	i := slices.Index(h.shownGaps, at)
+	if isNew = i < 0; !isNew {
+		h.shownGaps = slices.Delete(h.shownGaps, i, i+1)
+	}
+	h.shownGaps = append(h.shownGaps[max(0, len(h.shownGaps)+1-mostShownGaps):], at)
+	return isNew
 }
 
 func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) *call {
