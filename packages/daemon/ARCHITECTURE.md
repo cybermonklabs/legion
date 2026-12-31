@@ -47,11 +47,15 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A saved report goes to the daemon as its file has it, again and again until it has a final answer.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
   The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
-  The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+  After ten minutes without Dispatch's confirmation of the pull request identity, the daemon queues one architect notice for the saved report, unless Dispatch has retired that launch or holds a standing receipt for it.
+  The notice has the kind `message-refused`, because [`record.DecodeOutboxPayload`](internal/record/outbox.go) of an older daemon refuses a row of a kind that it does not know.
+
+- The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
-  The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
+
+- The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
   The daemon refuses such a file.
   It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
