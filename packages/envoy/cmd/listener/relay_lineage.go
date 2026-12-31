@@ -80,7 +80,7 @@ func (m *sessionRelays) followLeaseOf(l *lease) {
 	if m == nil || m.capture == nil || l == nil {
 		return
 	}
-	l.awaitRelaysBeforeRelease(m.termEnded)
+	l.awaitRelaysBeforeRelease(m.termEnded, m.fenceRelays)
 	go func() {
 		tick := time.NewTicker(leaseStandbyPoll)
 		defer tick.Stop()
@@ -177,4 +177,8 @@ func (m *sessionRelays) termEnded(ctx context.Context) bool {
 		}
 	}
 	return m.runs.wait(ctx)
+}
+
+func (m *sessionRelays) fenceRelays() int {
+	return m.delivery.consumers.StopPulls()
 }

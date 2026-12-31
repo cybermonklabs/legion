@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,4 +60,25 @@ func TestTheRelaysStopClosesTheirCapture(t *testing.T) {
 	if sub.IsValid() || held != 0 {
 		t.Fatalf("after the relays' stop the capture's subscription is valid %v and it holds %d consumers; want none", sub.IsValid(), held)
 	}
+}
+
+func TestTheRelaysPullAgainInATermAfterAReleaseStoppedTheirPulls(t *testing.T) {
+	t.Parallel()
+	rig, _, _, _ := stopRig(t, "ses_term_again_", func(*sessionRelays) {})
+	ctx := testwait.Context(t)
+	consumers := rig.relays.delivery.consumers
+	rig.relays.setOwned(false)
+	rig.relays.fenceRelays()
+	if refused, err := consumers.Pull(ctx, "ses_term_again", "s-ses_term_again"); !errors.Is(err, bus.ErrSessionPullStopped) {
+		if refused != nil {
+			refused.Stop()
+		}
+		t.Fatalf("a pull after the release stopped the relays' pulls = %v, want %v", err, bus.ErrSessionPullStopped)
+	}
+	rig.relays.setOwned(true)
+	pull, err := consumers.Pull(ctx, "ses_term_again", "s-ses_term_again")
+	if err != nil {
+		t.Fatalf("a pull in the relays' next term: %v, want it sent", err)
+	}
+	pull.Stop()
 }

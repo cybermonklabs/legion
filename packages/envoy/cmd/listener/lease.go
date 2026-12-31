@@ -177,6 +177,7 @@ type lease struct {
 	relayInbox     string
 	giveUpTerm     uint64
 	relaysStopped  func(context.Context) bool
+	relaysFence    func() int
 	receiveUp      func() bool
 	reopen         func(context.Context) (bus.KeyValue, error)
 	disconnect     func()
@@ -396,7 +397,8 @@ func (l *lease) wake() {
 // had run out leaves it unsettled. No write outlives ctx: once it has ended Release returns its error,
 // and a standby takes the record as an expired one. The write has listenerStateRequestWait from the
 // end of the wait for the relays, inside ctx: the graceful stop's share (handBackReleaseWait) leaves
-// it handBackReleaseWait-leaseRelaysStopWait at least, since handBackMax has no room for more.
+// it handBackReleaseWait-leaseRelaysStopWait at least, since handBackMax has no room for more. Relays
+// that outlast that wait have their pulls stopped before the write (awaitRelaysBeforeRelease).
 func (l *lease) Release(ctx context.Context) error {
 	l.mu.Lock()
 	stop, done := l.stop, l.done
@@ -468,9 +470,9 @@ func (l *lease) clearDrained(ctx context.Context) error {
 	return nil
 }
 
-func (l *lease) awaitRelaysBeforeRelease(stopped func(context.Context) bool) {
+func (l *lease) awaitRelaysBeforeRelease(stopped func(context.Context) bool, fence func() int) {
 	l.mu.Lock()
-	l.relaysStopped = stopped
+	l.relaysStopped, l.relaysFence = stopped, fence
 	l.mu.Unlock()
 }
 
@@ -486,7 +488,7 @@ func (l *lease) letGo(waitCtx context.Context, receiveLost bool, call func() (co
 		l.releasedRev = 0
 	}
 	l.held, l.validUntil = false, time.Time{}
-	relaysStopped := l.relaysStopped
+	relaysStopped, relaysFence := l.relaysStopped, l.relaysFence
 	l.mu.Unlock()
 	if wasHeld {
 		l.signal()
@@ -499,7 +501,9 @@ func (l *lease) letGo(waitCtx context.Context, receiveLost bool, call func() (co
 		stopped := relaysStopped(bounded)
 		cancel()
 		if !stopped {
-			l.logger.Warn("listener lease released while its session relays still ran", slog.String("lease", l.key))
+			fenced := relaysFence()
+			l.logger.Warn("listener lease's session relays still ran after the wait for them; their pulls were stopped before the record was written released",
+				slog.String("lease", l.key), slog.Int("pulls_stopped", fenced))
 		}
 	}
 	ctx, cancel := call()

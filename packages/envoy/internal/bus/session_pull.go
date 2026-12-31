@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -48,10 +49,13 @@ var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard n
 
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost with its connection")
 
+var ErrSessionPullStopped = errors.New("bus: the session consumer's pulls were stopped (SessionConsumers.StopPulls), so it sends no more pull requests")
+
 var errSessionPullLateConfirmation = errors.New("the inbox drain was not confirmed before nats.go's initial flush bound")
 
 type SessionPull struct {
 	watch                        connWatch
+	consumers                    *SessionConsumers
 	sub                          *nats.Subscription
 	sessionID, name, next, inbox string
 	lineage                      string
@@ -80,9 +84,9 @@ type SessionPull struct {
 	waiting     int
 	answered    bool
 	looked      SessionLook
-	seeded      uint64
-	received    uint64
 	reply       string
+	handled     atomic.Int64
+	stopped     atomic.Bool
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -215,20 +219,24 @@ func PullDeferred() PullOption {
 
 // Adopt begins a pull that PullDeferred started before the restart that answered start kept its
 // consumer. The pull hands on copies, those of the deliveries the restart held (start.HeldThrough)
-// first, drops every other delivery it received of a consumer sequence the restart read
-// (start.ReadDelivered), as one an earlier pull handed on, and asks for the messages the restart put
-// back (start.Requeued), or for one. A later delivery of a message it handed on a copy of, which the
-// server makes once the message's ack wait passes or a relay gives it back, it hands on again, as
-// the server's redelivery of any message: the session drops a message it already has by its id. A
-// delivery whose consumer sequence does not rise past the last the pull received is of a consumer
-// made again: from it on, the pull drops none. Once a status of the pull's own request comes, which
-// the server sends after every delivery it made before the restart's read, the sequence the restart
-// read counts as received.
+// first, and asks for the messages the restart put back (start.Requeued), or for one. It first
+// reads what its connection holds, and of the deliveries it received until then it drops each of a
+// consumer sequence the restart read (start.ReadDelivered), as one an earlier pull handed on or one
+// the restart put back, but only where a read of the consumer after them finds the one the restart
+// read, created at start.CreatedAt: a consumer made again under the same name delivers from
+// consumer sequence 1 again, messages the restart never read. It drops no delivery it receives
+// later. A later delivery of a message it handed on a copy of, which the server makes once the
+// message's ack wait passes or a relay gives it back, it hands on again, as the server's
+// redelivery of any message: the session drops a message it already has by its id.
 func (p *SessionPull) Adopt(ctx context.Context, start SessionConsumerStart, copies []*nats.Msg) error {
 	if start.HeldThrough == 0 {
 		copies = nil
 	}
-	p.seed(copies, max(start.HeldThrough, start.ReadDelivered))
+	read, through, err := p.restartRead(ctx, start)
+	if err != nil {
+		return err
+	}
+	p.seed(copies, start.HeldThrough, read, through)
 	return p.begin(ctx, start.Requeued)
 }
 
@@ -237,27 +245,89 @@ func (p *SessionPull) begin(ctx context.Context, requeued int) error {
 	return p.pull(ctx)
 }
 
-func (p *SessionPull) seed(msgs []*nats.Msg, through uint64) {
+func (p *SessionPull) restartRead(ctx context.Context, start SessionConsumerStart) (read int, through uint64, err error) {
+	through = max(start.HeldThrough, start.ReadDelivered)
+	if through == 0 {
+		return 0, 0, nil
+	}
+	if err := p.readQueued(ctx); err != nil {
+		return 0, 0, err
+	}
+	p.mu.Lock()
+	read = len(p.queue)
+	judged := slices.ContainsFunc(p.queue, func(msg *nats.Msg) bool { return deliveredThrough(msg, through) })
+	p.mu.Unlock()
+	if !judged {
+		return 0, 0, nil
+	}
+	reading, cancel := context.WithTimeout(ctx, SessionConsumerCallTimeout)
+	defer cancel()
+	info, err := p.consumers.info(reading, p.name)
+	switch {
+	case errors.Is(err, ErrSessionConsumerNotFound):
+		return 0, 0, nil
+	case err != nil:
+		return 0, 0, fmt.Errorf("bus: the adoption of consumer %q could not read it again to judge the deliveries its restart read: %w", p.name, err)
+	case !info.Created.Equal(start.CreatedAt):
+		return 0, 0, nil
+	}
+	return read, through, nil
+}
+
+func (p *SessionPull) readQueued(ctx context.Context) error {
+	bounded, cancel := context.WithTimeout(ctx, flushWait)
+	defer cancel()
+	if err := p.watch.conn.FlushWithContext(bounded); err != nil {
+		return fmt.Errorf("bus: the pull of consumer %q could not read what reached its connection before its adoption: %w", p.name, err)
+	}
+	tick := time.NewTicker(sessionPullDrainPoll)
+	defer tick.Stop()
+	for {
+		pending, _, err := p.sub.Pending()
+		if err != nil {
+			return fmt.Errorf("bus: the inbox subscription of the pull of consumer %q ended before its adoption: %w", p.name, err)
+		}
+		delivered, err := p.sub.Delivered()
+		if err != nil {
+			return fmt.Errorf("bus: the inbox subscription of the pull of consumer %q ended before its adoption: %w", p.name, err)
+		}
+		if pending == 0 && delivered == p.handled.Load() {
+			return nil
+		}
+		select {
+		case <-bounded.Done():
+			return fmt.Errorf("bus: the pull of consumer %q had not handled what reached its connection before its adoption: %w", p.name, bounded.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+func deliveredThrough(msg *nats.Msg, through uint64) bool {
+	if status, _ := pullStatus(msg); status != "" {
+		return false
+	}
+	meta, err := msg.Metadata()
+	return err == nil && meta.Sequence.Consumer <= through
+}
+
+func (p *SessionPull) seed(msgs []*nats.Msg, held uint64, read int, through uint64) {
 	p.mu.Lock()
 	copied := map[uint64]bool{}
 	var front []sequencedMsg
 	for _, msg := range msgs {
-		if meta, own := p.own.Of(msg); own && meta.Sequence.Consumer <= through && !copied[meta.Sequence.Stream] {
+		if meta, own := p.own.Of(msg); own && meta.Sequence.Consumer <= held && !copied[meta.Sequence.Stream] {
 			copied[meta.Sequence.Stream] = true
 			front = append(front, sequencedMsg{meta.Sequence.Stream, &nats.Msg{Subject: msg.Subject, Reply: msg.Reply, Header: msg.Header, Data: msg.Data, Sub: p.sub}})
 		}
 	}
 	slices.SortFunc(front, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
-	p.seeded = max(p.seeded, through)
 	queue := make([]*nats.Msg, 0, len(front)+len(p.queue))
 	for _, msg := range front {
 		queue = append(queue, msg.msg)
 	}
-	for _, msg := range p.queue {
-		if status, _ := pullStatus(msg); status == "" {
-			if meta, err := msg.Metadata(); err == nil && meta.Sequence.Consumer <= p.seeded {
-				continue
-			}
+	for index, msg := range p.queue {
+		if index < read && deliveredThrough(msg, through) {
+			continue
 		}
 		queue = append(queue, msg)
 	}
@@ -271,7 +341,8 @@ func (p *SessionPull) seed(msgs []*nats.Msg, through uint64) {
 // its first unread message. Once the session answered a frame of the pull (FrameSent, FrameAnswered),
 // each request asks for sessionPullBatch messages. Until then the pull sends no request while a
 // frame waits for its answer, asks for twice as many after a request that was filled, and for as
-// many again after one that ran out.
+// many again after one that ran out. After StopPulls, and until AllowPulls, it fails with
+// ErrSessionPullStopped.
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, options ...PullOption) (*SessionPull, error) {
 	if !consumerNameToken(name) {
 		return nil, fmt.Errorf("%w: consumer %q", ErrNoSessionConsumerName, name)
@@ -288,7 +359,7 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 	flushEnded, drainBegun, observer, beforeNextPull := s.flushEnded, s.drainBegun, s.pullObserver, s.beforeNextPull
 	s.pendingMu.Unlock()
 	p := &SessionPull{
-		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
+		watch: watch, consumers: s, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		request: sessionPullRequest{Batch: 1, Expires: s.pullExpires, Heartbeat: s.pullHeartbeat},
 		logger:  s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
@@ -308,6 +379,10 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
 	}
+	if !s.trackPull(p) {
+		_ = p.sub.Unsubscribe()
+		return nil, fmt.Errorf("%w: consumer %q", ErrSessionPullStopped, name)
+	}
 	if p.deferred {
 		flushCtx, cancel := context.WithTimeout(ctx, flushWait)
 		defer cancel()
@@ -325,11 +400,10 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 }
 
 func (p *SessionPull) receive(msg *nats.Msg) {
+	defer p.handled.Add(1)
 	status, _ := pullStatus(msg)
-	var meta *nats.MsgMetadata
 	if status == "" {
-		var own bool
-		if meta, own = p.own.Of(msg); !own {
+		if _, own := p.own.Of(msg); !own {
 			return
 		}
 	}
@@ -340,22 +414,10 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	}
 	p.heard = p.clock.Now()
 	p.heardServer, p.serverHeard = p.heard, true
-	if meta != nil {
-		if meta.Sequence.Consumer <= p.received {
-			p.seeded = 0
-		}
-		p.received = meta.Sequence.Consumer
-	} else if msg.Subject == p.reply {
-		p.received = max(p.received, p.seeded)
-	}
-	switch {
-	case meta != nil && meta.Sequence.Consumer <= p.seeded:
-	case status != pullStatusHeartbeat:
+	if status != pullStatusHeartbeat {
 		p.queue = append(p.queue, msg)
-	default:
-		if look, told := sessionLookOf(msg.Header); told {
-			p.looked = look
-		}
+	} else if look, told := sessionLookOf(msg.Header); told {
+		p.looked = look
 	}
 	p.mu.Unlock()
 	p.wakeNext()
@@ -451,6 +513,9 @@ func (p *SessionPull) pull(ctx context.Context) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if p.stopped.Load() {
+		return fmt.Errorf("%w: consumer %q", ErrSessionPullStopped, p.name)
 	}
 	p.requests++
 	p.mu.Lock()
@@ -647,9 +712,9 @@ func (p *SessionPull) handOn(msg *nats.Msg) (SessionMessage, error) {
 		return SessionMessage{}, err
 	}
 	p.mu.Lock()
-	seeded := next.ConsumerSeq <= p.seeded
+	own := msg.Subject == p.reply
 	p.mu.Unlock()
-	if !seeded && p.remaining > 0 {
+	if own && p.remaining > 0 {
 		if p.remaining--; p.remaining == 0 {
 			p.request.Batch = min(2*p.request.Batch, sessionPullBatch)
 		}
@@ -669,6 +734,8 @@ func (p *SessionPull) holdsDelivery() bool {
 }
 
 func (p *SessionPull) Stop() {
+	p.stopped.Store(true)
+	p.consumers.forgetPull(p)
 	_ = p.sub.Unsubscribe()
 	if p.watch.conn.IsConnected() {
 		_ = p.watch.conn.FlushTimeout(sessionPullStopFlush)
@@ -815,6 +882,7 @@ func (p *SessionPull) detachEnded(err error) error {
 	}
 	err = p.detachErr
 	p.detachMu.Unlock()
+	p.consumers.forgetPull(p)
 	return err
 }
 
@@ -872,4 +940,56 @@ func ReturnMessages(whose string, ackers []SessionAcker) (int, error) {
 		return returned, fmt.Errorf("bus: %s could not return %d of the messages it held; the first failed with: %w", whose, failed, firstErr)
 	}
 	return returned, nil
+}
+
+func (s *SessionConsumers) trackPull(p *SessionPull) bool {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pullsStopped {
+		return false
+	}
+	if s.pulls == nil {
+		s.pulls = map[*SessionPull]struct{}{}
+	}
+	s.pulls[p] = struct{}{}
+	return true
+}
+
+func (s *SessionConsumers) forgetPull(p *SessionPull) {
+	if s == nil {
+		return
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	delete(s.pulls, p)
+}
+
+// StopPulls stops each pull of the consumers that was neither stopped nor detached (Pull,
+// SessionPull.Stop, SessionPull.Detach), and answers how many it stopped: each ends its inbox
+// subscription, so no delivery reaches it, and sends no more pull requests. Each Pull after it
+// fails with ErrSessionPullStopped until AllowPulls.
+func (s *SessionConsumers) StopPulls() int {
+	s.pendingMu.Lock()
+	pulls := s.pulls
+	s.pulls, s.pullsStopped = nil, true
+	s.pendingMu.Unlock()
+	conns := map[*nats.Conn]bool{}
+	for p := range pulls {
+		p.stopped.Store(true)
+		_ = p.sub.Unsubscribe()
+		conns[p.watch.conn] = true
+	}
+	for conn := range conns {
+		if conn.IsConnected() {
+			_ = conn.FlushTimeout(sessionPullStopFlush)
+		}
+	}
+	return len(pulls)
+}
+
+// AllowPulls lets Pull start pulls again after StopPulls.
+func (s *SessionConsumers) AllowPulls() {
+	s.pendingMu.Lock()
+	s.pullsStopped = false
+	s.pendingMu.Unlock()
 }

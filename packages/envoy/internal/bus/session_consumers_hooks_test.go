@@ -332,6 +332,33 @@ func TestAnAdoptingRestartReadsAgainAConsumerWhoseLastDeliveryTrailsItsPendingMe
 	}
 }
 
+func TestAnAdoptingRestartWhoseRereadFindsTheConsumerGoneMakesItAgain(t *testing.T) {
+	t.Parallel()
+	r := newAdoptRig(t, "ses_adopt_reread_gone")
+	ctx := testwait.Context(t)
+	first := publishStored(t, r.owner, r.filters[0], "first")
+	lost := pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+	if err := requireNext(t, lost, first, "the message the lost relay takes").Ack(); err != nil {
+		t.Fatalf("ack the first message: %v", err)
+	}
+	waitForAckPending(t, r.adopter, r.session, 0)
+	var trailed int
+	r.adopter.SetRestartRead(func(info *jetstream.ConsumerInfo) {
+		trailed++
+		info.Delivered.Consumer = info.AckFloor.Consumer - 1
+		if _, err := r.lost.delete(context.Background(), r.name); err != nil {
+			t.Errorf("delete the consumer between the restart's reads: %v", err)
+		}
+	})
+	start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
+	if err != nil || trailed != 1 || !start.Created || start.AdoptedRequests {
+		t.Fatalf("the restart whose first read (%d such) trails its ack floor and whose reread finds the consumer gone = created %v, adopted requests %v (%v); want the consumer made again, adopting nothing",
+			trailed, start.Created, start.AdoptedRequests, err)
+	}
+	second := publishStored(t, r.owner, r.filters[0], "second")
+	requireNext(t, pullSession(t, r.adopter, r.session), second, "the message stored after the restart made the consumer again")
+}
+
 //nolint:paralleltest // every read of the process shares the count of open repeats.
 func TestAConsumerReadEndsWithItsBudgetWhileItsRepeatsAreStuckAtTheirPublish(t *testing.T) {
 	r := newUnansweredRead(t, "ses_repeats_stuck", clocktest.New(time.Now()))

@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The holder's relay inbox lives as long as its lineage: a standby that takes a record of the boot
@@ -134,7 +140,7 @@ func TestALeaseReleaseWaitsForItsRelaysBeforeItWritesTheRecordReleased(t *testin
 			if !a.Holding() {
 				t.Fatalf("lease status = %+v, want it held", a.Status())
 			}
-			var asked, releasedWhenAsked bool
+			var asked, releasedWhenAsked, fenced bool
 			a.awaitRelaysBeforeRelease(func(ctx context.Context) bool {
 				asked = true
 				record, _ := readLease(t, kv)
@@ -143,6 +149,9 @@ func TestALeaseReleaseWaitsForItsRelaysBeforeItWritesTheRecordReleased(t *testin
 					<-ctx.Done()
 				}
 				return row.stops
+			}, func() int {
+				fenced = true
+				return 0
 			})
 			began := time.Now()
 			row.release(a)
@@ -150,6 +159,9 @@ func TestALeaseReleaseWaitsForItsRelaysBeforeItWritesTheRecordReleased(t *testin
 			record, _ := readLease(t, kv)
 			if !asked || releasedWhenAsked || !record.Released {
 				t.Fatalf("relays asked %v, the record released when asked %v, released after %v; want them asked before the record was written released", asked, releasedWhenAsked, record.Released)
+			}
+			if fenced == row.stops {
+				t.Fatalf("relays that stopped %v had their pulls stopped %v, want them stopped only for relays that outlast the wait", row.stops, fenced)
 			}
 			if !row.stops && (took < leaseRelaysStopWait || took > leaseRelaysStopWait+time.Second) {
 				t.Fatalf("the release took %v with relays that did not stop, want it to wait %v for them and no more", took, leaseRelaysStopWait)
@@ -182,11 +194,79 @@ func TestALeaseReleaseFromItsLoopWritesWithinABoundOfItsOwnAfterTheRelays(t *tes
 				<-ctx.Done()
 				time.Sleep(listenerStateRequestWait)
 				return true
-			})
+			}, func() int { return 0 })
 			row.release(a)
 			if record, _ := readLease(t, kv); !record.Released {
 				t.Fatalf("record after a wait for the relays of %v = %+v, want it written released", leaseRelaysStopWait+listenerStateRequestWait, record.leaseFields)
 			}
 		})
+	}
+}
+
+func TestALeaseReleaseStopsThePullsOfRelaysThatOutlastTheWaitBeforeItWritesTheRecordReleased(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	ctx := testwait.Context(t)
+	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	consumers := captureConsumers(t, url)
+	const sessionID = "ses_release_fence"
+	filters := []string{contracts.LegacyAgentSubject(sessionID)}
+	ensured, err := consumers.Ensure(ctx, sessionID, filters, 0)
+	if err != nil {
+		t.Fatalf("ensure the session's consumer: %v", err)
+	}
+	inbox := relayInboxPrefix(consumers.NewInbox()) + "." + captureTestToken + "." + ensured.Name
+	old, err := consumers.Pull(ctx, sessionID, ensured.Name, bus.PullInbox(inbox))
+	if err != nil {
+		t.Fatalf("pull as the old term's relay: %v", err)
+	}
+	t.Cleanup(old.Stop)
+	waitForWaitingRequest(t, consumers, sessionID)
+
+	kv := leaseBucket(t)
+	a := testLease(kv, "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+	a.step()
+	if !a.Holding() {
+		t.Fatalf("lease status = %+v, want it held", a.Status())
+	}
+	relays := &sessionRelays{delivery: &sessionDelivery{consumers: consumers}}
+	a.awaitRelaysBeforeRelease(func(ctx context.Context) bool {
+		<-ctx.Done()
+		return false
+	}, relays.fenceRelays)
+	if err := a.Release(ctx); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if record, _ := readLease(t, kv); !record.Released {
+		t.Fatalf("record after the release = %+v, want it written released", record.leaseFields)
+	}
+	ack, err := owner.JS().Publish(filters[0], []byte("after the release"))
+	if err != nil {
+		t.Fatalf("publish the session's message: %v", err)
+	}
+	quiet, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if msg, err := old.Next(quiet); err == nil {
+		t.Fatalf("the old term's relay, still running past the wait for it, took the message stored at %d after the record was written released; want its pull stopped first", msg.StreamSeq)
+	}
+	if late, err := consumers.Pull(ctx, sessionID, ensured.Name, bus.PullInbox(inbox)); !errors.Is(err, bus.ErrSessionPullStopped) {
+		if late != nil {
+			late.Stop()
+		}
+		t.Fatalf("a pull the old term's relay began after the release = %v, want %v", err, bus.ErrSessionPullStopped)
+	}
+	next, err := captureConsumers(t, url).Pull(ctx, sessionID, ensured.Name, bus.PullInbox(inbox))
+	if err != nil {
+		t.Fatalf("pull as the next holder's relay: %v", err)
+	}
+	t.Cleanup(next.Stop)
+	within, cancelWithin := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelWithin()
+	if msg, err := next.Next(within); err != nil || msg.StreamSeq != ack.Sequence {
+		t.Fatalf("the next holder's relay took %d (%v), want the message stored at %d", msg.StreamSeq, err, ack.Sequence)
 	}
 }

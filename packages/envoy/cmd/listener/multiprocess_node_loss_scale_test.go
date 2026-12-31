@@ -59,9 +59,13 @@ func TestTwoPodsAHandBackAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
 
 func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	t.Helper()
-	count, err := strconv.Atoi(os.Getenv(mpNodeLossSessions))
+	raw := os.Getenv(mpNodeLossSessions)
+	if raw == "" {
+		t.Skipf("%s is not set", mpNodeLossSessions)
+	}
+	count, err := strconv.Atoi(raw)
 	if err != nil || count <= 0 {
-		t.Skipf("%s is not a positive count of sessions", mpNodeLossSessions)
+		t.Fatalf("%s is %q, want a positive count of sessions", mpNodeLossSessions, raw)
 	}
 	expires, margin := mpNodeLossBuiltExpires, relayAdoptMargin
 	var binary string
@@ -157,6 +161,15 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 		}
 	}()
 	time.Sleep(3 * time.Second)
+	var unwaited []string
+	for _, sessionID := range sessions {
+		if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return mpWaitingRequests(publisher, sessionID) > 0 }) {
+			unwaited = append(unwaited, sessionID)
+		}
+	}
+	if len(unwaited) > 0 {
+		t.Fatalf("before the take-over %d of %d sessions' consumers had no pull request waiting, want %s's request on each, for the take-over to adopt: %v", len(unwaited), count, a.instance, unwaited[:min(len(unwaited), 10)])
+	}
 	pulls := mpWatchPulls(t, publisher.client.Conn)
 
 	lost := time.Now()
@@ -209,10 +222,40 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	}
 	storedMu.Unlock()
 	serving.requireWithin(t, messages, mpHardBound, lost)
+	mpRequireEachSessionSent(t, sessions, messages)
 	serving.requireOrder(t, messages)
 	serving.requireOnceFor(t, messages, mpQuiet)
 	mpRequirePublishesWithin(t, messages, time.Second)
 	kind.end(t, a)
+}
+
+func mpWaitingRequests(p *mpPublisher, sessionID string) int {
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		return -1
+	}
+	info, err := p.client.JS().ConsumerInfo(bus.Stream, name)
+	if err != nil {
+		return -1
+	}
+	return info.NumWaiting
+}
+
+func mpRequireEachSessionSent(t *testing.T, sessions []string, messages []mpMessage) {
+	t.Helper()
+	sent := map[string]int{}
+	for _, m := range messages {
+		sent[m.session]++
+	}
+	var none []string
+	for _, sessionID := range sessions {
+		if sent[sessionID] == 0 {
+			none = append(none, sessionID)
+		}
+	}
+	if len(none) > 0 {
+		t.Fatalf("%d of %d sessions were sent no message after the take-over began, so the test shows no delivery after the cut for them: %v", len(none), len(sessions), none[:min(len(none), 10)])
+	}
 }
 
 type mpPullWatch struct {

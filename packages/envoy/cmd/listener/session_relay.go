@@ -959,6 +959,7 @@ func (m *sessionRelays) setOwned(owned bool) {
 		return
 	}
 	if owned {
+		m.delivery.consumers.AllowPulls()
 		m.sweep.termGained()
 	} else {
 		m.delivery.registrations.clear()

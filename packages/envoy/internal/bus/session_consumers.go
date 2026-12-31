@@ -134,6 +134,8 @@ type SessionConsumers struct {
 	infoFault                  func(consumer string) error
 	recordFault                func(sessionID string) error
 	requeueHooks               requeueHooks
+	pulls                      map[*SessionPull]struct{}
+	pullsStopped               bool
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -530,17 +532,19 @@ func restartOptionsOf(options []RestartOption) restartOptions {
 // that replicates reports its last delivery as its replicas applied it, which can trail the messages
 // it counts as awaiting an acknowledgement; where the read counts more of them than deliveries above
 // its ack floor, the restart reads the consumer again, every 10 ms for up to 250 ms, before it asks
-// held. The option implies RestartDeferred. A start that keeps the consumer under it with no message
-// put back, as no message awaits an acknowledgement or held said the caller holds their copies, has
-// AdoptedRequests set.
+// held: a read again that finds the consumer gone makes it again, and one that fails otherwise is
+// the restart's error. The option implies RestartDeferred. A start that keeps the consumer under it
+// with no message put back, as no message awaits an acknowledgement or held said the caller holds
+// their copies, has AdoptedRequests set.
 func RestartAdopting(held func(ctx context.Context, pending PendingDeliveries) bool) RestartOption {
 	return func(opts *restartOptions) { opts.held, opts.deferred = held, true }
 }
 
 // RestartDeferred is for a caller whose deferred pull (PullDeferred) subscribed before the restart
 // read the consumer: the start's ReadDelivered is the consumer sequence of the last delivery when the
-// restart read the consumer, through which SessionPull.Adopt drops what the pull received. The
-// restart itself does what it does without the option.
+// restart read the consumer, through which SessionPull.Adopt drops what the pull received before it,
+// where the consumer is still the one the restart read. The restart itself does what it does without
+// the option.
 func RestartDeferred() RestartOption {
 	return func(opts *restartOptions) { opts.deferred = true }
 }
@@ -788,7 +792,14 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, "", nil, err
 	}
 	if opts.held != nil {
-		info = s.appliedInfo(ctx, name, info)
+		applied, err := s.appliedInfo(ctx, name, info)
+		if errors.Is(err, ErrSessionConsumerNotFound) {
+			return SessionConsumerStart{}, recreateConsumerGone, nil, nil
+		}
+		if err != nil {
+			return SessionConsumerStart{}, "", nil, err
+		}
+		info = applied
 	}
 	startSeq := ackFloor(info) + 1
 	state, past, err := s.pastStreamEnd(ctx, sessionID, state, max(startSeq, info.Delivered.Stream+1))
@@ -843,18 +854,18 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	return start, "", nil, nil
 }
 
-func (s *SessionConsumers) appliedInfo(ctx context.Context, name string, info *jetstream.ConsumerInfo) *jetstream.ConsumerInfo {
+func (s *SessionConsumers) appliedInfo(ctx context.Context, name string, info *jetstream.ConsumerInfo) (*jetstream.ConsumerInfo, error) {
 	for waited := time.Duration(0); deliveredUnapplied(info) && waited < deliveredApplyWait; waited += deliveredApplyPoll {
-		if clock.Real().Sleep(ctx, deliveredApplyPoll) != nil {
-			return info
+		if err := clock.Real().Sleep(ctx, deliveredApplyPoll); err != nil {
+			return nil, namedOn(ctx, s.client.Connection(), err)
 		}
 		next, err := s.info(ctx, name)
 		if err != nil {
-			return info
+			return nil, err
 		}
 		info = next
 	}
-	return info
+	return info, nil
 }
 
 func deliveredUnapplied(info *jetstream.ConsumerInfo) bool {

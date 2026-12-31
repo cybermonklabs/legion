@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -61,7 +63,14 @@ func TestAnAdoptingRestartKeepsAConsumerThatPassedOverOtherSessionsMessages(t *t
 				t.Fatalf("publish another session's message: %v", err)
 			}
 		}
-		ack := <-mine.Ok()
+		var ack *natsgo.PubAck
+		select {
+		case ack = <-mine.Ok():
+		case err := <-mine.Err():
+			t.Fatalf("the session's message was not stored: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the session's message was neither stored nor refused within 10 s")
+		}
 		if msg, err := lostPull.Next(ctx); err != nil || msg.StreamSeq != ack.Sequence {
 			t.Fatalf("the lost relay's pull took %d (%v), want the session's message at %d", msg.StreamSeq, err, ack.Sequence)
 		}

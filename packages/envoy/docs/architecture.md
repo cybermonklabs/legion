@@ -2155,7 +2155,7 @@ If an old build bound the durable during a cut, both builds can also handle a me
 An overlap between leased pods can last a few seconds after the lease's bucket was deleted: a new pod took the absent record while the old holder was still valid, and the old holder's receive link drops and comes back.
 Both then handle the durable's messages, and both relay.
 A relay start that finds a message awaiting acknowledgement while the other relay's pull request waits makes the session's consumer again at its acknowledgement floor, which ends the other relay's pull.
-Where both pods follow one relay inbox, as after a take of a record whose holder pulled on it, an adopting start keeps the consumer instead, and both relays receive each message on that inbox; a release waits up to 1 s for its relays to stop before it writes the record released (`leaseRelaysStopWait`), so this needs a holder that lost the lease without releasing it, or relays that outlast that wait.
+Where both pods follow one relay inbox, as after a take of a record whose holder pulled on it, an adopting start keeps the consumer instead, and both relays receive each message on that inbox; a release waits up to 1 s for its relays to stop before it writes the record released (`leaseRelaysStopWait`), and stops the pulls of relays that still run then (`bus.SessionConsumers.StopPulls`), so this needs a holder that lost the lease without releasing it.
 So the two can take the consumer from each other, send waiting messages again and change their arrival order.
 The session's bounded delivery ledger drops repeats by message identity.
 
