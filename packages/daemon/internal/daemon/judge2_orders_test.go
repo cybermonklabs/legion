@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -267,6 +268,11 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 	} else {
 		o.heard = append(o.heard, h)
 		o.note("    the %s hears row %d: %v", to.name, o.running, h.news)
+		for _, owed := range j2OwedVersion.FindAllStringSubmatch(j2Tree(msg.Text), -1) {
+			if gate.ApprovedVersion == nil || owed[1] != strconv.Itoa(*gate.ApprovedVersion) {
+				o.bad("row %d says of an issue that it is %q while %v is approved: %q", o.running, owed[0], gate.ApprovedVersion, j2Tree(msg.Text))
+			}
+		}
 		if o.losing && o.lose == 0 {
 			o.lose = 1
 		}
@@ -1032,6 +1038,15 @@ func (o *j2Orders) atRest() {
 			}
 		}
 	}
+}
+
+var j2OwedVersion = regexp.MustCompile(`owed version (\d+)`)
+
+// j2Tree is the list of the tree's issues in a text.
+func j2Tree(text string) string {
+	_, list, _ := strings.Cut(text, "Each issue of the tree of ")
+	list, _, _ = strings.Cut(list, "\n\n")
+	return list
 }
 
 // j2WithoutTree is a text without its list of the tree's issues.
