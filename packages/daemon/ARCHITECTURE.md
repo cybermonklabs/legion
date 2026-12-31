@@ -103,7 +103,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When a message went into a turn that ended well or died, and left no trace there, it goes in again only as a prompt.
   After a stopped or failed turn it can also go into a turn that runs.
   The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
-  When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
+
+- When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
   No start or end of a turn, no failure, no compaction and no new launcher changes that: the journal keeps the mark, and only `readUnread` takes it away.
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so when no turn runs and nothing else starts one, the launcher starts one turn that points to all unread messages.
   The count of the failed tries goes on in that turn, so after a last new try it has one try.
@@ -114,7 +115,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
   When the launcher dies before it finds that end in the conversation, the next one cannot tell whether the agent has the result.
   So its one turn says both: that something is unread, and that the result may be lost.
-  A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
+
+- A command of the program, such as `/compact`, never stands in the conversation as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
