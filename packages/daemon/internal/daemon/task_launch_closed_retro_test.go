@@ -183,6 +183,17 @@ func TestARetroStartsNoMoreOnceTheCleanupOfItsTreeHasBegun(t *testing.T) {
 				if told != 1 {
 					t.Fatalf("two reads of the lost retro wrote %d lines that name its issue and its attempt, want one:\n%s", told, p.logs.String())
 				}
+				if tc.asItStarts {
+					token := p.launch().Claim
+					stored, found, err := p.st.ReadClaim(p.ctx, token)
+					failures := stored.Budgets.LaunchFailures
+					if m, held := p.sup.Machine(token); held {
+						failures = max(failures, m.Claim().Budgets.LaunchFailures)
+					}
+					if err != nil || !found || failures != 0 {
+						t.Fatalf("the retro lost at its last check left its claim found %t (%v) with %d launch failures, want it found with none", found, err, failures)
+					}
+				}
 			})
 		}
 	}
