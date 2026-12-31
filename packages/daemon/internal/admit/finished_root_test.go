@@ -966,19 +966,21 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 	for _, row := range []struct {
 		name   string
 		parent string
+		known  bool
 		leaves bool
 	}{
-		{name: "no parent", parent: "", leaves: true},
-		{name: "a parent in another live tree", parent: ltElsewhereChild, leaves: true},
-		{name: "a parent the daemon does not record", parent: "LEGION-999", leaves: false},
-		{name: "a parent in the same tree", parent: ltSibling, leaves: false},
+		{name: "no parent", parent: "", known: true, leaves: true},
+		{name: "a parent in another live tree", parent: ltElsewhereChild, known: true, leaves: true},
+		{name: "a payload that leaves the parent out", parent: "", known: false, leaves: false},
+		{name: "a parent the daemon does not record", parent: "LEGION-999", known: true, leaves: false},
+		{name: "a parent in the same tree", parent: ltSibling, known: true, leaves: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, admission, engine, worker := seedLeavingTree(t, 3)
 
 			applyMirrored(t, pool, admission, "moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "in_progress", Title: ltMember, Parent: row.parent, Rank: "B", HandedOver: true}, engine)
+				Status: "in_progress", Title: ltMember, Parent: row.parent, ParentKnown: row.known, Rank: "B", HandedOver: true}, engine)
 			spPass(t, pool, admission)
 
 			moved := issue(t, pool, ltMember)
@@ -1088,7 +1090,7 @@ func TestAChildOfAMemberThatLeftItsTreeLeavesOnItsOwnNextEvent(t *testing.T) {
 		LastDispatchSeq: 1, HandedOver: true})
 
 	applyMirrored(t, pool, admission, "member-moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "in_progress", Title: ltMember, Rank: "B", HandedOver: true}, engine)
+		Status: "in_progress", Title: ltMember, ParentKnown: true, Rank: "B", HandedOver: true}, engine)
 	if moved := issue(t, pool, ltMember); moved.Tree != ltMember {
 		t.Fatalf("%s after its move = tree %s, want its own", ltMember, moved.Tree)
 	}
@@ -1097,7 +1099,7 @@ func TestAChildOfAMemberThatLeftItsTreeLeavesOnItsOwnNextEvent(t *testing.T) {
 	}
 
 	applyMirrored(t, pool, admission, "child-edited", intake.DispatchIssue{Key: ltChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "in_progress", Title: ltChild, Parent: ltMember, Rank: "C", HandedOver: true}, engine)
+		Status: "in_progress", Title: ltChild, Parent: ltMember, ParentKnown: true, Rank: "C", HandedOver: true}, engine)
 	child := issue(t, pool, ltChild)
 	if child.Tree != ltChild || child.Generation != 2 || child.Phase != phase.Planning || child.HandedOverFrom != ltRoot {
 		t.Fatalf("the child %s after its own event = tree %s, generation %d, phase %s, from %s; want its own tree at generation 2 in planning, from %s",
@@ -1108,15 +1110,19 @@ func TestAChildOfAMemberThatLeftItsTreeLeavesOnItsOwnNextEvent(t *testing.T) {
 func TestAFinishedRootHandsOverAtItsCloseAMemberWhoseDispatchParentLeftTheTree(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
+	const elsewhere = "LEGION-40"
+	putIssue(t, pool, record.Issue{Key: elsewhere, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: elsewhere, Project: testProject,
+		Title: elsewhere, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "Z", LastDispatchSeq: 1})
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		member, err := records.Issue(ctx, tx, planning)
 		if err != nil || member == nil {
 			t.Fatalf("read %s: %v", planning, err)
 		}
-		member.Parent = nil
+		parent := elsewhere
+		member.Parent = &parent
 		if err := seedPut(ctx, tx, records, *member); err != nil {
-			t.Fatalf("seed %s with no parent: %v", planning, err)
+			t.Fatalf("seed %s under %s: %v", planning, elsewhere, err)
 		}
 	})
 
@@ -1131,7 +1137,7 @@ func TestAFinishedRootHandsOverAtItsCloseAMemberWhoseDispatchParentLeftTheTree(t
 		t.Fatalf("the suspensions of %s at the root's close = %+v, want none", planning, suspends)
 	}
 
-	apply(t, pool, admission, "planning-handed-over", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: planning, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, engine)
+	apply(t, pool, admission, "planning-handed-over", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: planning, Parent: elsewhere, ParentKnown: true, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, engine)
 	if got := issue(t, pool, planning); got.Tree != planning || got.Phase != phase.Planning || got.Generation != 2 || got.Status != "in_progress" || architectStarts(t, pool, planning) != 1 {
 		t.Fatalf("the handed-over member = %#v with %d architect starts, want its own planning root, generation 2, with its architect started once", got, architectStarts(t, pool, planning))
 	}

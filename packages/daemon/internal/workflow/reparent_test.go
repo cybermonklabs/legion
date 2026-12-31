@@ -106,7 +106,7 @@ func TestARootMovedBackUnderAParentItWasToldOfIsToldAgain(t *testing.T) {
 			reparent := func(id, parent string, seq int64) {
 				t.Helper()
 				applyMirrored(t, pool, engine, id, intake.DispatchIssue{Key: "LEGION-500", ResolvedRepo: "sjawhar/legion", Seq: seq,
-					Type: "issue.updated", Status: "todo", Title: "a tree of its own", Parent: parent, Rank: "Z", HandedOver: true})
+					Type: "issue.updated", Status: "todo", Title: "a tree of its own", Parent: parent, ParentKnown: true, Rank: "Z", HandedOver: true})
 			}
 
 			reparent("moved-under-208", "LEGION-208", 5)
@@ -115,8 +115,13 @@ func TestARootMovedBackUnderAParentItWasToldOfIsToldAgain(t *testing.T) {
 				t.Fatalf("the re-parent seeds after the first move under LEGION-208 = %#v, want one reading LEGION-208", seeds)
 			}
 			applyMirrored(t, pool, engine, "read-208", intake.ReparentRead{Issue: "LEGION-500", Parent: seeds[0].Parent, Tree: seeds[0].Tree, Ran: seeds[0].Ran})
+			applyMirrored(t, pool, engine, "parent-not-read", intake.DispatchIssue{Key: "LEGION-500", ResolvedRepo: "sjawhar/legion", Seq: 6,
+				Type: "issue.updated", Status: "todo", Title: "a tree of its own", Rank: "Z", HandedOver: true})
+			if got := toldParent(t, pool, "LEGION-500"); got != "LEGION-208" {
+				t.Fatalf("the parent recorded as told after an event that did not carry the parent = %q, want LEGION-208 kept", got)
+			}
 
-			reparent("moved-away", away.parent, 6)
+			reparent("moved-away", away.parent, 7)
 			if got := toldParent(t, pool, "LEGION-500"); got != "" {
 				t.Fatalf("the parent recorded as told after the move to %s = %q, want none: no live tree holds that parent", away.name, got)
 			}
@@ -124,7 +129,7 @@ func TestARootMovedBackUnderAParentItWasToldOfIsToldAgain(t *testing.T) {
 				t.Fatalf("the re-parent seeds after the move to %s = %#v, want the first alone", away.name, got)
 			}
 
-			reparent("moved-back-under-208", "LEGION-208", 7)
+			reparent("moved-back-under-208", "LEGION-208", 8)
 			seeds = reparentSeeds(t, pool, "LEGION-500")
 			if len(seeds) != 2 || seeds[1].Parent != "LEGION-208" || seeds[1].Tree != "LEGION-208" {
 				t.Fatalf("the re-parent seeds after the move back under LEGION-208 = %#v, want a second reading LEGION-208", seeds)

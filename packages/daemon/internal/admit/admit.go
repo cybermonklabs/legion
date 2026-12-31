@@ -1525,7 +1525,8 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 }
 
 func (a *Admission) leavesItsTree(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) (bool, error) {
-	if !observation.HandedOver || observation.Status == "" || record.OutOfWorkflow(observation.Status) || stored.Phase == "" || stored.Phase == phase.Done {
+	if !observation.HandedOver || observation.Status == "" || record.OutOfWorkflow(observation.Status) || stored.Phase == "" || stored.Phase == phase.Done ||
+		observation.Parent == "" && !observation.ParentKnown {
 		return false, nil
 	}
 	return a.engine.ParentOutsideTree(ctx, tx, stored, observation.Parent)

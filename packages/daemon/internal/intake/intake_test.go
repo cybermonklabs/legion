@@ -432,6 +432,35 @@ func TestADispatchIssueEventResolvesHandedOverFromItsLabels(t *testing.T) {
 	}
 }
 
+func TestADispatchIssueEventSaysWhetherItCarriedItsParent(t *testing.T) {
+	t.Parallel()
+	original := string(capturedIssueUpdatedEnvelope(t))
+	for _, tc := range []struct {
+		name   string
+		data   string
+		parent string
+		known  bool
+	}{
+		{name: "a null parent", data: original, parent: "", known: true},
+		{name: "a parent key", data: strings.Replace(original, `\"parent\":null`, `\"parent\":\"CAPTURE-1\"`, 1), parent: "CAPTURE-1", known: true},
+		{name: "no parent field", data: strings.Replace(original, `\"parent\":null,`, "", 1), parent: "", known: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name != "a null parent" && tc.data == original {
+				t.Fatal("the captured issue.updated fixture carries no null parent to change")
+			}
+			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", []byte(tc.data), nil)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			issue, ok := decoded.Fact.(DispatchIssue)
+			if !ok || issue.Parent != tc.parent || issue.ParentKnown != tc.known {
+				t.Fatalf("fact = %#v, want parent %q known %v", decoded.Fact, tc.parent, tc.known)
+			}
+		})
+	}
+}
+
 func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t *testing.T) {
 	t.Parallel()
 	original := string(capturedIssueUpdatedEnvelope(t))
@@ -443,7 +472,7 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 	if err != nil {
 		t.Fatalf("decode of an event without resolved_repo = %v, want it decoded", err)
 	}
-	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
+	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", ParentKnown: true, Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
 		CreatedAt: time.Date(2026, 9, 23, 0, 45, 31, 292611000, time.UTC), PersonActor: "smoke", LinksKnown: true}
 	if !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("fact = %#v, want %#v", decoded.Fact, want)

@@ -48,8 +48,11 @@ type DispatchIssue struct {
 	Status       string
 	Title        string
 	Parent       string
-	Rank         string
-	HandedOver   bool
+	// ParentKnown says the fact read the parent: the event payload carried the parent key, so an empty Parent
+	// is Dispatch's own answer that the issue has no parent, not a payload that left the parent out.
+	ParentKnown bool
+	Rank        string
+	HandedOver  bool
 
 	Priority record.Priority
 

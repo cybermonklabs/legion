@@ -140,7 +140,7 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 }
 
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue, left string) error {
-	if fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if fact.Parent == issue.ToldParent || fact.Parent == "" && !fact.ParentKnown || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
 	tree, ran, err := e.liveTreeOfParent(ctx, tx, *issue, fact.Parent, left)
@@ -239,7 +239,7 @@ func (e *Engine) handOverAtDone(ctx context.Context, tx pgx.Tx, root, member rec
 		return false, nil
 	}
 	parent := intake.ParentKey(member.Parent)
-	if parent == "" && member.LastDispatchSeq == 0 {
+	if parent == "" {
 		return false, nil
 	}
 	outside, err := e.ParentOutsideTree(ctx, tx, member, parent)
