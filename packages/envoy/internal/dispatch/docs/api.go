@@ -36,7 +36,8 @@ type API interface {
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
-	LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error)
+	LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad)
+	StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
@@ -90,6 +91,30 @@ type EditOutcome struct {
 	AddedAskBlocks  []AddedAskBlock
 	Written         string
 	UnguardedBlocks []model.EditBlockPrecondition
+	reworded        []askBlock
+}
+
+// RewordsAsks is whether the edit changed what a block that already stood asks.
+func (e EditOutcome) RewordsAsks() bool { return len(e.reworded) > 0 }
+
+// RewordedAnsweredAsks reads the answered asks whose blocks the edit changed and left asking something
+// else than what was answered.
+func (e EditOutcome) RewordedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string) ([]asks.Ask, error) {
+	blocks := make([]string, len(e.reworded))
+	for index, block := range e.reworded {
+		blocks[index] = block.id
+	}
+	held, err := asks.InBlocksUnchecked(ctx, q, artifactID, blocks)
+	if err != nil {
+		return nil, err
+	}
+	var reworded []asks.Ask
+	for _, block := range e.reworded {
+		if ask, asked := held[block.id]; asked && ask.State == "answered" && !block.asks(ask.Previous()) {
+			reworded = append(reworded, ask)
+		}
+	}
+	return reworded, nil
 }
 
 type AddedAskBlock struct {

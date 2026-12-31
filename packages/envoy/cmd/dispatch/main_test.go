@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -1597,7 +1598,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 	switch startup := startup.(type) {
 	case *pgproto3.StartupMessage:
-		if startup.Parameters["application_name"] == "dispatch-health" {
+		if strings.HasPrefix(startup.Parameters["application_name"], "dispatch-health") {
 			return postgresDelay
 		}
 		return postgresForward
@@ -1725,16 +1726,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
 	}
-	eager, filled := !set, []storetest.Filled{restoreTemplate}
-	if lazyTemplates == "filled" {
-		eager, filled = true, nil
-	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
 		}
 	}
 	flag.Parse()
+	eager := !set || lazyTemplates == "filled"
+	var filled []storetest.Filled
+	if !set {
+		filled = selectedTemplates()
+	}
 	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
@@ -2648,9 +2650,9 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	t.Helper()
 	var writes keywordFillWrites
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from duty_holds where name = 'search-text-versions-fill'),
+		select (select count(*) from duty_holds where name = $1),
 		       (select count(*) from search_text_versions),
-		       (select count(*) from search_text_versions_fill)`).Scan(&writes.holds, &writes.rows, &writes.cursors); err != nil {
+		       (select count(*) from search_text_versions_fill)`, textversions.HoldName).Scan(&writes.holds, &writes.rows, &writes.cursors); err != nil {
 		t.Fatalf("read the hold, the rows and the cursor row of the keyword fill: %v", err)
 	}
 	return writes
@@ -2887,6 +2889,19 @@ func TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds(t *testing.
 	keywordFillTableReadsAtADeploymentsBounds(t, benchtime.EveryRun)
 }
 
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock times the boot's read of the
+// keyword fill's cursor table at a deployment's bounds, once with the table locked and once with a
+// read that runs on, against the client's deadline on the machine's clock. It needs no seeded
+// database, only a Postgres server in DISPATCH_TEST_DATABASE_URL, and its gate is
+// DISPATCH_BENCH_TIMING: it skips without it.
+// TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds makes the same reads at the same
+// bounds in each CI run of dispatch_test, with the client's deadline on a frozen clock. dispatch_test
+// leaves this test out with -test.skip, and dispatch_measurements, which is no test target, runs it
+// from Bazel in the shell's environment (go_test_by_hand):
+//
+//	DISPATCH_TEST_DATABASE_URL=<postgres server> DISPATCH_BENCH_TIMING=1 \
+//	  bazel run //packages/envoy/cmd/dispatch:dispatch_measurements
+//
 //nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)

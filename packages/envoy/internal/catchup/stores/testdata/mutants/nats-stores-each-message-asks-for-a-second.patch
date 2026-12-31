@@ -1,0 +1,14 @@
+# nats-stores-each-message-asks-for-a-second: each read of a call asks for a second of its own while no leader answers.
+# package: ./internal/catchup/stores/
+# must fail: TestTheLaterReadsOfACallTakeTheFirstAnswer
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -186,7 +186,7 @@
+ 
+ func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+ 	if !strings.Contains(subject, infoRequest) {
+-		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
++		return new(bus.LeaderAsks).Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+ 			return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+ 		})
+ 	}
