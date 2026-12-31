@@ -20,6 +20,7 @@ drop function if exists public.graph_nodes_interaction_guard();
 drop function if exists public.interaction_guard(text);
 drop function if exists public.going_runs_guard();
 drop function if exists public.going_requests_guard();
+drop function if exists public.interaction_lock(text);
 drop function if exists public.going_run_guard(uuid);
 drop function if exists public.going_request_guard(uuid);
 drop function if exists public.going_runs_fill();

@@ -290,6 +290,111 @@ func TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst(t *testing.T) {
 	requireGuardRefused(t, <-committed, factsRunGuard, factsRun)
 }
 
+type factsWriter struct {
+	tx      pgx.Tx
+	backend int32
+	ended   chan struct{}
+	err     error
+}
+
+func openFactsWriter(t *testing.T, database *Store, statements string) *factsWriter {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+	writer := &factsWriter{tx: tx, ended: make(chan struct{})}
+	if err := tx.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&writer.backend); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), statements); err != nil {
+		t.Fatal(err)
+	}
+	return writer
+}
+
+func (writer *factsWriter) untilItEndsOrWaits(t *testing.T, database *Store, end func() error) {
+	t.Helper()
+	go func() {
+		defer close(writer.ended)
+		writer.err = end()
+	}()
+	testwait.Until(t, "a writer to end or to wait for the other one", func() (struct{}, bool) {
+		select {
+		case <-writer.ended:
+			return struct{}{}, true
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, writer.backend).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, waiting
+	})
+}
+
+func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
+	t.Parallel()
+	const (
+		newRequest = `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`
+		newRun     = `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', null, 'w', null, null)`
+		newAuthor  = `update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' where id = '` + factsNewRequest + `'`
+	)
+	for _, test := range []struct{ name, node, row, change, constraint, id string }{
+		{"the author on the node", requestNodeSQL(factsNewRequest), newRequest, newAuthor, factsRequestGuard, factsNewRequest},
+		{"the author on the node that a row moves to", requestNodeSQL(factsNewRequest),
+			`delete from going_events; update going_requests set id = '` + factsNewRequest + `' where id = '` + factsRequest + `'`, newAuthor, factsRequestGuard, factsNewRequest},
+		{"the node removed", requestNodeSQL(factsNewRequest), newRequest, `delete from graph_nodes where id = '` + factsNewRequest + `'`, factsRequestGuard, factsNewRequest},
+		{"a fact about the conversation", runNodeSQL(factsNewRun, factsRun), newRun, conversationFactSQL(factsNewRun, factsOther), factsRunGuard, factsNewRun},
+	} {
+		for _, order := range []struct {
+			name     string
+			rowFirst bool
+		}{{"the row is judged first", true}, {"the graph is judged first", false}} {
+			t.Run(test.name+", "+order.name, func(t *testing.T) {
+				t.Parallel()
+				database := openTestStore(t)
+				seedCommandBar(t, database)
+				execFixture(t, t.Context(), database, "seed a node without a row", test.node)
+				first, second := openFactsWriter(t, database, test.row), openFactsWriter(t, database, test.change)
+				if !order.rowFirst {
+					first, second = second, first
+				}
+				ctx := context.WithoutCancel(t.Context())
+				first.untilItEndsOrWaits(t, database, func() error {
+					_, err := first.tx.Exec(ctx, `set constraints all immediate`)
+					return err
+				})
+				second.untilItEndsOrWaits(t, database, func() error { return second.tx.Commit(ctx) })
+				<-first.ended
+				if first.err == nil {
+					first.err = first.tx.Commit(ctx)
+				}
+				<-second.ended
+				if (first.err == nil) == (second.err == nil) {
+					t.Fatalf("the first writer answered %v and the second %v, want exactly one to commit", first.err, second.err)
+				}
+				requireGuardRefused(t, errors.Join(first.err, second.err), test.constraint, test.id)
+			})
+		}
+	}
+}
+
+func TestOneSourceFactsWaitForNoNodeWhereTheRowIsThere(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction'`)
+	for _, test := range []struct{ name, id string }{{"a short answer", factsRequest}, {"a queued run", factsRun}} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := commitOf(t.Context(), database, `set local lock_timeout = '1s';`+conversationFactSQL(test.id, factsRun)); err != nil {
+				t.Errorf("a fact beside a writer of the node: %v", err)
+			}
+		})
+	}
+}
+
 func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 	t.Parallel()
 	before := migrationBefore(t, commandBarFollowsGraph)

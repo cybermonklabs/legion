@@ -804,6 +804,10 @@ Three parts of the database keep such a column, and all three call the first:
 - **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
   It waits for the end because a server of the release before can write a row before its node.
   It locks the row and reads the graph in the next statement, so of two transactions that each change one side, the second to commit sees what the first left.
+  The guard of another transaction does not see a row before it is committed, so there the two meet at the node.
+  The guard of a new row locks the node before it compares.
+  The guard on the graph locks the node only where it finds no row in any of the tables, and then looks again in a new statement.
+  Where it finds the row it locks no node, because the server locks the node first and then the row, and the other order could deadlock with it.
   On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
 
 To add such a column, in two migrations:

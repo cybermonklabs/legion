@@ -11,6 +11,10 @@
 -- - The guard compares at the end of the transaction, because a server of the release before writes a
 --   queued run before its node. It takes the row's lock and reads the graph in the next statement, so
 --   of two transactions that change one side each, the second sees what the first committed.
+-- - A row that is not committed yet is invisible to the guard of another transaction, so there the
+--   two meet at the node: the guard locks it for a new row, and for a changed node or fact without a
+--   row, and reads again in the next statement. A guard that finds the row locks no node, because
+--   the server locks the node first and then the row, and the other order could deadlock with it.
 --
 -- The graph states a run's conversation two times, in the node and as a fact. The derivation gives
 -- none where the two differ, so the guard refuses the row then.
@@ -77,7 +81,7 @@ end
 $$;
 revoke all on function public.going_runs_fill() from public;
 
-create function public.going_request_guard(request uuid) returns void
+create function public.going_request_guard(request uuid) returns boolean
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   held record;
@@ -85,7 +89,7 @@ declare
 begin
   select r.author, r.project into held from public.going_requests r where r.id = request for no key update;
   if not found then
-    return;
+    return false;
   end if;
   select * into copies from public.going_request_copies(request);
   if not found then
@@ -98,11 +102,12 @@ begin
         case when held.project is distinct from copies.project then 'project' end)
       using errcode = 'check_violation', table = 'going_requests', constraint = 'going_requests_follow_graph';
   end if;
+  return true;
 end
 $$;
 revoke all on function public.going_request_guard(uuid) from public;
 
-create function public.going_run_guard(run uuid) returns void
+create function public.going_run_guard(run uuid) returns boolean
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   held record;
@@ -111,7 +116,7 @@ begin
   select r.author_login, r.created_at, coalesce(r.conversation_id, r.id) as conversation_id into held
   from public.going_runs r where r.id = run for no key update;
   if not found then
-    return;
+    return false;
   end if;
   select * into copies from public.going_run_copies(run);
   if not found then
@@ -126,13 +131,23 @@ begin
         case when held.conversation_id is distinct from copies.conversation_id then 'conversation_id' end)
       using errcode = 'check_violation', table = 'going_runs', constraint = 'going_runs_follow_graph';
   end if;
+  return true;
 end
 $$;
 revoke all on function public.going_run_guard(uuid) from public;
 
+create function public.interaction_lock(interaction text) returns void
+language sql security definer set search_path = pg_catalog, public, pg_temp as $$
+  select from public.graph_nodes node where node.kind = 'interaction' and node.id = interaction for no key update
+$$;
+revoke all on function public.interaction_lock(text) from public;
+
 create function public.going_requests_guard() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
+  if old.id is distinct from new.id then
+    perform public.interaction_lock(new.id::text);
+  end if;
   perform public.going_request_guard(new.id);
   return null;
 end
@@ -142,6 +157,9 @@ revoke all on function public.going_requests_guard() from public;
 create function public.going_runs_guard() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
+  if old.id is distinct from new.id then
+    perform public.interaction_lock(new.id::text);
+  end if;
   perform public.going_run_guard(new.id);
   return null;
 end
@@ -150,10 +168,18 @@ revoke all on function public.going_runs_guard() from public;
 
 create function public.interaction_guard(interaction text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  has_request boolean;
+  has_run boolean;
 begin
-  if interaction ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
-    perform public.going_request_guard(interaction::uuid);
-    perform public.going_run_guard(interaction::uuid);
+  if interaction !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    return;
+  end if;
+  has_request := public.going_request_guard(interaction::uuid);
+  has_run := public.going_run_guard(interaction::uuid);
+  if not has_request and not has_run then
+    perform public.interaction_lock(interaction);
+    perform public.going_request_guard(interaction::uuid), public.going_run_guard(interaction::uuid);
   end if;
 end
 $$;
