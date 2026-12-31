@@ -857,14 +857,14 @@ func (p namesWithTheResult) Extension(method string, params json.RawMessage) age
 	return signal
 }
 
-func again(t *testing.T, r *rig) *viewer {
+func afterRestart(t *testing.T, r *rig) *viewer {
 	t.Helper()
 	r.dies()
 	pass(time.Minute)
 	return r.viewAs(ana, "write")
 }
 
-func count(r *rig, text string) (times int) {
+func promptsWith(r *rig, text string) (times int) {
 	for _, prompt := range r.prompts() {
 		if strings.Contains(prompt, text) {
 			times++
@@ -936,10 +936,10 @@ func TestAMessageThatATurnDidNotTakeGoesInOnlyAsAPrompt(t *testing.T) {
 				pass(time.Minute)
 				v.steer("m-81", "Use main.", "promptRequired noRunningTurn")
 				v.ended(v.prompt("m-81", "Use main."), `{"stopReason":"end_turn"}`)
-				v = again(t, r)
+				v = afterRestart(t, r)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 				v.wantStates("m-81", "saved")
-				if times := count(r, "Use main."); times != 1 {
+				if times := promptsWith(r, "Use main."); times != 1 {
 					t.Errorf("the message was a prompt %d times, want once: %q", times, r.prompts())
 				}
 			})
@@ -962,15 +962,15 @@ func TestAMessageWhoseTurnsTheProgramDoesNotSurviveIsRefused(t *testing.T) {
 			v.steer("m-81", "Use main.", "promptRequired noRunningTurn")
 			v.prompt("m-81", "Use main.")
 			pass(time.Second)
-			v = again(t, r)
+			v = afterRestart(t, r)
 		}
 		for range 2 {
 			v.wantReason(v.asks("m-81", "Use main."), "program_died")
 			v.wantReason(v.prompt("m-81", "Use main."), "program_died")
 			v.wantStates("m-81", "refused", "refused")
-			v = again(t, r)
+			v = afterRestart(t, r)
 		}
-		if times := count(r, "Use main."); times != 3 {
+		if times := promptsWith(r, "Use main."); times != 3 {
 			t.Errorf("the message started %d turns, want 3: %q", times, r.prompts())
 		}
 		v.ended(v.prompt("m-82", "Go on."), `{"stopReason":"end_turn"}`)
