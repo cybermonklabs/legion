@@ -4,6 +4,7 @@ go_library(
     name = "going-eval_lib",
     srcs = [
         "answers.go",
+        "lines.go",
         "main.go",
         "outside.go",
         "said.go",
@@ -12,7 +13,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/going-eval",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/going/eval",
+        "//packages/envoy/going/question",
+        "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/store",
     ],
 )
