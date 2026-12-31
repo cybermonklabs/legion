@@ -225,9 +225,14 @@ func TestJudge2TheTestersEntryBesideWaitingNews(t *testing.T) {
 			o.rounds(6)
 			o.answers(tester)
 			o.rounds(4)
-			five, six := o.sentTo(tester, "version 5, since"), o.sentTo(tester, "version 6")
-			if len(five) != 0 || len(six) != 1 {
-				o.bad("the tester heard of version 5 under %d keys and of version 6 under %d, want none and one", len(five), len(six))
+			versions := map[int]int{}
+			for _, h := range o.heard {
+				if version := h.news.of("version", tester.told[0]); h.agent == tester && version > 0 {
+					versions[version]++
+				}
+			}
+			if !maps.Equal(versions, map[int]int{6: 1}) {
+				o.bad("the tester heard of these versions, each so many times: %v, want version 6 once", versions)
 			}
 			if left := o.queued(); len(left) != 0 {
 				o.bad("%d rows are left: %v", len(left), left)
