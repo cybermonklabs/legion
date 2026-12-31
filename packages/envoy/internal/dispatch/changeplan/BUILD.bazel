@@ -12,6 +12,7 @@ go_library(
         "operations.go",
         "options.go",
         "planner.go",
+        "reads.go",
         "targets.go",
         "values.go",
         "wants.go",

@@ -102,6 +102,7 @@ type firstLook struct {
 	listing, askListing, chart, table, count, general, records          bool
 	subject, scope                                                      string
 	listingNoul, askListingNoul                                         float64
+	readGroup                                                           agentloop.Decision
 }
 
 func (l firstLook) listsAsks() bool {
@@ -172,6 +173,7 @@ func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop
 		}
 		questions[pickScope] = choice(scopes, "Which project does `request` limit the issues or asks it is about to? Choose all when it asks per project, across projects, or for both. When it names a project, by key or name, choose that project, or other when that project is none of the choices, whatever page it is asked on. A word for what the issues are about, such as a product, a tool, a team or a kind of issue, names no project. When it names no project, choose `this_project`, the page's project, if there is one, and all if not.")
 	}
+	a.askReadGroup(questions)
 	return questions
 }
 
