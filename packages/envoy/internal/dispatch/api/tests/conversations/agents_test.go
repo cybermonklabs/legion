@@ -29,6 +29,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const envoyUnavailableProblem = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unavailable",` +
+	`"title":"Service Unavailable","status":503,"detail":"the Envoy listener did not answer",` +
+	`"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}`
+
 func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -36,11 +40,11 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}))
 	defer listener.Close()
 
-	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, listener.URL), http.MethodGet, "/api/v2/agents", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
+	rows := apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
 	if got := []any{rows[0]["session_id"], rows[1]["session_id"], rows[2]["session_id"]}; !reflect.DeepEqual(got, []any{"a", "b", "older"}) {
 		t.Fatalf("order = %v", got)
 	}
@@ -55,7 +59,7 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}
 }
 
-// GET /api/v1/agents carries the machine label the listener answered for a session, beside its
+// GET /api/v2/agents carries the machine label the listener answered for a session, beside its
 // host, which stays where its process runs, and leaves the key out for a session with none, which
 // the Agents page lists under its host.
 func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
@@ -67,11 +71,11 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}))
 	defer listener.Close()
 
-	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, listener.URL), http.MethodGet, "/api/v2/agents", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
+	rows := apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
 	if len(rows) != 2 {
 		t.Fatalf("rows = %v, want the two sessions", rows)
 	}
@@ -116,18 +120,18 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 		t,
 		testserver.AgentsHandlerWithStore(t, listener.URL, database),
 		http.MethodGet,
-		"/api/v1/agents",
+		"/api/v2/agents",
 		nil,
 		"alice",
 	)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
-	rows := apitest.DecodeBody[[]struct {
+	rows := apitest.DecodeBody[core.PageForTest[struct {
 		SessionID    string  `json:"session_id"`
 		OpenAsks     int     `json:"open_asks"`
 		LastActivity *string `json:"last_activity"`
-	}](t, response)
+	}]](t, response).Items
 	if len(rows) != 2 {
 		t.Fatalf("rows = %#v, want two live sessions", rows)
 	}
@@ -153,14 +157,14 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 	defer listener.Close()
 	handler := testserver.AgentsHandler(t, listener.URL)
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/agents", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
+	rows := apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
 	if len(rows) != 1 || !reflect.DeepEqual(rows[0]["capabilities"], []any{"aside", "btw"}) {
 		t.Fatalf("rows = %v", rows)
 	}
@@ -182,7 +186,7 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
+			response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v2/agents", nil, "alice")
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())
 			}
@@ -198,7 +202,7 @@ func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing
 	t.Parallel()
 	const token = "madeUpEnvoyToken0123"
 	envoyURL := "http://" + token + "@" + testport.Refused(t)
-	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+	response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, envoyURL), http.MethodGet, "/api/v2/agents", nil, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("status %d: %s, want 503 ENVOY_UNAVAILABLE", response.Code, body)
@@ -210,13 +214,13 @@ func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing
 
 func agentIDs(t *testing.T, handler http.Handler) []string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list agents: status %d: %s", response.Code, response.Body.String())
 	}
-	rows := apitest.DecodeBody[[]struct {
+	rows := apitest.DecodeBody[core.PageForTest[struct {
 		SessionID string `json:"session_id"`
-	}](t, response)
+	}]](t, response).Items
 	ids := make([]string, len(rows))
 	for index, row := range rows {
 		ids[index] = row.SessionID
@@ -288,16 +292,16 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	before := lookups.Load()
 
 	for read := 1; read <= 2; read++ {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice")
 		body := response.Body.String()
-		if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
+		if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != envoyUnavailableProblem {
 			t.Fatalf("agents list %d with the listener down: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", read, response.Code, body)
 		}
 	}
 	if calls := lookups.Load() - before; calls != 1 {
 		t.Fatalf("two agents lists inside the silence window made %d listener calls, want 1", calls)
 	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
+	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v2/agents"})
 }
 
 // Every read the cache serves shares one session list, so agents lists and issue reads running
@@ -326,7 +330,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		go func() {
 			defer done.Done()
 			<-start
-			agents[index] = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+			agents[index] = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice")
 		}()
 		go func() {
 			defer done.Done()
@@ -346,7 +350,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		if response.Code != http.StatusOK {
 			t.Fatalf("agents list %d: status %d: %s", index, response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeBody[[]agentRow](t, response); !reflect.DeepEqual(got, want) {
+		if got := apitest.DecodeBody[core.PageForTest[agentRow]](t, response).Items; !reflect.DeepEqual(got, want) {
 			t.Fatalf("agents list %d = %v, want %v", index, got, want)
 		}
 	}
@@ -390,7 +394,7 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil).WithContext(ctx)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/agents", nil).WithContext(ctx)
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	answered := make(chan struct{})
@@ -402,10 +406,10 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	cancel()
 	testwait.Receive(t, "the agents list to answer once its request ended", answered)
 	body := response.Body.String()
-	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
+	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != envoyUnavailableProblem {
 		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", response.Code, body)
 	}
-	apitest.RequireConversionLog(t, &logs, "", "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"},
+	apitest.RequireConversionLog(t, &logs, "", "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v2/agents"},
 		"context.Canceled")
 
 	release()
@@ -464,7 +468,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service starting", "code": "starting"})
 	}))
 	testcleanup.Add(t, plain.Close)
-	response := apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
+	response := apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v2/agents", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a 503 without the refilling code: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())
 	}

@@ -76,7 +76,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	f.WalkMarkers = append(f.WalkMarkers, hiddenLabel)
 	for path, body := range map[string]map[string]any{
 		"/api/v1/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
-		"/api/v1/projects/" + apitest.SightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
+		"/api/v2/projects/" + apitest.SightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
 		"/api/v1/issues/" + issue.Key:                                       {"assignee": apitest.SightControl, "labels": []string{hiddenLabel}},
 	} {
 		method := http.MethodPut

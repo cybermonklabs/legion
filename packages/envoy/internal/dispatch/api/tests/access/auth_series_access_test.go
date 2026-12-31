@@ -259,7 +259,7 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 	}
 	before, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthHeaderForTest)
 	held.Armed.Store(true)
-	answered := apitest.StartResultRequest(handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/agents", nil, "alice"))
+	answered := apitest.StartResultRequest(handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/agents", nil, "alice"))
 	testwait.Receive(t, "the roster to read which sessions its caller sees", held.Reached)
 	testwait.Span(t, apitest.AccessHeld, apitest.WhyAccessIsHeld)
 	held.Let()
