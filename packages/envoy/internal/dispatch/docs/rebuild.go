@@ -250,6 +250,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	clients, refused, waiting := len(rebuilt.clients), rebuilt.refused, rebuilt.waiting
 	ledger.onceCommitted(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
+		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	capture, err := s.capturePendingAuthors(ctx, tx, artifactID, nil, &actor, everyCredit)
