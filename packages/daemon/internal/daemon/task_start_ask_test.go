@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -462,18 +463,43 @@ func runFailedCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) (s
 // it, as a daemon start restores it.
 func restoreFailedTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks) {
 	t.Helper()
-	ctx := context.Background()
 	limit := rig.sup.deps.Limits.LaunchFailures
+	restoreTester(t, rig, asks, func(failed *supervise.Claim) {
+		failed.State, failed.Failure, failed.FailureCause = supervise.StateFailed, "launch failures ran out", supervise.CauseLaunchRefused
+		failed.FailedAt, failed.Budgets.LaunchFailures = time.Now().UTC().Truncate(time.Microsecond), limit
+		failed.Locator, failed.ProcessEnded, failed.DeathCharged = nil, supervise.EndedProcess{}, false
+	})
+}
+
+// restartTester restarts the daemon of the tester: it stops the tester's supervisor and restores the tester's machine
+// from its stored claim in a new supervisor (restoreTester). The new daemon holds no ask of the old one: the asks the
+// task issue queue had not read yet (asks) and the asks the old daemon kept for its next roster pass (taskStartAsks)
+// end with it.
+func restartTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks) {
+	t.Helper()
+	restoreTester(t, rig, asks, nil)
+	rig.tasks.taskStartAsks.take(rig.issue.Key)
+	asks.mu.Lock()
+	asks.answered = len(asks.claims)
+	asks.mu.Unlock()
+}
+
+// restoreTester stops the tester's supervisor, records the tester's stored claim as change changes it (if change is
+// not nil), and restores the tester's machine from that record in a new supervisor, which asks the roster through asks
+// and logs to it, as a daemon start restores it.
+func restoreTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks, change func(*supervise.Claim)) {
+	t.Helper()
+	ctx := context.Background()
 	rig.sup.stop()
-	failed, found, err := rig.st.ReadClaim(ctx, rig.token)
+	stored, found, err := rig.st.ReadClaim(ctx, rig.token)
 	if err != nil || !found {
 		t.Fatalf("read the tester's claim: found %t, error %v", found, err)
 	}
-	failed.State, failed.Failure, failed.FailureCause = supervise.StateFailed, "launch failures ran out", supervise.CauseLaunchRefused
-	failed.FailedAt, failed.Budgets.LaunchFailures = time.Now().UTC().Truncate(time.Microsecond), limit
-	failed.Locator, failed.ProcessEnded, failed.DeathCharged = nil, supervise.EndedProcess{}, false
-	if _, err := rig.st.PutClaim(ctx, failed); err != nil {
-		t.Fatalf("record the tester's claim as failed: %v", err)
+	if change != nil {
+		change(&stored)
+		if _, err := rig.st.PutClaim(ctx, stored); err != nil {
+			t.Fatalf("record the tester's changed claim: %v", err)
+		}
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime = rig.rt
@@ -484,8 +510,8 @@ func restoreFailedTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks) {
 	sup.deps.TaskStartDue, sup.deps.Log = asks.ask, jsonLogger(asks.logs)
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: rig.records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).claimDurableState)
-	if _, err := sup.restore(ctx, []supervise.Claim{failed}); err != nil {
-		t.Fatalf("restore the failed tester: %v", err)
+	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
+		t.Fatalf("restore the tester: %v", err)
 	}
 	rig.sup, rig.runner.supervisor, rig.tasks.outbox.supervisor = sup, sup, sup
 	_, unpin, found, err := sup.MachineOf(ctx, rig.token)
@@ -894,4 +920,116 @@ func TestTheOperatorsRetryOfAReportedTaskWorkerOnADoneIssueStartsNothing(t *test
 		t.Fatalf("after the operator's retry of the reported tester on its done issue, %d processes started (its machine asked the roster %d times, "+
 			"%d roster passes ran); want none: the worker has no work left\n%s", rig.starts()-before, asks.count()-asked, ran, asks.log())
 	}
+}
+
+// A start that a start row asks of a reported task worker survives a daemon restart between the row's run and the
+// roster pass that answers it, and makes exactly one process start (INFRA-10393). The machine keeps the start it
+// asked the roster for in its memory (askTaskStart), so a restart drops that ask. The outbox keeps the start row open
+// while the ask stands (supervise.Machine.TaskStartWait), so the row runs again after the restart, and its retry
+// starts the worker, which holds the row's task. The control is the same row with no restart: the roster's pass
+// answers the ask, the machine starts the worker, and the row's next run starts nothing more.
+func TestAStartRowsStartOfAReportedTaskWorkerSurvivesADaemonRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		restart bool
+	}{
+		{name: "the daemon restarts between the row's run and the roster's answer", restart: true},
+		{name: "control: no restart"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, asks := newRosterAsksRig(t, false)
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			rig.rosterPass("a roster pass after the end")
+			before, asked := rig.starts(), asks.count()
+			row := enqueueStartRow(t, rig, "Check the release notes of LEGION-208.")
+			delivery := fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID)
+			runStartRow(t, rig, row)
+			held := rig.claim()
+			if p := held.Pending; p == nil || p.ID != delivery || asks.count() == asked || rig.starts() != before {
+				t.Fatalf("the premise: after start row %d ran the tester is %s holding %+v, its machine asked the roster %d times, and it made %d starts; "+
+					"want the row's task %s held, a start asked of the roster and none made yet (the row: %s)\n%s",
+					row.ID, held.State, p, asks.count()-asked, rig.starts()-before, delivery, startRowState(t, rig, row.ID), asks.log())
+			}
+			if tc.restart {
+				restartTester(t, rig, asks)
+			}
+			rig.rosterPass("the roster pass after the row")
+			ran := asks.answer(rig, "after the roster pass")
+			queued := startRowState(t, rig, row.ID)
+			if queued != "" {
+				runStartRow(t, rig, row)
+				ran += asks.answer(rig, "after the row ran again")
+			}
+			c := rig.claim()
+			t.Logf("after the roster pass: the row %q; %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
+				queued, asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.Locator, c.ProcessEnded, c.Pending)
+			if rig.starts() != before+1 {
+				t.Fatalf("after start row %d and the roster's pass the tester made %d process starts (its machine asked the roster %d times, %d roster passes ran, "+
+					"the row was %q after the pass); want exactly one: the start the row asked for was lost\n%s",
+					row.ID, rig.starts()-before, asks.count()-asked, ran, queued, asks.log())
+			}
+			// Duplicates: the started tester boots and is sent the row's task, a later roster pass starts nothing more, and the
+			// row, if it is still open, finishes without another start.
+			rig.boot()
+			sentPrompt(t, rig, delivery, 1)
+			rig.rosterPass("a roster pass after the started tester was sent the row's task")
+			asks.answer(rig, "after the started tester was sent the row's task")
+			if startRowState(t, rig, row.ID) != "" {
+				runStartRow(t, rig, row)
+			}
+			if starts, left := rig.starts(), startRowState(t, rig, row.ID); starts != before+1 || left != "" {
+				t.Fatalf("after the started tester was sent the row's task, %d processes in all started since the row, and the row is %q; "+
+					"want exactly one start and the row finished\n%s", starts-before, left, asks.log())
+			}
+		})
+	}
+}
+
+// enqueueStartRow queues a start row of the tester that gives it task, as the workflow queues a start of a role.
+func enqueueStartRow(t *testing.T, rig *readyWorkerRig, task string) record.OutboxRow {
+	t.Helper()
+	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleTester, Claim: rig.token,
+		Generation: rig.issue.Generation, Task: task}, time.Now())
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		row.ID, err = rig.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		t.Fatalf("queue the tester's start row: %v", err)
+	}
+	return row
+}
+
+// runStartRow makes the start row due and runs it as the outbox does (runRow: claim, run, then finish or retry).
+func runStartRow(t *testing.T, rig *readyWorkerRig, row record.OutboxRow) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() - interval '1 minute' where id = $1`, row.ID); err != nil {
+		t.Fatalf("make start row %d due: %v", row.ID, err)
+	}
+	if err := rig.runner.runRow(ctx, row); err != nil {
+		t.Fatalf("run start row %d: %v", row.ID, err)
+	}
+	rig.follow()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+}
+
+// startRowState names the attempts and the last error of outbox row id, or is empty when the row is gone.
+func startRowState(t *testing.T, rig *readyWorkerRig, id int64) string {
+	t.Helper()
+	var attempts int
+	var lastError string
+	err := rig.pool.QueryRow(context.Background(), `select attempts, last_error from outbox where id = $1`, id).Scan(&attempts, &lastError)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read outbox row %d: %v", id, err)
+	}
+	return fmt.Sprintf("queued after %d attempts, last error %q", attempts, lastError)
 }
