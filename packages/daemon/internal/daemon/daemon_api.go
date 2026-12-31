@@ -64,6 +64,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	var wakeTaskIssue func(context.Context, string) error
 	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
+	var reconcilesTaskIssue func(string) bool
 	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof, int64, bool, uint64) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
@@ -79,6 +80,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		} else {
 			wakeTaskIssue = workflow.wakeTaskIssue
 			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
+			reconcilesTaskIssue = workflow.taskIssues.reconciles
 		}
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -194,6 +196,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		GateRegistrationRead: p.gateRegistrationRead,
 		WakeTaskIssue:        wakeTaskIssue,
 		TaskRetryIssues:      taskRetryIssues,
+		ReconcilesTaskIssue:  reconcilesTaskIssue,
 		EndStoppedTaskLaunch: endStoppedTaskLaunch,
 		Acceptance:           acceptance,
 		ClaimTasks:           claimTasks,

@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,5 +100,49 @@ func TestARetryOfAStoppedTaskWorkerWhileTheDaemonStopsIsRefusedAndChangesNothing
 			"stands %s with the stop mark %d at last start row %d and the delivery %+v; want it as the stop left it: %s with the stop mark %d at "+
 			"last start row %d and the delivery %s", worker.token, ended, woken, after.State, after.StoppedStartRow, after.LastStartRow,
 			after.Pending, stopped.State, stopped.StoppedStartRow, stopped.LastStartRow, stopped.Pending.ID)
+	}
+}
+
+func TestARetryBetweenTaskLaunchesWakesOnlyTheIssuesTheReconcileStillTakes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	const issue, released = "LEGION-211", "SOURCE-7"
+	seedIssueAt(t, h, issue, phase.Admitted)
+	worker := newLiveClaim(t, h, issue, claim.RoleTester)
+	if err := machineOf(t, worker).Handle(ctx, supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
+		t.Fatal(err)
+	}
+	claims := "/legion/v1/operator/claims/" + string(worker.token)
+	if recorder := h.operator(http.MethodPost, claims+"/stop", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("the operator's stop of %s = %d; body %s", worker.token, recorder.Code, recorder.Body)
+	}
+	if stopped := machineOf(t, worker).Claim(); !supervise.RunsNothingState(stopped.State) || stopped.Pending != nil {
+		t.Fatalf("the premise does not stand: after the stop %s stands %s with the delivery %+v; want it stopped between task launches",
+			worker.token, stopped.State, stopped.Pending)
+	}
+	var woken []string
+	h.serveWith(Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
+		Trees: h.store, Decisions: NewRouteDecisions(),
+		WakeTaskIssue: func(_ context.Context, woke string) error {
+			woken = append(woken, woke)
+			if woke == released {
+				return errors.New("cannot reconcile issue " + woke)
+			}
+			return nil
+		},
+		TaskRetryIssues: func(context.Context, claim.Token) ([]string, error) {
+			return []string{issue, released}, nil
+		},
+		ReconcilesTaskIssue:  func(of string) bool { return of != released },
+		EndStoppedTaskLaunch: h.store.EndStoppedTaskLaunch,
+	})
+	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
+	if recorder.Code != http.StatusAccepted || !slices.Equal(woken, []string{issue}) {
+		t.Fatalf("the retry of %s, whose earlier launches stood under %s and under %s, a released outside grant the reconcile no longer takes, = %d %s "+
+			"and read the tasks of %v again; want 202, reading only %s again", worker.token, issue, released, recorder.Code, recorder.Body, woken, issue)
 	}
 }

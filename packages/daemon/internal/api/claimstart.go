@@ -127,8 +127,15 @@ func (s *server) taskHeldRetry(r *http.Request, c supervise.Claim) (*claim.TaskL
 		return nil, nil, false, nil
 	}
 	issues, err := s.taskRetryIssues(r.Context(), c.Token)
-	if err != nil || len(issues) == 0 {
+	if err != nil {
 		return nil, nil, false, err
+	}
+	if s.reconcilesTaskIssue != nil {
+		// An outside issue whose grant was released has no task left to give, and its reconcile would refuse it after the retry changed the claim.
+		issues = slices.DeleteFunc(issues, func(issue string) bool { return !s.reconcilesTaskIssue(issue) })
+	}
+	if len(issues) == 0 {
+		return nil, nil, false, nil
 	}
 	return nil, issues, true, nil
 }
