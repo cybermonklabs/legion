@@ -155,6 +155,8 @@ type answer struct {
 	roster       []rosterRow
 	rosterRead   *paged[rosterRow]
 	others       []string
+	withs        map[string]issueRead
+	about        []string
 	listed       bool
 	missed       bool
 	missedReads  []string
@@ -243,6 +245,12 @@ func (a *answer) cite(item Item, body string) string {
 }
 
 func (a *answer) citeIssue(issue issueRead, body string) string {
+	if a.withs == nil {
+		a.withs = map[string]issueRead{}
+	}
+	if _, held := a.withs[strings.ToUpper(issue.Key)]; !held {
+		a.withs[strings.ToUpper(issue.Key)] = issue
+	}
 	return a.cite(Item{Kind: "issue", ID: issue.Key, Title: issue.Title, Href: issueHref(issue.Key)}, body)
 }
 
@@ -286,6 +294,7 @@ func (a *answer) gather(ctx context.Context) error {
 		return err
 	}
 	targets := a.targets()
+	a.about = targets
 	for at, key := range targets {
 		if err := a.readIssue(ctx, key, len(targets) == 1, at < targetsKept); err != nil {
 			return err
@@ -508,10 +517,19 @@ func (a *answer) readClaimants(ctx context.Context) error {
 	for _, row := range a.roster {
 		listed[row.SessionID] = true
 	}
-	held := map[string][]string{}
+	held, holders := map[string][]string{}, map[string][]string{}
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
-		if claim := a.issues[key].Claim; claim != nil && claim.Actor.Kind == "session" && !listed[claim.Actor.ID] {
+		switch claim := a.issues[key].Claim; {
+		case claim == nil || claim.Actor.Kind != "session":
+		case listed[claim.Actor.ID]:
+			holders[claim.Actor.ID] = append(holders[claim.Actor.ID], key)
+		default:
 			held[claim.Actor.ID] = append(held[claim.Actor.ID], key)
+		}
+	}
+	for _, row := range a.roster {
+		if keys := holders[row.SessionID]; len(keys) > 0 {
+			a.facts = append(a.facts, fmt.Sprintf("The agent session %q (%s) holds %s.", row.Title, row.SessionID, claimsOf(keys)))
 		}
 	}
 	for batch := range slices.Chunk(slices.Sorted(maps.Keys(held)), contracts.KnownSessionsMax) {
@@ -884,15 +902,45 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
 		if child.ClosedAt != nil {
 			done++
 		}
-		a.citeIssue(child, "sub-issue of "+issue.Key+": "+child.line())
+		line := child.line()
+		if child.Claim != nil {
+			line += " · claim held by " + child.Claim.Actor.named()
+			if _, held := a.issues[child.Key]; !held && child.Claim.Actor.Kind == "session" {
+				a.issues[child.Key] = child
+			}
+		}
+		a.citeIssue(child, "sub-issue of "+issue.Key+": "+line)
 	}
 	if len(children.Items) < children.Total {
 		a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues. Dispatch read the first %d of them, of which %d are closed and %d open.",
 			issue.Key, children.Total, len(children.Items), done, len(children.Items)-done))
 		return nil
 	}
-	a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues; %d of them are closed and %d open.", issue.Key, max(children.Total, len(children.Items)), done, len(children.Items)-done))
+	a.facts = append(a.facts, a.childrenFact(issue.Key, max(children.Total, len(children.Items)), children.Items))
 	return nil
+}
+
+// childrenFact counts the sub-issues of a parent that are done and open, and names those of a kind
+// that are few. When the question is about the sub-issues, the check of the draft asks for them.
+func (a *answer) childrenFact(parent string, total int, children []issueRead) string {
+	var done, open, doneKeys, openKeys []string
+	for _, child := range children {
+		if child.ClosedAt != nil {
+			done, doneKeys = append(done, child.Key), append(doneKeys, strings.ToUpper(child.Key))
+		} else {
+			open, openKeys = append(open, fmt.Sprintf("%s (%s)", child.Key, statusWords(child.Status))), append(openKeys, strings.ToUpper(child.Key))
+		}
+	}
+	part := func(word string, named, keys []string) string {
+		if len(named) == 0 || len(named) > othersNamed {
+			return fmt.Sprintf("%d %s", len(named), word)
+		}
+		if a.look.children {
+			a.others = append(a.others, keys...)
+		}
+		return fmt.Sprintf("%d %s, %s", len(named), word, strings.Join(named, ", "))
+	}
+	return fmt.Sprintf("%s has %d sub-issues: %s, and %s.", parent, total, part(statusWords("done"), done, doneKeys), part("open", open, openKeys))
 }
 
 func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string) error {

@@ -283,3 +283,29 @@ func TestAMemberThatNamesARecordNamesAReadThatListsThem(t *testing.T) {
 		}
 	}
 }
+
+func TestAPrefixNamesARecordMemberAndAChoiceDefaultsToOneOfItsWordedValues(t *testing.T) {
+	t.Parallel()
+	message := Operation{Name: "POST /api/v2/issues/{key}/messages", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/messages",
+		Records: map[string]string{"target": "GET /api/v2/agents"}, Prefix: map[string]string{"target": "session:"},
+		Choices: map[string]Choice{"delivery": {Values: map[string]string{"steer": "now", "btw": "BTW"}, Default: "steer"}}}
+	roster := Operation{Name: "GET /api/v2/agents", Method: http.MethodGet, Pattern: "/api/v2/agents"}
+	if _, err := New([]Operation{message, roster}, nil, nil); err != nil {
+		t.Fatalf("a catalogue refused a prefix on a record member and a worded choice with its default: %v", err)
+	}
+	for name, edit := range map[string]func(*Operation){
+		"a prefix on a member that names no record": func(o *Operation) { o.Prefix = map[string]string{"body": "session:"} },
+		"a default that is not one of its values": func(o *Operation) {
+			o.Choices = map[string]Choice{"delivery": {Values: map[string]string{"steer": "now"}, Default: "aside"}}
+		},
+		"a value with no words": func(o *Operation) {
+			o.Choices = map[string]Choice{"delivery": {Values: map[string]string{"steer": "now", "btw": ""}, Default: "steer"}}
+		},
+	} {
+		operation := message
+		edit(&operation)
+		if _, err := New([]Operation{operation, roster}, nil, nil); err == nil {
+			t.Errorf("a catalogue took %s", name)
+		}
+	}
+}

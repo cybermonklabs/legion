@@ -203,7 +203,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 				return Outcome{}, err
 			}
 			if refusal = a.check(final); refusal == "" && try == 0 {
-				refusal = a.othersLeftOut(final)
+				refusal = a.leftOut(final)
 			}
 			if refusal == "" {
 				if refused, err = a.unsupported(ctx, final); err != nil {
@@ -497,9 +497,11 @@ func (a *answer) check(text string) string {
 	return ""
 }
 
-// othersLeftOut asks once for the issues that a count's fact names beside the count, when the
-// draft names none of some of them.
-func (a *answer) othersLeftOut(text string) string {
+// leftOut asks once for what the facts and items give of what the question is about and the draft
+// leaves out: the issues that a count's fact names beside the count, who an issue the question is
+// about is with where the draft gives its status, and where the updates of the one issue asked
+// about go.
+func (a *answer) leftOut(text string) string {
 	named := map[string]bool{}
 	for _, key := range issueKey.FindAllString(text, -1) {
 		named[strings.ToUpper(key)] = true
@@ -510,10 +512,53 @@ func (a *answer) othersLeftOut(text string) string {
 			missing = append(missing, key)
 		}
 	}
-	if len(missing) == 0 {
+	var parts []string
+	if len(missing) > 0 {
+		parts = append(parts, strings.Join(missing, ", ")+", which the facts name beside a count")
+	}
+	lower := strings.ToLower(text)
+	about := a.aboutIssues()
+	for _, key := range about {
+		issue := a.withs[key]
+		if issue.Assignee != nil && *issue.Assignee != "" && named[key] && strings.Contains(lower, statusWords(issue.Status)) && !strings.Contains(lower, strings.ToLower(*issue.Assignee)) {
+			parts = append(parts, "that "+issue.Key+" is with "+*issue.Assignee)
+		}
+	}
+	if len(about) == 1 {
+		issue := a.withs[about[0]]
+		if issue.Route != nil && *issue.Route != "" {
+			session := strings.TrimPrefix(*issue.Route, sessionRoute)
+			if title := a.sessionTitle(session); !strings.Contains(lower, strings.ToLower(session)) && !strings.Contains(lower, strings.ToLower(title)) {
+				parts = append(parts, "that the updates of "+issue.Key+" go to "+a.sessionNamed(session))
+			}
+		}
+	}
+	if len(parts) == 0 {
 		return ""
 	}
-	return "it leaves out " + strings.Join(missing, ", ") + ", which the fact of the count names beside it: name them, and keep every other sentence."
+	return "it leaves out " + strings.Join(parts, "; and ") + ": add them, and keep every other sentence."
+}
+
+// aboutIssues are the issues the question is about: those it names, or the few issues of the items.
+func (a *answer) aboutIssues() []string {
+	var about []string
+	for _, key := range a.about {
+		if _, held := a.withs[strings.ToUpper(key)]; held {
+			about = append(about, strings.ToUpper(key))
+		}
+	}
+	if len(about) > 0 {
+		return about
+	}
+	for _, cited := range a.cites {
+		if _, held := a.withs[strings.ToUpper(cited.ID)]; held && cited.Kind == "issue" && !slices.Contains(about, strings.ToUpper(cited.ID)) {
+			about = append(about, strings.ToUpper(cited.ID))
+		}
+	}
+	if len(about) > othersNamed {
+		return nil
+	}
+	return about
 }
 
 // unheldKey is the first issue key of a project the person reads that text names and that the

@@ -489,7 +489,9 @@ func TestTheUndoOfARecordMadeUnderARecordOfTheSameNameTakesBackTheMadeRecord(t *
 		t.Fatalf("build the catalogue: %v", err)
 	}
 	lookups := Lookups{Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &catalogue,
-		Get: func(context.Context, string) (int, json.RawMessage, string, error) { return http.StatusNotFound, nil, "", nil }}
+		Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+			return http.StatusNotFound, nil, "", nil
+		}}
 	row := callRow(t, 0, `{"method":"POST","path":"/api/v2/artifacts/a1/comments","body":{"body":"The ferry is late."}}`)
 	effect, err := CallEffect(lookups, row, http.StatusCreated, json.RawMessage(`{"id":"c9","body":"The ferry is late."}`))
 	if err != nil || effect.Undo == nil {

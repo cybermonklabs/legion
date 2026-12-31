@@ -57,6 +57,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 		{"comments", w.writeComments},
 		{"messages", w.writeMessages},
 		{"session pairs", w.writeSessionPairs},
+		{"events", w.writeEvents},
 		{"event order", w.orderEvents},
 		{"counters", w.settleCounters},
 	}
@@ -133,7 +134,18 @@ type seedWriter struct {
 	seed      *Seed
 	sessions  map[string]string
 	seqs      map[string]int
+	events    []seedEvent
 	documents []seededDocument
+}
+
+type seedEvent struct {
+	Issue    *string         `json:"issue_key"`
+	Artifact *string         `json:"artifact_id"`
+	Seq      int             `json:"seq"`
+	Type     string          `json:"type"`
+	Actor    json.RawMessage `json:"actor"`
+	Payload  json.RawMessage `json:"payload"`
+	At       time.Time       `json:"at"`
 }
 
 type seededDocument struct {
@@ -209,13 +221,50 @@ func (w *seedWriter) earliest() time.Time {
 	return first
 }
 
+// writeIssues writes the seed's issues, their role holders and their spec documents' rows, a
+// parent before its children, in one statement for each table: the triggers of each row run as
+// they do for a row written alone, and each statement trigger runs once for all of them.
 func (w *seedWriter) writeIssues(ctx context.Context) error {
-	written := map[string]bool{}
-	ranked := ""
 	creator, err := w.actorJSON(w.creator())
 	if err != nil {
 		return err
 	}
+	type issueRow struct {
+		Key       string          `json:"key"`
+		Project   string          `json:"project_key"`
+		Number    int             `json:"number"`
+		Title     string          `json:"title"`
+		Status    string          `json:"status"`
+		Labels    []string        `json:"labels"`
+		Parent    *string         `json:"parent_key"`
+		Route     *string         `json:"route"`
+		CreatedBy json.RawMessage `json:"created_by"`
+		CreatedAt time.Time       `json:"created_at"`
+		UpdatedAt time.Time       `json:"updated_at"`
+		ClosedAt  *time.Time      `json:"closed_at"`
+		Rank      string          `json:"rank"`
+		Priority  *int16          `json:"priority"`
+		Assignee  *string         `json:"assignee"`
+		ClaimedBy json.RawMessage `json:"claimed_by"`
+		ClaimedAt *time.Time      `json:"claimed_at"`
+	}
+	type holderRow struct {
+		Issue      string    `json:"issue_key"`
+		Role       string    `json:"role"`
+		Session    string    `json:"session"`
+		RecordedAt time.Time `json:"recorded_at"`
+	}
+	type specRow struct {
+		ID        string    `json:"id"`
+		Issue     string    `json:"issue_key"`
+		Project   string    `json:"project_key"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	var issueRows []issueRow
+	var holderRows []holderRow
+	var specRows []specRow
+	written := map[string]bool{}
+	ranked := ""
 	for len(written) < len(w.seed.Issues) {
 		progressed := false
 		for _, issue := range w.seed.Issues {
@@ -232,14 +281,14 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 				value := int16(*issue.Priority)
 				priority = &value
 			}
-			var claimedBy *string
+			var claimedBy json.RawMessage
 			var claimedAt *time.Time
 			if issue.Claim != nil {
 				holder, err := w.holderJSON(issue.Claim.Session)
 				if err != nil {
 					return err
 				}
-				claimedBy, claimedAt = &holder, &issue.Claim.At
+				claimedBy, claimedAt = json.RawMessage(holder), &issue.Claim.At
 			}
 			updated := issue.CreatedAt
 			if issue.ClosedAt != nil {
@@ -252,34 +301,67 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 			if labels == nil {
 				labels = []string{}
 			}
-			if _, err := w.tx.Exec(ctx, `
-				insert into issues (key, project_key, number, title, status, labels, parent_key, route, created_by,
-				                    created_at, updated_at, closed_at, rank, priority, assignee, claimed_by, claimed_at)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
-			`, issue.Key, project, number, issue.Title, issue.Status, labels, nullable(issue.Parent),
-				nullable(sessionRoute(issue.Route)), creator, issue.CreatedAt, updated, issue.ClosedAt, ranked,
-				priority, nullable(issue.Assignee), claimedBy, claimedAt); err != nil {
-				return fmt.Errorf("issue %s: %w", issue.Key, err)
-			}
+			issueRows = append(issueRows, issueRow{
+				Key: issue.Key, Project: project, Number: number, Title: issue.Title, Status: issue.Status, Labels: labels,
+				Parent: nullable(issue.Parent), Route: nullable(sessionRoute(issue.Route)), CreatedBy: json.RawMessage(creator),
+				CreatedAt: issue.CreatedAt, UpdatedAt: updated, ClosedAt: issue.ClosedAt, Rank: ranked, Priority: priority,
+				Assignee: nullable(issue.Assignee), ClaimedBy: claimedBy, ClaimedAt: claimedAt,
+			})
 			for _, holder := range issue.RoleHolders {
-				if _, err := w.tx.Exec(ctx, `
-					insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
-				`, issue.Key, holder.Role, holder.Session, issue.CreatedAt); err != nil {
-					return fmt.Errorf("the %s of issue %s: %w", holder.Role, issue.Key, err)
-				}
+				holderRows = append(holderRows, holderRow{Issue: issue.Key, Role: holder.Role, Session: holder.Session, RecordedAt: issue.CreatedAt})
 			}
-			if _, err := w.tx.Exec(ctx, `
-				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
-				values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4::jsonb, $5, 0)
-			`, artifactID(issue.Key, "spec"), issue.Key, project, creator, issue.CreatedAt); err != nil {
-				return fmt.Errorf("the spec of issue %s: %w", issue.Key, err)
-			}
+			specRows = append(specRows, specRow{ID: artifactID(issue.Key, "spec"), Issue: issue.Key, Project: project, CreatedAt: issue.CreatedAt})
 			written[issue.Key] = true
 			progressed = true
 		}
 		if !progressed {
 			return errors.New("the seed's parents form a cycle")
 		}
+	}
+	if err := insertRows(ctx, w.tx, "the issues", `
+		insert into issues (key, project_key, number, title, status, labels, parent_key, route, created_by,
+		                    created_at, updated_at, closed_at, rank, priority, assignee, claimed_by, claimed_at)
+		select key, project_key, number, title, status, labels, parent_key, route, created_by,
+		       created_at, updated_at, closed_at, rank, priority, assignee, claimed_by, claimed_at
+		from rows from (jsonb_to_recordset($1::jsonb) as (key text, project_key text, number integer, title text, status text,
+		     labels text[], parent_key text, route text, created_by jsonb, created_at timestamptz, updated_at timestamptz,
+		     closed_at timestamptz, rank text, priority smallint, assignee text, claimed_by jsonb, claimed_at timestamptz))
+		     with ordinality as r(key, project_key, number, title, status, labels, parent_key, route, created_by, created_at,
+		     updated_at, closed_at, rank, priority, assignee, claimed_by, claimed_at, place)
+		order by place
+	`, issueRows); err != nil {
+		return err
+	}
+	if err := insertRows(ctx, w.tx, "the issues' role holders", `
+		insert into issue_role_holders (issue_key, role, session, recorded_at)
+		select issue_key, role, session, recorded_at
+		from rows from (jsonb_to_recordset($1::jsonb) as (issue_key text, role text, session text, recorded_at timestamptz))
+		     with ordinality as r(issue_key, role, session, recorded_at, place)
+		order by place
+	`, holderRows); err != nil {
+		return err
+	}
+	return insertRows(ctx, w.tx, "the issues' specs", `
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
+		select id, issue_key, project_key, 'spec', 'spec.md', 'doc', true, $2::jsonb, created_at, 0
+		from rows from (jsonb_to_recordset($1::jsonb) as (id uuid, issue_key text, project_key text, created_at timestamptz))
+		     with ordinality as r(id, issue_key, project_key, created_at, place)
+		order by place
+	`, specRows, creator)
+}
+
+// insertRows runs statement once with rows, a JSON array of objects, as its first argument and
+// more as the rest: it writes nothing where rows is empty.
+func insertRows[T any](ctx context.Context, tx pgx.Tx, what, statement string, rows []T, more ...any) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if _, err := tx.Exec(ctx, statement, append([]any{string(encoded)}, more...)...); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	return nil
 }
@@ -341,8 +423,9 @@ func relatesComment(link Link) Comment {
 
 // writeSessionPairs places each session in the projects it acted in, as a deployment's backfill of
 // session_projects leaves them: the project of each issue it claims, holds a role on or is routed
-// to, and of each message, comment and ask it wrote. It then marks the fill finished. Without the
-// marker, while any project is private, the agent roster shows nobody's session but the viewer's own.
+// to, and of each message, comment and ask it wrote. It then marks the fill finished, where the
+// migrations have not marked it already. Without the marker, while any project is private, the agent
+// roster shows nobody's session but the viewer's own.
 func (w *seedWriter) writeSessionPairs(ctx context.Context) error {
 	first := map[[2]string]time.Time{}
 	place := func(session, reference string, at time.Time) {
@@ -381,7 +464,7 @@ func (w *seedWriter) writeSessionPairs(ctx context.Context) error {
 			return fmt.Errorf("place session %s in project %s: %w", pair[0], pair[1], err)
 		}
 	}
-	if _, err := w.tx.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+	if _, err := w.tx.Exec(ctx, `insert into session_projects_filled (filled_at) select now() where not exists (select from session_projects_filled)`); err != nil {
 		return fmt.Errorf("mark the session pairs filled: %w", err)
 	}
 	return nil
@@ -605,7 +688,9 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 	return nil
 }
 
-func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, payload string, at time.Time) error {
+// writeEvent adds an event to those writeEvents writes, numbered after the events of the same
+// issue or document before it.
+func (w *seedWriter) writeEvent(_ context.Context, where owner, kind, actor, payload string, at time.Time) error {
 	key := "artifact:"
 	if where.issue != nil {
 		key = "issue:" + *where.issue
@@ -613,11 +698,24 @@ func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, p
 		key += *where.artifact
 	}
 	w.seqs[key]++
-	_, err := w.tx.Exec(ctx, `
+	w.events = append(w.events, seedEvent{
+		Issue: where.issue, Artifact: where.artifact, Seq: w.seqs[key], Type: kind,
+		Actor: json.RawMessage(actor), Payload: json.RawMessage(payload), At: at,
+	})
+	return nil
+}
+
+// writeEvents writes the events the steps before it added, in the order they were added, in one
+// statement.
+func (w *seedWriter) writeEvents(ctx context.Context) error {
+	return insertRows(ctx, w.tx, "the events", `
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
-		values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, false, $7, $7)
-	`, where.issue, where.artifact, w.seqs[key], kind, actor, payload, at)
-	return err
+		select issue_key, artifact_id, seq, type, actor, payload, false, at, at
+		from rows from (jsonb_to_recordset($1::jsonb) as (issue_key text, artifact_id uuid, seq integer, type text,
+		     actor jsonb, payload jsonb, at timestamptz))
+		     with ordinality as r(issue_key, artifact_id, seq, type, actor, payload, at, place)
+		order by place
+	`, w.events)
 }
 
 func (w *seedWriter) writeComments(ctx context.Context) error {

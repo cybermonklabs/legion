@@ -328,9 +328,12 @@ func readableGoingReversals(ctx context.Context, reader *core.PlanBackend, found
 	start := 0
 	for i, reversal := range named {
 		if goingReversalTargetsVisible(visible, keys[start:ends[i]]) {
-			stillVisible, err := goingReversalArtifactVisible(ctx, reader, reversal.landing.Effect)
-			if err != nil {
-				return nil, err
+			stillVisible := goingUnchecked(reversal.line)
+			if !stillVisible {
+				var err error
+				if stillVisible, err = goingReversalArtifactVisible(ctx, reader, reversal.landing.Effect); err != nil {
+					return nil, err
+				}
 			}
 			if stillVisible {
 				lines = append(lines, reversal.line)
