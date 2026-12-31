@@ -92,7 +92,7 @@ list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-
     set -- ${state##*) }
     case $1 in [XZ]) continue ;; esac
     id=${each#/proc/}:${20}
-    [ "${known:-$id}" != "$id" ] || echo "$id $(tr "\0" " " <"$each/cmdline")"
+    [ "${known:-$id}" != "$id" ] || echo "$id $(tr "\0\n" "  " <"$each/cmdline")"
   done'
 
 # processes prints the processes of the issue, and which of the given ones still run, each with its
