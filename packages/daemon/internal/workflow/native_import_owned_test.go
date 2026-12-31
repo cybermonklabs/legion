@@ -21,6 +21,7 @@ const (
 	stagedForNativeImport
 	importedByNativeImport
 	stagedAtAnEarlierGeneration
+	stagedForAnotherProject
 )
 
 var nativeImportCases = []struct {
@@ -31,6 +32,11 @@ var nativeImportCases = []struct {
 	{name: "an issue the native import imported", stage: importedByNativeImport},
 	{name: "an issue whose import row names an earlier generation", stage: stagedAtAnEarlierGeneration},
 	{name: "control: an issue with no import row", stage: noNativeImport},
+	{name: "control: an import row of the same key in another project", stage: stagedForAnotherProject},
+}
+
+func (stage nativeImportStage) positional() bool {
+	return stage == noNativeImport || stage == stagedForAnotherProject
 }
 
 func stageNativeImport(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, stage nativeImportStage) {
@@ -38,16 +44,19 @@ func stageNativeImport(t *testing.T, pool *pgxpool.Pool, key string, generation 
 	if stage == noNativeImport {
 		return
 	}
-	importGeneration := int64(generation)
+	importGeneration, project := int64(generation), "LEGION"
 	if stage == stagedAtAnEarlierGeneration {
 		if generation == 0 {
 			t.Fatalf("%s stands at generation 0, so no import row can name an earlier one", key)
 		}
 		importGeneration--
 	}
+	if stage == stagedForAnotherProject {
+		project = "OTHER"
+	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-			values ($1, 'LEGION', gen_random_uuid(), $2, '[]', '{}')`, key, importGeneration); err != nil {
+			values ($1, $3, gen_random_uuid(), $2, '[]', '{}')`, key, importGeneration, project); err != nil {
 			return err
 		}
 		if stage != importedByNativeImport {
@@ -125,7 +134,7 @@ func TestTheBootHandsBackNoRefusedStartOfAnIssueTheNativeImportOwns(t *testing.T
 			rebooted(t, pool)
 			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
-			if tc.stage == noNativeImport {
+			if tc.stage.positional() {
 				assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
 				return
 			}
@@ -160,7 +169,7 @@ func TestTheBootStopsNoTaskOfAnIssueTheNativeImportOwns(t *testing.T) {
 			task := taskOf(t, pool, engine, root.Key)
 			stops := superviseRequests(t, pool, "step_stop")[root.Key+"/"+string(deploymentChecker)]
 			told := rolesOf(noticesOf(t, pool, root.Key, "task-stopped"))
-			if tc.stage == noNativeImport {
+			if tc.stage.positional() {
 				if why := lostCheckerWhy(2); task.State != record.TaskStopped || task.StoppedReason != why || stops != 1 ||
 					!slices.Equal(told, []claim.Role{deploymentChecker}) {
 					t.Fatalf("task a after the boot = %s (%q), with %d step_stop rows and task-stopped notices naming %v; "+
