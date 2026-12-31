@@ -15,7 +15,7 @@ export interface Flight {
   isServed: boolean;
   isSettled: boolean;
   isPutOff: boolean;
-  isFromBeforeRestore: boolean;
+  isSlowLook: boolean;
   served: RoleAnswer | undefined;
   servedAt?: number;
   turn?: number;
@@ -24,6 +24,7 @@ export interface Flight {
 const HOLDING: readonly Verb[] = ["claim", "read", "release"];
 const OPEN_MS = 5_000;
 const SETTLES_MS = 5_000;
+const SETTLES_AT_END_MS = 10_000;
 
 export const asksWho = ({ request }: Flight): boolean => HOLDING.includes(request.verb);
 
@@ -50,7 +51,7 @@ export class Calls {
       isServed: false,
       isSettled: false,
       isPutOff: false,
-      isFromBeforeRestore: false,
+      isSlowLook: false,
       served: undefined,
     };
     this.all.push(flight);
@@ -89,15 +90,21 @@ export class Calls {
     return !isServed && !isSettled;
   }
 
-  isAskedAfter({ sentAt: claimedAt }: Flight): boolean {
+  isAskedAfter({ sentAt: claimedAt }: Flight, margin = SETTLES_MS): boolean {
     return this.of("read").some(({ served, isSettled, isPutOff, sentAt }) => {
       const isAnswered = served !== undefined && isSettled && !isPutOff;
-      return isAnswered && sentAt - claimedAt >= SETTLES_MS;
+      return isAnswered && sentAt - claimedAt >= margin;
     });
   }
 
   areClaimsSettled(): boolean {
     return this.of("claim").every((claim) => claim.isSettled || this.isAskedAfter(claim));
+  }
+
+  canStillWin(): boolean {
+    const isOver = (claim: Flight) =>
+      (claim.isSettled && !claim.isPutOff) || this.isAskedAfter(claim, SETTLES_AT_END_MS);
+    return !this.of("claim").every(isOver);
   }
 
   oldClaim(): Flight | undefined {

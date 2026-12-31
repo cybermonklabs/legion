@@ -11,7 +11,6 @@ import {
   type Named,
   giveNext as nextOf,
   put,
-  putNext,
   type Row,
   reached,
   takeWord,
@@ -41,6 +40,7 @@ export interface HandOver extends Row<RoleItem> {
   readonly endedInRead: ReadonlySet<string>;
   readonly toldNewer: ReadonlySet<string>;
   readonly savedGap: number;
+  readonly heldAtGap: ReadonlySet<string>;
   readonly reading: boolean;
   readonly next: bigint | undefined;
   readonly owed: boolean;
@@ -59,6 +59,7 @@ export function newHandOver(): HandOver {
     endedInRead: NONE,
     toldNewer: NONE,
     savedGap: 0,
+    heldAtGap: NONE,
     reading: false,
     next: undefined,
     owed: false,
@@ -125,7 +126,7 @@ export function repeatRead(state: HandOver, after: bigint): HandOver {
 }
 
 export function takePage(
-  state: HandOver,
+  before: HandOver,
   after: bigint,
   page: RoleMailPage,
   read: (mail: RoleMailCopy) => CopyReading
@@ -133,10 +134,13 @@ export function takePage(
   readonly state: HandOver;
   readonly refusals: readonly Extract<Ending, { kind: "refuse" }>[];
   readonly newer: readonly NewerCopy[];
+  readonly isDropped: boolean;
 } {
-  if (state.owed && after !== 0n) {
-    const row = putGap(state, page.gap_at, state.savedGap, after);
-    return { state: { ...state, ...row, reading: false }, refusals: [], newer: [] };
+  const state = putGap(before, page.gap_at);
+  const isDropped = after !== 0n && state !== before;
+  if (after !== 0n && (isDropped || state.owed)) {
+    const again = { ...state, reading: false, next: undefined, owed: true };
+    return { state: again, refusals: [], newer: [], isDropped };
   }
   const end = page.more ? page.next : undefined;
   const brought = new Set(page.copies.map((mail) => mail.copy));
@@ -145,6 +149,9 @@ export function takePage(
     const { copy, seq } = item.mail;
     return brought.has(copy) || seq <= after || (end !== undefined && seq > end);
   });
+  const heldAtGap = new Set(
+    entries.map(({ key }) => key).filter((key) => state.heldAtGap.has(key))
+  );
   const inWork = new Set([...state.endings.map((end) => end.copy), ...state.endedInRead]);
   for (const { item, place } of entries) {
     if (item.kind !== "gap" && place.kind !== "gone") inWork.add(item.mail.copy);
@@ -168,11 +175,11 @@ export function takePage(
       refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
     }
   }
-  const row = put({ ...state, entries }, known, isStoredBefore);
   return {
     state: {
       ...state,
-      ...putGap(row, page.gap_at, state.savedGap, after),
+      ...put({ ...state, entries }, known, inOrder(heldAtGap)),
+      heldAtGap,
       endings: [...state.endings, ...refusals],
       toldNewer,
       reading: false,
@@ -182,18 +189,16 @@ export function takePage(
     },
     refusals,
     newer,
+    isDropped,
   };
 }
 
-function putGap(
-  row: Row<RoleItem>,
-  at: number | null,
-  saved: number,
-  after: bigint
-): Row<RoleItem> {
-  if (at === null || at <= saved) return row;
-  const isEarlier = (item: RoleItem) => item.kind === "gap" || item.mail.seq <= after;
-  return putNext(row, { key: `gap ${at}`, item: { kind: "gap", at } }, isEarlier);
+function putGap(state: HandOver, at: number | null): HandOver {
+  const key = `gap ${at}`;
+  if (at === null || at <= state.savedGap) return state;
+  if (state.entries.some((entry) => entry.key === key)) return state;
+  const row = put(state, [{ key, item: { kind: "gap", at } }], () => false);
+  return { ...state, ...row, heldAtGap: new Set(state.entries.map((entry) => entry.key)) };
 }
 
 export function giveNext(
@@ -270,8 +275,14 @@ function isCopy({ kind }: RoleItem): boolean {
   return kind !== "gap";
 }
 
-function isStoredBefore(one: RoleItem, other: RoleItem): boolean {
-  return one.kind !== "gap" && other.kind !== "gap" && one.mail.seq < other.mail.seq;
+function inOrder(heldAtGap: ReadonlySet<string>): (one: RoleItem, other: RoleItem) => boolean {
+  const seqOf = (item: RoleItem) =>
+    item.kind === "gap" || heldAtGap.has(item.mail.copy) ? undefined : item.mail.seq;
+  return (one, other) => {
+    const seq = seqOf(one);
+    const next = seqOf(other);
+    return seq !== undefined && next !== undefined && seq < next;
+  };
 }
 
 function untimed(entry: Entry<RoleItem>): Entry<RoleItem> {
