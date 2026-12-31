@@ -9,6 +9,7 @@ import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { foldPerson } from "../../lib/fold-person";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -34,23 +35,26 @@ const RELATION_LABELS: Record<string, string> = {
 
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
+  const person = foldPerson(login.trim());
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
-    getNextPageParam: nextOffsetPage,
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["people", login, "nodes"],
+    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset, rows: items, total }),
   });
 
-  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
   if (nodes.isError) {
     return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
   }
-  const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
+  if (nodes.isPending) {
+    return <LoadingSkeleton label="Loading this person's nodes" />;
+  }
+  const rows = nodes.data.pages.flatMap((page) => page.items ?? []);
 
   return (
     <section aria-label="Person">
-      <PageHeader back={{ to: "/", words: "Inbox" }} title={nodes.data.pages[0]?.person ?? login}>
+      <PageHeader back={{ to: "/", words: "Inbox" }} title={person}>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.
         </p>
