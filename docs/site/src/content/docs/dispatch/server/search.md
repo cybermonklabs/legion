@@ -148,6 +148,13 @@ The other, in a search for one word, is a text of more than 65,536 words: the in
 No row that is left unread can be better than the index says, so the hundred that count prove the place of the last one.
 So the scan reads the hundred rows, those that score as the last one does, and the rows of those two kinds that stand among them.
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
+It reads 350 rows (`searchKeywordListShort`) where the total is known before it: where one word of the search stands in more than 1,000 rows, the total is "1,000 or more" whatever the other words hold.
+The search asks the kept word counts for that (`search_word_counts`, `searchTotalFilledSQL`), over the projects that the reader may read and the search asks for.
+Those counts can be too high by three sorts of row: one that waits for the search items worker, a deleted document, whose row stays in `search_items`, and a status comment, whose stored words can name an issue that the reader may not see.
+So the search first counts the rows of these sorts in the same projects, and the word must stand in more than 1,000 rows besides all of them.
+For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
+Where there are more than 1,000 such rows (`searchKeywordListUnsure`), or where a project's counts are being filled, no total is known and the scan reads to 1,001.
+Both scans give the same list and the same total, and no row that the reader may not read chooses between them.
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
 So a search with that scan sends no count of its own.

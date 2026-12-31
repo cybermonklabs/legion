@@ -514,6 +514,7 @@ type searchStatements struct {
 	bm25ReadUntil         [searchBM25Paths]string
 	bm25ReadSeveralUntil  [searchBM25Paths]string
 	bm25ReadNames         [searchBM25Paths]bool
+	keywordListCounted    [searchSeveralProjects + 1]string
 	builtinRead           [searchSeveralProjects + 1][searchUntil + 1]string
 	builtinReadNames      bool
 	bm25Count             string
@@ -619,6 +620,11 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 			pair.bm25ReadSeveral[path], _ = read(searchSeveralProjects, searchSince, path)
 			pair.bm25ReadUntil[path], _ = read(searchOneProject, searchUntil, path)
 			pair.bm25ReadSeveralUntil[path], _ = read(searchSeveralProjects, searchUntil, path)
+		}
+		if lists == searchOneKeywordList && searchKeywordListCounts(k, missing, searchBM25Wide) {
+			for projects := range pair.keywordListCounted {
+				pair.keywordListCounted[projects], _ = searchKeywordListReadSQL(searchProjectScope(projects), searchSince, k, missing, searchBM25Wide, searchKeywordListCountedDepths, searchWordsAlone, false)
+			}
 		}
 	}
 	count := func(projects searchProjectScope, window searchWindow) string {
