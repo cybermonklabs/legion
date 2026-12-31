@@ -1,23 +1,20 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A pod whose token still states a legacy move registers through a known-session outage as a
-// session that never moved does, once the session's entry is its own registration's: the move is
-// done. While the move is open, with the source's entry standing or with no entry, the listener
-// cannot judge the move and answers 503.
+// session that never moved does, once the session's entry names it. While the session's entry
+// names the source, or the session has no entry, the listener cannot judge the move and answers 503.
 func TestAMovedPodRegistersThroughAKnownSessionOutageOnceItsMoveIsDone(t *testing.T) {
-	const legacyAccount = "system:serviceaccount:agent-sessions:agent-session"
 	for _, row := range []struct {
 		name    string
 		moved   bool
@@ -32,19 +29,9 @@ func TestAMovedPodRegistersThroughAKnownSessionOutageOnceItsMoveIsDone(t *testin
 			rig := newRegistrationKeyRig(t)
 			legacy := ciphertokentest.NewCaller(t)
 			registerForContinuity(t, rig, continuityRegistration{rig.handler, legacy, "legacy-pod",
-				serviceAnswer(registrationKeySession, legacyAccount, legacy.JKT()), ""}, http.StatusOK)
+				serviceAnswer(registrationKeySession, legacyMoveAccount, legacy.JKT()), ""}, http.StatusOK)
 			pod := ciphertokentest.NewCaller(t)
-			claims := sessionAnswer(registrationKeySession, "sami@theorem.dev", pod.JKT())
-			claims.PersonPod, claims.SandboxUID = true, "019a0000-1234-7000-8000-000000000009"
-			prior, err := json.Marshal(map[string]any{"prior_registration": map[string]string{
-				"principal": "service:" + legacyAccount, "key_thumbprint": legacy.JKT(),
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(prior, &claims); err != nil {
-				t.Fatal(err)
-			}
+			claims := legacyMoveClaims(t, pod, legacy)
 			if row.moved {
 				registerForContinuity(t, rig, continuityRegistration{rig.handler, pod, "moved-pod", claims, ""}, http.StatusOK)
 				record, found, err := rig.deps.known.Read(t.Context(), registrationKeySession)
@@ -65,19 +52,12 @@ func TestAMovedPodRegistersThroughAKnownSessionOutageOnceItsMoveIsDone(t *testin
 			if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 				t.Fatalf("delete the known-session bucket: %v", err)
 			}
-			rig.broker.Says("moved-pod", claims)
-			data, err := json.Marshal(map[string]any{
-				"session_id": registrationKeySession, "topics": []string{registrationKeyTopic}, "title": "moved-pod",
-				"delivery": map[string]any{"consumer": true, "epoch": "continuity"},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			answer := httptest.NewRecorder()
-			rig.handler.ServeHTTP(answer, brokerTokenRequest(t, pod, http.MethodPost, "/v1/interests/subscribe", "moved-pod", string(data)))
+			answer := subscribeWithToken(t, rig, pod, "moved-pod", claims)
 			requireStatus(t, answer, row.status, row.name)
-			if row.status == http.StatusServiceUnavailable && !strings.Contains(answer.Body.String(), listenerwire.CodeKnownRecordUnreadable) {
-				t.Fatalf("%s: answered 503 for another reason: %s", row.name, strings.TrimSpace(answer.Body.String()))
+			body := answer.Body.String()
+			if row.status == http.StatusServiceUnavailable &&
+				(!strings.Contains(body, listenerwire.CodeKnownRecordUnreadable) || !strings.Contains(body, session.ErrKnownSessionsUnavailable.Error())) {
+				t.Fatalf("%s: answered 503 for another reason than the store outage: %s", row.name, strings.TrimSpace(body))
 			}
 		})
 	}
