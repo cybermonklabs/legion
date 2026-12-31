@@ -1080,7 +1080,7 @@ run_of() {
 
 request_lines() {
   jq -R -r 'if startswith("{") then
-      fromjson? | objects | select(.message == "dispatch: request") | to_entries
+      fromjson? | objects | select((if has("severity") then .message else .msg end) == "dispatch: request") | to_entries
       | map(({message: "msg", severity: "level"}[.key] // .key) + "=" + (.value | tostring | if test("^[^ =\"]+$") then . else tojson end)) | join(" ")
     else select(contains("msg=\"dispatch: request\"")) end' "$1"
 }

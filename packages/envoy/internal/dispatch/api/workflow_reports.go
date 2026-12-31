@@ -167,9 +167,6 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && teamProject != "" && !writer.ProvesProjectDaemon(teamProject) {
 		return nil, nil, errReportDaemon
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return nil, nil, err
-	}
 	err = store.LockOwnersAndRead(ctx, tx, taskTakeOwners(target.Issue, teamIssue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{target.Issue}, &write.project, &write.open)
 	if errors.Is(err, pgx.ErrNoRows) {
