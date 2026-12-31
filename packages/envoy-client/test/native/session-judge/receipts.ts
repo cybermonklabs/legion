@@ -51,23 +51,33 @@ export const pauseOf = ({ tries }: { readonly tries: number }): number =>
   PAUSES_MS[Math.min(tries, PAUSES_MS.length) - 1] ?? 0;
 
 /** @internal The last copy that the host has said is handled before the first unfinished one, as far as the reading goes. A refusal
- * without an answer holds the place, also while the wait of an earlier try keeps it from going out. A word without a name holds its own
- * number too: the copy there can be another message. */
+ * without an answer holds the place at each number of its message, also while the wait of an earlier try keeps it from going out. A
+ * word without a name holds its own number too: the copy there can be another message. */
 export function ownPlace(facts: Facts, through = readingOf(facts)?.seq ?? 0n): bigint {
   const { completed: handled } = facts;
   const copies = facts.copies.filter(({ store }) => store === facts.store);
   const refusing = [...facts.refusing.values()].filter(({ store }) => store === facts.store);
+  const isRefusing = (id: string) =>
+    copies.some(
+      ({ copy }) => copy.message_id === id && refusing.some(({ seq }) => seq === copy.seq)
+    );
   const waiting = [...facts.waits.values()].flatMap(({ target }) => {
     const known = target === undefined ? undefined : facts.taken.get(target);
     const isHeld = target !== undefined && !facts.settled.has(target);
     return isHeld && known?.store === facts.store ? [known.seq] : [];
   });
+  const numbers = [...facts.taken].flatMap(([id, one]) =>
+    one.store === facts.store && isRefusing(id) ? [one.seq] : []
+  );
   const unfinished = [
     ...waiting,
+    ...numbers,
     ...refusing.map(({ seq }) => seq),
     ...holding(facts).map(({ id, seq }) => (id === UNNAMED ? seq - 1n : seq)),
     ...copies.flatMap(({ copy: { message_id, seq } }) =>
-      handled.has(message_id) || facts.settled.has(message_id) ? [] : [seq]
+      (handled.has(message_id) && !isRefusing(message_id)) || facts.settled.has(message_id)
+        ? []
+        : [seq]
     ),
   ];
   return copies.reduce(

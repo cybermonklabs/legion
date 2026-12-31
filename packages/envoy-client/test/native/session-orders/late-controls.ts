@@ -55,8 +55,8 @@ export const LATE_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-calls.ts",
-        "  if (savedGaps.length > 0) return true;\n",
-        "  return savedGaps.length > 0;\n",
+        "  if (confirmable(state).length > 0) return true;\n",
+        "  return confirmable(state).length > 0;\n",
       ],
     ],
     expects: /^end: the end goes out before a receipt or a refusal/,
