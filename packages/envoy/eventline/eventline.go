@@ -10,9 +10,6 @@
 // standard error in the order of the lines' numbers, so a standard error that takes nothing holds
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
 // the bytes they hold, is lost, and its number is a gap.
-//
-// The package imports no package of this module, since the daemon, a Go module of its own,
-// imports it.
 package eventline
 
 import (
@@ -28,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // Program is a program that writes lines, as the stamp names it.
@@ -422,43 +421,8 @@ func attrBytes(a slog.Attr) int64 {
 	return n
 }
 
-// NewHandler is the handler every line is written through: one JSON object a line, at INFO, in
-// the form internal/logging's NewCloudHandler writes for Cloud Logging, whatever handler the
-// program writes its other logs with. Of slog's built-in keys, time is written in UTC with its
-// nanoseconds, level as severity in Cloud Logging's names, and msg as message. No line carries a
-// duration, so unlike NewCloudHandler it writes a time.Duration as slog does.
+// NewHandler is the handler every line is written through, whatever handler the program writes its
+// other logs with: one JSON object a line, at INFO, in the form Cloud Logging reads.
 func NewHandler(w io.Writer) slog.Handler {
-	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
-}
-
-func cloudAttr(groups []string, a slog.Attr) slog.Attr {
-	if len(groups) > 0 {
-		return a
-	}
-	switch a.Key {
-	case slog.TimeKey:
-		if a.Value.Kind() == slog.KindTime {
-			a.Value = slog.TimeValue(a.Value.Time().UTC())
-		}
-	case slog.LevelKey:
-		if level, ok := a.Value.Any().(slog.Level); ok {
-			return slog.String("severity", cloudSeverity(level))
-		}
-	case slog.MessageKey:
-		return slog.Attr{Key: "message", Value: a.Value}
-	}
-	return a
-}
-
-func cloudSeverity(level slog.Level) string {
-	switch {
-	case level < slog.LevelInfo:
-		return "DEBUG"
-	case level < slog.LevelWarn:
-		return "INFO"
-	case level < slog.LevelError:
-		return "WARNING"
-	default:
-		return "ERROR"
-	}
+	return logging.NewCloudHandler(w)
 }

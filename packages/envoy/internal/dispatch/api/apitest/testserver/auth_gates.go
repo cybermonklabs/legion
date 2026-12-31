@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -49,10 +51,10 @@ var UnmarkedGates = []string{
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
-	api.GoneNodeUnderIssueQueryForTest,
+	issues.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
-	api.OwnedPodSessionsStatementForTest,
-	api.DocumentProjectsByIDForTest,
+	core.OwnedPodSessionsStatementForTest,
+	apiMoveAccess.DocumentProjectsByIDForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",
 	"select exists (select 1 from workflow_task_attempts",
 	"from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3",
@@ -246,14 +248,14 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
-		{What: "the same approval, sent again", Gate: "api.(*server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
+		{What: "the same approval, sent again", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
 		{What: "what its rows name, read again", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
 		{What: "their sign-in, read again", Gate: "core.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
-		{What: "a person's stream of a run's events", Gate: "api.(*server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's stream of a run's events", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
 		{What: "a person's undo of a plan", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
-		{What: "the same undo, sent again", Gate: "api.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
+		{What: "the same undo, sent again", Gate: "going.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
 		{What: "the issues that undo names", Gate: "core.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
 		{What: "a plan's follow of an ask", Gate: "core.(*PlanBackend).ask", Status: http.StatusOK, Send: gates.Inside(w.Server, follow, func(r *http.Request) error {
 			person, _, err := api.ServerOptionalActorForTest(w.Server, r)
