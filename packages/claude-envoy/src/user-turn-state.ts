@@ -208,7 +208,9 @@ function stampAge(restoredAt: number, key: string, stamps?: Record<string, numbe
   return Math.max(0, restoredAt - (at ?? restoredAt))
 }
 
-function commandReceipts(restored: Pick<UserTurnStateFile, "commands" | "commands_at" | "handled_at">) {
+function commandReceipts(
+  restored: Pick<UserTurnStateFile, "commands" | "commands_at" | "handled_at">,
+) {
   const restoredAt = Date.now()
   const stamps = restored.commands_at ?? restored.handled_at
   const queued = new Set<string>()
@@ -235,13 +237,13 @@ function commandReceipts(restored: Pick<UserTurnStateFile, "commands" | "command
         finished.set(key, receipt)
       }
     },
-    snapshot(
-      now: number,
-      wall: number,
-    ): Pick<UserTurnStateFile, "commands" | "commands_at"> {
+    snapshot(now: number, wall: number): Pick<UserTurnStateFile, "commands" | "commands_at"> {
       const done = finished.snapshot(now, wall)
       return {
-        commands: [...Array.from(queued, (key): [string, "queued"] => [key, "queued"]), ...done.values],
+        commands: [
+          ...Array.from(queued, (key): [string, "queued"] => [key, "queued"]),
+          ...done.values,
+        ],
         ...(done.values.length > 0 && { commands_at: done.timestamps }),
       }
     },

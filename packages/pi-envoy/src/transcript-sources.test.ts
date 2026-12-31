@@ -1667,7 +1667,7 @@ test("a session whose file has a name of its own is known by it in its subagent'
   expect(await says()).toEqual(NONE);
 });
 
-test("a record that is replaced while its page is made keeps its rows and its statement together, and so does each page after it", async () => {
+test("a record that is replaced while its page is made gives that page no answer, never its old rows with the new statement, and the next page shows the new record with its own", async () => {
   saved({ id: "third" });
   const asked = Promise.withResolvers<void>();
   const found = Promise.withResolvers<void>();
@@ -1694,12 +1694,10 @@ test("a record that is replaced while its page is made keeps its rows and its st
   expect(after.transcriptSources).toEqual(NONE);
 
   found.resolve();
-  const old = await before;
-  expect(new Set(wordsOf(old))).toEqual(new Set(["of the consulted session"]));
-  expect(old.transcriptSources).toEqual(only("sessions", "third"));
-  const earlier = await page(old.earlier);
-  expect(new Set(wordsOf(earlier))).toEqual(new Set(["of the subagent"]));
-  expect(earlier.transcriptSources).toEqual(NONE);
+  await expect(before).rejects.toThrow("the record changed since it was read");
+  const again = await page();
+  expect(new Set(wordsOf(again))).toEqual(new Set(["of the subagent"]));
+  expect(again.transcriptSources).toEqual(NONE);
 });
 
 test("a page says what the record and the session show by then, and the consulted session is looked for once", async () => {
