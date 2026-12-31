@@ -91,6 +91,7 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
+	cut := false
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
 		before, after := row.Before, row.After
@@ -103,19 +104,17 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
 			return false
-		case !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After):
-			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
 		}
+		cut = cut || !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After)
 	}
 	told, err := reader.TellKeptForAPI(r.Context(), &plan)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 		return false
-	case told:
+	case cut || told:
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		core.WriteJSON(w, http.StatusOK, plan)
+		s.WriteRefreshed(w, r, http.StatusOK, body, plan)
 		return false
 	}
 	return true
