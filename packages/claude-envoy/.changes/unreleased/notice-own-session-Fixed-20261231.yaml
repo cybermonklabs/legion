@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Codex: a notice of the plugin, as one that says that messages may be missing, no longer shows in the
+  next conversation, or in none, where the person changes conversations before it is shown. Without a
+  role it waits for the conversation that it is about, and with one it goes to the next conversation.
+time: 2026-12-31T12:10:00Z
+custom:
+  Issue: INFRA-8612
