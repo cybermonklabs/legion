@@ -2489,6 +2489,38 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_accepted_projects_test.go
+# keep
+go_test(
+    name = "loadtest_copy_accepted_projects_test",
+    size = "small",
+    srcs = [
+        "copy_accepted_projects_test.go",
+        "copy_dump_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude copy_lock_test.go
 # keep
 go_test(
