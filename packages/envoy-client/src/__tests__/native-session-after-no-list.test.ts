@@ -22,7 +22,9 @@ const answers = (rig: Rig, call: number, answer: object): Rig =>
 const saysNoList = (rig: Rig, call: number): Rig =>
   answers(rig, call, { refusal: { code: "no_list" } });
 const hears = (rig: Rig, newest: bigint): Rig =>
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(newest) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(newest) })
+    .run();
 const reads = (rig: Rig): number => rig.calls("mail").length;
 
 function bothOut(tries: number): Rig {
@@ -90,6 +92,17 @@ test("rule 11: the pauses of a read that hears no_list grow also where the host 
   const { now } = rig;
   expect(reads(rig.advance(now + 9_999))).toBe(sent);
   expect(reads(rig.advance(now + 10_000))).toBe(sent + 1);
+});
+
+test("rule 13: a sign-in is owed from a read's no_list on, also where the host has put a message off since and a newer read is out", () => {
+  const rig = reconnect(comes(idle(), copy(1)));
+  const older = rig.last("mail").call;
+  const newer = rig.advance(rig.now + 5_000).last("mail").call;
+  expect(newer).toBeGreaterThan(older);
+  const lists = rig.calls("list").length;
+  saysNoList(rig.word("m1", "not-now"), older);
+  expect(rig.calls("list")).toHaveLength(lists + 1);
+  signsInAgain(rig);
 });
 
 test("rule 11: a wait that the service has named outlives a read's no_list", () => {

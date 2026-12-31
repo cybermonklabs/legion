@@ -327,6 +327,7 @@ The host can still have such a message, and the present mailbox can show it agai
 A read can be heard for two minutes, also once a newer one is out.
 Its page counts only if the read went out after the last event that began the reading anew; a page that is late still says which numbers it saw, and can show that the answered place has fallen.
 A message that only a dropped copy has shown holds the place until a page has gone over its number whose read went out after that copy came.
+So does a damaged copy of which only the mailbox and the number can be read.
 While the host has that message open, no page ends the hold: a lower number of it can still come back.
 Each number of a message holds by itself, also while the host has the message under another number.
 Once the present reading has gone over such a number, a read from the start is owed as long as it holds.
@@ -451,7 +452,8 @@ Such a page, like one with `more`, goes on only from a higher place of the sessi
 Only a place that goes again waits, since a service that came back from a copy can answer lower than it was told before.
 Such a lower answer is progress of the receipts, and of nothing else: the silence of that lane begins anew while its pauses go on growing, and a read that stands still is told all the same.
 A receipt, a refusal or a read that names a mailbox and hears of another one starts a pause for that kind of call and that mailbox (`session-elsewhere.ts`), or two copies of the service that differ would send the library round as fast as they answer.
-That pause grows each time, and only an answer that says how such a call went ends it: no page does, and no change of the mailbox.
+That pause grows each time, and only an answer that says how such a call went ends it: for a read that is a page of the mailbox that it named.
+No other page ends such a pause, and no change of the mailbox.
 A new connection lets the next receipt and the next refusal go at once, one time, and their pauses go on growing.
 The pause of a read runs on over it, and the first read of the connection goes at once without a name, since it would else keep back mail and receipts for the rest of that pause.
 A list that finds another program's list goes again at once the first time, and then with growing pauses until it is stored or nothing is left to send.
@@ -465,6 +467,7 @@ Only lists that no mail waits for wait with it: the whole list goes at once, and
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
 They stay open until their answers or the bound, because the actor takes back a request that the step no longer waits for.
 An end for good waits for the answer to a sign-in that is out, because that answer can name another list, and it begins none.
+A sign-in that another one has overtaken is still heard for that name, because the service can have stored its list last.
 From the host's word on a heartbeat owes no sign-in either, or the end would go out at once and leave behind the receipts that wait for the first page.
 
 A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
@@ -480,7 +483,7 @@ So the library keeps the rights of the list that it holds (`session-rights.ts`),
 Where they differ, a token that is asked for after that list decides: the step says `sign-in-again`, waits for `signed-in-again`, states its list alone, and then sends its own changes.
 A connection that comes back is no such sign-in, and neither are new rights alone, since nobody can tell when their token was asked for.
 Its own last list needs none: rights that change once bring one list.
-A list that waits for the host's topics keeps its rights, and whether they were other ones when its answer came, so rights that change in the meantime cost no second token.
+A list that waits for the host's topics keeps its rights and those that the program had when its answer came, so rights that change in the meantime cost no second token.
 
 A list that is owed only since one came from other rights holds back no mail, so live mail and reads go on while a token or the list has no answer (`isMailHeld` in `follows.ts`).
 New rights and the first start of a program hold both back until their own list is stored, and a later start holds back the reads alone.
@@ -503,7 +506,9 @@ A program that stops states its rights no more, and the end of a session names i
 
 What a list from elsewhere left out is a loss in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
 A loss ends with the first list under the program's own rights, and one of a project that those rights lack stays open.
+The rights at the time of the service's answer decide that, also where that list waits for the host's topics and the rights change meanwhile.
 The rights of a person or of the public name no projects, so there such a list ends every loss, because `lacks` names only projects that the caller may see.
+A record of more than 64 KiB gives up the names of its open losses, and the host then hears of one loss without a name.
 The record holds only what a `lacks` told: a project that the service takes away by its own word (`project_removed`) never comes into it, so no list ends that.
 A loss goes into the same `save` as the list that told of it, and its end into the same `save` as its notice, so a stop in between loses neither and tells nothing twice.
 A loss begins at the last time at which the session's list surely stood: the newest confirmation of this run, or else the `listConfirmedAt` that the host gave at the start.
@@ -511,10 +516,14 @@ That start is fixed when the loss is first heard, and no later confirmation narr
 A host without a confirmation gives the time at which it found its record lost, or at which it first opened this mail, and mail can be missing from before that time too.
 The library hands such a time back unchanged and says nothing of the doubt, so the host saves the doubt in the write that saves the time, and knows the time again by its value.
 
+A heartbeat names in `at_host` the highest number that the present mailbox has shown for a message that the host has had, also one that it put off.
+A live copy that the library drops does not count there, or its number would hide from the service's alarm a message before it that never came.
+
 `listConfirmedAt` and `nothingMissingAt` are the times at which a heartbeat went out, and never those of its answer, so neither is ever too late (`session-confirmation.ts`).
 A `stored` confirms nothing, since fan-out has not read that list yet.
 An answer with a gap confirms nothing either, since a loss that is open would then count as told.
 Nor does one that comes while a list waits for the host's topics, or a list or a loss for its `save`, since what that list left out is not saved yet.
+A message that only a dropped copy has shown holds `nothingMissingAt` where it is, because the host lacks it.
 The library keeps both in memory alone: the host saves `listConfirmedAt` with what it has handled, and gives it back at a start.
 
 The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).
