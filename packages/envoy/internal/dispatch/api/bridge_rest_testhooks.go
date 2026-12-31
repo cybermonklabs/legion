@@ -36,6 +36,8 @@ type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
+var BoundedTransactionForTest = core.BoundedTransaction
+
 type CallerWriterForTest = callerWriter
 
 var CliBindingStepsForTest = cliBindingSteps

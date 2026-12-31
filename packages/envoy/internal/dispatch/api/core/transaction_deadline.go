@@ -22,6 +22,13 @@ var ErrTransactionPastBound = errors.New("the transaction ran past the bound of 
 
 type TransactionBoundKey struct{}
 
+// BoundedTransaction is ctx for one server transaction of its own: it ends at ServerTransactionBound, and a statement
+// that the bound stops says so (ErrTransactionPastBound).
+func BoundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
+	bounded, cancel := context.WithTimeoutCause(ctx, ServerTransactionBound, ErrTransactionPastBound)
+	return context.WithValue(bounded, TransactionBoundKey{}, struct{}{}), cancel
+}
+
 var (
 	TransactionPastBoundRefusal = apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout}
 	CommitPastBoundRefusal      = apicode.Refusal{Condition: apicode.CommitPastBound, Code: apicode.TransactionOutcomeUnknown}
@@ -52,8 +59,7 @@ func (b *TransactionBound) start(ctx context.Context, tx pgx.Tx) (context.Contex
 		b.passed = errors.Is(context.Cause(bounded), ErrTransactionPastBound)
 		cancel()
 	}
-	limit := strconv.FormatInt(ServerTransactionBound.Milliseconds(), 10) + "ms"
-	if _, err := tx.Exec(bounded, `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit); err != nil {
+	if err := setTransactionLimits(bounded, tx, ServerTransactionBound); err != nil {
 		release()
 		return nil, nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
@@ -62,6 +68,20 @@ func (b *TransactionBound) start(ctx context.Context, tx pgx.Tx) (context.Contex
 
 func underTransactionBound(ctx context.Context) bool {
 	return ctx.Value(TransactionBoundKey{}) != nil
+}
+
+func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
+	deadline, ok := ctx.Deadline()
+	if !ok || !underTransactionBound(ctx) {
+		return nil
+	}
+	return setTransactionLimits(ctx, tx, max(time.Until(deadline), time.Millisecond))
+}
+
+func setTransactionLimits(ctx context.Context, tx pgx.Tx, left time.Duration) error {
+	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
+	_, err := tx.Exec(ctx, `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
+	return err
 }
 
 type Committer interface {
