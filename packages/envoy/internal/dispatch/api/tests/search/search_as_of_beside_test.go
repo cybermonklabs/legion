@@ -109,12 +109,40 @@ func holdConnections(t *testing.T, pool *store.Pool, count int) (release func())
 	return release
 }
 
+func lendFirst(t *testing.T, w *searchAtCutWorld, pid uint32) {
+	t.Helper()
+	awaitHeld := func(count int32) {
+		t.Helper()
+		testwait.Eventually(t, fmt.Sprintf("the pool to have %d connections in use", count), func() bool {
+			return w.database.Pool.Stat().AcquiredConns() == count
+		})
+	}
+	testserver.AwaitBackgroundWrites(t, w.served)
+	awaitHeld(0)
+	var last *pgxpool.Conn
+	for _, conn := range w.database.Pool.AcquireAllIdle(t.Context()) {
+		if conn.Conn().PgConn().PID() == pid {
+			last = conn
+			continue
+		}
+		conn.Release()
+	}
+	if last == nil {
+		t.Fatalf("connection %d is not idle in the pool", pid)
+	}
+	awaitHeld(1)
+	last.Release()
+	awaitHeld(0)
+}
+
 type textsPlannedAhead struct {
 	*apitest.StatementCounter
 	mu       sync.Mutex
 	texts    strings.Builder
 	planners []uint32
 	second   *pgx.Conn
+	firsts   []uint32
+	seconds  []uint32
 	hooks    besideHooks
 }
 
@@ -128,6 +156,12 @@ func (p *textsPlannedAhead) hook(hooks besideHooks) (unhook func()) {
 	defer p.mu.Unlock()
 	p.hooks = hooks
 	return func() { p.hook(besideHooks{}) }
+}
+
+func (p *textsPlannedAhead) searched() (firsts, seconds []uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.firsts), slices.Clone(p.seconds)
 }
 
 func (p *textsPlannedAhead) plannedOn() []uint32 {
@@ -144,9 +178,11 @@ func (p *textsPlannedAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 		p.planners = append(p.planners, conn.PgConn().PID())
 		conn.PgConn().Frontend().Trace(p, pgproto3.TracerOptions{SuppressTimestamps: true})
 	case strings.Contains(data.SQL, firstSnapshot):
-		p.second = nil
+		p.second, p.firsts = nil, append(p.firsts, conn.PgConn().PID())
 	case strings.Contains(data.SQL, secondConnection):
-		p.second = conn
+		p.second, p.seconds = conn, append(p.seconds, conn.PgConn().PID())
+	case conn == p.second && strings.HasPrefix(data.SQL, "begin"):
+		p.second = nil
 	}
 	var hook func(*pgx.Conn, string)
 	switch p.second {
@@ -470,15 +506,19 @@ func TestASearchAtACutThatPanicsLeavesNoneOfItsConnectionsOpen(t *testing.T) {
 	w, statements, cut := newBesideWorld(t, "PANICS")
 	target := testserver.WithAsOf(t, "/api/v1/search/results?q=lantern", cut)
 	one := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
-	for name, at := range map[string]struct {
-		statement          string
+	requireSameAnswerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target, one)
+	for _, at := range []struct {
+		name, statement    string
 		secondPlansThePage bool
 	}{
-		"while its second connection opens":                {statement: readBound},
-		"in a read of its second connection":               {statement: wordsMemory},
-		"in its page, which its second connection planned": {statement: heldRanking, secondPlansThePage: true},
+		{name: "in its page, which its second connection planned", statement: heldRanking, secondPlansThePage: true},
+		{name: "in a read of its second connection", statement: wordsMemory},
+		{name: "while its second connection opens", statement: readBound},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(at.name, func(t *testing.T) {
+			before, seconds := statements.searched()
+			theLastSecond := seconds[len(seconds)-1]
+			lendFirst(t, w, theLastSecond)
 			planned := make(chan struct{})
 			unhook := statements.hook(besideHooks{
 				onFirst: func(_ *pgx.Conn, sql string) {
@@ -492,7 +532,7 @@ func TestASearchAtACutThatPanicsLeavesNoneOfItsConnectionsOpen(t *testing.T) {
 					case strings.HasPrefix(sql, store.PlansAhead):
 						close(planned)
 					default:
-						panic(name)
+						panic(at.name)
 					}
 				},
 			})
@@ -502,8 +542,11 @@ func TestASearchAtACutThatPanicsLeavesNoneOfItsConnectionsOpen(t *testing.T) {
 				apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
 			})
 			unhook()
-			if raised != name {
-				t.Errorf("the search's own goroutine raised %v, want %q", raised, name)
+			if raised != at.name {
+				t.Errorf("the search's own goroutine raised %v, want %q", raised, at.name)
+			}
+			if firsts, _ := statements.searched(); firsts[len(before)] != theLastSecond {
+				t.Errorf("the search opened on connection %d, want %d, the second one of the search before it", firsts[len(before)], theLastSecond)
 			}
 			requireSearchLeavesNoneOpen(t, w)
 			requireSameAnswerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target, one)
