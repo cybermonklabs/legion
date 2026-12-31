@@ -359,6 +359,14 @@ RUN --mount=type=bind,from=legion-cli-assets,target=/legion-cli-assets \
     --mount=type=bind,source=LICENSE,target=/src/LICENSE \
     legion-cli-release --repo /src image-install /legion-cli-assets /out
 
+FROM scratch AS legion-cli-proof
+COPY --from=legion-cli /out/ /
+
+FROM scratch AS legion-cli-plugin-proof
+COPY --from=plugin /out/pi-envoy /out/pi-envoy
+COPY --from=plugin /out/claude-envoy /out/claude-envoy
+COPY --from=plugin /out/codex-envoy /out/codex-envoy
+
 FROM go-source AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/

@@ -141,3 +141,143 @@ jobs:
           chmod +x "$tool_dir/legion-cli-release"
           "$tool_dir/legion-cli-release" ship-check --target "$TARGET" "$RUNNER_TEMP/legion-cli-assets" "$VERSION"
       - run: .github/scripts/release-push.sh no-credential
+
+  image_proof:
+    needs: build
+    if: always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.targets != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    cache-mode: read
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/assets
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: The legion-cli stage installs good assets, refuses bad ones, and builds unstamped without them
+        run: |
+          build() {
+            local out=$1
+            shift
+            docker buildx build --progress=plain --platform linux/amd64 \
+              --file packages/daemon/docker/worker.Dockerfile --target legion-cli-proof \
+              --output "type=local,dest=$RUNNER_TEMP/$out" "$@" .
+          }
+          refused() {
+            local out=$1 want=$2
+            shift 2
+            if build "$out" "$@" > "$RUNNER_TEMP/$out.log" 2>&1; then
+              echo "::error::$out built"
+              exit 1
+            fi
+            if ! grep -F -- "$want" "$RUNNER_TEMP/$out.log"; then
+              tail -n 30 "$RUNNER_TEMP/$out.log"
+              echo "::error::$out failed without the expected refusal: $want"
+              exit 1
+            fi
+            echo "== $out: refused as expected"
+          }
+          archive="sjawhar-legion-cli-linux-x64-$VERSION.tgz"
+          ls -l "$RUNNER_TEMP/assets"
+          build good --build-context "legion-cli-assets=$RUNNER_TEMP/assets" --build-arg "LEGION_CLI_VERSION=$VERSION"
+          find "$RUNNER_TEMP/good" | sort
+          package="$RUNNER_TEMP/good/node_modules/@sjawhar/legion-cli-linux-x64"
+          jq -e --arg v "$VERSION" '.name == "@sjawhar/legion-cli-linux-x64" and .version == $v' "$package/package.json"
+          cmp "$RUNNER_TEMP/good/bin/envoy" "$package/bin/envoy"
+          tar -xzOf "$RUNNER_TEMP/assets/$archive" package/bin/envoy | cmp - "$package/bin/envoy"
+          version=$("$RUNNER_TEMP/good/bin/envoy" --version)
+          echo "== good: bin/envoy (the image's /opt/legion/bin/envoy) is the asset's package/bin/envoy and prints: $version"
+          test "$version" = "envoy $VERSION"
+          cp -R "$RUNNER_TEMP/assets" "$RUNNER_TEMP/tampered-assets"
+          printf x >> "$RUNNER_TEMP/tampered-assets/$archive"
+          refused tampered "$archive has sha256" \
+            --build-context "legion-cli-assets=$RUNNER_TEMP/tampered-assets" --build-arg "LEGION_CLI_VERSION=$VERSION"
+          refused versionless "holds released assets, so LEGION_CLI_VERSION must name their version" \
+            --build-context "legion-cli-assets=$RUNNER_TEMP/assets"
+          refused wrong-version "gives no single sha256 for sjawhar-legion-cli-linux-x64-9.9.9.tgz" \
+            --build-context "legion-cli-assets=$RUNNER_TEMP/assets" --build-arg LEGION_CLI_VERSION=9.9.9
+          mkdir "$RUNNER_TEMP/relabelled-assets"
+          cp "$RUNNER_TEMP/assets/$archive" "$RUNNER_TEMP/relabelled-assets/sjawhar-legion-cli-linux-x64-9.9.9.tgz"
+          (cd "$RUNNER_TEMP/relabelled-assets" && sha256sum sjawhar-legion-cli-linux-x64-9.9.9.tgz > SHA256SUMS)
+          refused wrong-version-package "not @sjawhar/legion-cli-linux-x64 9.9.9" \
+            --build-context "legion-cli-assets=$RUNNER_TEMP/relabelled-assets" --build-arg LEGION_CLI_VERSION=9.9.9
+          refused stamped-without-assets "LEGION_CLI_VERSION is $VERSION, so pass that release's assets as the build context legion-cli-assets" \
+            --build-arg "LEGION_CLI_VERSION=$VERSION"
+          build unstamped
+          find "$RUNNER_TEMP/unstamped" | sort
+          unstamped="$RUNNER_TEMP/unstamped/node_modules/@sjawhar/legion-cli-linux-x64"
+          jq -e '.name == "@sjawhar/legion-cli-linux-x64" and .version == "0.0.0-dev"' "$unstamped/package.json"
+          cmp "$RUNNER_TEMP/unstamped/bin/envoy" "$unstamped/bin/envoy"
+          version=$("$RUNNER_TEMP/unstamped/bin/envoy" --version)
+          echo "== unstamped: package 0.0.0-dev, bin/envoy prints: $version"
+          test "$version" = "envoy devel"
+      - name: A contents-read token verifies a main release asset from its signer, and refuses another signer and a non-main ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: legion-v43.0.0
+          ASSET: legion-linux-amd64.tar.gz
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$RUNNER_TEMP/attested"
+          file="$RUNNER_TEMP/attested/$ASSET"
+          verify() {
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/$1@$2" \
+              --cert-oidc-issuer https://token.actions.githubusercontent.com \
+              --source-ref "$3" --deny-self-hosted-runners
+          }
+          refused() {
+            local name=$1 want=$2
+            shift 2
+            if verify "$@" > "$RUNNER_TEMP/$name.out" 2>&1; then
+              cat "$RUNNER_TEMP/$name.out"
+              echo "::error::$name verified"
+              exit 1
+            fi
+            cat "$RUNNER_TEMP/$name.out"
+            if ! grep -qF -- "$want" "$RUNNER_TEMP/$name.out"; then
+              echo "::error::$name failed without the expected refusal: $want"
+              exit 1
+            fi
+            echo "== $name: refused as expected"
+          }
+          verify worker-image.yaml refs/heads/main refs/heads/main
+          echo "== $TAG $ASSET: verified as signed by worker-image.yaml on refs/heads/main"
+          refused other-signer 'verifying with issuer "sigstore.dev"' release-envoy-infra.yaml refs/heads/main refs/heads/main
+          refused non-main-source-ref 'expected SourceRepositoryRef to be refs/heads/not-main, got refs/heads/main' \
+            worker-image.yaml refs/heads/main refs/heads/not-main
+          refused non-main-identity 'verifying with issuer "sigstore.dev"' worker-image.yaml refs/heads/not-main refs/heads/main
+      - name: The plugin stage carries the launcher into each Envoy plugin and pins the platform packages at the run's version
+        run: |
+          docker buildx build --progress=plain --platform linux/amd64 \
+            --file packages/daemon/docker/worker.Dockerfile --target legion-cli-plugin-proof \
+            --build-arg "LEGION_CLI_VERSION=$VERSION" \
+            --output "type=local,dest=$RUNNER_TEMP/plugins" .
+          for plugin in pi-envoy claude-envoy codex-envoy; do
+            dir="$RUNNER_TEMP/plugins/out/$plugin"
+            launcher="$dir/bin/envoy"
+            test -f "$launcher"
+            test ! -L "$launcher"
+            cmp "$launcher" packages/legion-cli/launcher.js
+            mode=$(stat -c %a "$launcher")
+            test "$mode" = 755
+            jq -e --arg v "$VERSION" '[.optionalDependencies // {} | to_entries[] | select(.key | startswith("@sjawhar/legion-cli-"))] | from_entries ==
+              {"@sjawhar/legion-cli-linux-x64": $v, "@sjawhar/legion-cli-linux-arm64": $v, "@sjawhar/legion-cli-darwin-x64": $v, "@sjawhar/legion-cli-darwin-arm64": $v}' \
+              "$dir/package.json" > /dev/null
+            jq -e --arg v "$VERSION" '.version == $v' "$dir/bin/legion-cli.json" > /dev/null
+            pins=$(jq -c '[.optionalDependencies | to_entries[] | select(.key | startswith("@sjawhar/legion-cli-")) | "\(.key)@\(.value)"]' "$dir/package.json")
+            echo "== $plugin: bin/envoy is packages/legion-cli/launcher.js with mode $mode; pins $pins; stamp $(jq -c . "$dir/bin/legion-cli.json")"
+          done
+      - run: .github/scripts/release-push.sh no-credential
