@@ -554,7 +554,7 @@ func TestPlacementQualificationKeepsItsWrappedRefusal(t *testing.T) {
 				{Op: "insert", After: "block:r1", Markdown: fragment}}
 			var wrapped error
 			err := joinedWrite(service, func(ctx context.Context) error {
-				return service.applyLiveOperation(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, liveWriteOptions{},
+				return service.applyLive(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
 					func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 						_, err := applyBatch(validatedBatchTree(current), ops, nil, "", notInTransaction)
 						wrapped = errors.Join(errors.New("batch context"), err)
