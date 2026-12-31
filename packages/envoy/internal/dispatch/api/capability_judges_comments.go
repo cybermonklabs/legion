@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	apiMoveContext "context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -31,11 +32,12 @@ var (
 )
 
 func judgeThreadFollower(_ *core.Server, ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	if err := conversations.DirectPostWriteRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
-		return nil, err
-	}
 	follows := step.Route.Method != http.MethodDelete
-	sessionID, err := judgeFollowerSession(ctx, q, caller, step, follows)
+	sessionID, refusal := judgeFollowerSession(ctx, q, caller, step, follows)
+	err := conversations.DirectPostWriteRefusal(ctx, q, step.Path.PathValue("id"))
+	if refusal != nil && (err == nil || errors.Is(err, core.ErrStepTargetUnreadable)) {
+		err = refusal
+	}
 	if err != nil {
 		return nil, err
 	}

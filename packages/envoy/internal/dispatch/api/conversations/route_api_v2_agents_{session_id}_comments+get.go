@@ -22,9 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may not read answers an empty page.",
 		Handler:  (&Server{Server: s}).ListAgentComments,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       agentCommentsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[agentCommentRow]{}},
-		Refusals:    core.ListRefusals(core.SessionIDMalformedRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    agentCommentsQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[agentCommentRow]{}},
+		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal),
 	}
 })

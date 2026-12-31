@@ -41,6 +41,11 @@ declare global {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
+    request: "GET //stub/api/v1/issues/CORE-3/subscribers",
+    row: "a page whose main stylesheet fails once reloads and renders styled",
+  },
+  {
+    project: "stub",
     request: "GET //stub/api/v1/agents/states?id=e2e-shell",
     row: "a page whose entry chunk is missing once reloads and renders the app",
   },

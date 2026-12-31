@@ -719,14 +719,22 @@ messages on `notifications.envoy.github_rate.<account>._`,
 a reader takes each as that daemon's. They take the source `program` from no caller either: a
 program of the deployment publishes under it straight to NATS, on the topics under
 `notifications.team.program.`. The publish route refuses a body whose `source` is
-`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. Of the refusals
+`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. With
+`ENVOY_LISTENER_SOURCE_CHECK` on, that `400` names `source_session` instead where the `source_session` is
+a publisher's name, except on a topic under `notifications.team.program.`, `notifications.envoy.exceptions.`
+or `notifications.legion.` (but for `notifications.legion.<project>.controller`). Of the refusals
 of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`,
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
 refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
 `notifications.envoy.` or `notifications.team.program.`, and a daemon's agent input
-(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. The send route refuses sources `github`,
+(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. With
+`ENVOY_LISTENER_SOURCE_CHECK` on, it judges the sender before such a topic: a `source` that may not
+publish there is refused naming `source`, and a `source_session` that is a publisher's name is refused
+naming `source_session`. Three of these keep the refusal that names `topic`: `notifications.team.program.`,
+and `notifications.envoy.exceptions.` and a daemon's agent input, where only source `envoy` is refused
+naming `source`. The send route refuses sources `github`,
 `legion-daemon` and `program` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
@@ -1486,9 +1494,9 @@ The listener reports three kinds of wake on `notifications.legion.wake`: `role_m
 role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
-followed-topic wake at most once for a session and a subject in each five minutes, and an edge
-listener or a listener of an earlier release reports none. The listener also publishes
-`listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
+followed-topic wake once for a session and a subject in each five minutes, and once more each time
+the session has run and stopped again within them. An edge listener reports none. The listener also
+publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
 The listener stores each wake of a known project a second time, on that project's own wake

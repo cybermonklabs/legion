@@ -58,6 +58,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
 			{Condition: apicode.AcceptOfWithdrawnAttempt, Code: apicode.AcceptWithdrawn},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

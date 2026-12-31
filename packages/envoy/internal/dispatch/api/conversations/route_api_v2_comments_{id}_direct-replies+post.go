@@ -55,6 +55,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.QuoteAmbiguousRefusal, core.ActingSessionMismatchRefusal, definitionLateRefusal,
 			{Condition: apicode.DirectReplyToAnOwnedComment, Code: apicode.CommentNotDirect},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

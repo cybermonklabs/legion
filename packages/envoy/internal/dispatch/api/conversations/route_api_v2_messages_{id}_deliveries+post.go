@@ -25,6 +25,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, core.MessageInputRefusal, core.PostDeletedRefusal, directThreadOutsideRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

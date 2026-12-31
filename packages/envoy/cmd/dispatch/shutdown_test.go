@@ -1558,7 +1558,7 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	listed := storetest.OutsideTurn()
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+		if line.Message == outsideTurnMessage && !slices.Contains(listed, opener) {
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
 		}
 	}
