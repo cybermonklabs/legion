@@ -46,6 +46,13 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
 	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v1/people":                                       "everyone who has signed in, no project's row",
+	"GET /api/v1/users":                                        "everyone who has signed in, no project's row",
+	"GET /api/v2/users":                                        "everyone who has signed in, no project's row",
+	"GET /api/v1/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
+		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
+	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
+		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
@@ -68,6 +75,8 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v2/projects/{key}/exclusion-roster": "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 " +
+		"SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
 	"GET /api/v2/projects/{key}/outside-task-grants": "the path project's own proven daemon's alone: every person, the control viewer among them, " +
 		"is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants " +
 		"uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",

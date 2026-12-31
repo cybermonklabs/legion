@@ -3,10 +3,10 @@
 # must fail: TestTheGaugeRisesWhileTheNotesCannotBeRead
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -123,7 +123,7 @@
- }
- 
- func (s *sender) read(ctx context.Context) ([]cipherwire.AccessLoss, error) {
+@@ -122,7 +122,7 @@
+ // read reads the oldest notes and sets since by them. readAt is from just before.
+ func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, readAt time.Time, err error) {
+ 	readAt = s.clock.Now()
 -	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
 +	reading, end := context.WithCancel(ctx)
  	defer end()

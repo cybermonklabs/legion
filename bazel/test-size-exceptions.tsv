@@ -675,6 +675,7 @@
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_12
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_13
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/access:no_database_test
+//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_64
 //packages/envoy/internal/dispatch/api/tests/documents:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_35
 //packages/envoy/internal/dispatch/api/tests/github:github_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_14
 //packages/envoy/internal/dispatch/api/tests/going:going_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_15
@@ -802,7 +803,6 @@
 //packages/envoy/internal/dispatch/docs:docs_test_shard_61	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_62	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_63	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_64	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_7	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_8	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_9	medium	moderate	300
@@ -864,8 +864,6 @@
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_2	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_4	medium	moderate	-
-//packages/envoy/internal/dispatch/model:model_check_states_test	medium	moderate	-
-//packages/envoy/internal/dispatch/model:model_test	medium	moderate	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	medium	moderate	-
 //packages/envoy/internal/dispatch/modelrun:modelrun_test	medium	moderate	-
 //packages/envoy/internal/dispatch/modeltest:modeltest_test	medium	moderate	-

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -553,7 +554,7 @@ func TestPersonReopensExactPreparedOutsideLaunchWithoutItsDaemon(t *testing.T) {
 		caller testserver.TourCaller
 		want   string
 	}{{"executing daemon", taker.Daemon, binding}, {"source daemon", rig.Daemon, ""}, {"person", person, ""}} {
-		show := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the prepared launch",
+		show := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the prepared launch",
 			rig.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK))
 		shown := slices.IndexFunc(show.TaskWorkflow.Attempts, func(a workflowstore.TaskAttempt) bool { return a.ID == attempt })
 		if shown < 0 || len(show.TaskWorkflow.Attempts[shown].Launches) != 1 ||
@@ -942,7 +943,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	run("a-again", "owner", "session-a-reconnected", a, "pass", aPull)
 	run("b-reviewed", "reviewer-b", "session-review-b", b, "pass", bPull)
 	run("joined-reviewed", "reviewer-j", "session-review-j", head, "pass", joinedPull)
-	gate := api.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 	failing, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, joinedPull)
 	if err != nil || !failing.Read || !slices.Equal(failing.Failing, []string{"task_check:a-aliased", "task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("merge before an independent pass of A: %+v, err=%v", failing, err)

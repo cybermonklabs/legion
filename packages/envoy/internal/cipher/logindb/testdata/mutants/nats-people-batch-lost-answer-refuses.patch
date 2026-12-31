@@ -1,0 +1,28 @@
+# nats-people-batch-lost-answer-refuses: a batch whose connection is lost keeps out each sign-in in it.
+# package: ./internal/cipher/logindb/
+# must fail: TestABatchWhoseAnswerIsLostAfterItsCommitKeepsNobodyOut
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -3,11 +3,13 @@
+ import (
+ 	"cmp"
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"slices"
+ 	"sync"
+ 
+ 	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgconn"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+ )
+ 
+@@ -42,7 +44,7 @@
+ 		err = with.send(waiting, w)
+ 		late := waiting.Err() != nil
+ 		end()
+-		if err == nil || late {
++		if !errors.As(err, new(*pgconn.PgError)) || late {
+ 			return err
+ 		}
+ 	}

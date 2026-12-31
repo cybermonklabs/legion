@@ -145,17 +145,17 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
 	}
 	for _, tc := range []struct {
-		name, kind, status                             string
-		session, standsAfter                           string
-		claimed, daemon, unattributed, stops, byResult bool
-		parks                                          func(rig *waitRig)
+		name, kind, status                      string
+		session, standsAfter                    string
+		claimed, daemon, unattributed, byResult bool
+		parks                                   func(rig *waitRig)
 	}{
 		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
 		{name: "its last look ended, then Dispatch confirmed the daemon's close", kind: "issue.closed", status: "done", daemon: true,
 			parks: lastLookEnded},
-		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded, stops: true},
-		{name: "its last look ended, then a person's icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded, stops: true},
-		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox"), stops: true},
+		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
+		{name: "its last look ended, then a person's icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded},
+		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
 		{name: "look 1's wake and its bound came due, then a person's done", kind: "issue.closed", status: "done", parks: wakeAndBoundCameDue},
 		{name: "its last look ended, then an unattributed done", kind: "issue.closed", status: "done", parks: lastLookEnded, unattributed: true},
 		{name: "its last look ended, then an unattributed triage", kind: "issue.updated", status: "triage", parks: lastLookEnded, unattributed: true},
@@ -225,12 +225,6 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			stands := cmp.Or(tc.standsAfter, tc.status)
 			if left.Status != stands || record.VerificationParked(left) {
 				t.Fatalf("%s after %s stands at %s with status %s, want status %s, out of its park", waitChild, tc.name, left.Phase, left.Status, stands)
-			}
-			if tc.stops {
-				if got := len(rig.lookStarts(waitChild)); got != looks || left.StoppedBy != waitChild {
-					t.Fatalf("after %s, %s has %d looks and is stopped by %q; want %d looks and its own stop", tc.name, waitChild, got, left.StoppedBy, looks)
-				}
-				return
 			}
 			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
 				t.Fatalf("look starts of %s once it left its park without a resume = %d, want %d: the checker starts again; the check is %+v",

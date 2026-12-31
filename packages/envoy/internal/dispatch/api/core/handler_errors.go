@@ -232,6 +232,12 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	var credentialRefusal *WriteCredentialRefusal
+	if errors.As(err, &credentialRefusal) {
+		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
+		s.WriteAuthenticationError(w, r, credentialRefusal.Err)
+		return
+	}
 	err = s.uploadRefusal(err)
 	if r != nil {
 		err = s.RefuseWriteConflict(r.Context(), err)
@@ -242,7 +248,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
@@ -390,10 +395,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
-		return
-	}
-	if errors.Is(err, docs.ErrPreconditionBusy) {
-		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
 		return
 	}
 	var turn *store.TurnRefusedError

@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/lossdispatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,6 +33,12 @@ const (
 	backBound     = 15 * time.Second
 	endedToken    = "token_not_live"
 )
+
+func init() {
+	runCases = func(m *testing.M) int {
+		return dispatchstoretest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false)
+	}
+}
 
 // lossStand is the hub and the broker with Dispatch beside them. Its copies of the broker are not started.
 type lossStand struct {

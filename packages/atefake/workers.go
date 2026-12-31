@@ -2,11 +2,14 @@ package atefake
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
 	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
+	"github.com/sjawhar/legion/atefake/internal/fork/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -100,7 +103,7 @@ func (s *Server) setNodeState(name string, node nodeState) error {
 }
 
 func (s *Server) ListWorkers(ctx context.Context, r *ateapi.ListWorkersRequest) (*ateapi.ListWorkersResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_ListWorkersRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_ListWorkers_FullMethodName, apivalidation.ValidateListWorkersRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "ListWorkers", nil, func() (*ateapi.ListWorkersResponse, error) {
@@ -118,7 +121,7 @@ func (a *localActor) assignedTo(w *worker) bool {
 }
 
 func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListWorkerActorAssignmentsRequest) (*ateapi.ListWorkerActorAssignmentsResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_ListWorkerActorAssignmentsRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_ListWorkerActorAssignments_FullMethodName, apivalidation.ValidateListWorkerActorAssignmentsRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "ListWorkerActorAssignments", nil, func() (*ateapi.ListWorkerActorAssignmentsResponse, error) {
@@ -140,7 +143,7 @@ func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListW
 }
 
 func (s *Server) DrainWorker(ctx context.Context, r *ateapi.DrainWorkerRequest) (*ateapi.DrainWorkerResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_DrainWorkerRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_DrainWorker_FullMethodName, apivalidation.ValidateDrainWorkerRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "DrainWorker", nil, func() (*ateapi.DrainWorkerResponse, error) {
@@ -234,7 +237,7 @@ func (a *localActor) release(terminate bool) error {
 // DeleteWorker matches the fork's release of each actor under its lease:
 // https://github.com/sjawhar/substrate/blob/ef10c1dfc027/cmd/ateapi/internal/controlapi/workflow_worker_delete.go#L93-L226
 func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest) (*ateapi.Worker, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_DeleteWorkerRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, s.gates, ateapi.Control_DeleteWorker_FullMethodName, apivalidation.ValidateDeleteWorkerRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "DeleteWorker", nil, func() (*ateapi.Worker, error) {
@@ -242,17 +245,27 @@ func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest
 		if err != nil {
 			return nil, err
 		}
-		if err := guard(w.record.Metadata, r.GetOptions().GetUid(), r.GetOptions().GetVersion()); err != nil {
+		precondition := toPreconditions(r.GetOptions())
+		switch err := precondition.Check(w.record.Metadata); {
+		case errors.Is(err, store.ErrUIDConflict):
+			return nil, apierror.Aborted("Worker %s does not have uid %s", w.record.Metadata.Name, precondition.UID).WithCause(err)
+		case errors.Is(err, store.ErrVersionConflict):
+			return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
+		case err != nil:
 			return nil, err
 		}
-		markDraining(w)
+		if meta := w.record.Metadata; meta.DeleteTime == nil {
+			w.record.Status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
+			bump(meta)
+			meta.DeleteTime = proto.CloneOf(meta.UpdateTime)
+		}
 		terminate := s.nodes[w.record.NodeName].answering()
 		busy := 0
-		for _, a := range s.actors {
+		for id, a := range s.actors {
 			if !a.assignedTo(w) {
 				continue
 			}
-			if a.lease.held() {
+			if s.actorLeases[id].held() {
 				busy++
 				continue
 			}

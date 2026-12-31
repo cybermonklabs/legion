@@ -61,23 +61,17 @@ func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string)
 	return s.write(ctx, tx, kind, record, cause, nil)
 }
 
-// WriteAll writes the row of each of ends in tx with one statement, however many there are. It answers the
-// numbers of the rows, and no order says which one is whose.
-func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) ([]int64, error) {
+// WriteAll writes the row of each of ends in tx with one statement, however many there are.
+func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
 	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
 	for i, end := range ends {
 		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
 	}
-	rows, err := tx.Query(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
-		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause) returning number`, kinds, records, causes)
-	if err != nil {
-		return nil, fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
+	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
+		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
+		return fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
 	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return nil, fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
-	}
-	return numbers, nil
+	return nil
 }
 
 // WritePath is Write for a link of session's path that is replaced. The row names the session for
@@ -99,7 +93,7 @@ func (s Store) write(ctx context.Context, tx pgx.Tx, kind, record, cause string,
 // one of the session, since a path can have had other links before its last one.
 func (s Store) PathIsCut(session, number string) string {
 	cuts := s.table("nats_cuts")
-	return `(exists (select from ` + cuts + ` cut where cut.number = ` + number + ` and cut.finished_at is not null)
+	return `(coalesce((select cut.finished_at is not null from ` + cuts + ` cut where cut.number = ` + number + `), false)
 		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null))`
 }
 
@@ -163,9 +157,10 @@ func (s Store) Looked(ctx context.Context, part string) error {
 // 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
 // credential that has ended, and the row still names it.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
-		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update skip locked)
-		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
+	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+		Table: s.table("nats_cuts"), Key: "number", Order: "finished_at",
+		Condition: "p.finished_at <= clock_timestamp() - interval '1 day' and p.kind in ('token', 'path')",
+	})
 	if err != nil {
 		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
 	}
