@@ -1153,7 +1153,7 @@ var copyRules = map[string]copyTableRule{
 	"search_records": {
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"source", "caller_kind", "client", "filters", "shape", "result_kinds", "fallback_reason", "embedder", "steps", "status", "pipeline_version", "degraded", "degraded_cause"},
-		IDCols:       []string{"caller_id", "result_ids"},
+		IDCols:       []string{"caller_id", "acting_session", "result_ids"},
 		TextCols:     []string{"words"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
@@ -1260,6 +1260,39 @@ var copyRules = map[string]copyTableRule{
 		IDCols: []string{"ages_cursor"},
 		Why: "the search upkeep's one row, which only its migration inserts; the copy sets it back after the multiply (settleNewerTables), so that one server counts the copy's own rows, " +
 			"also where production's upkeep was active, and no process embeds a text until that count ends",
+	},
+	"search_upkeep_switched": {
+		Table: copyRuleGlobal,
+		Why: "one row once the search upkeep has been active on this database, which the trigger of search_upkeep_state writes at each activation (migration 20261230225100); kept, " +
+			"since a reset of that state leaves it on a server too",
+	},
+	"embedding_window_membership_repair": {
+		Table:    copyRuleGlobal,
+		UUIDCols: []string{"after_id"},
+		PKCols:   []string{"id"},
+		Why: "how far the server's one repair of the windows' membership has come, one row, which only its migration inserts (20261230225200); a finished repair stays finished, since each replica " +
+			"has its source's windows, and one that has not ended starts again (settleNewerTables), since its place is in the order of the owners' ids, which the replicas do not keep",
+	},
+	"embedding_window_membership_owed": {
+		Table: copyRuleOmit,
+		Why: "the owners whose windows that repair has still to compare, which it lists itself from its first step; emptied, since a repair that has not ended starts again on the copy " +
+			"(embedding_window_membership_repair)",
+	},
+	"graph_copies_run": {
+		Table: copyRuleOmit,
+		Why: "the place and the counts of one run of an operator's command, envoy-dispatch's removal of the graph's copies of blocks (graphcensus), which only that command inserts; " +
+			"the copy's graph is another, so a run on it begins with its own count",
+	},
+	"task_run_starts_fill_unreadable": {
+		Table: copyRuleOmit,
+		Why: "the stored plan versions that the server's fill of the task runs' starts could not parse, with the parser's words, which can quote a private plan; without the row the fill " +
+			"reads the version again and writes its row again",
+	},
+	"pull_request_commit_read_heads": {
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		PKCols:   []string{"repo", "number"},
+		Why:      "the pull requests whose row in pull_request_heads only a result's commit read made, by the same repo and number; kept once as those rows are",
 	},
 	"search_upkeep_window_ages": {
 		Table: copyRuleOmit,

@@ -14,7 +14,7 @@ import (
 
 const deliverySettingsTimeout = 5 * time.Minute
 
-const deliverySettingsPath = "/api/v1/settings/delivery"
+const deliverySettingsPath = "/api/v2/settings/delivery"
 
 const deliverySettingsSession = "loadgen-delivery-settings"
 
