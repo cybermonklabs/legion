@@ -121,6 +121,38 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	return event, true, nil
 }
 
+// DispatchEventNotStoredError is an issue worker's answer to a notification whose event Dispatch does
+// not store: Dispatch holds no event of the notification's id under its issue. The intake drops such
+// a notification once, as the read back of each Dispatch event drops it.
+type DispatchEventNotStoredError struct {
+	Issue    string
+	Event    int64
+	Revision int64
+}
+
+func (e *DispatchEventNotStoredError) Error() string {
+	return fmt.Sprintf("Dispatch stores no event %d for %s (notified at revision %d)", e.Event, e.Issue, e.Revision)
+}
+
+// DispatchEventUnconfirmedError is an issue worker's answer to a notification whose revision the
+// issue's workflow read does not reach yet. Dispatch's read usually catches up within moments, so the
+// intake gives the notification back. Once the notification is older than unconfirmedNotificationAge,
+// the intake reads its event by id, and drops it once if Dispatch does not store it.
+type DispatchEventUnconfirmedError struct {
+	Issue    string
+	Event    int64
+	Revision int64
+	Err      error
+}
+
+func (e *DispatchEventUnconfirmedError) Error() string { return e.Err.Error() }
+
+func (e *DispatchEventUnconfirmedError) Unwrap() error { return e.Err }
+
+// unconfirmedNotificationAge is how long a notification whose revision the workflow read does not
+// reach is given back before the intake asks Dispatch whether it stores the event at all.
+const unconfirmedNotificationAge = 10 * time.Second
+
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
 func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -1028,6 +1060,18 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
+		unstored, readErr := c.unstoredNotification(ctx, hint, metadata, err)
+		if unstored {
+			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
+				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", "[]")
+			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
+				progress.settle(metadata, c.spec.Clock.Now())
+			}
+			return
+		}
+		if readErr != nil {
+			err = errors.Join(err, readErr)
+		}
 		if err != nil {
 			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()), "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
@@ -1042,6 +1086,28 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		c.returnDispatchMessage(message, metadata)
 	}
 	return true
+}
+
+// unstoredNotification reports whether the worker's answer err shows that Dispatch does not store the
+// event hint names. A not-stored answer about this notification is taken as it is. For a notification
+// whose revision the workflow read does not reach, Dispatch is asked by the event's id once the
+// notification is older than unconfirmedNotificationAge. A failed read leaves the notification to be
+// read again and comes back as readErr.
+func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
+	names := func(issue string, event, revision int64) bool {
+		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
+	}
+	var notStored *DispatchEventNotStoredError
+	if errors.As(err, &notStored) && names(notStored.Issue, notStored.Event, notStored.Revision) {
+		return true, nil
+	}
+	var unconfirmed *DispatchEventUnconfirmedError
+	if !errors.As(err, &unconfirmed) || !names(unconfirmed.Issue, unconfirmed.Event, unconfirmed.Revision) ||
+		c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
+		return false, nil
+	}
+	_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
+	return readErr == nil && !found, readErr
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
