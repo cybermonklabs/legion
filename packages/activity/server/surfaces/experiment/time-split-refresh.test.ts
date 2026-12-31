@@ -285,6 +285,62 @@ test("an admission snapshot that names an issue refuses the project's admission 
   ]);
 });
 
+// Fails if the read keeps the issue of only some workers of a project: each other worker's waiting
+// list would then be empty, and its admission waiting would read as none, with no reason.
+test("the admission read keeps of each waiting list the issue of every worker of the project", async () => {
+  using model = experimentModel();
+  const { db } = model;
+  // `measured` and `no-coverage` are one batch on box-1, launched on two issues of one project.
+  db.run("DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'no-coverage')");
+  const launched = [
+    ["measured", "ACME-3"],
+    ["no-coverage", "ACME-2"],
+  ];
+  const admissionSql: string[] = [];
+  const store: StoreReader = async function* <T>(
+    sql: string,
+    _params: unknown,
+    decode: (row: unknown) => T
+  ) {
+    if (sql === cutHostsSql)
+      yield decode({
+        host: "box-1",
+        state: "committed",
+        loads: 1,
+        batch: 1,
+        at: 1,
+        block: 1,
+        hash: "1",
+      });
+    if (sql.includes("system.columns")) yield decode({ n: "0" });
+    if (sql.includes("events.legion_worker_events_public"))
+      for (const [session, issue] of launched)
+        yield decode({
+          session,
+          event_kind: "launch",
+          at_ms: String(day.from),
+          issue_key: issue,
+          worker_role: "worker",
+        });
+    if (sql.includes("kind = 'admission'")) {
+      admissionSql.push(sql);
+      yield decode(snapshotRow(day.from, 1, 0));
+    }
+  };
+  await experimentTimeSplitRefresh(store).prepare(
+    { from: day.from, to: day.from + hour, observedAt: day.from + hour, previous: null },
+    new AbortController().signal,
+    {
+      db,
+      generation: surfaceGenerationRead(db, "experiment_memberships"),
+      last: null,
+      budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+    }
+  );
+  expect(admissionSql).toHaveLength(1);
+  expect(admissionSql[0]).toContain("has(CAST(['ACME-2', 'ACME-3'], 'Array(String)'), issue)");
+});
+
 // Fails if a later statement's refusal keeps the earlier statements' rows as the answer: the
 // answer would then end where the refused statement starts, as if the snapshots stopped there.
 test("a later admission statement the store refuses refuses the project's whole admission answer", async () => {
