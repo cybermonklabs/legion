@@ -660,6 +660,9 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		for {
 			published = cfg.now()
 			ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+				if err := cfg.sides.serves(role); err != nil {
+					return bus.StoredAck{}, err
+				}
 				return publish(ctx, subject, item, msgID, keep)
 			})
 			ownSend = ownSend || ack.Resent || mayHaveStored(err)
@@ -791,6 +794,19 @@ func keepStoredNothing(err error) bool {
 var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so nothing is kept for it")
 
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
+
+func (cfg listenerDeliveryHandlerConfig) noteLaneMessageElsewhere(role string, item contracts.Envelope) {
+	side := cfg.sides.of(role)
+	if side.listener() {
+		return
+	}
+	cfg.roleLaneElsewhere.Inc([2]string{"side", string(side.side)})
+	if side.service() {
+		cfg.logger.Error("listener role lane holds a message that a program wrote straight into the stream for a role that the role service serves: it is kept for its hour, and nobody is handed it",
+			slog.String("role", role), slog.String("event_id", item.EventID),
+			slog.String("source", item.Source), slog.String("source_session", item.SourceSession))
+	}
+}
 
 func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, reason roleKeepReason, holder string) bool {
 	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
@@ -1380,7 +1396,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		age := at.Sub(keptCopyStart(stored))
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
-		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder != ""})
+		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder != "", Elsewhere: !cfg.sides.of(role).listener()})
 	}
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
