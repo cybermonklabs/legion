@@ -541,9 +541,6 @@ func (w *idleRigTaskWork) eligibility(issue, attempt string, number uint64, task
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	of := w.attempts[issue+"/"+attempt]
-	if refused := taskFakeLaunchMissing(of, task); refused != "" {
-		return http.StatusNotFound, refused
-	}
 	given := idleRigTaskGiven{key: of}
 	if at := slices.IndexFunc(w.held[issue], func(held idleRigTaskGiven) bool { return held.key == of }); at >= 0 {
 		given = w.held[issue][at]
