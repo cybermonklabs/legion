@@ -6,6 +6,7 @@ import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
+import { pressClearance } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
 
@@ -39,7 +40,7 @@ function NewPriorityForm({
   return (
     <form
       aria-label={NEW_PRIORITY_LABEL}
-      className="flex basis-full flex-wrap items-center gap-2"
+      className={`flex basis-full flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={(event) => {
         event.preventDefault();
         const named = title.trim();

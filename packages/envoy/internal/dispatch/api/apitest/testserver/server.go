@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -489,6 +490,9 @@ func JoinOf(served *api.ServerForTest) func() {
 	}
 	if relay := api.ServerEventRelayForTest(served); *relay == nil {
 		*relay = &events.EventStreamRelay{}
+	}
+	if served.DeliveryChanges == nil {
+		served.DeliveryChanges = &delivery.ChangeMover{}
 	}
 	return func() {
 		api.ServerBackgroundForTest(served).Stop()
