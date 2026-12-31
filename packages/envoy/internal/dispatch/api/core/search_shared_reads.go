@@ -101,7 +101,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, paramet
 }
 
 func (s *Server) beginSearchBeside(ctx context.Context, snapshot string, parameters SearchParameters, bound time.Duration) (tx pgx.Tx, outcome string, err error) {
-	wait, cancel := context.WithTimeout(ctx, cmp.Or(s.SearchBesideWait, searchBesideWait))
+	wait, cancel := context.WithTimeout(ctx, cmp.Or(s.SearchBesideWait, searchBesideWait)+time.Hour)
 	defer cancel()
 	tx, err = s.Deps.Store.Pool.BeginReadBeside(ctx, wait, snapshot)
 	switch {
