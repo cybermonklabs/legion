@@ -77,6 +77,7 @@ func (d *holdDispatch) now() time.Time { return time.Now().Add(time.Duration(d.a
 
 func (d *holdDispatch) configure(c *oauth.Config) {
 	c.Exchange.Projects, c.Exchange.Hold = d.access, d.gate
+	c.Exchange.Member = projectaccess.Members(d.access, []string{signInDomain})
 }
 
 func (d *holdDispatch) pastCache() { d.ahead.Add(int64(projectaccess.CacheTTL + time.Second)) }

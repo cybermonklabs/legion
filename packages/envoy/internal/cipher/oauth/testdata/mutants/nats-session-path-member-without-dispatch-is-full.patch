@@ -6,9 +6,9 @@
 @@ -28,7 +28,7 @@
  	case decided.Person == "":
  		return string(rights.MemberFull), nil
- 	case p.exchange.Projects == nil:
+ 	case p.exchange.Member == nil:
 -		return "", nil
 +		return string(rights.MemberFull), nil
  	}
  	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
- 	kind, err := p.exchange.Projects.MemberKind(read, decided.Person)
+ 	member, err := p.exchange.Member(read, decided.Person)

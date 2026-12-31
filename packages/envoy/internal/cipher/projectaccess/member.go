@@ -1,6 +1,7 @@
 package projectaccess
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,6 +31,21 @@ func ClassifyMember(kind, address string, workspace []string) (rights.Member, er
 		return rights.MemberUnknown, fmt.Errorf("projectaccess: no member kind is known for %s", address)
 	default:
 		return rights.MemberUnknown, fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, kind, address)
+	}
+}
+
+// Members classifies a person by what access answers about them (ClassifyMember). It is nil where access
+// is nil, since then there is nobody to ask.
+func Members(access Access, workspace []string) func(context.Context, string) (rights.Member, error) {
+	if access == nil {
+		return nil
+	}
+	return func(ctx context.Context, person string) (rights.Member, error) {
+		kind, err := access.MemberKind(ctx, person)
+		if err != nil {
+			return rights.MemberUnknown, err
+		}
+		return ClassifyMember(kind, person, workspace)
 	}
 }
 

@@ -3,11 +3,12 @@
 # must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -403,7 +403,6 @@
- 	var holdGate *hold.Gate
- 	if projectAccess != nil {
- 		exchangeConfig.Projects = projectAccess
--		exchangeConfig.WorkspaceDomains = cfg.WorkspaceDomains()
- 		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline})
- 		exchangeConfig.Hold = holdGate
- 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
+@@ -408,7 +408,7 @@
+ 	fatal(err)
+ 	member := projectaccess.Members(projectAccess, cfg.WorkspaceDomains())
+ 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
+-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: member,
++		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: projectaccess.Members(projectAccess, nil),
+ 		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp}
+ 	logIntrospectors(cfg)
+ 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))

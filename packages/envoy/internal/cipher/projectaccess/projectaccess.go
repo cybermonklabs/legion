@@ -122,6 +122,15 @@ func (e *MemberKindUncheckable) Unwrap() error { return e.Err }
 
 func (e *MemberKindUncheckable) CallerEnded() bool { return errors.Is(e.Err, context.Canceled) }
 
+// UnreadKindError says in fixed words why a person's member kind could not be read. The text of Err, an
+// error of Client.MemberKind or ClassifyMember, can hold the person's address, so a log line or an answer
+// that must not name the person takes this error in its place.
+type UnreadKindError struct{ Err error }
+
+func (e *UnreadKindError) Error() string { return uncheckableReason(e.Err) }
+
+func (e *UnreadKindError) Unwrap() error { return e.Err }
+
 func uncheckableReason(err error) string {
 	switch {
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
