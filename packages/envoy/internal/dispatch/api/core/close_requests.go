@@ -42,7 +42,7 @@ type closeAnswers struct {
 	merges    map[mergeRow]mergeRefresh
 	pulls     map[[2]string]commitPullsAnswer
 	messages  delivery.CommitMessageReads
-	holds     map[[3]string]delivery.HoldAnswer
+	holds     map[[3]string]holdRead
 	carried   delivery.BranchCarry
 	defaults  map[string]defaultBranchAnswer
 	branches  map[[3]string]*delivery.BranchComparison
@@ -172,7 +172,7 @@ func (a *closeAnswers) forgetFailures() {
 	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool {
 		return refresh.outcome == mergeLookupFailed || refresh.outcome == mergeUnstored && lacksACommitList(refresh.pulls)
 	})
-	maps.DeleteFunc(a.holds, func(_ [3]string, answer delivery.HoldAnswer) bool { return answer == delivery.HoldUnknown })
+	maps.DeleteFunc(a.holds, func(_ [3]string, read holdRead) bool { return read.answer == delivery.HoldUnknown })
 	maps.DeleteFunc(a.branches, func(_ [3]string, compared *delivery.BranchComparison) bool { return compared.Failed() })
 	maps.DeleteFunc(a.runs, func(_ ciHeadKey, listing ciListing) bool { return listing.err != nil })
 }

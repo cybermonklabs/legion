@@ -702,37 +702,37 @@ func TestAStoredDecisionTakesWhatItsRequestLearnedAndMissesTheRest(t *testing.T)
 			}, delivery.BranchDoesNotCarry.String(), 0, 0},
 		{"a stored ancestry answer beside a failed ask", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.HoldUnknown}}),
 			func(f *core.ViewFactsForTest) string {
-				return f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge).String()
+				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge)).String()
 			}, delivery.Holds.String(), 0, 0},
 		{"a lacking ancestry answer the request failed to ask", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.HoldUnknown}}),
 			func(f *core.ViewFactsForTest) string {
-				return f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge).String()
+				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.HoldUnknown.String(), 0, 0},
 		{"a lacking ancestry answer the request never asked", core.CloseRemoteForTest{},
 			func(f *core.ViewFactsForTest) string {
-				return f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge).String()
+				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.HoldUnknown.String(), 1, 0},
 		{"a fixed ancestry answer held by the storage-only decision", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
 			Holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds}}),
 			func(f *core.ViewFactsForTest) string {
-				return f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge).String()
+				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.Holds.String(), 0, 0},
 		{"a stored ancestry answer beside a contrary held answer", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
 			Holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.DoesNotHold}}),
 			func(f *core.ViewFactsForTest) string {
-				return f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge).String()
+				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge)).String()
 			}, delivery.Holds.String(), 0, 0},
 		{"an observed ancestry row vanished", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
 			HoldRows: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds},
 			Holds:    map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds}}),
 			func(f *core.ViewFactsForTest) string {
-				return f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge).String()
+				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.HoldUnknown.String(), 1, 0},
 		{"an observed ancestry row changed", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
 			HoldRows: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.DoesNotHold},
 			Holds:    map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.Holds}}),
 			func(f *core.ViewFactsForTest) string {
-				return f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge).String()
+				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge)).String()
 			}, delivery.HoldUnknown.String(), 1, 0},
 		{"a merged row with no merge commit the request never refreshed", core.CloseRemoteForTest{},
 			func(f *core.ViewFactsForTest) string {

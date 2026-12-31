@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -590,7 +591,7 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 		response, waited := writeDuringTheConfirmation(t, rig, func(context.Context) error {
 			cancelled.Store(int64(rig.PutPlan(t, plan, map[string]any{
 				"tasks":         []any{apitest.CloseTask("keep", nil)},
-				"cancellations": []core.PlanTaskCancellationForTest{{Task: "drop", Reason: "The close delivers the change without it."}},
+				"cancellations": []report.PlanTaskCancellation{{Task: "drop", Reason: "The close delivers the change without it."}},
 			}).Code))
 			return nil
 		})

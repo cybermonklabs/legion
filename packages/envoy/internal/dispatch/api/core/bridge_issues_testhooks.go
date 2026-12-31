@@ -534,8 +534,18 @@ func NewCloseCheckReadForTest(f CloseCheckReadFieldsForTest) *CloseCheckRead {
 	return &CloseCheckRead{authorize: f.Authorize, copies: f.Copies, run: f.Run}
 }
 
+func HoldReadAnswerForTest(read holdRead) delivery.HoldAnswer { return read.answer }
+
+func holdReadsForTest(answers map[[3]string]delivery.HoldAnswer) map[[3]string]holdRead {
+	reads := make(map[[3]string]holdRead, len(answers))
+	for pair, answer := range answers {
+		reads[pair] = holdRead{answer: answer}
+	}
+	return reads
+}
+
 func NewCloseCopiesForTest(f CloseCopiesFieldsForTest) *closeCopies {
-	return &closeCopies{holds: f.Holds}
+	return &closeCopies{holds: holdReadsForTest(f.Holds)}
 }
 
 func NewCloseMissesForTest(f CloseMissesFieldsForTest) *closeMisses {
@@ -543,7 +553,7 @@ func NewCloseMissesForTest(f CloseMissesFieldsForTest) *closeMisses {
 }
 
 func NewCloseRemoteForTest(f CloseRemoteFieldsForTest) *closeRemote {
-	return &closeRemote{branchRows: f.BranchRows, holdRows: f.HoldRows, holds: f.Holds, observed: f.Observed, predicates: f.Predicates, records: f.Records, refreshed: f.Refreshed, storageOnly: f.StorageOnly, unstoredBranches: f.UnstoredBranches, unstoredMerges: f.UnstoredMerges}
+	return &closeRemote{branchRows: f.BranchRows, holdRows: f.HoldRows, holds: holdReadsForTest(f.Holds), observed: f.Observed, predicates: f.Predicates, records: f.Records, refreshed: f.Refreshed, storageOnly: f.StorageOnly, unstoredBranches: f.UnstoredBranches, unstoredMerges: f.UnstoredMerges}
 }
 
 func NewCloseRequestForTest(f CloseRequestFieldsForTest) *closeRequest {

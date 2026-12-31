@@ -39,24 +39,35 @@ func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) Cl
 
 func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, tracer, nil, routes...)
+	return newCloseRig(t, project, true, tracer, nil, routes...)
 }
 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, nil, []string{project})
+	return newCloseRig(t, project, true, nil, []string{project})
 }
 
-func newCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, ruled []string, routes ...apitest.GitHubRoute) CloseRig {
+// NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an
+// App key nor a broker-backed repository reader. Its Github is nil.
+func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, false, nil, nil)
+}
+
+func newCloseRig(t *testing.T, project string, reads bool, tracer pgx.QueryTracer, ruled []string, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
-	options, github := ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
-		if base == "main" && head == apitest.MergeCommit {
-			return http.StatusOK, "behind"
-		}
-		return http.StatusOK, "diverged"
-	}, routes...)
+	var options TestServerOptions
+	var github *githubtest.Counter
+	if reads {
+		options, github = ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+			if base == "main" && head == apitest.MergeCommit {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		}, routes...)
+	}
 	options.BrokerTokens, options.Tracer = apitest.StubBrokerTokens(t, broker), tracer
 	options.ParentStatusRuleProjects = ruled
 	handler, database, _, served := NewRegisteredTestServer(t, options)

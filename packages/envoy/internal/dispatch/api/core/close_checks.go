@@ -368,8 +368,8 @@ func closeRequestedOf(ctx context.Context, key string, reader *ComparisonReader)
 func (run *closeRun) queries(edit *delivery.CloseBasisEdit, copies closeCopies) delivery.CloseFactQueries {
 	queries := run.keys.queries(edit)
 	queries.Commits, queries.Depth = run.commits, mergeLandings
-	for key, answer := range copies.holds {
-		if answer == delivery.Holds {
+	for key, read := range copies.holds {
+		if read.answer == delivery.Holds {
 			queries.Held = append(queries.Held, delivery.CloseHoldQuery{Repo: key[0], Commit: key[1], Merge: key[2]})
 		}
 	}
@@ -708,13 +708,13 @@ func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseChe
 	live, copies := read.run.live, &read.copies
 	for _, hold := range misses.holds {
 		pair := [3]string{hold.Repo, hold.Commit, hold.Merge}
-		answer, held := copies.holds[pair]
+		learned, held := copies.holds[pair]
 		if !held {
-			answer = live.Holds(ctx, hold.Repo, hold.Commit, hold.Merge)
-			keepAnswer(&copies.holds, pair, answer)
+			learned = live.Holds(ctx, hold.Repo, hold.Commit, hold.Merge)
+			keepAnswer(&copies.holds, pair, learned)
 			filled = true
 		}
-		if delivery.StoreCommitHoldAnswer(ctx, s.Deps.Store.Pool, hold.Repo, hold.Commit, hold.Merge, answer, s.ResultsNow()) {
+		if delivery.StoreCommitHoldAnswer(ctx, s.Deps.Store.Pool, hold.Repo, hold.Commit, hold.Merge, learned.answer, s.ResultsNow()) {
 			restate = true
 		}
 	}
