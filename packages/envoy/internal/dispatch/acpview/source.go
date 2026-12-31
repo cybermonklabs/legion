@@ -601,8 +601,6 @@ func (s *Source) newest(ctx context.Context, c *client) (*fold, error) {
 }
 
 func (v *view) joinAgain() bool {
-	ctx, cancel := context.WithCancel(v.source.ctx)
-	defer cancel()
 	v.mu.Lock()
 	if v.closed {
 		v.mu.Unlock()
@@ -610,9 +608,9 @@ func (v *view) joinAgain() bool {
 	}
 	f, pause := v.fold, joinTimeout-v.source.clock.Now().Sub(v.since)
 	j := &joining{done: make(chan struct{})}
-	v.joining, v.fold, v.client, v.leave = j, nil, nil, cancel
+	v.joining, v.fold, v.client = j, nil, nil
 	v.mu.Unlock()
-	_ = v.source.clock.Sleep(ctx, pause)
+	_ = v.source.clock.Sleep(v.source.ctx, pause)
 	v.connect(j, f)
 	return j.err == nil
 }

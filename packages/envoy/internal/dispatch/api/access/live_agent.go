@@ -229,11 +229,11 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 	holdsFrames := func() bool { return state == replayConnecting || state == replayUnanswered }
 	answer := func(reply AgentStreamReplay) (reason string, goesOn bool) {
 		switch {
-		case holdsFrames() && reply.state == replayNoResponder:
-			if state == replayConnecting && !send(agentEventResponder, reply.responderEvent()) {
-				return "", false
-			}
+		case state == replayUnanswered && reply.state == replayNoResponder:
 			return liveEndedBehind, false
+		case state == replayConnecting && reply.state == replayNoResponder:
+			state, crowded = reply.state, reply.crowded
+			return "", send(agentEventResponder, reply.responderEvent())
 		case state == replayNoResponder && reply.state == replayConnecting:
 			state, crowded = replayConnecting, false
 			return "", true
@@ -302,6 +302,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 						return ""
 					}
 				}
+				_, _ = flushEventWrites(ctx, stream)
 			}
 			return reason
 		}
