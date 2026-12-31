@@ -1748,7 +1748,9 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 		return countLease(p, leaseRan, row.name) > 0
 	})
 	before := countLease(p, leaseRan, row.name)
-	if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
+	if row.wake == events.EventsChannel {
+		commitUnownedEvent(testwait.Context(r.t), r.t, r.database)
+	} else if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
 		r.t.Fatalf("wake %s: %v", row.name, err)
 	}
 	testwait.Eventually(r.t, row.name+" pass after the wake", func() bool {
