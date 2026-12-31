@@ -145,6 +145,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the stop came before the program wrote the message down, the program refuses the cursor.
   Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
   The agent reads again of a `!` command that only a taken-back prompt told it of.
+
 - A launcher can end before it found a message in the conversation.
   So at a start the runner looks for each message without a proof before the program sends the conversation again, and those lines have the ID and the writer too (`findWriters` in `writers.go`).
 
