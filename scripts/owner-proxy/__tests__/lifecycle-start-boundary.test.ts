@@ -77,6 +77,7 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
   writeFileSync(join(dir, "agent-secrets"), broker, { mode: 0o700 });
   writeLifecycleDispatchFixture(dir);
   writeFileSync(join(dir, "envoy"), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
+  let postClock = Date.now();
   const environment = (parent: string, head?: string) => ({
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     HOME: dir,
@@ -87,6 +88,7 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
     ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
     OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
     OWNER_PROXY_DOWNTIME_ISSUE: "EXAMPLE-2",
+    FIXTURE_POST_CLOCK: String(postClock),
     PATH: `${dir}:/usr/bin:/bin`,
     FIXTURE: dir,
     FIXTURE_HEAD: head,
@@ -96,15 +98,18 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
     const keys = new Set([...Object.keys(process.env), ...Object.keys(env)]);
     const restore = captureEnvironment([...keys]);
     const realFetch = globalThis.fetch;
+    const realNow = Date.now;
     try {
       for (const key of keys) delete process.env[key];
       for (const [key, value] of Object.entries(env)) {
         if (value !== undefined) process.env[key] = value;
       }
       globalThis.fetch = downtimeFixtureFetch(realFetch);
+      Date.now = () => postClock;
       return await withLifecycleLock(config, () => runStart([], config));
     } finally {
       globalThis.fetch = realFetch;
+      Date.now = realNow;
       restore();
     }
   }
@@ -126,7 +131,15 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
       throw new Error(result.stderr.toString() || result.stdout.toString());
     return JSON.parse(result.stdout.toString());
   }
-  return { startProxy, wake, headReads, ledger: openLedger(ledgerPath) };
+  return {
+    startProxy,
+    wake,
+    headReads,
+    ledger: openLedger(ledgerPath),
+    advancePostWindow: () => {
+      postClock += 5 * 60_000;
+    },
+  };
 }
 
 function plantAnswer(dir: string) {
@@ -157,7 +170,7 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
     useRowGuard(30_000);
     const dir = mkdtempSync(join(memoryRoot(), "owner-proxy-start-boundary-"));
     try {
-      const { startProxy, wake, headReads, ledger } = fixture(dir);
+      const { startProxy, wake, headReads, ledger, advancePostWindow } = fixture(dir);
       const identity = { kind: "proxy", session, actor: session };
       if (boundary === "durable cursor" || boundary === "historical start") {
         await ledger.append(newEntry({ ...identity, type: "start", state: "running" }));
@@ -173,8 +186,10 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
       plantAnswer(dir);
       const parent =
         boundary === "first start" || boundary === "historical start" ? session : replacement;
-      if (parent === replacement)
+      if (parent === replacement) {
+        advancePostWindow();
         expect((await startProxy(parent)).started).not.toBe(start.started);
+      }
       expect(wake(parent)).toMatchObject({
         cursor: 43,
         sources: { questions: { ok: true, count: 0 } },

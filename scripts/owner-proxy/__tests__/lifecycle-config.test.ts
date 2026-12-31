@@ -18,6 +18,7 @@ test.each([false, true])(
     const directory = mkdtempSync(join(memoryRoot(), "proxy-lifecycle-"));
     const configPath = join(directory, "owner-proxy.yaml");
     const ledger = join(directory, "ledger.md");
+    let postClock = Date.now();
     const config = JSON.stringify({
       owner: { email: "owner@example.com", github: "example-owner" },
       model: "example-model",
@@ -77,6 +78,7 @@ esac
               XDG_STATE_HOME: directory,
               ...attestDispatchFixture(directory, "http://127.0.0.1:32587"),
               OWNER_PROXY_DOWNTIME_ISSUE: "ALERTS-92",
+              FIXTURE_POST_CLOCK: String(postClock),
               PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
               PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
               PROXY_FAIL_FIRST_NOTICE: failNotice ? "1" : "0",
@@ -102,6 +104,7 @@ esac
           "fixture refused first comment\n"
         );
       }
+      postClock += 5 * 60_000;
       expect(call("wake", worker)).toMatchObject({ stopped: true });
       const delivered = readFileSync(join(directory, "dispatch.log"), "utf8");
       expect(call("wake", worker)).toMatchObject({ stopped: true });

@@ -13,7 +13,11 @@ test("the CLI resumes a start after intake and publication fail across all-kinds
   saveConfig();
   const reads = sourceReads();
   expect(reads.length).toBeGreaterThan(0);
-  expect(run("start", { intakeStatus: 1 }).exit).toBe(1);
+  fixture.advancePostWindow();
+  expect(run("start", { intakeStatus: 1 })).toMatchObject({
+    exit: 1,
+    output: { error: expect.stringContaining("Datadog call exited 1") },
+  });
   expect(
     markers()
       .filter((row) => !row.includes(" route "))

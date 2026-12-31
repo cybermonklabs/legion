@@ -22,6 +22,7 @@ _ROW_DEADLINE = [
 
 _SEPARATE_TESTS = {
     "heartbeat-reports": ["--timeout=30000"],
+    "judge-live-stages": [],
     "judge-processes": [],
     "ledger-switch": [],
     "lifecycle-config": [],

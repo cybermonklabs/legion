@@ -23,6 +23,7 @@ test("the CLI retries a rejected route write without sending an unrouteable poin
     output: { error: expect.stringContaining("Dispatch lifecycle marker exited 3") },
   });
   expect(points()).toHaveLength(0);
+  fixture.advancePostWindow();
   expect(run("wake").exit).toBe(0);
   expect(trace()).toEqual([
     "marker-failed:route",
