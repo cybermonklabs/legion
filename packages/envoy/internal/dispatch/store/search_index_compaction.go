@@ -416,7 +416,7 @@ var endSearchIndexStepQuery = `
 	   and ($2 or exists (select from pg_locks waiter
 	                       where waiter.locktype = 'virtualxid' and not waiter.granted
 	                         and waiter.virtualxid = step.virtualtransaction)))
-	select case when sent then pg_advisory_xact_lock($3, hashtext($4)) is not null else false end from cancel`
+	select case when sent then pg_advisory_xact_lock_shared($3, hashtext($4)) is not null else false end from cancel`
 
 // EndSearchIndexStepWaitedFor cancels the running step, of whichever process, where another session
 // waits for its transaction to end, as a concurrent build of an index of any table does. It answers
@@ -428,7 +428,9 @@ var endSearchIndexStepQuery = `
 // the index until a REINDEX. So one session at a time may cancel, under the lease
 // search-index-compaction-end, which it keeps until the step has ended. The cancel and the wait for
 // that end are one statement, so its session waits and keeps the lease also where ctx ends or this
-// process is killed. The answer is then only that ctx has ended.
+// process is killed. The answer is then only that ctx has ended. It waits for the lease of the steps
+// in shared mode, because a repack of search_items queues for that lease in this mode and then keeps
+// it for its whole run: an exclusive wait behind it would last until the repack has ended.
 //
 // Nobody cancels a step that is older than searchIndexStepLastCancel, since its statement_timeout
 // could be the second cancel. The time of that timeout also bounds the wait for the step's end, for a

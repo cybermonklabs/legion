@@ -665,6 +665,43 @@ func TestAnOperatorEndsAStepWithOneCancel(t *testing.T) {
 	}
 }
 
+// A repack of search_items queues for the lease of the steps in shared mode and then keeps it. An
+// operator who ends the step ahead of it hears that the step has ended while the repack has the lease.
+//
+// Negative control: an operator whose wait for the step's end is exclusive queues behind the repack,
+// and hears nothing while it has the lease.
+func TestAnOperatorEndsAStepThatARepackWaitsFor(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openStoreWithALongStep(t)
+	_, stepped := startLongStep(t, s, true, true)
+	repack := connectForTest(t, ctx, s)
+	if _, err := repack.Exec(ctx, `set lock_timeout = 0; set transaction_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	took := make(chan error, 1)
+	go func() {
+		_, err := repack.Exec(ctx, `select pg_advisory_lock_shared($1, hashtext($2))`, duty.LeaseNamespace, searchIndexCompactionLease)
+		took <- err
+	}()
+	awaitTrue(t, s, "the repack to queue for the lease", `select exists (select from pg_locks
+		where locktype = 'advisory' and not granted and pid = $1)`, int64(repack.PgConn().PID()))
+
+	operator := startOperator(ctx, s)
+	if err := testwait.Receive(t, "the repack to get the lease", took); err != nil {
+		t.Fatalf("the repack's wait for the lease: %v", err)
+	}
+	if got := testwait.Receive(t, "the operator's command to answer beside the repack", operator); got != (operatorAnswer{held: true, ended: true}) {
+		t.Errorf("beside the repack the operator hears %+v, want that the step has ended", got)
+	}
+	if err := testwait.Receive(t, "the step to end", stepped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("the step ended with %v, want a cancel", err)
+	}
+	if !cleanedUp(t, s) {
+		t.Error("the clean-up of the step did not get to its end")
+	}
+}
+
 // Nothing ends a clean-up that hangs once the statement_timeout of its step has fired. Each process
 // that looks tells of such a step once, the step's own process too, whose pass waits for it. Nobody
 // tells of a younger step, and the next one that hangs is told of again.
