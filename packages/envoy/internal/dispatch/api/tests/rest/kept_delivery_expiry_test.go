@@ -331,12 +331,12 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.Serv
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		// QueueUndelivered is the server's, as Dispatch wires it (api/server.go): the outbox calls it
-		// for the attempts it settles, which an attempt queued before the notice is.
+		// Undelivered is the server's, as Dispatch wires it (api/server.go): the outbox queues through
+		// it the comment for the attempts it settles, which an attempt queued before the notice is.
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: client, Broker: deps.Events,
 			Listen: deps.Store.Pool.Listener, KeptLanes: client,
-			QueueUndelivered: api.ServerBackgroundForTest(s).QueueUndelivered,
+			Undelivered: api.ServerBackgroundForTest(s).Undelivered,
 		}).Run(ctx)
 	}()
 	defer func() {

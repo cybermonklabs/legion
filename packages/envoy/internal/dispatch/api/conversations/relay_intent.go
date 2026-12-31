@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -216,7 +217,7 @@ func (s *Server) tryIntent(
 		}
 		outcome.observeDelivered(fence)
 	}
-	fence.Answered()
+	fence.RunAfterAnswered()
 
 	if intentMayRetry(outcome) {
 		now, err := s.relayNow(ctx)
@@ -402,6 +403,14 @@ type settledAttempt struct {
 }
 
 func (s *Server) SettleRelayIntent(
+	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
+) (model.IntentOutcome, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.IntentOutcome, error) {
+		return s.settleRelayIntentAttempt(ctx, intent, attempt, in, fence)
+	})
+}
+
+func (s *Server) settleRelayIntentAttempt(
 	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	tx, err := s.Begin(ctx)
