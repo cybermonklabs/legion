@@ -285,7 +285,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	return askLeader(ctx, kv, func(page subjectsPage, err error) bool {
+	return askLeader(ctx, kv.owner, func(page subjectsPage, err error) bool {
 		return err == nil && AnsweredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
 	}, func(ctx context.Context) (subjectsPage, error) {
 		answer, err := kv.requestStream(ctx, subject, request)

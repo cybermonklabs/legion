@@ -7,6 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 )
@@ -45,13 +48,13 @@ func ShareLeaderAsks(ctx context.Context) context.Context {
 	return new(LeaderAsks).Share(ctx)
 }
 
-func askLeader[T any](ctx context.Context, kv KeyValue, leaders func(T, error) bool, ask func(ctx context.Context) (T, error)) (T, error) {
+func askLeader[T any](ctx context.Context, owner *Client, leaders func(T, error) bool, ask func(ctx context.Context) (T, error)) (T, error) {
 	first, firstErr := ask(ctx)
 	asks, shared := ctx.Value(leaderAsksKey{}).(*LeaderAsks)
 	if leaders(first, firstErr) || shared && asks.unanswered.Load() {
 		return first, firstErr
 	}
-	own := kv.owner.ownClock()
+	own := owner.ownClock()
 	end := own.Now().Add(leaderAskLimit)
 	within, cancel := clock.WithShownTimeout(own, ctx, leaderAskLimit)
 	defer cancel()
@@ -81,7 +84,7 @@ func askLeader[T any](ctx context.Context, kv KeyValue, leaders func(T, error) b
 // does not lead the stream, and then answers the first error. Only the first answer can say that the stream is
 // missing.
 func AskLeader[T any](ctx context.Context, ask func(ctx context.Context) (T, error)) (T, error) {
-	return askLeader(ctx, KeyValue{}, func(_ T, err error) bool { return BucketMissing(err) || !notTheLeaders(err) }, ask)
+	return askLeader(ctx, nil, leadersAnswer[T], ask)
 }
 
 func notTheLeaders(err error) bool {
@@ -89,11 +92,27 @@ func notTheLeaders(err error) bool {
 	return answered && code == int(clusterNotAvailable) || errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrNoLeaderAnswer) || BucketMissing(err)
 }
 
+func leadersAnswer[T any](_ T, err error) bool { return BucketMissing(err) || !notTheLeaders(err) }
+
+// AskStreamLeader is ask's answer from the stream's leader alone. ask sends one STREAM.INFO on conn, and led
+// takes from its answer the stream's cluster and its number of copies. Where another server answers first,
+// AskStreamLeader asks again for up to a second (LeaderAsks), and then answers ErrNotFromLeader or that
+// server's error. Only the first answer can say that the stream is missing.
+func AskStreamLeader[T any](ctx context.Context, conn *nats.Conn, ask func(ctx context.Context) (T, error), led func(T) (cluster *jetstream.ClusterInfo, copies int)) (T, error) {
+	return askLeader(ctx, clientOwning(conn), leadersAnswer[T], func(ctx context.Context) (T, error) {
+		answer, err := ask(ctx)
+		if err == nil {
+			err = AnsweredByLeader(led(answer))
+		}
+		return answer, err
+	})
+}
+
 // ReadLeadersState is ReadStreamState from the stream's leader alone. Where another server answers first, it
 // asks again for up to a second (LeaderAsks), and then answers ErrNotFromLeader or that server's error. Only
 // the first answer can say that the bucket is missing (BucketMissing).
 func (kv KeyValue) ReadLeadersState(ctx context.Context) (StreamState, error) {
-	state, err := askLeader(ctx, kv, func(state StreamState, err error) bool {
+	state, err := askLeader(ctx, kv.owner, func(state StreamState, err error) bool {
 		return err == nil && state.FromLeader || BucketMissing(err) || err != nil && !notTheLeaders(err)
 	}, func(ctx context.Context) (StreamState, error) {
 		state, err := kv.ReadStreamState(ctx)
