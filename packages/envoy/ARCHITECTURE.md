@@ -582,7 +582,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For each sender whose message was refused, it retains the highest refused order for two minutes, so a replay cannot restore a client once record space is free.
 
 - An update that a process measured as no change of content is stored as one only where the process had then taken in every update that is stored before it.
-  A settlement writes a version only after an update that changed content, so a wrong "no change" leaves text that no version holds; a wrong "change" costs one comparison of two texts.
+  A settlement writes a version only after an update that changed content, so a wrong "no change" leaves text that no version holds; a wrong "change" costs one comparison of two texts, and the next version also names the people who then had the document open for writing in that process.
 
 - A settlement keeps its room open from its first change of the room until that change is committed or given up, so the room cannot close and load again without the change.
 

@@ -188,6 +188,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 					t.Error("the page's next edit, measured after the agent's deletion was taken in, is stored as a change, want none")
 				}
 			}
+			assertStoredOrder(t, page, document)
 			for _, service := range []*Service{page, agent} {
 				if err := service.Evict(ctx, document); err != nil {
 					t.Fatalf("close a room: %v", err)
