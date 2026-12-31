@@ -260,7 +260,6 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 				}
 				build := mergeBotBuildRunOf(events, nil)
 				if !staging.EndedAt.IsZero() {
-					// The staging's end deleted the run's Jobs that had not ended, so no part waits.
 					build.Held = nil
 				}
 				p.Build = &build
