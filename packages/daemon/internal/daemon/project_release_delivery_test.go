@@ -126,7 +126,22 @@ func (r *releaseDeliveryRig) supervise(t *testing.T, held supervise.Claim) *supe
 
 func (r *releaseDeliveryRig) enqueue(t *testing.T, payload record.OutboxPayload) {
 	t.Helper()
+	if ended, told := payload.(record.PhaseEnded); told {
+		r.waitsOnChildren(t, ended)
+	}
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, "LEGION-208", payload, r.clock.Now()))
+}
+
+func (r *releaseDeliveryRig) waitsOnChildren(t *testing.T, ended record.PhaseEnded) {
+	t.Helper()
+	issue := readIssue(t, r.pool, "LEGION-208")
+	if issue.WaitsOnChildren() || issue.Phase == phase.Admitted {
+		return
+	}
+	issue.Phase = ended.To
+	issue.SetChildrenWait(&record.ChildrenWait{Start: ended.From, Task: "Continue Workflow. Issue: LEGION-208. Phase: testing.",
+		Reason: ended.Reason, Since: r.clock.Now()})
+	putOutboxIssue(t, r.pool, r.records, *issue)
 }
 
 func (r *releaseDeliveryRig) run(t *testing.T) {
@@ -185,7 +200,7 @@ func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when st
 	}
 	switch {
 	case ended && held != 0:
-		t.Fatalf("%s: %d kept message rows left, want the row ended: no session of a failed claim holds the role again", when, held)
+		t.Fatalf("%s: %d kept message rows left, want the row ended before a send", when, held)
 	case !ended && (held != 1 || !strings.Contains(lastError, "waits for a session to hold")):
 		t.Fatalf("%s: %d kept message rows left with %q, want the row waiting for a session to hold the role", when, held, lastError)
 	}
