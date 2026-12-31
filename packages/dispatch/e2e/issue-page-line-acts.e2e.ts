@@ -134,7 +134,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   });
   const long = await createAsk(
     key,
-    { question: longWords("long", 300) },
+    { question: longWords("ask", 130) },
     { actor: plannerActor, as: "agent" }
   );
   await answerAsk(long.id, { expected_edited_at: null, selected: [], text: "As it is." });
