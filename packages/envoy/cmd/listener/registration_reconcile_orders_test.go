@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func storedReconcileKnown(t *testing.T, url, sessionID string) (session.KnownSession, uint64) {
@@ -314,6 +315,58 @@ func TestARegistrationIsConfirmedOnlyByARecordOfItsWholeScope(t *testing.T) {
 				t.Errorf("the record %+v answered the registration of %+v with %v, want it refused as a record that does not establish it", stored.Scope, requested.Scope, err)
 			case !row.refused && err != nil:
 				t.Errorf("control: the record of the registration's whole scope did not confirm it: %v", err)
+			}
+		})
+	}
+}
+
+func TestARegistrationWhoseBucketWasMadeAgainIsRefusedAsAStoreConflict(t *testing.T) {
+	t.Parallel()
+	const topic, made = "notifications.team.bucket-made-again", "the registration in the bucket made again"
+	for _, row := range []struct {
+		name    string
+		follows bool
+	}{
+		{"on the store that admitted it, which has followed the bucket", true},
+		{"on a store that was opened on the bucket made again", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newCauseSession(t, "bucket_made_again")
+			r := newReconcileRig(t, nil, nil)
+			r.registerOK(t, s, topic)
+			requested, _ := storedReconcileKnown(t, r.c.url, s.id)
+			client := r.c.a.harness.client
+			ctx := testwait.Context(t)
+			known := openKnownSessionsOn(t, client.Conn, time.Now)
+			admission, err := known.AdmitRegistration(ctx, s.id, requested.Principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+				t.Fatalf("delete the known-session bucket: %v", err)
+			}
+			opened := openKnownSessionsOn(t, client.Conn, time.Now)
+			again, err := opened.AdmitRegistration(ctx, s.id, requested.Principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := requested
+			stored.Title = made
+			if err := opened.RecordRegistrationWithin(ctx, again, stored, nil); err != nil {
+				t.Fatalf("record the registration in the bucket made again: %v", err)
+			}
+			if row.follows {
+				testwait.Eventually(t, "the store that admitted the registration to follow the bucket", func() bool {
+					record, found := known.Get(s.id)
+					return found && record.Title == made
+				})
+			} else {
+				known = opened
+			}
+			err = completeRegisteredTopics(ctx, &listenerDeps{known: known, registry: r.c.a.deps.registry}, requested, admission.WroteRow(), true, true, nil)
+			if code := registrationCompletionCode(ctx, err); err == nil || code != listenerwire.CodeStoreConflict {
+				t.Errorf("a record of the bucket made again answers the registration with %v under the code %q, want a refusal under %q", err, code, listenerwire.CodeStoreConflict)
 			}
 		})
 	}

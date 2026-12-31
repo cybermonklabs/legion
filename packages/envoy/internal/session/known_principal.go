@@ -57,8 +57,13 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	return record, true, nil
 }
 
+// ErrBucketReplacedSince marks a record that says nothing about an admission, because the known-session bucket was made
+// again since.
+var ErrBucketReplacedSince = errors.New("session: the known-session bucket was made again since this registration was admitted")
+
 // ReadFullWithin reads topic evidence, its revision and its validated ordinary-source origin in the admission's bucket.
-// A damaged head supplies topics only through a full copy of its revision, bucket epoch and generation.
+// A damaged head supplies topics only through a full copy of its revision, bucket epoch and generation. A record of
+// another bucket than the admission's is ErrBucketReplacedSince.
 func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, admission Admission) (KnownSession, uint64, uint64, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
@@ -72,14 +77,14 @@ func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, ad
 		return KnownSession{}, held.revision, held.origin, false, nil
 	}
 	if held.epoch != admission.admitted.epoch {
-		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's epoch changed after admission")
+		return KnownSession{}, 0, 0, false, fmt.Errorf("%w: its epoch changed", ErrBucketReplacedSince)
 	}
 	state, err := held.kv.ReadLeadersState(ctx)
 	if err != nil {
 		return KnownSession{}, 0, 0, false, err
 	}
 	if !state.Created.Equal(admission.streamCreated) {
-		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's creation time does not establish the admission")
+		return KnownSession{}, 0, 0, false, fmt.Errorf("%w: its creation time does not establish the admission", ErrBucketReplacedSince)
 	}
 	held.record.SessionID = sessionID
 	return held.record, held.revision, held.origin, true, nil

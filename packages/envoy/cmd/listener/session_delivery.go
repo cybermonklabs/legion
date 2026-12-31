@@ -1554,7 +1554,8 @@ var (
 
 func registrationCompletionCode(ctx context.Context, err error) string {
 	switch {
-	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished):
+	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished),
+		errors.Is(err, session.ErrBucketReplacedSince):
 		return listenerwire.CodeStoreConflict
 	case storeAnswered(ctx, err):
 		return storeAnswerCode(err)
