@@ -191,6 +191,7 @@ import {
   spawnCodexEnvoyStandby,
 } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
+import { decideMove, type SessionStanding } from "./codex-take-rule"
 import { type CodexAdds, codexAdds, codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
@@ -266,7 +267,7 @@ function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem, deliveryKey?: string, lineOf?: string) => Promise<void>,
+  deliver: (item: CodexInboxItem, deliveryKey?: string, about?: string) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
     notification: ChannelNotification,
@@ -1714,8 +1715,9 @@ function startCodexThreadRuntime(
       const known = outages.get(thread)
       if (known !== undefined) return known
       const outage = recordsOutage({
-        show: (text, isOver) => {
-          const item = { content: text, status: true, line: { of: "places", isOver } } as const
+        show: (text, isOver, began) => {
+          const line = { of: "places", session: sessionOf(thread), outage: began, isOver } as const
+          const item = { content: text, status: true, line } as const
           codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
             warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
           })
@@ -1725,6 +1727,10 @@ function startCodexThreadRuntime(
       outages.set(thread, outage)
       return outage
     }
+    const standing = (): SessionStanding => ({
+      isPod: podSession !== undefined,
+      role: session?.role() ?? "not known",
+    })
     const takes = codexTakes({
       stateDirectory,
       adds,
@@ -1756,10 +1762,7 @@ function startCodexThreadRuntime(
         started: record.codex_started ?? undefined,
         generation: record.generation,
       }),
-      standing: () => ({
-        isPod: podSession !== undefined,
-        role: session?.role() ?? "not known",
-      }),
+      standing,
       outageOf,
       signal: stopping.signal,
     })
@@ -2067,6 +2070,7 @@ function startCodexThreadRuntime(
       },
       settle: takes.settle,
       entry: takes.entry,
+      move: () => decideMove(standing()),
       sessionId: runningSession,
       warn,
     })
