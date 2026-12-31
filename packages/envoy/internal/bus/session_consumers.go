@@ -486,8 +486,9 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // then takes the record back empty; a deregistration's delete writes its own record over it. A
 // record that a delete wrote, or none, leaves the consumer to the session's next
 // registration, and the restart answers ErrSessionConsumerNotFound. A read of the record that
-// fails fails the restart, which creates nothing. A restart that found the consumer gone with no
-// start pending says FoundGone where its read of the record failed or found a mark, beside the
+// fails fails the restart, which creates nothing. A restart that found the consumer gone says
+// FoundGone where a start was pending, which an earlier restart left when it deleted the consumer
+// and did not make it again, or where its read of the record failed or found a mark, beside the
 // error of that read or of its create too, so its caller can count the session as without a
 // consumer from that find on; ErrSessionConsumerNotFound is that find itself and says no more.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
@@ -730,9 +731,9 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 				return SessionConsumerStart{}, err
 			}
 			s.holdRestartRecord(name, mark)
-			pending, foundGone = floor+1, true
+			pending = floor + 1
 		}
-		startSeq = pending
+		startSeq, foundGone = pending, true
 	default:
 		return SessionConsumerStart{}, err
 	}

@@ -692,6 +692,33 @@ func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t 
 	}
 }
 
+func TestARelayWhoseOwnRestartDeletedTheConsumerCountsTheSessionWhileItsCreateKeepsFailing(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	rig, fake := newRelayRigOnFakeClock(t, func(relays *sessionRelays) {
+		relays.delivery.consumerCounts = newSessionConsumerCounts(met)
+	})
+	sessionID, standIn, held, _ := sessionWithAHeldFrameOn(t, rig, "ses_own_delete_create_fails_")
+	failed := failCreates(t, rig, sessionID, 3)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	awaitCreateFailure(t, failed)
+	requireNoConsumer(t, rig.consumers, sessionID)
+	at, retry := fake.Now().Add(relayRetryFirst), 2*relayRetryFirst
+	fake.AwaitArmedAt(t, "the relay's retry after the create of the restart that deleted the consumer failed", at)
+	requireCounts(t, met, outcomeCounts{consumerMissingMetric: 0, sessionsWithoutConsumerMetric: 0})
+	for range 2 {
+		fake.Set(at)
+		awaitCreateFailure(t, failed)
+		at = at.Add(retry)
+		retry *= 2
+		fake.AwaitArmedAt(t, "the relay's retry after its create at the pending start failed", at)
+		requireCounts(t, met, outcomeCounts{consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 1})
+	}
+	fake.Set(at)
+	requireFrames(t, standIn.receive(t, 1), held)
+	awaitCounts(t, met, outcomeCounts{consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 0})
+}
+
 func TestSessionConsumerRegistrationWhileARestartLeftNoConsumerCreatesItAtTheFloor(t *testing.T) {
 	t.Parallel()
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_registered_in_gap_")
