@@ -18,6 +18,7 @@ and a probe run in one session's own environment is refused another session's ch
 
 The stack is `packages/envoy/scripts/dev-stack.sh --callout`: the brokers, the listener, and `nats-server` behind the NATS auth service, each the process production runs, built from this checkout.
 The Bazel test passes `--without-dispatch` because the sessions register with the broker and send and receive through the listener and hub.
+The fixture completes the empty private-project list before the listener starts, so the listener can use it through both hub restarts.
 Manual commands above start Dispatch as part of the full dev stack.
 dev-stack.sh restarts natsd (SIGUSR1) and the listener (SIGUSR2) in place, on the address and port each served, and natsd on the same JetStream store and callout keys.
 It runs its sessions two ways.

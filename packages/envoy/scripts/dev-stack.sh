@@ -54,6 +54,7 @@ over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WS
 
 With --callout --without-dispatch, run only the services the session callout tests use.
 The stack leaves out the Dispatch process, its database and its machine sign-in route.
+The fixture starts with a complete list of private projects, which is empty for this run.
 
 With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
 cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
@@ -609,7 +610,13 @@ start_natsd() {
 }
 provision_buckets() {
   local -a private_args=()
-  [ "$PRIVATE_PROJECTS_BUCKET" != true ] || private_args=(-private-projects)
+  if [ "$PRIVATE_PROJECTS_BUCKET" = true ]; then
+    if [ "$WITH_DISPATCH" = true ]; then
+      private_args=(-private-projects)
+    else
+      private_args=(-private-projects-synced)
+    fi
+  fi
   if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
