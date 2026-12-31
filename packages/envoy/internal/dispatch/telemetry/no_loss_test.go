@@ -981,6 +981,10 @@ func TestNoLossCICases(t *testing.T) {
 func TestTwoReplicaRig(t *testing.T) {
 	store := twoReplicaStore(t, keptLiveMigration)
 	servers := store.Servers()
+	admin := store.ServerClient(t, servers[0], telemetrytest.Admin)
+	if err := admin.Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS distributed_ddl_task_timeout = 0"); err != nil {
+		t.Fatalf("plant: disable the native DDL wait: %v", err)
+	}
 	const nativeWaitTable = "events.telemetrytest_native_wait"
 	ddl := store.ServerClient(t, servers[0], telemetrytest.Schema)
 	answer, err := ddl.Query(t.Context(), "CREATE TABLE "+nativeWaitTable+" (n UInt8) ENGINE = Memory")
