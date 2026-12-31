@@ -75,7 +75,8 @@ A migration that stores random values, such as those of `gen_random_uuid()`, giv
 When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
 
 `postgres_dispatch_flat_cost` starts from the migrated snapshot and adds the small and large physical fixture databases used by `//packages/envoy/internal/dispatch/api/tests/issues:norace_test`.
-The `PostgresFixture` action runs the seed and grower from an uninstrumented test binary and writes the archive and both catalog fingerprints. Tests clone the prepared databases, verify the fingerprints and measure the live queries.
+The `PostgresFixture` action runs the seed and grower from an uninstrumented test binary and writes the archive and both catalog fingerprints.
+Tests clone the prepared databases, verify the fingerprints and measure the live queries.
 The seed opens asks with database-generated identifiers, so independent builds can produce different archive bytes.
 With `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1`, the flat-cost case grows its seed at test time so `storetest` can drop those indexes before measuring.
 To compare the restored large fixture with a fresh growth of the small fixture, run the case by name with `--test_arg=-verify-flat-cost-restore`.
