@@ -362,20 +362,31 @@ func (m *sessionRelays) oweShown(ctx context.Context, run *relayRun, streamID st
 	return nil
 }
 
-// oweLate writes the late marks of the relays here once the store is open. They go the way of the session's answers, so
-// an answer that comes meanwhile is written after them.
+// oweLate writes the late marks of the relays here once the store is open, and takes off each session's record what it
+// still owes of the answers that this listener keeps: the session can have left since, and then no relay writes them.
+// Both go the way of the session's answers, so an answer to a message is written after its mark.
 func (m *sessionRelays) oweLate(ctx context.Context) {
 	if !m.cfg.known.Opened() {
 		return
 	}
 	writes := map[*answerWrite]struct{}{}
 	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
 	for record := range m.records {
-		if record.ended || m.repliesClosed {
+		if record.ended {
 			continue
 		}
 		for _, shown := range record.expiry.progress.Late() {
 			writes[m.queueAnswerLocked(record.sessionID, owedAnswer{key: shown.Key(), shown: &shown})] = struct{}{}
+		}
+	}
+	for sessionID, left := range m.leftAnswers {
+		record, _ := m.cfg.known.Get(sessionID)
+		for _, key := range answeredOwed(record.Expiry, func(owed session.ExpiryCandidate) bool { return left[owed.StreamID].contains(owed.Sequence) }) {
+			writes[m.queueAnswerLocked(sessionID, owedAnswer{key: key, left: true})] = struct{}{}
 		}
 	}
 	m.framesMu.Unlock()
@@ -578,12 +589,15 @@ type answerWrite struct {
 // owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the
 // session was not shown that delivery. owed is whether the record held the message when that word came. The walk can
 // record it while the write is on its way, and another listener can have shown it before that, with no mark. Where shown
-// is set, the host has that message, and the record has to owe it: a socket had withheld it, or its mark is late.
+// is set, the host has that message, and the record has to owe it: a socket had withheld it, or its mark is late. left
+// says that the answer waited here for a store that could not take it. The session can have been told a loss since, so
+// such an answer does not end the wait for the next notice.
 type owedAnswer struct {
 	key      session.ExpiryKey
 	withheld *session.ExpiryDelivery
 	owed     bool
 	shown    *session.ExpiryCandidate
+	left     bool
 }
 
 func (a owedAnswer) record(record *session.KnownSession) {
@@ -597,6 +611,10 @@ func (a owedAnswer) record(record *session.KnownSession) {
 		record.Expiry.Answer(session.ExpiryKey{})
 		if a.owed || record.Expiry.ShownAgain(a.key) {
 			record.Expiry.Withhold(a.key, *a.withheld)
+		}
+	case a.left:
+		if record.Expiry != nil {
+			record.Expiry.TakeAnswered(a.key)
 		}
 	default:
 		record.Expiry.Answer(a.key)

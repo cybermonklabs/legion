@@ -1285,6 +1285,41 @@ func TestAnAnswerTakesAMessageWithALateMarkOffForGood(t *testing.T) {
 	next.requireOwed(t, "in the cycle after the answer")
 }
 
+func TestAnAnswerThatCameWhileTheRecordsWereNotOpenIsWrittenOnceTheyAre(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	standIn := rig.attach(t, answerReceived)
+	mail := rig.store(t, rig.inbox())
+	standIn.receive(t, 1)
+	rig.awaitStartJudged(t)
+	standIn.close()
+	rig.endRelay(t)
+
+	probe := &bucketWriteProbe{}
+	next := rig.nextListener(t, session.WithKnownSessionBucketWrap(probe.wrap))
+	next.comeBack(t, expiryReturn{resume: &rig.resume})
+	shown, frames := next.attachAgain(t, mail)
+	next.requireOwed(t, "with the message shown again", mail)
+	serve := next.closeRecords(t)
+	shown.reply(frames[0], bus.RelayReplyDone)
+	awaitAcked(t, next.consumers, next.sessionID, mail)
+	shown.close()
+	next.endRelay(t)
+	serve()
+	next.requireOwed(t, "with the message answered while the records were not open", mail)
+	before := probe.stored(next.sessionID)
+	next.pass(t, 0)
+	next.pass(t, 0)
+	if writes := probe.stored(next.sessionID) - before; writes != 1 {
+		t.Errorf("in two cycles with the records open again the record was written %d times, want once, for the answer", writes)
+	}
+
+	last := next.nextListener(t)
+	last.storeBeside(t)
+	last.ageOut(t, mail)
+	last.requireNoLoss(t, "after the answered message left the stream", expiryReturn{})
+}
+
 func TestAMessageThatExpiresWhileTheRecordsAreNotOpenIsLostOnceTheyAre(t *testing.T) {
 	t.Parallel()
 	next, _, frames, serve := shownUnserved(t)

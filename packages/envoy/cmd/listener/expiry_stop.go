@@ -147,18 +147,22 @@ func (m *sessionRelays) settleStopped(ctx context.Context, sessionID string, evi
 		return nil
 	}
 	answered := func(owed session.ExpiryCandidate) bool { return evidence.hasAnswered(owed.Key()) }
-	if record, held := m.cfg.known.Get(sessionID); held && !slices.ContainsFunc(slices.Collect(record.Expiry.EachOwed()), answered) {
+	if record, held := m.cfg.known.Get(sessionID); held && len(answeredOwed(record.Expiry, answered)) == 0 {
 		return nil
 	}
 	return m.cfg.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		if record.Expiry == nil {
-			return nil
-		}
-		for _, owed := range slices.Collect(record.Expiry.EachOwed()) {
-			if answered(owed) {
-				record.Expiry.TakeAnswered(owed.Key())
-			}
+		for _, key := range answeredOwed(record.Expiry, answered) {
+			record.Expiry.TakeAnswered(key)
 		}
 		return nil
 	})
+}
+
+func answeredOwed(expiry *session.KnownExpiry, answered func(owed session.ExpiryCandidate) bool) (keys []session.ExpiryKey) {
+	for owed := range expiry.EachOwed() {
+		if answered(owed) {
+			keys = append(keys, owed.Key())
+		}
+	}
+	return keys
 }
