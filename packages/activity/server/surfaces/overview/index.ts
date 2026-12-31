@@ -86,7 +86,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               members: () => selectionMembers(model.db, read),
             });
             const claims = claimsFor(sources, claimContext(read));
-            const { activity, issuesClaim } = readActivitySummary(model.db, read, {
+            const { activity, issuesClaim, sessionsClaim } = readActivitySummary(model.db, read, {
               sources,
               claims,
               observedAt,
@@ -106,7 +106,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
             return {
               receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...sources.hosts] },
               observedAt: iso(observedAt),
-              claims: { issues: issuesClaim, sessions: claims.sessions },
+              claims: { issues: issuesClaim, sessions: sessionsClaim },
               activity,
               work: readWork(model.db, read, {
                 observedAt,

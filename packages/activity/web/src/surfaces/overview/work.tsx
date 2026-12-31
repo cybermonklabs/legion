@@ -386,9 +386,10 @@ export function WorkCards({
           nothing, and whose newest record is at or before{" "}
           <Timestamp at={work.shouldMove.checkpoint} />.
         </p>
+        {/* A reader who follows the summary's link lands here, so the card states an unknown
+            count and its reason itself. */}
         <Claimed
           block
-          quiet
           figure="shouldMoveRows"
           claim={claims.shouldMove}
           value={work.shouldMove.count}

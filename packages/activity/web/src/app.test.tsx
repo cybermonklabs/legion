@@ -202,7 +202,9 @@ test("the shared scope and window follow page links, Back, and header Ask", asyn
   history.replaceState(null, "", "/probe?project=ORIOLE-17&hours=168");
   fetchSpy.mockResolvedValueOnce(Response.json(experimentList));
   const page = renderShell();
-  const nav = within(page.getAllByRole("navigation", { name: "Activity views" })[0]!);
+  const [views] = page.getAllByRole("navigation", { name: "Activity views" });
+  if (!views) throw new Error("The shell has no Activity views navigation.");
+  const nav = within(views);
   fireEvent.click(nav.getByRole("link", { name: "Experiment" }), { button: 0 });
   expect(location.pathname).toBe("/experiment");
   expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({

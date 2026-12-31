@@ -55,6 +55,14 @@ function page(scope: Scope, key: string, next: string | null = null): Timeline {
       refreshError: null,
       coverage: [
         { source: "read model", host: null, through: window.to, state: "complete", detail: null },
+        // A read of an issue tree that a complete receipt proves.
+        {
+          source: "issue snapshots",
+          host: null,
+          through: window.to,
+          state: "complete",
+          detail: null,
+        },
       ],
     },
     totals: { issues: next ? 2 : 1, sessions: 0, ...measures },
@@ -134,14 +142,18 @@ async function scopeFixture(
      * "partial" makes it partial; "missing snapshot" drops the recorded issue's snapshot, and with
      * it the issue's parent, so the refresh writes its own partial receipt; "detached" puts the
      * issue under the root and then deletes only its ancestor link, keeping the snapshot and the
-     * complete receipt; "complete" keeps the issue outside the root and "populated" puts it under
-     * the root, each with the complete receipt the refresh writes.
+     * complete receipt; "cycle" makes the recorded issue and the child name each other as parent,
+     * and "self-parent" makes the recorded issue name itself, so the refresh places them under no
+     * root and writes a partial receipt; "complete" keeps the issue outside the root and
+     * "populated" puts it under the root, each with the complete receipt the refresh writes.
      */
     issueCoverage?:
       | "absent"
       | "partial"
       | "missing snapshot"
       | "detached"
+      | "cycle"
+      | "self-parent"
       | "complete"
       | "populated";
     includeEmptyChild?: boolean;
@@ -164,15 +176,19 @@ async function scopeFixture(
             ? null
             : issueCoverage === "populated" || issueCoverage === "detached"
               ? [emptyRoot]
-              : [],
+              : issueCoverage === "cycle"
+                ? [emptyChild, emptyRoot]
+                : issueCoverage === "self-parent"
+                  ? [recordedIssue, emptyRoot]
+                  : [],
       };
-      if (includeEmptyChild)
+      if (includeEmptyChild || issueCoverage === "cycle")
         yield {
           key: emptyChild,
           project: "SAMPLE",
           title: "Test child issue",
           status: null,
-          ancestors: [recordedIssue],
+          ancestors: issueCoverage === "cycle" ? [recordedIssue, emptyRoot] : [recordedIssue],
         };
     },
     async *memberships() {
@@ -474,6 +490,20 @@ test.each([
       /\b1 issue whose parent is in this selection is not placed under it in the read model\. Activity cannot verify which issues belong to this selection\.$/,
     count: 0,
   },
+  {
+    issueCoverage: "cycle",
+    receipt: "partial",
+    reason:
+      /\b2 issues in the read model have parents that never reach a top-level issue\b.*Their ancestors are unknown\.$/,
+    count: 0,
+  },
+  {
+    issueCoverage: "self-parent",
+    receipt: "partial",
+    reason:
+      /\b1 issue in the read model has parents that never reach a top-level issue\b.*Its ancestors are unknown\.$/,
+    count: 0,
+  },
   { issueCoverage: "complete", receipt: "complete", reason: null, count: 0 },
   { issueCoverage: "populated", receipt: "complete", reason: null, count: 1 },
 ] as const)(
@@ -519,6 +549,18 @@ test.each([
         expect(text).toMatch(/^1 issue · /);
         expect(text).not.toMatch(/recorded|unknown|could not verify/i);
       }
+      // The linked sessions are those of the root's issues, so the same proof covers their count.
+      const sessions = container.querySelector(".scope-summary > span:nth-child(2)");
+      const sessionText = sessions?.textContent ?? "";
+      if (fixture.reason !== null) {
+        const reason = fixture.reason;
+        expect(sessionText).toMatch(/^Session count unknown · Issue snapshots\. /);
+        expect(sessionText).not.toMatch(/\b0 linked sessions?\b/);
+        const notes = [...(sessions?.querySelectorAll(".work-coverage-note") ?? [])].map((note) =>
+          (note.textContent ?? "").replace(/^ · Issue snapshots\. /, "")
+        );
+        expect(notes.some((note) => reason.test(note))).toBe(true);
+      } else if (fixture.count === 0) expect(sessionText).toBe("0 linked sessions");
     } finally {
       client.clear();
       chart.mockRestore();

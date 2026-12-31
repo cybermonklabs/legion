@@ -238,9 +238,10 @@ function through(sources: readonly SourceState[], to: number) {
 }
 
 /**
- * The claim of an issue count of `recorded` issues when the issue snapshots may not prove it: a
- * recorded 0 is unknown with the reason, as no receipt proves it is a 0. `claimsFor` already made
- * a positive count partial with that reason.
+ * The claim of a count of `recorded` records of the selection's issues (the issues themselves,
+ * their sessions or their changes) when the issue snapshots may not prove which issues those are:
+ * a recorded 0 is unknown with the reason, as no receipt proves it is a 0. `claimsFor` already
+ * made a positive count partial with that reason.
  */
 export function issueCountClaim(
   claim: Coverage,
@@ -322,9 +323,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const creditGap = credit && credit.state !== "complete" ? pullCreditCoverageReason : null;
   const detailOf = (gaps: readonly (string | null)[]) =>
     gaps.filter((text) => text !== null).join(" ");
+  // A figure that counts the selection's issues, or the sessions, pull requests and records linked
+  // to them, is complete only when the issue-snapshot receipt proves which issues belong to it.
+  const issueGap = noIssues === null ? (sources.issueGap ?? null) : null;
   const pullList = (observed: number | undefined, timing: string | null) => {
-    const gaps = [timing, unknownPulls, creditGap];
-    if (creditGap !== null && observed === 0) {
+    const gaps = [timing, unknownPulls, creditGap, issueGap];
+    if ((creditGap !== null || issueGap !== null) && observed === 0) {
       const unknown = detailOf(gaps);
       return { source: { state: "missing", reason: unknown } as const, unknown, gaps };
     }
@@ -375,12 +379,10 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
     checkinData,
     early,
+    issueGap,
   ]);
   // The forecast test reads every prepared snapshot at the cut, not the selection's issues.
   const workFigure = figure(work, [overview], noIssues ?? missing(overview, workData), [workData]);
-  // A figure that counts the selection's issues is complete only when the issue-snapshot
-  // receipt proves which issues belong to it.
-  const issueGap = noIssues === null ? (sources.issueGap ?? null) : null;
   const scopedWork = figure(work, [overview], noIssues ?? missing(overview, workData), [
     workData,
     issueGap,
@@ -394,6 +396,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       lagging.length > 0
         ? `The count can miss sessions on hosts whose agent records are not complete. ${lagging.join(" ")}`
         : null,
+      issueGap,
     ]),
     hosts: figure("transcripts", [sessions], noSessions, [
       lagging.length > 0
@@ -409,7 +412,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         missing(deploys, productionData) ??
         sources.productionUnknown ??
         null,
-      [pullLists, productionData, unknownPulls, notPlaced]
+      [pullLists, productionData, unknownPulls, notPlaced, issueGap]
     ),
     finished: figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
       checkinData,
@@ -450,8 +453,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       ]
     ),
     // The hosts figure already says once that the lists leave out work on a lagging host, and
-    // the hours are one of those lists, so this figure states only its own source's gap.
-    agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [hourData]),
+    // the hours are one of those lists, so this figure states its own source's gap and whether
+    // the receipt proves which issues each row's tree holds.
+    agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [
+      hourData,
+      issueGap,
+    ]),
     doneThrough: line(
       `${pullRequests} and ${checkin}`,
       [

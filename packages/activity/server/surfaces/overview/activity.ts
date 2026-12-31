@@ -33,7 +33,11 @@ export function selectionMembers(
   };
 }
 
-/** The selection's issue count and its recorded session count when its claim allows it. */
+/**
+ * The selection's issue count and its recorded session count, each with its claim, when the
+ * claim allows it. Both count records of the selection's issues, so a 0 no receipt proves is
+ * unknown.
+ */
 export function readActivitySummary(
   db: Database,
   read: SelectionRead,
@@ -46,12 +50,14 @@ export function readActivitySummary(
       )
       .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) })?.count ?? 0;
   const issuesClaim = issueCountClaim(claims.issues, sources.issueGap, recordedIssues);
+  const recordedSessions = sources.sessionCount?.recorded ?? null;
+  const sessionsClaim = issueCountClaim(claims.sessions, sources.issueGap, recordedSessions ?? 0);
   return {
     activity: {
       issues: issuesClaim.state === "unknown" ? null : recordedIssues,
-      linkedSessions:
-        claims.sessions.state === "unknown" ? null : (sources.sessionCount?.recorded ?? null),
+      linkedSessions: sessionsClaim.state === "unknown" ? null : recordedSessions,
     },
     issuesClaim,
+    sessionsClaim,
   };
 }

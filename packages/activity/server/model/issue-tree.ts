@@ -1,21 +1,27 @@
 import type { Database } from "bun:sqlite";
 
+const walkable = `SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
+  JOIN stage_issue_tree_nodes p ON p.issue_key = n.parent
+  WHERE n.parent_known = 1 AND p.parent_known = 1`;
+
 /**
- * Stages `issue_ancestors` as the walk over each issue's parent in `stage_issue_tree_nodes`.
+ * Stages `issue_ancestors` as the walk over each issue's parent in `stage_issue_tree_nodes`, and
+ * returns how many issues that walk cannot place.
  *
  * Each issue's own snapshot names its parent when the issue last changed, but the ancestor chain
  * in that snapshot is as old as the snapshot: Dispatch does not write a new event for an issue
  * when an issue above it moves. So an issue's ancestors are its parent and its parent's
  * ancestors. Only an issue whose parent is not in the read model, or has no snapshot, keeps the
  * chain its own snapshot names (`stage_issue_chains`), as no record says more about it.
+ *
+ * A walk ends at an issue with no parent, or at one that keeps its own chain. A walk that never
+ * ends goes round a loop of parents: an issue that names itself as its parent, or names one of
+ * its own descendants, as when one move of an issue is not yet read. No record places the issues
+ * in that loop, or the issues below it, under a top-level issue, so the count is of those issues.
  */
-export function stageIssueTree(db: Database): void {
+export function stageIssueTree(db: Database): number {
   db.run(`WITH RECURSIVE
-    walkable(issue_key, parent) AS (
-      SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
-      JOIN stage_issue_tree_nodes p ON p.issue_key = n.parent
-      WHERE n.parent_known = 1 AND p.parent_known = 1
-    ),
+    walkable(issue_key, parent) AS (${walkable}),
     lineage(ancestor, issue_key) AS (
       SELECT parent, issue_key FROM walkable
       UNION
@@ -28,6 +34,15 @@ export function stageIssueTree(db: Database): void {
     )
     INSERT OR IGNORE INTO stage_issue_ancestors (ancestor, issue_key)
     SELECT ancestor, issue_key FROM lineage WHERE ancestor <> issue_key`);
+  // A walk that ends names the issue it ends at, which is not walkable, among the ancestors.
+  return (
+    db
+      .query<{ n: number }, []>(`WITH walkable(issue_key, parent) AS (${walkable})
+        SELECT count(*) AS n FROM walkable WHERE issue_key NOT IN (
+          SELECT issue_key FROM stage_issue_ancestors
+          WHERE ancestor NOT IN (SELECT issue_key FROM walkable))`)
+      .get()?.n ?? 0
+  );
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;

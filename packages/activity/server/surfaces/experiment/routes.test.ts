@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   replicaStatusUnavailable,
-  selectionParams,
   type Scope,
+  selectionParams,
   sessionsBeingAddedSource,
   workRemeasurementSource,
 } from "../../../shared/contract";

@@ -16,12 +16,13 @@ import {
   useState,
 } from "react";
 import {
+  type Coverage,
   type Selection,
   sessionCutCoverageSources,
   sessionsBeingAddedSource,
   type Window,
 } from "../../../../shared/contract";
-import { issueCoverageGap } from "../../../../shared/issue-coverage";
+import { issueCoverageGap, issueSnapshotsSource } from "../../../../shared/issue-coverage";
 import {
   sessionMembershipGapReason,
   sessionMembershipGaps,
@@ -831,7 +832,19 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const issueCoverageUnproved =
     groupCount === 0 && groupGap === undefined && issueGap !== undefined;
   const groupCountUnknown = groupCount === 0 && (groupGap !== undefined || issueCoverageUnproved);
-  const sessionCountIncomplete = Boolean(groupGap || pendingMembers);
+  // The linked sessions are those of the selection's issues, so a receipt that proves no issue
+  // proves no session either: an absent one is a gap of the session count too.
+  const unprovedSnapshots: Coverage | undefined =
+    snapshotGap === undefined && issueGap !== undefined
+      ? {
+          source: issueSnapshotsSource,
+          host: null,
+          through: null,
+          state: "unknown",
+          detail: issueGap,
+        }
+      : undefined;
+  const sessionCountIncomplete = Boolean(groupGap || pendingMembers || unprovedSnapshots);
   const sessionReadGap = sessionCoverage.find(({ state }) => state === "unknown");
   const membershipReason =
     first?.totals.sessions === 0 ? sessionMembershipGapReason(first.receipt) : undefined;
@@ -839,7 +852,10 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first?.totals.sessions === 0 &&
     (sessionCountIncomplete || sessionReadGap !== undefined || membershipReason !== undefined);
   const additionalSessionGap =
-    pendingMembers ?? (membershipGaps.length === 0 ? (snapshotGap ?? sessionReadGap) : undefined);
+    pendingMembers ??
+    (membershipGaps.length === 0
+      ? (snapshotGap ?? unprovedSnapshots ?? sessionReadGap)
+      : undefined);
   const sessionGaps = additionalSessionGap
     ? [...membershipGaps, additionalSessionGap]
     : membershipGaps;

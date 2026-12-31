@@ -227,3 +227,118 @@ test("the read finds an issue tree whose ancestor links disagree with the parent
     model.close();
   }
 });
+
+const loopOf = (count: number) =>
+  count === 1
+    ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
+    : `${count} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
+
+const loops = [
+  {
+    loop: "two issues that name each other as parent",
+    // Both chains still name TREE-1, as they did before one move of each.
+    records: [
+      issue("TREE-2", ["TREE-3", "TREE-1"], 2),
+      issue("TREE-3", ["TREE-2", "TREE-1"], 3),
+      issue("TREE-4", ["TREE-2", "TREE-1"], 4),
+    ],
+    unplaced: 3,
+  },
+  {
+    loop: "an issue that names itself as parent",
+    records: [issue("TREE-2", ["TREE-2", "TREE-1"], 2), issue("TREE-4", ["TREE-2", "TREE-1"], 4)],
+    unplaced: 2,
+  },
+];
+
+test.each(loops.map((loop) => [loop.loop, loop] as const))(
+  "the issue-snapshot receipt is partial, with the reason, when %s",
+  async (_loop, { records, unplaced }) => {
+    const model = openModel(":memory:");
+    try {
+      await model.refresh(
+        sources(() => [issue("TREE-1", [], 1), ...records, issue("TREE-5", ["TREE-1"], 5)]),
+        first,
+        signal()
+      );
+      const read = tree(model);
+      expect(read.receipt).toEqual([{ state: "partial", detail: loopOf(unplaced) }]);
+      // The walk places no issue of the loop, or below it, under TREE-1; TREE-5 stays.
+      expect(
+        model.db.query("SELECT issue_key FROM issue_ancestors WHERE ancestor = 'TREE-1'").all()
+      ).toEqual([{ issue_key: "TREE-5" }]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("a loop that one unread move makes on incremental refresh is partial until that move is read", async () => {
+  const model = openModel(":memory:");
+  let step = 0;
+  const input = sources(() =>
+    step === 0
+      ? [
+          issue("TREE-1", [], 1),
+          issue("TREE-2", ["TREE-1"], 2),
+          issue("TREE-3", ["TREE-2", "TREE-1"], 3),
+          issue("TREE-4", ["TREE-3", "TREE-2", "TREE-1"], 4),
+        ]
+      : step === 1
+        ? // TREE-4 moved out to be a root, then TREE-2 moved under it, but this read holds only
+          // the event of TREE-2's move.
+          [issue("TREE-2", ["TREE-4"], 110)]
+        : [issue("TREE-4", [], 105)]
+  );
+  try {
+    await model.refresh(input, first, signal());
+    expect(tree(model).receipt).toEqual([{ state: "complete", detail: null }]);
+    step = 1;
+    await model.refresh(input, second, signal());
+    expect(input.cuts.map(({ previous }) => previous)).toEqual([null, first.observedAt]);
+    expect(tree(model).receipt).toEqual([{ state: "partial", detail: loopOf(3) }]);
+    // With TREE-4's move read, the loop is gone and the receipt proves the tree again.
+    step = 2;
+    await model.refresh(input, { from: 40, to: 140, observedAt: 400 }, signal());
+    expect(input.cuts.map(({ previous }) => previous)).toEqual([
+      null,
+      first.observedAt,
+      second.observedAt,
+    ]);
+    expect(tree(model)).toMatchObject({
+      ancestors: ["TREE-2 < TREE-4", "TREE-3 < TREE-2", "TREE-3 < TREE-4"],
+      receipt: [{ state: "complete", detail: null }],
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("the receipt states both an issue with no snapshot and a loop of parents", async () => {
+  const model = openModel(":memory:");
+  try {
+    await model.refresh(
+      sources(() => [
+        issue("TREE-1", [], 1),
+        issue("TREE-2", ["TREE-2"], 2),
+        {
+          ...issue("TREE-3", [], 3),
+          title: null,
+          status: null,
+          ancestors: null,
+          order: { newest: at(3, 3), snapshot: null },
+        },
+      ]),
+      first,
+      signal()
+    );
+    expect(tree(model).receipt).toEqual([
+      {
+        state: "partial",
+        detail: `1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown. ${loopOf(1)}`,
+      },
+    ]);
+  } finally {
+    model.close();
+  }
+});

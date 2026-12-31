@@ -142,6 +142,12 @@ export async function fixture(
   db.run(`INSERT INTO issues (issue_key, project, title, status) VALUES
     ('MAPLE-3001', 'MAPLE', 'Root A', 'todo'), ('MAPLE-3002', 'MAPLE', 'Root B', 'todo'),
     ('MAPLE-3013', 'MAPLE', 'Outside', 'todo')`);
+  // The refresh that wrote these issues read the snapshot of each, so its receipt proves them.
+  db.run(
+    `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+      VALUES ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+    [cut.to]
+  );
   const started = performance.now();
   for (const step of checkinRefresh(sourceReader(dispatchRows))) {
     const write = await prepared(step, { ...cut, previous: null }, db);

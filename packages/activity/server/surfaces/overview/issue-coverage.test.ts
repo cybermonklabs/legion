@@ -11,10 +11,12 @@ import {
 import { overviewSchema } from "./contract";
 
 /**
- * Each Overview figure that counts the selection's issues is complete only when the issue-snapshot
- * receipt proves which issues belong to the selection. These read the registered routes of a
- * model published by the real refresh, in five states of that proof: absent, partial, a missing
- * ancestry link, a proved empty selection and a populated control.
+ * Each Overview figure that counts the selection's issues, or the sessions and records linked to
+ * them, is complete only when the issue-snapshot receipt proves which issues belong to the
+ * selection. These read the registered routes of a model published by the real refresh, in the
+ * states of that proof: absent, partial, a missing snapshot, a missing ancestry link, a loop of
+ * parents (a cycle or an issue that names itself), a proved empty selection and a populated
+ * control.
  */
 
 const partialReason = "Some issue snapshots could not be read from the store.";
@@ -49,6 +51,12 @@ async function figures(f: Fixture, root: string) {
       unclaimed: work.shouldMove.unclaimed,
       done: work.history === null ? null : (work.history.points.at(-1)?.done ?? 0),
       finished: checkin.counts?.finished ?? null,
+      linkedSessions: overview.activity.linkedSessions,
+      changes: checkin.counts?.changes ?? null,
+      comments: checkin.counts?.comments ?? null,
+      stateChanges: checkin.counts?.stateChanges ?? null,
+      summaries: checkin.counts?.summaries ?? null,
+      decisions: checkin.counts?.decisions ?? null,
     },
     claims: {
       issues: overview.claims.issues,
@@ -56,29 +64,63 @@ async function figures(f: Fixture, root: string) {
       shouldMove: work.claims.shouldMove,
       series: work.claims.series,
       finished: checkin.claims.finished,
+      sessions: overview.claims.sessions,
+      records: checkin.claims.records,
     } satisfies Record<string, Coverage>,
+    // The hours of each row's tree: no count, so the gap makes the claim partial.
+    agentHours: checkin.claims.agentHours,
     history: work.history,
     shouldMoveRows: work.shouldMove.rows.map(({ key }) => key),
+    changeRows: checkin.changes.rows.length,
   };
 }
 
 type Figures = Awaited<ReturnType<typeof figures>>;
 
-/** Every issue figure is unknown with `reason`, and none of them is a 0. */
+/** The claim that states each figure. */
+const claimOf = {
+  issues: "issues",
+  open: "counts",
+  blocked: "counts",
+  shouldMove: "shouldMove",
+  unclaimed: "shouldMove",
+  done: "series",
+  finished: "finished",
+  linkedSessions: "sessions",
+  changes: "records",
+  comments: "records",
+  stateChanges: "records",
+  summaries: "records",
+  decisions: "records",
+} as const satisfies Record<keyof Figures["values"], keyof Figures["claims"]>;
+
+/**
+ * No figure is a 0, and each one is a recorded lower bound or unknown, with a claim that is not
+ * complete and states `reason`.
+ */
+function expectNoBareZero(page: Figures, reason: string) {
+  for (const [figure, value] of Object.entries(page.values)) {
+    const claim = page.claims[claimOf[figure as keyof typeof claimOf]];
+    expect({ figure, zero: value === 0, complete: claim.state === "complete" }).toEqual({
+      figure,
+      zero: false,
+      complete: false,
+    });
+    expect([figure, claim.detail]).toEqual([figure, expect.stringContaining(reason)]);
+  }
+  expect(page.agentHours).toMatchObject({ state: "partial", detail: reason });
+}
+
+/** Every figure is unknown with `reason`, and none of them is a 0. */
 function expectUnknown(page: Figures, reason: string) {
-  expect(page.values).toEqual({
-    issues: null,
-    open: null,
-    blocked: null,
-    shouldMove: null,
-    unclaimed: null,
-    done: null,
-    finished: null,
-  });
+  for (const [figure, value] of Object.entries(page.values))
+    expect([figure, value]).toEqual([figure, null]);
   for (const claim of Object.values(page.claims))
     expect(claim).toMatchObject({ state: "unknown", through: null, detail: reason });
+  expect(page.agentHours).toMatchObject({ state: "partial", detail: reason });
   expect(page.history).toBeNull();
   expect(page.shouldMoveRows).toEqual([]);
+  expect(page.changeRows).toBe(0);
 }
 
 let base: Fixture;
@@ -106,8 +148,15 @@ describe("Overview issue figures", () => {
       unclaimed: 1,
       done: 1,
       finished: 1,
+      linkedSessions: 2,
+      changes: 4,
+      comments: 2,
+      stateChanges: 1,
+      summaries: 1,
+      decisions: 1,
     });
     for (const claim of Object.values(page.claims)) expect(claim.state).toBe("complete");
+    expect(page.agentHours.state).toBe("complete");
     expect(page.shouldMoveRows).toEqual(["DEMO-6"]);
   });
 
@@ -122,9 +171,16 @@ describe("Overview issue figures", () => {
       unclaimed: 0,
       done: 0,
       finished: 0,
+      linkedSessions: 0,
+      changes: 0,
+      comments: 0,
+      stateChanges: 0,
+      summaries: 0,
+      decisions: 0,
     });
     for (const claim of Object.values(page.claims))
       expect(claim).toMatchObject({ state: "complete", detail: null });
+    expect(page.agentHours).toMatchObject({ state: "complete", detail: null });
     expect(page.history).toEqual({ basis: "scope-at-end", points: [] });
   });
 
@@ -149,9 +205,19 @@ describe("Overview issue figures", () => {
         unclaimed: 1,
         done: 1,
         finished: 1,
+        linkedSessions: 2,
+        changes: 4,
+        comments: 2,
+        stateChanges: 1,
+        summaries: 1,
+        decisions: 1,
       });
       for (const claim of Object.values(populated.claims))
         expect(claim).toMatchObject({ state: "partial", detail: unverifiedIssueSnapshotsReason });
+      expect(populated.agentHours).toMatchObject({
+        state: "partial",
+        detail: unverifiedIssueSnapshotsReason,
+      });
     } finally {
       base.db.run(
         `INSERT INTO coverage (source, host, through, state, detail, complete_through)
@@ -233,6 +299,7 @@ describe("Overview issue figures", () => {
       });
     expect(page.history).toBeNull();
     expect(page.shouldMoveRows).toEqual([]);
+    expectNoBareZero(page, missingLinksReason);
   });
 });
 
@@ -319,5 +386,70 @@ describe("Overview issue figures without the ancestor links their parents imply"
       through: null,
       detail: unplacedReason,
     });
+  });
+
+  test("Check-in records and the linked sessions: the detached issues' records and sessions leave them unknown, not 0", () => {
+    expect(page.values).toMatchObject({
+      linkedSessions: null,
+      changes: null,
+      comments: null,
+      stateChanges: null,
+      summaries: null,
+      decisions: null,
+    });
+    for (const figure of ["sessions", "records"] as const)
+      expect(page.claims[figure]).toMatchObject({
+        state: "unknown",
+        through: null,
+        detail: unplacedReason,
+      });
+    expect(page.agentHours).toMatchObject({ state: "partial", detail: unplacedReason });
+    expectNoBareZero(page, unplacedReason);
+  });
+});
+
+const loopReason = (count: number) =>
+  count === 1
+    ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
+    : `${count} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
+
+// Every snapshot is read, but the parents loop, so the walk places those issues under no root.
+describe.each([
+  {
+    loop: "a parent cycle",
+    // DEMO-2 (blocked, with session-one) and DEMO-3 (done, with session-two) name each other.
+    parents: { "DEMO-2": ["DEMO-3", "DEMO-1"], "DEMO-3": ["DEMO-2", "DEMO-1"] },
+    unplaced: 2,
+    unknown: ["blocked", "done", "finished", "linkedSessions"],
+  },
+  {
+    loop: "an issue that names itself as parent",
+    // DEMO-6 is the one issue that should move.
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
+    unplaced: 1,
+    unknown: ["shouldMove", "unclaimed"],
+  },
+] as const)("Overview issue figures with $loop", ({ parents, unplaced, unknown }) => {
+  let looped: Fixture;
+  let page: Figures;
+
+  beforeAll(async () => {
+    looped = await overviewFixture(":memory:", { urgent, parents });
+    page = await figures(looped, "DEMO-1");
+  });
+
+  afterAll(() => looped.close());
+
+  test("the refresh marks the issue-snapshot receipt partial with the reason", () => {
+    expect(page.receipt).toEqual([{ state: "partial", detail: loopReason(unplaced) }]);
+  });
+
+  test("each figure the loop takes issues from is unknown or a lower bound, never 0", () => {
+    for (const figure of unknown) expect([figure, page.values[figure]]).toEqual([figure, null]);
+    expectNoBareZero(page, loopReason(unplaced));
+  });
+
+  test("an empty root under the same receipt shows each figure as unknown", async () => {
+    expectUnknown(await figures(looped, "DEMO-99"), loopReason(unplaced));
   });
 });

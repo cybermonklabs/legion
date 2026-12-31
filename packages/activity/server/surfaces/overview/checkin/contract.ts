@@ -239,16 +239,20 @@ export const checkinSchema = z.strictObject({
   }),
   /** The Pulls receipts and the transcript receipt of each host that can hide work. */
   coverage: z.array(coverageSchema),
+  /**
+   * Each count is of the selection's issues or their records since the checkpoint, and is null
+   * when it is 0 and no complete issue-snapshot receipt proves which issues the selection holds.
+   */
   counts: z
     .strictObject({
-      changes: z.int().nonnegative(),
-      comments: z.int().nonnegative(),
-      stateChanges: z.int().nonnegative(),
+      changes: z.int().nonnegative().nullable(),
+      comments: z.int().nonnegative().nullable(),
+      stateChanges: z.int().nonnegative().nullable(),
       /** Issues done since the checkpoint; null when no receipt proves a recorded 0. */
       finished: z.int().nonnegative().nullable(),
-      deployed: z.int().nonnegative(),
-      summaries: z.int().nonnegative(),
-      decisions: z.int().nonnegative(),
+      deployed: z.int().nonnegative().nullable(),
+      summaries: z.int().nonnegative().nullable(),
+      decisions: z.int().nonnegative().nullable(),
     })
     .nullable(),
   pullCounts: z

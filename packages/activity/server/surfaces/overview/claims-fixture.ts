@@ -346,7 +346,8 @@ function changing(
  * Each `flip` changes one source's state in place, keeps the data rows, and returns its undo.
  * `unlinked` issues come from Dispatch with no snapshot, so their parents, and their link to
  * DEMO-1, are unknown, while their own records stay. `urgent` issues carry critical priority, so
- * an unclaimed one that waits on nothing is on the should-move card.
+ * an unclaimed one that waits on nothing is on the should-move card. `parents` replaces the
+ * ancestor chain, nearest first, that the snapshot of each issue it names gives.
  */
 export async function overviewFixture(
   path = ":memory:",
@@ -354,10 +355,12 @@ export async function overviewFixture(
     experimentSource = false,
     unlinked = [],
     urgent = [],
+    parents = {},
   }: {
     experimentSource?: boolean;
     unlinked?: readonly string[];
     urgent?: readonly string[];
+    parents?: Readonly<Partial<Record<string, readonly string[]>>>;
   } = {}
 ) {
   const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
@@ -372,10 +375,12 @@ export async function overviewFixture(
   const issueSources: Sources = {
     ...sources,
     async *issues(cut, signal) {
-      for await (const row of sources.issues(cut, signal))
+      for await (const row of sources.issues(cut, signal)) {
+        const chain = parents[row.key];
         yield unlinked.includes(row.key)
           ? { ...row, title: null, status: null, ancestors: null }
-          : row;
+          : { ...row, ancestors: chain ? [...chain] : row.ancestors };
+      }
     },
   };
   const fixtureSources: Sources = experimentSource

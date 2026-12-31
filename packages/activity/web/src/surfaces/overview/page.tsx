@@ -105,7 +105,8 @@ export function OverviewPage({
                 >
                   {(sessions) => (
                     <>
-                      {formatCount(sessions)} sessions in the selected experiments,{" "}
+                      {formatCount(sessions)} {sessions === 1 ? "session" : "sessions"} in the
+                      selected experiments,{" "}
                       <Period from={receipt.window.from} to={receipt.window.to} />.
                     </>
                   )}

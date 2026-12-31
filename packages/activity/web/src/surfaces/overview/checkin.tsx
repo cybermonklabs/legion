@@ -485,7 +485,7 @@ export function ProductionFigure({
         checkin ? (
           <Claimed figure="production" claim={checkin.claims.production} value={checkin.production}>
             {({ inProduction, partly, waiting }) =>
-              `${formatCount(inProduction)} merges live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
+              `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"} live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
             }
           </Claimed>
         ) : pending ? (
@@ -729,7 +729,7 @@ export function IssueRows({
           <PagedRows
             {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
             empty="No merge or issue done recorded after this checkpoint"
-            more={`Show all ${formatCount(done.total)} issues`}
+            more={`Show all ${formatCount(done.total)} ${done.total === 1 ? "issue" : "issues"}`}
             render={(issue) => <DoneIssueRow key={issue.key} issue={issue} claims={claims} />}
           />
         )}
@@ -759,65 +759,81 @@ export function RecordsCard({
       <Claimed block figure="records" claim={claims.records} value={checkin.counts}>
         {(known) => (
           // The approved page shows each section whole, so these three follow one another with
-          // no tab and no switch between them.
+          // no tab and no switch between them. A section whose count is null has found nothing
+          // that a receipt proves is nothing, so it shows "Unknown" and the reason instead.
           <div key={JSON.stringify(scopeKey)} className="overview-stack">
             <section className="overview-group" aria-label="Changes">
-              <h3 className="overview-item-title">Changes {formatCount(known.changes)}</h3>
-              <PagedRows
-                {...rows("changes", checkin.changes, claims.records)}
-                empty="No changes recorded after this checkpoint"
-                render={(change) => (
-                  <ChangeRow key={change.id} change={change} selection={selection} />
+              <h3 className="overview-item-title">
+                Changes{known.changes !== null && ` ${formatCount(known.changes)}`}
+              </h3>
+              <Claimed block figure="changes" claim={claims.records} value={known.changes}>
+                {() => (
+                  <PagedRows
+                    {...rows("changes", checkin.changes, claims.records)}
+                    empty="No changes recorded after this checkpoint"
+                    render={(change) => (
+                      <ChangeRow key={change.id} change={change} selection={selection} />
+                    )}
+                  />
                 )}
-              />
+              </Claimed>
             </section>
             <section className="overview-group" aria-label="Decisions in comments">
               <h3 className="overview-item-title">
-                Decisions in comments {formatCount(known.decisions)}
+                Decisions in comments
+                {known.decisions !== null && ` ${formatCount(known.decisions)}`}
               </h3>
               <p className="overview-section-note overview-muted">
                 These requests appear in comments. This list does not say whether anyone answered
                 them.
               </p>
-              <PagedRows
-                {...rows("decisions", checkin.decisions, claims.records)}
-                empty="No decision requests found in these comments"
-                render={(row) => (
-                  <li className="overview-item" key={row.id} data-comment-decision={row.id}>
-                    <p className="overview-item-title">
-                      {row.issueKey} ·{" "}
-                      <a className="text-link" href={row.href} data-source-link>
-                        <Timestamp at={row.at} />
-                      </a>
-                    </p>
-                    <ul className="overview-source-text">
-                      {row.requests.map((request) => (
-                        <li key={request}>{request}</li>
-                      ))}
-                    </ul>
-                  </li>
+              <Claimed block figure="decisions" claim={claims.records} value={known.decisions}>
+                {() => (
+                  <PagedRows
+                    {...rows("decisions", checkin.decisions, claims.records)}
+                    empty="No decision requests found in these comments"
+                    render={(row) => (
+                      <li className="overview-item" key={row.id} data-comment-decision={row.id}>
+                        <p className="overview-item-title">
+                          {row.issueKey} ·{" "}
+                          <a className="text-link" href={row.href} data-source-link>
+                            <Timestamp at={row.at} />
+                          </a>
+                        </p>
+                        <ul className="overview-source-text">
+                          {row.requests.map((request) => (
+                            <li key={request}>{request}</li>
+                          ))}
+                        </ul>
+                      </li>
+                    )}
+                  />
                 )}
-              />
+              </Claimed>
             </section>
             <section className="overview-group" aria-label="Earlier summaries">
               <h3 className="overview-item-title">Earlier summaries</h3>
-              <PagedRows
-                {...rows("summaries", checkin.summaries, claims.records)}
-                empty="No earlier summary recorded"
-                render={(row) => (
-                  <li className="overview-item" key={row.id}>
-                    <details>
-                      <summary>
-                        {row.issueKey} ·{" "}
-                        <a className="text-link" href={row.href} data-source-link>
-                          <Timestamp at={row.at} />
-                        </a>
-                      </summary>
-                      <p className="overview-source-text">{row.text}</p>
-                    </details>
-                  </li>
+              <Claimed block figure="summaries" claim={claims.records} value={known.summaries}>
+                {() => (
+                  <PagedRows
+                    {...rows("summaries", checkin.summaries, claims.records)}
+                    empty="No earlier summary recorded"
+                    render={(row) => (
+                      <li className="overview-item" key={row.id}>
+                        <details>
+                          <summary>
+                            {row.issueKey} ·{" "}
+                            <a className="text-link" href={row.href} data-source-link>
+                              <Timestamp at={row.at} />
+                            </a>
+                          </summary>
+                          <p className="overview-source-text">{row.text}</p>
+                        </details>
+                      </li>
+                    )}
+                  />
                 )}
-              />
+              </Claimed>
             </section>
           </div>
         )}

@@ -319,7 +319,8 @@ class CheckinRead {
     );
   }
 
-  counts(): Checkin["counts"] {
+  /** The recorded counts, before `readCheckin` makes a 0 that no receipt proves unknown. */
+  counts(): { [K in keyof NonNullable<Checkin["counts"]>]: number } | null {
     if (this.claims().records.state === "unknown") return null;
     const counts = this.db
       .query<
@@ -725,9 +726,16 @@ export function readCheckin(
   // The rows read the agent hours, which state their own source, so they come before the claims.
   const doneByIssue = read.doneByIssue();
   const claims = read.claims();
-  // Issues done counts the selection's issues, so a 0 no receipt proves is unknown.
+  // Issues done and the records count the selection's issues and their changes, so a 0 no receipt
+  // proves is unknown: the records claim when no record is found, and each count that is 0.
   const counts = read.counts();
   const finished = issueCountClaim(claims.finished, read.issueGap, counts?.finished ?? 0);
+  const records = issueCountClaim(
+    claims.records,
+    read.issueGap,
+    counts ? counts.changes + counts.summaries + counts.decisions : 0
+  );
+  const unproved = (count: number) => (read.issueGap !== undefined && count === 0 ? null : count);
   return {
     checkpoint: read.checkpoint,
     asOf: iso(selection.to),
@@ -743,14 +751,19 @@ export function readCheckin(
       agentHours: claims.agentHours,
       openPulls: claims.openPulls,
       notMergedThrough: claims.notMergedThrough,
-      records: claims.records,
+      records,
       recordsThrough: claims.recordsThrough,
       checkpoint: claims.checkpoint,
     },
     coverage: [...(pullLists?.coverage ?? []), ...read.hosts()],
     counts: counts && {
-      ...counts,
+      changes: unproved(counts.changes),
+      comments: unproved(counts.comments),
+      stateChanges: unproved(counts.stateChanges),
       finished: finished.state === "unknown" ? null : counts.finished,
+      deployed: unproved(counts.deployed),
+      summaries: unproved(counts.summaries),
+      decisions: unproved(counts.decisions),
     },
     pullCounts:
       claims.openPulls.state === "unknown" && claims.merged.state === "unknown"

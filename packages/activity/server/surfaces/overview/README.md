@@ -72,22 +72,23 @@ A figure counts the loading as a gap only when it reads records from before that
 The open pull requests, the open work and the states at the cut read every earlier record, so any loading day is a gap for them.
 The check-in lists read from the earlier of the window start and the checkpoint.
 
-A figure that counts the selection's issues (the issue count, issues done, the open-work counts and the blocked count, the completion series and Should move, does not) is complete only when a complete `issue snapshots` receipt proves which issues belong to the selection.
+A figure that counts the selection's issues (the issue count, issues done, the open-work counts and the blocked count, the completion series and Should move, does not), or the sessions, pull requests, changes and agent hours linked to them, is complete only when a complete `issue snapshots` receipt proves which issues belong to the selection.
 A missing receipt proves nothing.
 For an issue-tree selection, the read also checks that the read model's ancestor links agree with each issue's parent; when they do not, it marks the receipt partial with the reason.
+The refresh marks the receipt partial itself, with a count and a reason, for issues with no retained snapshot and for issues whose parents never reach a top-level issue because an issue names itself or its own descendant as its parent.
 Without that proof, such a figure is unknown at 0 and partial above it, as a recorded lower bound; "the receipt is not complete" below means this.
 
 | Figure | Unknown when | Partial when |
 |---|---|---|
 | Issue count | No issue is recorded in the selection and the receipt is not complete | The receipt is not complete and the count has recorded issues, or the Overview's own data is behind or still loading |
-| Session count | The read model has no session periods for the data it shows, or no sessions were found and the membership records could not be verified | The agent records of a host of the selection's sessions are not complete through the cutoff |
+| Session count | The read model has no session periods for the data it shows, no sessions were found and the membership records could not be verified, or no linked session is recorded and the receipt is not complete | The agent records of a host of the selection's sessions are not complete through the cutoff, or the receipt is not complete |
 | Hosts that can hide work | The read model has no session periods for the data it shows | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
-| Merged pull requests | The pull request data is missing, or no merge was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
+| Merged pull requests | The pull request data is missing, or no merge was found and the Store could not verify the credit census or the receipt is not complete | The credit census may be incomplete, the pull request data is older or still loading, a linked pull request has an unknown state or kept rows from an older read, or the receipt is not complete; a merges live count of 0 is then null |
 | Issues done | The check-in data is missing, or no issue is done and the receipt is not complete | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments; the Done line then says so too. Also when the receipt is not complete and an issue is done |
-| The agent hours of a row's tree | The Timeline prepared no hours of this generation for the period, so no row shows a number | Never: the hours are read for every row in one query, and the host list already says once that a lagging host can hide work |
+| The agent hours of a row's tree | The Timeline prepared no hours of this generation for the period, so no row shows a number | The receipt is not complete, so it cannot prove which issues each row's tree holds; the host list already says once that a lagging host can hide work |
 | The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
-| Not merged and its holds | The pull request data is missing, or no open pull request was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request or work data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
-| Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
+| Not merged and its holds | The pull request data is missing, or no open pull request was found and the Store could not verify the credit census or the receipt is not complete | The credit census may be incomplete, the pull request or work data is older or still loading, a linked pull request has an unknown state or kept rows from an older read, or the receipt is not complete |
+| Changes, decisions in comments and earlier summaries | The check-in data is missing, or none of them is recorded and the receipt is not complete | The check-in data is older or still loading, the checkpoint is before the start of the kept comments, or the receipt is not complete; each of their counts that is 0 is then null instead of 0 |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
 | Open-work counts | The work data is missing, or no open issue is recorded and the receipt is not complete; the blocked count alone is null when no open issue is blocked and the receipt is not complete | The work data is older or still loading, or the receipt is not complete |
 | Completion series | The work data is missing, or no issue is done at the latest point and the receipt is not complete | The work data is older or still loading, or the receipt is not complete; it counts the same issues as the header and the open-work counts |
@@ -147,10 +148,11 @@ The check-in's `observedAt` is the receipt cutoff of its Dispatch records, which
 Send the request header `Activity-Build-Observation` with value `1` for `/api/overview/checkin` and its Done by issue continuation to include `production.observedAt` with positive placement.
 That time identifies the deployment read supplied with the row.
 Read each response's `claims` before using a figure or an empty section.
-In `/api/overview`, `activity.issues` is null when `claims.issues.state` is `unknown`.
+In `/api/overview`, `activity.issues` is null when `claims.issues.state` is `unknown`, and `activity.linkedSessions` is null when `claims.sessions.state` is `unknown`.
 A positive count without a complete `issue snapshots` receipt carries a partial claim.
 If no open issue is confirmed and the snapshot receipt is not complete, `work.claims.counts` gives the receipt's reason, and `work.counts` and `work.issues.total` are null.
 Without a complete receipt, `work.counts.blocked` is null instead of 0, `work.history` is null when `work.claims.series` is unknown, the Should move values are null when `work.claims.shouldMove` is unknown, and `counts.finished` in `/api/overview/checkin` is null when `claims.finished` is unknown.
+In `/api/overview/checkin` without a complete receipt, each of `counts.changes`, `counts.comments`, `counts.stateChanges`, `counts.deployed`, `counts.summaries` and `counts.decisions` is null instead of 0, and `claims.records` is unknown when no change, decision or summary is recorded.
 The list still shows recorded issues whose status is unknown.
 The full source receipt stays in `receipt.coverage` under `issue snapshots`.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.

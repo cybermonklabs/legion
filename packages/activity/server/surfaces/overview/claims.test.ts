@@ -1196,3 +1196,41 @@ test("C2: the production claim keeps its not-placed gap, and states the reasons 
   expect(detail).not.toContain("the mirror does not hold the merge commit");
   expect(detail).not.toContain("a changed path lies outside every program folder");
 });
+
+test("C3: a figure of the selection's issues, or of their sessions, pull requests or records, takes the issue gap", () => {
+  const reason = "Activity could not verify issue snapshots for this selection.";
+  // No merge and no open pull request found, with nothing else unknown about the pull requests.
+  const found = { ...base, pullsRead: { coverage: [], counts: { open: 0, merged: 0 } } };
+  const proved = claimsFor(found, ctx);
+  const unproved = claimsFor({ ...found, issueGap: reason }, ctx);
+  const scoped = [
+    "issues",
+    "sessions",
+    "merged",
+    "production",
+    "finished",
+    "records",
+    "openPulls",
+    "counts",
+    "series",
+    "shouldMove",
+    "agentHours",
+  ] as const;
+  for (const figure of scoped) {
+    expect([figure, proved[figure].state]).toEqual([figure, "complete"]);
+    expect([figure, unproved[figure].state, unproved[figure].detail]).toEqual([
+      figure,
+      expect.stringMatching(/^(partial|unknown)$/),
+      reason,
+    ]);
+  }
+  // A proved 0 stays a 0; without that proof, no merge and no open pull request is unknown.
+  for (const figure of ["merged", "openPulls"] as const)
+    expect(unproved[figure]).toMatchObject({ state: "unknown", through: null });
+  // These read every record, not the selection's issues.
+  for (const figure of ["hosts", "checkpoint", "forecast"] as const)
+    expect([figure, unproved[figure]]).toEqual([figure, proved[figure]]);
+  // Experiments have no issue records, so the gap is not theirs.
+  const experiments = claimsFor({ ...found, issueGap: reason }, { ...ctx, experiments: true });
+  expect(experiments.sessions).toEqual(claimsFor(found, { ...ctx, experiments: true }).sessions);
+});

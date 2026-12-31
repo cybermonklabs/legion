@@ -2566,21 +2566,23 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         });
         // Every staged write has run by now, so the count of kept snapshots without a parent is final.
         unknownSnapshots += unknownParents;
-        stageIssueTree(db);
+        const unplaced = stageIssueTree(db);
         if (!readProofs) await readCoverage();
         // Only a receipt proves an issue count complete, so the read model says so when it holds
-        // a snapshot, and with it the parent, of every issue it read.
-        if (unknownSnapshots > 0) {
-          coverage.run(
-            "issue snapshots",
-            null,
-            null,
-            "partial",
-            unknownSnapshots === 1
+        // a snapshot, and with it the parent, of every issue it read, and the parents place every
+        // issue under a top-level issue.
+        const snapshotGaps = [
+          unknownSnapshots > 0 &&
+            (unknownSnapshots === 1
               ? "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown."
-              : `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`,
-            null
-          );
+              : `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`),
+          unplaced > 0 &&
+            (unplaced === 1
+              ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
+              : `${unplaced} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`),
+        ].filter((text) => text !== false);
+        if (snapshotGaps.length > 0) {
+          coverage.run("issue snapshots", null, null, "partial", snapshotGaps.join(" "), null);
         } else {
           coverage.run("issue snapshots", null, to, "complete", null, to);
         }

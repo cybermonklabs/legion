@@ -18,10 +18,14 @@ import { registerDom } from "../../../test/dom";
  * "Unknown" with the reason beside it, never a 0.
  */
 
-type Page = { overview: Overview; checkin: Checkin; selection: Selection };
+type Page = { overview: Overview; checkin: Checkin | undefined; selection: Selection };
 const partialReason = "Some issue snapshots could not be read from the store.";
 const missingLinksReason =
   "3 issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.";
+const loopReason =
+  "2 issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.";
+const selfParentReason =
+  "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown.";
 
 async function read(f: OverviewFixture, root: string): Promise<Page> {
   const query = { root, since: fixtureSince };
@@ -41,6 +45,15 @@ const pages = await (async () => {
   const missing = await overviewFixture(":memory:", {
     urgent: ["DEMO-6"],
     unlinked: ["DEMO-2", "DEMO-3", "DEMO-6"],
+  });
+  // DEMO-2 (blocked) and DEMO-3 (done) name each other as parent; DEMO-6 (should move) names itself.
+  const cycle = await overviewFixture(":memory:", {
+    urgent: ["DEMO-6"],
+    parents: { "DEMO-2": ["DEMO-3", "DEMO-1"], "DEMO-3": ["DEMO-2", "DEMO-1"] },
+  });
+  const selfParent = await overviewFixture(":memory:", {
+    urgent: ["DEMO-6"],
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
   });
   const receipt = (change: string, ...values: (string | number)[]) => {
     base.db.run(change, values);
@@ -97,10 +110,14 @@ const pages = await (async () => {
       missingLinks: await read(missing, "DEMO-1"),
       mergeUnknown,
       detached,
+      cycle: await read(cycle, "DEMO-1"),
+      selfParent: await read(selfParent, "DEMO-1"),
     };
   } finally {
     base.close();
     missing.close();
+    cycle.close();
+    selfParent.close();
   }
 })();
 
@@ -145,7 +162,25 @@ function issueFigures(container: HTMLElement) {
     done: text(
       kpi(container, "Done since the checkpoint").querySelector('[data-figure="finished"]')
     ),
+    records: text(card(container, "Changes since the checkpoint")),
   };
+}
+
+const emptyStates =
+  /No completion history|Nothing of these priorities|No open issues|No changes recorded|No decision requests|No earlier summary/;
+
+/**
+ * No figure of the page is a 0 or an empty-state sentence, and the page states `reason`: each
+ * figure is a recorded lower bound or "Unknown" with the reason. The chart's table of earlier
+ * points is left out: a partial series keeps its recorded points, and its claim states the gap.
+ */
+function expectNoBareZero(container: HTMLElement, reason: string) {
+  for (const [figure, whole] of Object.entries(issueFigures(container))) {
+    const shown = whole.split("Read chart values")[0] ?? "";
+    expect([figure, /\b0\b/.test(shown)]).toEqual([figure, false]);
+    expect([figure, emptyStates.test(shown)]).toEqual([figure, false]);
+  }
+  expect(container.textContent).toContain(reason);
 }
 
 for (const [state, reason] of [
@@ -160,11 +195,12 @@ for (const [state, reason] of [
     expect(figures.shouldMove).toBe(`Unknown${reason}`);
     expect(figures.series).toBe(`Scope and completionsUnknown${reason}`);
     expect(figures.done).toBe(`Unknown count of issues done${reason}`);
+    // The card a reader reaches by the summary's link states the reason too.
+    expect(figures.shouldMoveCard).toEndWith(`Unknown${reason}`);
+    expect(figures.records).toEndWith(`Unknown${reason}`);
     for (const figure of Object.values(figures)) {
       expect(figure).not.toMatch(/\b0\b/);
-      expect(figure).not.toMatch(
-        /No completion history|Nothing of these priorities|No open issues/
-      );
+      expect(figure).not.toMatch(emptyStates);
     }
   });
 }
@@ -204,6 +240,9 @@ test("a proved empty root shows each issue figure as 0 and the empty-state text"
   expect(figures.shouldMoveCard).toContain("Nothing of these priorities is standing still.");
   expect(figures.series).toContain("No completion history for this selection");
   expect(figures.done).toBe("0 issues done");
+  expect(figures.records).toContain("Changes 0No changes recorded after this checkpoint");
+  expect(figures.records).toContain("Decisions in comments 0");
+  expect(figures.records).toContain("No earlier summary recorded");
 });
 
 test("a populated root shows each recorded number in the singular where it is 1", () => {
@@ -214,6 +253,8 @@ test("a populated root shows each recorded number in the singular where it is 1"
   expect(figures.shouldMove).toBe("1 critical or high issue nobody moves");
   expect(figures.series).toMatch(/^Scope and completions1 done of \d+ in scope at /);
   expect(figures.done).toBe("1 issue done");
+  expect(figures.records).toContain("Changes 4");
+  expect(figures.records).toContain("Decisions in comments 1");
   expect(container.querySelector("[data-unknown-states]")?.textContent).toMatch(
     /^State unknown for 1 issue\. The list leaves out those with no Dispatch record by /
   );
@@ -301,4 +342,81 @@ test("issues detached from their root's ancestor links show each figure as unkno
   expect(figures.shouldMoveCard).not.toMatch(/Nothing of these priorities/);
   expect(figures.series).toBe(`Scope and completionsUnknown${reason}`);
   expect(figures.done).toBe(`Unknown count of issues done${reason}`);
+  expect(figures.records).toEndWith(`Unknown${reason}`);
+  expect(figures.shouldMoveCard).toEndWith(`Unknown${reason}`);
+  expectNoBareZero(container, reason);
 });
+
+for (const [loop, state, reason] of [
+  ["a parent cycle", "cycle", loopReason],
+  ["an issue that names itself as parent", "selfParent", selfParentReason],
+] as const) {
+  test(`${loop} shows each figure that loses its issues as unknown or a lower bound with the reason`, () => {
+    const container = show(pages[state]);
+    expect(text(container.querySelector('[data-figure="issues"]'))).toMatch(/^\d+ issues? at /);
+    expect(container.querySelector('[data-figure="issues"]')?.getAttribute("data-claim")).toBe(
+      "partial"
+    );
+    expectNoBareZero(container, reason);
+  });
+}
+
+/** The populated page with the given check-in fields replaced. */
+const withCheckin = (checkin: Partial<Checkin>): Page => ({
+  ...pages.populated,
+  checkin: { ...(pages.populated.checkin ?? expect.unreachable()), ...checkin },
+});
+const complete = pages.populated.overview.claims.issues;
+
+for (const [count, words] of [
+  [1, "1 merge live"],
+  [2, "2 merges live"],
+] as const)
+  test(`the production line uses the plural for ${count} merges live`, () => {
+    const page = withCheckin({
+      claims: { ...(pages.populated.checkin ?? expect.unreachable()).claims, production: complete },
+      production: {
+        inProduction: count,
+        partly: 0,
+        waiting: 1,
+        notKnown: 0,
+        reasons: [],
+        repositories: [],
+        newestDeployAt: null,
+      },
+    });
+    const line = text(show(page).querySelector('[data-figure="production"]'));
+    expect(line).toStartWith(`${words}, 0 partly, 1 waiting for a deploy`);
+  });
+
+for (const [total, words] of [
+  [1, "Show all 1 issue"],
+  [2, "Show all 2 issues"],
+] as const)
+  test(`the issue rows' button uses the plural for ${total} issues`, () => {
+    const done = (pages.populated.checkin ?? expect.unreachable()).doneByIssue;
+    const page = withCheckin({
+      doneByIssue: { ...(done ?? expect.unreachable()), next: "next-page", total },
+    });
+    const rows = card(show(page), "What the agents worked on since the checkpoint");
+    expect(within(rows).getByRole("button", { name: /^Show all/ }).textContent).toBe(words);
+  });
+
+for (const [sessions, words] of [
+  [1, "1 session in the selected experiments"],
+  [2, "2 sessions in the selected experiments"],
+] as const)
+  test(`the experiment session count uses the plural for ${sessions} sessions`, () => {
+    const { overview } = pages.populated;
+    const page: Page = {
+      selection: { ...pages.populated.selection, scope: { kind: "experiments", ids: ["exp-a"] } },
+      checkin: undefined,
+      overview: {
+        ...overview,
+        receipt: { ...overview.receipt, scope: { kind: "experiments", ids: ["exp-a"] } },
+        claims: { ...overview.claims, sessions: complete },
+        activity: { ...overview.activity, linkedSessions: sessions },
+      },
+    };
+    expect(text(show(page).querySelector('[data-figure="sessions"]'))).toStartWith(`${words}, `);
+  });
