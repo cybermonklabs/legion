@@ -9,6 +9,7 @@ import {
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
+  senderLabel,
 } from "@legion/envoy-client/delivery"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import {
@@ -728,7 +729,7 @@ export function createClaudeRecordDelivery(
       entry: {
         event_id: eventId,
         at: inboundTimestamp(envelope.issued_at),
-        from: envelope.source_session ?? envelope.source,
+        from: senderLabel(envelope),
         summary: envelope.payload_summary ?? "unknown",
       },
     })

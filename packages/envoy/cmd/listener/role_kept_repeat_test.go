@@ -1,0 +1,919 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
+	t.Parallel()
+	subject := contracts.LegacyAgentSubject(passHolder)
+	type agent struct {
+		rig      *passRig
+		event    contracts.Envelope
+		storedOn string
+		read     func() *sessionStandIn
+	}
+	write := func(t *testing.T, a agent) (sequence uint64) {
+		t.Helper()
+		written := a.event
+		written.DedupeKey = contracts.RoleForwardDedupeKey(a.event, passHolder)
+		if err := a.rig.harness.client.PublishStoredAs(testwait.Context(t), a.storedOn, written, bus.KeyedMsgID(written, subject)); err != nil {
+			t.Fatalf("write the event to the agent as Dispatch does: %v", err)
+		}
+		stored, err := a.rig.harness.client.LastStoredMessage(testwait.Context(t), a.storedOn)
+		if err != nil {
+			t.Fatalf("read the event that Dispatch wrote: %v", err)
+		}
+		return stored.Sequence
+	}
+	handOver := func(t *testing.T, a agent) {
+		t.Helper()
+		a.rig.send(t, passOf(t, passDispatch(), a.event)).require(t, "the event again, with no live holder", http.StatusAccepted)
+		awaitKeptHandoversIdle(t, a.rig.deps.delivery, passRole)
+	}
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T, a agent) *sessionStandIn
+	}{
+		{"it read before the event was written", func(t *testing.T, a agent) *sessionStandIn {
+			reader := a.read()
+			a.rig.claimed(t, passHolder, passRole, "INFRA")
+			write(t, a)
+			a.rig.goesSilent()
+			handOver(t, a)
+			a.rig.comesBack(t)
+			return reader
+		}},
+		{"it began to read after the event was written", func(t *testing.T, a agent) *sessionStandIn {
+			first := write(t, a)
+			reader, token := a.read(), a.rig.namedToken(passHolder, "INFRA")
+			requireStatus(t, a.rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", registrationAfter(t, a.rig, passHolder, first)),
+				http.StatusOK, "the registration of an agent that reads from after the event")
+			requireStatus(t, a.rig.claimAs(t, token, passHolder, passRole), http.StatusOK, "the agent's claim")
+			awaitKeptHandoversIdle(t, a.rig.deps.delivery, passRole)
+			a.rig.goesSilent()
+			handOver(t, a)
+			a.rig.comesBack(t)
+			return reader
+		}},
+		{"it read the event before it held the role", func(t *testing.T, a agent) *sessionStandIn {
+			reader, token := a.read(), a.rig.namedToken(passHolder, "INFRA")
+			requireStatus(t, a.rig.subscribe(t, token, passHolder), http.StatusOK, "the agent's registration")
+			write(t, a)
+			testwait.Eventually(t, "the agent's relay to copy the event to the role's lane", func() bool {
+				return len(a.rig.keptCopies(t, passRole)) == 1
+			})
+			handOver(t, a)
+			requireStatus(t, a.rig.claimAs(t, token, passHolder, passRole), http.StatusOK, "the agent's claim")
+			return reader
+		}},
+		{"its reader was deleted and made anew after the event was written", func(t *testing.T, a agent) *sessionStandIn {
+			a.rig.claimed(t, passHolder, passRole, "INFRA")
+			write(t, a)
+			a.rig.goesSilent()
+			reader, named := bus.SessionConsumerName(passHolder)
+			if !named {
+				t.Fatalf("session %s has no reader's name", passHolder)
+			}
+			if err := a.rig.harness.client.JS().DeleteConsumer(bus.Stream, reader, natsgo.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("delete the agent's reader: %v", err)
+			}
+			handOver(t, a)
+			seen := a.read()
+			a.rig.comesBack(t)
+			return seen
+		}},
+	} {
+		for _, place := range []struct{ name, subject string }{
+			{"on the agent's subject", subject},
+			{"on Dispatch's form for the agent", formSubject(t, formProject, passHolder)},
+		} {
+			t.Run(row.name+", "+place.name, func(t *testing.T) {
+				t.Parallel()
+				a := agent{rig: newPassRig(t), event: passEvent(passRole), storedOn: place.subject}
+				a.event.IssuedAt = time.Now().Add(-5 * time.Hour).UnixMilli()
+				a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
+				reader := row.run(t, a)
+				a.rig.awaitLaneDrained(t)
+				marker, _ := a.rig.storeEvent(t, subject)
+				var seen []string
+				for frame := reader.receive(t, 1)[0]; frame.item.EventID != marker.EventID; frame = reader.receive(t, 1)[0] {
+					seen = append(seen, frame.item.EventID)
+				}
+				if !slices.Equal(seen, []string{a.event.EventID}) {
+					t.Fatalf("the agent was given the events %q, want %s once", seen, a.event.EventID)
+				}
+			})
+		}
+	}
+}
+
+func TestAPublishersOwnMarkOfACallersKeyIsNotBelieved(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(passOther, "INFRA"), passOther), http.StatusOK, "the registration of an agent without the role")
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that names itself keyed")
+	message := &natsgo.Msg{Subject: contracts.LegacyAgentSubject(passOther), Data: marshalListenerEnvelope(t, item),
+		Header: natsgo.Header{bus.KeptKeyedHeader: {"true"}}}
+	if _, err := rig.harness.client.JS().PublishMsg(message, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("publish the message with the mark: %v", err)
+	}
+	var kept []bus.StoredMessage
+	testwait.Eventually(t, "the relay to copy the message to the role's lane", func() bool {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 3*time.Second)
+		defer cancel()
+		var err error
+		kept, err = readStored(ctx, rig.harness.client, bus.KeptRoleSubject(passRole))
+		return err == nil && len(kept) == 1
+	})
+	if kept[0].Keep.Keyed {
+		t.Fatal("the role's lane marks the copy as kept under its caller's key, and only its publisher said so")
+	}
+}
+
+func TestACopyThatAnOlderListenerKeptReachesTheHolder(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "kept with no mark")
+	if _, err := keepRoleMessage(*rig.deps.delivery, passRole, item, bus.ForwardKeep(item.Topic, bus.Keep{})); err != nil {
+		t.Fatalf("keep the message as an older listener does: %v", err)
+	}
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.awaitLaneDrained(t)
+	if got := rig.one(t, contracts.LegacyAgentSubject(passHolder)); got.EventID != item.EventID {
+		t.Fatalf("the holder was sent %+v, want the kept message", got)
+	}
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the message again", http.StatusOK)
+}
+
+func TestAKeptMessageUnderAnIDThatAnotherMessageTookReachesTheHolder(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	key := "own-key-" + id.New()
+	taken := passEnvelope(passRole, "agent", passSender, key, "the first message")
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), taken)).require(t, "the first message", http.StatusOK)
+	rig.goesSilent()
+	other := passEnvelope(passRole, "agent", passSender, key, "another message under the same id")
+	kept := rig.send(t, passOf(t, passSession(passSender, "INFRA"), other)).require(t, "another message, for a silent holder", http.StatusAccepted)
+	if kept.taken.PayloadSummary != other.PayloadSummary {
+		t.Fatalf("the listener says it keeps %+v, want the message that was sent", kept.taken)
+	}
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.forgetsItsForwards(t)
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	var texts []string
+	for _, item := range rig.forwards(t, passHolder) {
+		texts = append(texts, item.PayloadSummary)
+	}
+	if !slices.Equal(texts, []string{taken.PayloadSummary, other.PayloadSummary}) {
+		t.Fatalf("the holder was sent %q, want both messages", texts)
+	}
+}
+
+type messageChange struct {
+	name   string
+	change func(*contracts.Envelope)
+}
+
+func metadataChanges() []messageChange {
+	return []messageChange{
+		{"in_reply_to", func(item *contracts.Envelope) { item.InReplyTo = "another-event" }},
+		{"supersedes", func(item *contracts.Envelope) { item.Supersedes = "another-event" }},
+		{"urgency", func(item *contracts.Envelope) { item.Urgency = "low" }},
+		{"expects_reply", func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyRequired }},
+	}
+}
+
+func messageUnderItsOwnKey() contracts.Envelope {
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "the same words")
+	item.InReplyTo, item.Supersedes = "earlier-event", "older-event"
+	item.Urgency, item.ExpectsReply = "high", contracts.ExpectsReplyOptional
+	return item
+}
+
+func requireWordsAndMetadata(t *testing.T, got, want contracts.Envelope) {
+	t.Helper()
+	if got.PayloadSummary != want.PayloadSummary || got.InReplyTo != want.InReplyTo || got.Supersedes != want.Supersedes ||
+		got.Urgency != want.Urgency || got.ExpectsReply != want.ExpectsReply {
+		t.Fatalf("the forward's words and metadata are %+v, want %+v", got, want)
+	}
+}
+
+func TestAKeptMessageWithDifferentMetadataReachesTheHolder(t *testing.T) {
+	t.Parallel()
+	for _, row := range metadataChanges() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			taken := messageUnderItsOwnKey()
+			first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), taken)).require(t, "the first message", http.StatusOK)
+			rig.goesSilent()
+			other := taken
+			other.EventID = id.New()
+			row.change(&other)
+			kept := rig.send(t, passOf(t, passSession(passSender, "INFRA"), other)).require(t, "the metadata-only change", http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			cold := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url))
+			claimRoleFor(t, cold.registry, cold.sessions, passHolder, passRole, nil)
+			if err := drainKeptRole(testwait.Context(t), cold.config, passRole, time.Now); err != nil {
+				t.Fatalf("drain from a second listener: %v", err)
+			}
+			forwards := rig.forwards(t, passHolder)
+			if len(forwards) != 2 || forwards[0].EventID != first.taken.EventID || forwards[1].EventID != kept.taken.EventID {
+				t.Fatalf("the holder's copies are %+v, want both the original %s and the changed %s", forwards, first.taken.EventID, kept.taken.EventID)
+			}
+			requireWordsAndMetadata(t, forwards[1], other)
+			if head, err := readKeptLaneHead(testwait.Context(t), cold.client, keptLane{role: passRole}); err != nil || head.left {
+				t.Fatalf("the second listener left the lane %+v (%v), want it drained after both deliveries", head, err)
+			}
+		})
+	}
+}
+
+func TestAKeptMessageUnderAKeyThatItsListenerForwardedReachesTheHolderUnlessItIsARepeat(t *testing.T) {
+	t.Parallel()
+	rows := append([]messageChange{
+		{name: "unchanged"},
+		{"payload_summary", func(item *contracts.Envelope) { item.PayloadSummary = "other words" }},
+	}, metadataChanges()...)
+	for _, first := range []struct {
+		name                  string
+		kept, lane, forwarded bool
+	}{
+		{"first_sent_live", false, false, false},
+		{"first_kept", true, false, false},
+		{"first_published_to_the_role", false, true, false},
+		{"first_forwarded_by_another_listener", false, true, true},
+	} {
+		t.Run(first.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			send := func(item *contracts.Envelope, what string, status int) {
+				t.Helper()
+				item.EventID = rig.send(t, passOf(t, passSession(passSender, "INFRA"), *item)).require(t, what, status).taken.EventID
+			}
+			handOver := func() {
+				t.Helper()
+				awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+				rig.comesBack(t)
+				rig.awaitLaneDrained(t)
+			}
+			status := http.StatusOK
+			if first.kept {
+				rig.goesSilent()
+				status = http.StatusAccepted
+			}
+			var lanes []listenerDeliveryHandlerConfig
+			if first.forwarded {
+				lanes = append(lanes, newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url)).config)
+			}
+			if first.lane {
+				delivery := wireRoleForwarder(rig.harness.config)
+				rig.deps.delivery = &delivery
+				lanes = append(lanes, delivery)
+			}
+			wanted := make([][]contracts.Envelope, len(rows))
+			for i := range rows {
+				item := messageUnderItsOwnKey()
+				if first.lane {
+					for _, lane := range lanes {
+						coreNATSDeliveryHandler(lane)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+						lane.roleForwards.settled(t)
+						if got := len(rig.forwards(t, passHolder)); got != i+1 {
+							t.Fatalf("UNKNOWN: the holder has %d messages after the listeners passed on %d, want each once", got, i+1)
+						}
+					}
+				} else {
+					send(&item, "the first message under a key", status)
+				}
+				wanted[i] = []contracts.Envelope{item}
+			}
+			if first.kept {
+				handOver()
+			}
+			delivery := rig.deps.delivery
+			for _, want := range wanted {
+				key := bus.MsgIDKey(want[0])
+				if !delivery.dedupeCache.Seen(key, passHolder) || first.kept && !delivery.attemptCache.Seen(key, passHolder) {
+					t.Fatalf("UNKNOWN: the listener does not remember its forward under %s, so its next drain meets no warm cache", key)
+				}
+			}
+			rig.goesSilent()
+			for i, row := range rows {
+				again := wanted[i][0]
+				again.EventID = id.New()
+				if row.change != nil {
+					row.change(&again)
+				}
+				send(&again, "the next message under the key, for a silent holder", http.StatusAccepted)
+				if row.change != nil {
+					wanted[i] = append(wanted[i], again)
+				}
+			}
+			handOver()
+			forwards := rig.forwards(t, passHolder)
+			for i, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					want := wanted[i]
+					got := underKey(forwards, want[0].DedupeKey)
+					requireInOrder(t, "the holder, under the key,", got, want...)
+					requireWordsAndMetadata(t, got[len(got)-1], want[len(want)-1])
+				})
+			}
+		})
+	}
+}
+
+func underKey(forwards []contracts.Envelope, key string) []contracts.Envelope {
+	var under []contracts.Envelope
+	for _, item := range forwards {
+		if item.DedupeKey == roleForwardDedupePrefix+key {
+			under = append(under, item)
+		}
+	}
+	return under
+}
+
+func (r *passRig) sendsItsOwn(t *testing.T, item *contracts.Envelope, status int) {
+	t.Helper()
+	item.EventID = r.send(t, passOf(t, passSession(item.SourceSession, "INFRA"), *item)).require(t, item.PayloadSummary, status).taken.EventID
+}
+
+func (r *passRig) registersTaking(t *testing.T, modes ...string) {
+	t.Helper()
+	body := messageJSON(t, map[string]any{"session_id": passHolder, "self_subscribed": true, "topics": []string{},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "capabilities": append([]string{}, modes...)}, nil)
+	requireStatus(t, r.call(t, http.MethodPost, r.namedToken(passHolder, "INFRA"), "/v1/interests/subscribe", body), http.StatusOK, "the holder's registration")
+}
+
+func (r *passRig) requireDeadLetters(t *testing.T, item contracts.Envelope, want int) {
+	t.Helper()
+	letters := 0
+	for _, letter := range r.copies(t, contracts.LegacyAgentSubject(item.SourceSession)) {
+		if letter.Source == "envoy" && letter.SourceEventID == item.EventID {
+			letters++
+		}
+	}
+	if letters != want {
+		t.Fatalf("the sender has %d dead letters of %q, want %d", letters, item.PayloadSummary, want)
+	}
+}
+
+func TestAKeptMessageThatTheHolderTookUnderItsKeyIsNotHandedOverAgain(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.deps.legionKeyPolicy = legionKeyObserve
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rows := []struct {
+		name, sent, want string
+		sessions         bool
+	}{
+		{"the last one again", "ABB", "AB", false},
+		{"the first one again", "ABA", "AB", false},
+		{"the last one again after the first one", "ABAB", "AB", false},
+		{"one that another came after", "ABCB", "ABC", false},
+		{"two sessions' same words under the daemon's key", "ABAB", "AB", true},
+	}
+	keys, first := make([]string, len(rows)), make([]map[rune]contracts.Envelope, len(rows))
+	message := func(row int, letter rune) contracts.Envelope {
+		item := passEnvelope(passRole, "agent", passSender, keys[row], "message "+string(letter))
+		if rows[row].sessions {
+			item.PayloadSummary = "the same words"
+			if letter == 'B' {
+				item.SourceSession = passOther
+			}
+		}
+		return item
+	}
+	for i, row := range rows {
+		keys[i], first[i] = "own-key-"+id.New(), map[rune]contracts.Envelope{}
+		if row.sessions {
+			keys[i] = "legion-notice:" + id.New()
+		}
+	}
+	const live, forgetsLiveSends, rounds = 0, 1, 4
+	for round := range rounds {
+		status := http.StatusOK
+		if round != live {
+			rig.goesSilent()
+			status = http.StatusAccepted
+		}
+		for i, row := range rows {
+			if round >= len(row.sent) {
+				continue
+			}
+			letter := rune(row.sent[round])
+			item := message(i, letter)
+			rig.sendsItsOwn(t, &item, status)
+			if _, again := first[i][letter]; !again {
+				first[i][letter] = item
+			}
+		}
+		if round == live {
+			continue
+		}
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		rig.comesBack(t)
+		rig.awaitLaneDrained(t)
+		if round == forgetsLiveSends {
+			rig.deps.confirmed = newConfirmedRecord(t)
+			for i := range rows {
+				item := message(i, 'B')
+				rig.sendsItsOwn(t, &item, http.StatusOK)
+			}
+		}
+	}
+	forwards := rig.forwards(t, passHolder)
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			var want []contracts.Envelope
+			for _, letter := range row.want {
+				want = append(want, first[i][letter])
+			}
+			requireInOrder(t, "the holder, under the key,", underKey(forwards, keys[i]), want...)
+		})
+	}
+}
+
+func TestAKeptMessageThatTheHolderTookIsNotRefusedForItsDeliveryMode(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.registersTaking(t, "steer")
+	requireStatus(t, rig.claimAs(t, rig.namedToken(passHolder, "INFRA"), passHolder, passRole), http.StatusOK, "the holder's claim")
+	rows := []struct {
+		name, took, again string
+		letters           int
+	}{
+		{"the one message that it took", "A", "A", 0},
+		{"the last of two that it took", "AB", "B", 0},
+		{"the first of two that it took", "AB", "A", 0},
+		{"a message that it never took", "A", "B", 1},
+	}
+	keys, took := make([]string, len(rows)), make([][]contracts.Envelope, len(rows))
+	steer := func(row int, letter string) contracts.Envelope {
+		item := passEnvelope(passRole, "agent", passSender, keys[row], "message "+letter)
+		item.Payload = `{"delivery":{"mode":"steer"}}`
+		return item
+	}
+	for i := range rows {
+		keys[i] = "own-key-" + id.New()
+		item := steer(i, "A")
+		rig.sendsItsOwn(t, &item, http.StatusOK)
+		took[i] = append(took[i], item)
+	}
+	rig.goesSilent()
+	for i, row := range rows {
+		if row.took == "AB" {
+			item := steer(i, "B")
+			rig.sendsItsOwn(t, &item, http.StatusAccepted)
+			took[i] = append(took[i], item)
+		}
+	}
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.registersTaking(t, "steer")
+	rig.awaitLaneDrained(t)
+	rig.goesSilent()
+	again := make([]contracts.Envelope, len(rows))
+	for i, row := range rows {
+		again[i] = steer(i, row.again)
+		rig.sendsItsOwn(t, &again[i], http.StatusAccepted)
+	}
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.registersTaking(t)
+	rig.awaitLaneDrained(t)
+	forwards := rig.forwards(t, passHolder)
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			rig.requireDeadLetters(t, again[i], row.letters)
+			requireInOrder(t, "the holder, under the key,", underKey(forwards, keys[i]), took[i]...)
+		})
+	}
+}
+
+func TestAKeptMessageIsKnownByItsSenderAndWordsWhicheverRoleItNames(t *testing.T) {
+	t.Parallel()
+	const (
+		otherRole             = "legion-infra-infra-10-reviewer"
+		ownKey, daemonKey     = "own-key-", "legion-notice:"
+		sender, other         = "sender", "other"
+		daemon, othersDaemon  = "daemon", "others-daemon"
+		unproven, noRole      = "unproven", "no-role"
+		words, differentWords = "the words", "different words"
+		othersDaemonSession   = ciphertoken.LegionDaemonSessionPrefix + "OTHER"
+	)
+	type sent struct{ token, session, role, words string }
+	rows := []struct {
+		name, key    string
+		first, again sent
+		once         bool
+	}{
+		{"the same message to another role", ownKey, sent{sender, passSender, passRole, words}, sent{sender, passSender, otherRole, words}, true},
+		{"different words to another role", ownKey, sent{sender, passSender, passRole, words}, sent{sender, passSender, otherRole, differentWords}, false},
+		{"the same words of another session", ownKey, sent{sender, passSender, passRole, words}, sent{other, passOther, passRole, words}, false},
+		{"a session's words after nobody's", ownKey, sent{sender, "", passRole, words}, sent{sender, passSender, passRole, words}, false},
+		{"the daemon's, unnamed and then named", daemonKey, sent{daemon, "", passRole, words}, sent{daemon, passDaemonSession, passRole, words}, true},
+		{"the daemon's, named and then unnamed", daemonKey, sent{daemon, passDaemonSession, passRole, words}, sent{daemon, "", passRole, words}, false},
+		{"the daemon's name that no token proves", daemonKey, sent{daemon, "", passRole, words}, sent{unproven, passDaemonSession, passRole, words}, false},
+		{"different words of the daemon", daemonKey, sent{daemon, "", passRole, words}, sent{daemon, passDaemonSession, passRole, differentWords}, false},
+		{"the words of another project's daemon", daemonKey, sent{othersDaemon, othersDaemonSession, passRole, words}, sent{daemon, passDaemonSession, passRole, words}, false},
+		{"the daemon's after a session's under its key", daemonKey, sent{sender, passSender, passRole, words}, sent{daemon, "", passRole, words}, false},
+		{"the same words that name no role", ownKey, sent{noRole, passSender, passRole, words}, sent{sender, passSender, passRole, words}, false},
+	}
+	for name, cold := range map[string]bool{"the listener that sent the first": false, "another listener": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.deps.legionKeyPolicy, rig.deps.keepRoleWithoutSourceSession = legionKeyObserve, true
+			rig.broker.Says(daemon, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+			rig.broker.Says(othersDaemon, daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
+			tokens := map[string]string{sender: rig.token, other: rig.namedToken(passOther, "INFRA"), daemon: daemon, othersDaemon: othersDaemon}
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			requireStatus(t, rig.claimAs(t, rig.namedToken(passHolder, "INFRA"), passHolder, otherRole), http.StatusOK, "the holder's claim of its other role")
+			send := func(key string, message sent, what string, status int) contracts.Envelope {
+				t.Helper()
+				item := passEnvelope(message.role, "agent", message.session, key, message.words)
+				switch message.token {
+				case noRole:
+					item.Topic, item.DedupeKey = "notifications.team.others", roleForwardDedupePrefix+key
+					subject := contracts.LegacyAgentSubject(passHolder)
+					if err := rig.harness.client.PublishStoredAs(testwait.Context(t), subject, item, bus.KeyedMsgID(item, subject)); err != nil {
+						t.Fatalf("%s: %v", what, err)
+					}
+				case unproven:
+					recorder := httptest.NewRecorder()
+					rig.mux.ServeHTTP(recorder, postJSON(publishRoute, routedBody(t, item, nil)))
+					item.EventID = readRouted(t, recorder).require(t, what, status).taken.EventID
+				default:
+					item.EventID = rig.route(t, tokens[message.token], item, nil).require(t, what, status).taken.EventID
+				}
+				return item
+			}
+			keys, first, again := make([]string, len(rows)), make([]contracts.Envelope, len(rows)), make([]contracts.Envelope, len(rows))
+			for i, row := range rows {
+				keys[i] = row.key + id.New()
+				first[i] = send(keys[i], row.first, row.name+", first", http.StatusOK)
+			}
+			rig.goesSilent()
+			for i, row := range rows {
+				again[i] = send(keys[i], row.again, row.name+", for a silent holder", http.StatusAccepted)
+			}
+			delivery := *rig.deps.delivery
+			for _, role := range []string{passRole, otherRole} {
+				awaitKeptHandoversIdle(t, &delivery, role)
+			}
+			if cold {
+				second := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url))
+				claimRoleFor(t, second.registry, second.sessions, passHolder, passRole, nil)
+				claimRoleFor(t, second.registry, second.sessions, passHolder, otherRole, nil)
+				delivery = second.config
+			} else {
+				rig.comesBack(t)
+			}
+			for _, role := range []string{passRole, otherRole} {
+				if err := drainKeptRole(testwait.Context(t), delivery, role, time.Now); err != nil {
+					t.Fatalf("drain %s: %v", role, err)
+				}
+			}
+			forwards := rig.forwards(t, passHolder)
+			for i, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					want := []contracts.Envelope{first[i], again[i]}
+					if row.once {
+						want = want[:1]
+					}
+					requireInOrder(t, "the holder, under the key,", underKey(forwards, keys[i]), want...)
+				})
+			}
+		})
+	}
+}
+
+func TestAKeptMessageWaitsWhileNobodyCanReadWhetherTheHolderTookIt(t *testing.T) {
+	t.Parallel()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+	first, second := tookTwoUnderOneKey(t, rig)
+	rig.goesSilent()
+	again := second
+	rig.sendsItsOwn(t, &again, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	agent := contracts.LegacyAgentSubject(passHolder)
+	reads.Damage(agent, rig.stored(t, agent)[1].Sequence)
+	rig.comesBack(t)
+	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the drain ended with %v, want the read of the holder's copy that failed", err)
+	}
+	if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole}); err != nil || !head.left {
+		t.Fatalf("the drain left the lane %+v (%v), want the message still kept", head, err)
+	}
+	reads.Heal()
+	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); err != nil {
+		t.Fatalf("drain once the holder's copy can be read: %v", err)
+	}
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+}
+
+func TestAKeptMessageLetsItsRoleGoWhileNobodyCanReadTheCopyThatADuplicateNames(t *testing.T) {
+	t.Parallel()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that comes twice")
+	rig.sendsItsOwn(t, &first, http.StatusOK)
+	rig.goesSilent()
+	again := first
+	rig.sendsItsOwn(t, &again, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.forgetsItsForwards(t)
+	agent := contracts.LegacyAgentSubject(passHolder)
+	reads.Damage(agent, rig.stored(t, agent)[0].Sequence)
+	rig.comesBack(t)
+	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the drain ended with %v, want the read of the copy that the duplicate names", err)
+	}
+	if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole}); err != nil || !head.left {
+		t.Fatalf("the drain left the lane %+v (%v), want the message still kept", head, err)
+	}
+	requireRefusedRead(t, reads)
+	reads.Heal()
+	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); err != nil {
+		t.Fatalf("drain once the copy can be read: %v", err)
+	}
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), first)
+}
+
+func TestAKeptMessageIsHandedOverWhereTheHoldersCopyIsGone(t *testing.T) {
+	t.Parallel()
+	for name, later := range map[string]bool{"the last one that the holder has": false, "one before a later message": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			first, second := tookTwoUnderOneKey(t, rig)
+			want := []contracts.Envelope{first}
+			if later {
+				next := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a later message")
+				rig.sendsItsOwn(t, &next, http.StatusOK)
+				want = append(want, next)
+			}
+			rig.goesSilent()
+			again := second
+			rig.sendsItsOwn(t, &again, http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			gone := rig.stored(t, contracts.LegacyAgentSubject(passHolder))[1].Sequence
+			if err := rig.harness.client.JS().DeleteMsg(bus.Stream, gone, natsgo.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("delete the holder's copy of the second message: %v", err)
+			}
+			rig.comesBack(t)
+			rig.awaitLaneDrained(t)
+			requireInOrder(t, "the holder, whose copy is gone,", rig.forwards(t, passHolder), append(want, again)...)
+		})
+	}
+}
+
+func tookTwoUnderOneKey(t *testing.T, rig *passRig) (first, second contracts.Envelope) {
+	t.Helper()
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	first = passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "the first message")
+	second = first
+	second.PayloadSummary = "the second message under the key"
+	rig.sendsItsOwn(t, &first, http.StatusOK)
+	rig.goesSilent()
+	rig.sendsItsOwn(t, &second, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	requireInOrder(t, "the holder, before the message comes again,", rig.forwards(t, passHolder), first, second)
+	return first, second
+}
+
+func TestAKeptMessageReachesTheHolderWhoseCopyWasWithdrawn(t *testing.T) {
+	t.Parallel()
+	const otherRole = "legion-infra-infra-10-reviewer"
+	for _, row := range []struct {
+		name, role  string
+		sameEventID bool
+	}{
+		{"for the role that the copy was withdrawn from", passRole, true},
+		{"for another role that the holder has", otherRole, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			token, agent := rig.namedToken(passHolder, "INFRA"), contracts.LegacyAgentSubject(passHolder)
+			claim := func(role string) {
+				t.Helper()
+				requireStatus(t, rig.claimAs(t, token, passHolder, role), http.StatusOK, "the holder's claim of "+role)
+			}
+			everything := rig.holderReads(t)
+			rig.registersTaking(t, "steer")
+			claim(passRole)
+			first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message whose copy is withdrawn")
+			first.Payload = `{"delivery":{"mode":"steer"}}`
+			rig.sendsItsOwn(t, &first, http.StatusOK)
+			everything()
+			copied := rig.stored(t, agent)[0]
+			storedLate := func(_ string, seq uint64, at time.Time) time.Time {
+				if seq == copied.Sequence {
+					return at.Add(lateFrameAge)
+				}
+				return at
+			}
+			delivery := *rig.deps.delivery
+			delivery.takeoverFaults = &takeoverFaultHooks{}
+			delivery.takeoverFaults.storedAt.Store(&storedLate)
+			rig.deps.delivery = &delivery
+			rig.released(t, passHolder, passRole)
+			if withdrawn, err := withdrawLateForward(testwait.Context(t), delivery, passRole, passHolder, rig.one(t, agent), copied.Sequence, copied.Keep); err != nil || !withdrawn {
+				t.Fatalf("UNKNOWN: the holder's copy is withdrawn: %t (%v), so the kept message meets none", withdrawn, err)
+			}
+
+			keep := func() contracts.Envelope {
+				t.Helper()
+				item := first
+				item.Topic = contracts.RoleTopicPrefix + row.role
+				rig.sendsItsOwn(t, &item, http.StatusAccepted)
+				awaitKeptHandoversIdle(t, &delivery, row.role)
+				return item
+			}
+			drain := func() {
+				t.Helper()
+				if err := drainKeptRole(testwait.Context(t), delivery, row.role, time.Now); err != nil {
+					t.Fatalf("drain %s: %v", row.role, err)
+				}
+			}
+			kept := keep()
+			claim(row.role)
+			drain()
+			want := []contracts.Envelope{first, kept}
+			if row.sameEventID {
+				want[1] = first
+			}
+			requireInOrder(t, "the holder, whose first copy is withdrawn,", rig.forwards(t, passHolder), want...)
+			rig.requireDeadLetters(t, kept, 0)
+
+			rig.goesSilent()
+			again := keep()
+			rig.registersTaking(t)
+			drain()
+			requireInOrder(t, "the holder, once it has a copy that stands,", rig.forwards(t, passHolder), want...)
+			rig.requireDeadLetters(t, again, 0)
+		})
+	}
+}
+
+func TestAKeptMessageThatDoesNotFitUnderItsCallersKeyReachesTheHolder(t *testing.T) {
+	t.Parallel()
+	const role, holder = "long-key-role", "ses_long_key_holder"
+	rig := newSizedRig(t)
+	item := listenerCopy(role, sizedSender, "a message under a long key")
+	item.DedupeKey = "own-key-" + strings.Repeat("k", 1000)
+	kept := &natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: {keptRoleMsgID(role, item)}, bus.KeptKeyedHeader: {"true"}}}
+	item.Payload = "m"
+	item.Payload = sizedPayload(sizedCap + 1 - len(marshalListenerEnvelope(t, item)) - bus.MessageBytes(kept))
+	if _, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{Keyed: true}); err != nil {
+		t.Fatalf("keep a message that just fits: %v", err)
+	}
+	if stored := rawCopy(t, rig.harness.client, bus.KeptRoleSubject(role), item.EventID); stored.Header.Get(bus.KeptKeyedHeader) != "true" {
+		t.Fatalf("the kept copy has the headers %v, want the mark of its caller's key", stored.Header)
+	}
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+	sleeps := clocktest.New(time.Now())
+	cfg := rig.cfg
+	cfg.clock = clocktest.TimeoutsAtGiveUp(t, sleeps)
+	ended := startDrain(testwait.Context(t), cfg, role, time.Now)
+	if _, end := endedOrAsleep(t, sleeps, ended); end.paused || end.err != nil {
+		t.Fatalf("the drain ended (%v), or waits to forward the copy again (%t): %s", end.err, end.paused, rig.harness.logs.String())
+	}
+	subject := contracts.LegacyAgentSubject(holder)
+	if forwarded := rawCopy(t, rig.harness.client, subject, item.EventID); forwarded.Header.Get(natsgo.MsgIdHdr) != bus.ForwardMsgID(item.EventID, subject) {
+		t.Fatalf("the forward has the id %.80s, want the one of its event", forwarded.Header.Get(natsgo.MsgIdHdr))
+	}
+}
+
+func TestAKeptMessageAtTheSizeLimitIsNotLostWhenRetried(t *testing.T) {
+	t.Parallel()
+	role := "sized-repeat-" + strings.Repeat("r", 180)
+	client, url := recordSizeBus(t, 0, answeredRequests(t), answeredPublishes(t))
+	limit := int(client.Conn.MaxPayload())
+	sessionClock := clocktest.New(time.Now())
+	open := func(client *bus.Client) *sizedRig {
+		harness := newListenerDeliveryHarnessAt(t, client, sessionClock.Now, nil)
+		harness.config.known = openKnownSessionsOn(t, client.Conn, sessionClock.Now)
+		return &sizedRig{harness: harness, cfg: harness.config, writer: client}
+	}
+	publish := func(deps *listenerDeps, item contracts.Envelope, what string, status int) passedAs {
+		t.Helper()
+		recorder, _ := publishThrough(deps, routedBody(t, item, nil))
+		return readRouted(t, recorder).require(t, what, status)
+	}
+	payloadOf := func(raw *natsgo.RawStreamMsg, want string) {
+		t.Helper()
+		var item contracts.Envelope
+		if err := json.Unmarshal(raw.Data, &item); err != nil || item.Payload != want {
+			t.Fatalf("the stored payload has %d bytes (%v), want the full %d-byte payload", len(item.Payload), err, len(want))
+		}
+	}
+	key := func() string { return "own-key-" + strings.Repeat("k", limit/64) + id.New() }
+	rig := open(client)
+	deps := rig.harness.publishDeps(t)
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+	sessionClock.Advance(session.LiveWindow + time.Second)
+
+	calibration := passEnvelope(role, "agent", sizedSender, key(), "a whole kept message")
+	calibration.Payload = "m"
+	first := publish(deps, calibration, "the calibration for a silent holder", http.StatusAccepted)
+	lane := bus.KeptRoleSubject(role)
+	raw := rawCopy(t, client, lane, first.taken.EventID)
+	if raw.Header.Get(bus.KeptKeyedHeader) != "true" || raw.Header.Get(originWire) != calibration.Topic {
+		t.Fatalf("the calibration has headers %v, want its keyed mark and origin", raw.Header)
+	}
+	header := maps.Clone(raw.Header)
+	header.Del(bus.KeptKeyedHeader)
+	header.Del(originWire)
+	room := limit - storedBytes(header, raw.Data) + len(calibration.Payload)
+	if room <= 0 {
+		t.Fatalf("the server's %d-byte limit leaves no payload room", limit)
+	}
+	item := calibration
+	item.DedupeKey, item.Payload = key(), sizedPayload(room)
+	kept := publish(deps, item, "the full message for the silent holder", http.StatusAccepted)
+	raw = rawCopy(t, client, lane, kept.taken.EventID)
+	payloadOf(raw, item.Payload)
+	if size := storedBytes(raw.Header, raw.Data); size != limit {
+		t.Fatalf("the kept frame occupies %d bytes, want the server's %d-byte limit", size, limit)
+	}
+	if raw.Header.Get(bus.KeptKeyedHeader) != "" {
+		t.Fatalf("the kept frame carries its keyed mark, want the size-limited frame without it")
+	}
+	if got, want := raw.Header.Get(natsgo.MsgIdHdr), keptRoleMsgID(role, kept.taken.Envelope); got != want {
+		t.Fatalf("the kept frame has id %q, want the existing storage id %q", got, want)
+	}
+	subject := contracts.LegacyAgentSubject(sizedHolder)
+	forward := kept.taken.Envelope
+	forward.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
+	forward.HolderEpoch = envelopeHolderEpoch(epochLeaderClaim(t, rig.harness.registry, role).HolderEpoch())
+	if err := client.RelayFrameTooLarge(subject, forward, bus.KeyedMsgID(forward, subject), bus.ForwardKeep(item.Topic, bus.Keep{})); err != nil {
+		t.Fatalf("the message does not fit as a live keyed forward: %v", err)
+	}
+	following := passEnvelope(role, "agent", sizedSender, key(), "the message behind the full frame")
+	following.Payload = "the following payload"
+	next := publish(deps, following, "the following message for the silent holder", http.StatusAccepted)
+	nextRaw := rawCopy(t, client, lane, next.taken.EventID)
+	awaitKeptHandoversIdle(t, deps.delivery, role)
+	client.Close()
+
+	cold := open(setupPublishTestClientOn(t, url))
+	claimRoleFor(t, cold.harness.registry, cold.harness.sessions, sizedHolder, role, nil)
+	if err := drainKeptRole(testwait.Context(t), cold.cfg, role, time.Now); err != nil {
+		t.Fatalf("the cold listener's drain: %v", err)
+	}
+	payloadOf(rawCopy(t, cold.harness.client, subject, kept.taken.EventID), item.Payload)
+	payloadOf(rawCopy(t, cold.harness.client, subject, next.taken.EventID), following.Payload)
+	cursor, err := cold.harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
+	if err != nil || cursor.Cursor.Kept < nextRaw.Sequence {
+		t.Fatalf("the drained cursor is %+v (%v), want it past the following message at %d", cursor.Cursor, err, nextRaw.Sequence)
+	}
+	cold.harness.client.Close()
+
+	restarted := open(setupPublishTestClientOn(t, url))
+	retried := publish(restarted.harness.publishDeps(t), item, "the same-holder retry after restart", http.StatusOK)
+	named := false
+	for _, held := range storedEnvelopes(t, restarted.harness.client, subject) {
+		if strings.TrimPrefix(held.item.DedupeKey, roleForwardDedupePrefix) != item.DedupeKey {
+			continue
+		}
+		named = named || held.item.EventID == retried.taken.EventID
+		if held.item.Payload != item.Payload || held.item.PayloadSummary != item.PayloadSummary {
+			t.Errorf("a forward has %d payload bytes and summary %q, want the full %d bytes and %q",
+				len(held.item.Payload), held.item.PayloadSummary, len(item.Payload), item.PayloadSummary)
+		}
+	}
+	if !named {
+		t.Errorf("the retry was answered with event %q, which names no forward of the kept message that the holder has", retried.taken.EventID)
+	}
+}
