@@ -479,7 +479,11 @@ func (v *view) start(ctx context.Context) error {
 }
 
 func (v *view) waitForLoss(c *client) {
-	<-c.conn.Drained()
+	<-c.conn.Done()
+	select {
+	case <-c.conn.Drained():
+	case <-time.After(50 * time.Millisecond):
+	}
 	v.send()
 	v.source.mu.Lock()
 	if v.source.views[v.sessionID] == v {
