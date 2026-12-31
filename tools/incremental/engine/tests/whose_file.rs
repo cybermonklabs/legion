@@ -1508,6 +1508,46 @@ fn what_rests_on_an_output_is_kept_though_another_result_left_it_by_another_path
     }
 }
 
+/// The directory that a result left stays, whole or with nothing in it. Whoever opens a file above it by a path that goes into the
+/// directory and up again finds nothing without it, so he is not kept, also where a link is on the way or the path goes up twice.
+#[test]
+fn nothing_is_kept_that_went_up_out_of_a_directory_that_was_left() {
+    for (left, up) in [
+        ("way/l/: x", "out/l/../own"),
+        ("out/l/x", "out/l/../own"),
+        ("way/l/: x", "way/l/../own"),
+        ("out/l/x", "way/l/../own"),
+        ("way/l/: deep/x", "out/l/deep/../../own"),
+        ("out/l/deep/x", "out/l/deep/../../own"),
+        ("out/l/deep/x", "way/l/deep/../../own"),
+        ("out/l/x", "far/k/../own"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("out/own", "somebody's");
+        symlink("out", scratch.path("way")).unwrap();
+        fs::create_dir_all(scratch.path("far")).unwrap();
+        symlink("../out/l", scratch.path("far/k")).unwrap();
+        let says = Says { needs: [("read", "two")].into(), ..Says::new(&scratch) };
+        let read = [1, 2].map(|turn| format!("read {turn} reads {up}"));
+        let beside = ("beside", "beside 1 reads out/l/none");
+        says.drive(&[("two", "far/2"), ("read", &read[0]), beside], &[]);
+        says.drive(&[("two", left), ("read", &read[0]), beside], &[]);
+        fs::remove_file(scratch.path("far/2")).unwrap();
+        let now = [("two", "far/2"), ("read", &*read[1]), beside];
+        let case = format!("{left}, {up}");
+        for two in ["restored", "kept", "kept"] {
+            let ends = says.drive(&now, &[]);
+            assert_eq!(words(&ends), format!("beside kept, read ran, two {two}"), "{case}: {ends:?}");
+            assert_eq!(scratch.read("found"), "there", "{case}");
+        }
+        fs::remove_dir_all(scratch.path("out/l")).unwrap();
+        for read in ["ran", "kept"] {
+            assert_eq!(words(&says.drive(&now, &[])), format!("beside kept, read {read}, two kept"), "{case}");
+            assert_eq!(scratch.read("found"), "nothing", "{case}");
+        }
+    }
+}
+
 /// `one` had `a` once and has `b` later. As that is put back, `a` stays: a link is on the way to it, or the run does not come to
 /// `two`, which had it too. So the first result is whole again: once that is wanted, `one` is kept, and nothing takes `b` away,
 /// though it is nobody's. From nothing it would not be there, so whoever looks for it is not kept with what he found.
@@ -1540,12 +1580,15 @@ fn nothing_is_kept_that_rests_on_an_older_file_of_a_unit_that_is_kept_since_anot
 /// more by itself, and then it is kept with what it finds from nothing.
 #[test]
 fn nothing_is_kept_that_rests_on_a_directory_that_a_result_left() {
+    let up = ["reads out/l/../own", "reads way/l/../own"];
     let whole = ["reads out/l/x", "reads way/l/x", "reads out/l", "lists out", "lists way", "lists out/l", "names out"];
     let around = ["reads out/l", "reads way/l", "lists out", "lists out/l", "names out", "sees out/l"];
-    let above = ["reads out/m", "lists out", "lists out/m"];
+    let above = ["reads out/m", "lists out", "lists out/m", "reads out/m/../own"];
+    let (whole, around) = ([&whole[..], &up].concat(), [&around[..], &up].concat());
     for (left, top, looks) in [
         ("way/l/: x", "out/l", &whole[..]),
         ("way/l/: x deep/y", "out/l", &whole),
+        ("way/l/: x deep/y", "out/l", &["reads out/l/deep/../../own"]),
         // The file goes, and its directory is empty then.
         ("out/l/x", "out/l", &around),
         ("out/m/l/x", "out/m", &above),

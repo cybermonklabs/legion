@@ -298,6 +298,8 @@ Else all of it stays with such a line, as with `stays: not all that is in it is 
 A directory in which such a file was stays, also where nothing is in it any more, and then the engine says `... stays: it is empty, and nobody can tell who made it`.
 A directory that stays counts as a file that stays: until somebody deletes it, no result is kept of a unit that looked at it, at what was left in it, or listed a directory above it.
 So a unit that lists an empty directory of yours runs each time too, once a result had a file in it; with a file of yours in the directory it does not.
+An empty directory goes too that was an output as a whole, since there a result says that the unit made it.
+A unit that writes into a directory of which it only made sure that it is there can fail in that run, if the directory goes meanwhile for another unit; the next run starts it again.
 What a unit left which is kept, and not put back, has no line.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.

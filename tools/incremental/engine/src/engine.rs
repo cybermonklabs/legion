@@ -3376,6 +3376,7 @@ impl<'a> Engine<'a> {
         Writes {
             at: BTreeMap::new(),
             alone: HashSet::new(),
+            dirs: HashSet::new(),
             ways: RefCell::new(Ways::new(&self.world)),
             found: RefCell::default(),
         }
@@ -5671,6 +5672,8 @@ pub struct Writes<'e> {
     at: BTreeMap<Vec<u8>, String>,
     /// Those of them where nothing is written below: who asks for something there finds nothing, as without the place.
     alone: HashSet<Vec<u8>>,
+    /// All that were added as a directory. A path that goes up out of one of them leads nowhere without it.
+    dirs: HashSet<Vec<u8>>,
     ways: RefCell<Ways<'e>>,
     found: RefCell<HashMap<QuestionNo, Rc<[String]>>>,
 }
@@ -5689,6 +5692,9 @@ impl Writes<'_> {
     /// said by this.
     pub fn add_dir(&mut self, place: &Path, by: &str) {
         let bytes = place.as_os_str().as_bytes();
+        if self.dirs.insert(bytes.to_vec()) {
+            self.found.get_mut().clear();
+        }
         if !self.at.contains_key(bytes) {
             self.alone.insert(bytes.to_vec());
             self.add(place, by);
@@ -5719,7 +5725,9 @@ impl Writes<'_> {
 
     /// The units that write where a question asks that asks there, nearest first.
     fn writers<'s>(&'s self, at: &'s At) -> impl Iterator<Item = &'s String> + 's {
-        at.places().flat_map(move |(place, has_below)| {
+        let ups = at.ups().map(|up| up.as_os_str().as_bytes()).filter(|up| self.dirs.contains(*up));
+        let ups = ups.filter_map(|up| self.at.get(up));
+        let around = at.places().flat_map(move |(place, has_below)| {
             let bytes = place.as_os_str().as_bytes();
             let above = place.ancestors().map(|above| above.as_os_str().as_bytes());
             let above = above.filter(move |above| above.len() == bytes.len() || !self.alone.contains(*above));
@@ -5729,6 +5737,7 @@ impl Writes<'_> {
             // The bytes of a path that only begins as this one does sort among those below it.
             let below = below.filter(move |(one, _)| one.len() > bytes.len() && one[bytes.len()] == b'/');
             above.chain(below.map(|(_, by)| by))
-        })
+        });
+        around.chain(ups)
     }
 }
