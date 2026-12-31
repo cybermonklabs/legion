@@ -4,6 +4,7 @@
 
 `envoy-infra buckets` manages the operator-provisioned key-value buckets listed in `bus.CopiedBuckets`.
 For a replacement, the writer hold covers every `envoy-listener` in the deployment and every `envoy-dispatch` when the replacement includes `envoy_ci_state`.
+The `check` command looks for the same writers before a restore.
 `create` can run while writers serve because it makes only absent buckets.
 
 See [first deployment, replacement and restore](#first-deployment-replacement-and-restore) for

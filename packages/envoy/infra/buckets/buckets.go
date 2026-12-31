@@ -118,7 +118,7 @@ check nothing:
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
-  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create)
+  --bucket NAME        an operator-managed bucket to act on, repeatable (default: every one, for create)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
 
 create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since

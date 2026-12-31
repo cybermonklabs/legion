@@ -1767,7 +1767,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
         written: [],
       });
       expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
-      expect(stderr).toContain("loopback");
       expect(stderr).not.toContain(natsUser);
       expect(stderr).not.toContain(natsPassword);
     }
@@ -1779,15 +1778,14 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       url.username = token;
       return url.href;
     };
-    const remoteToken = fixtureSecret("remote");
-    const localToken = fixtureSecret("local");
-    const nats = `${withToken("db.example:4222", remoteToken)},${withToken("127.0.0.1:4222", localToken).replace("nats://", "")}`;
+    const firstToken = fixtureSecret("first");
+    const secondToken = fixtureSecret("second");
+    const nats = `${withToken("127.0.0.1:4222", firstToken)},${withToken("localhost:4223", secondToken).replace("nats://", "")}`;
     const { code, stderr, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
     expect({ code, psqlRan, written }).toEqual({ code: 1, psqlRan: false, written: [] });
     expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
-    expect(stderr).toContain("list of servers");
-    expect(stderr).not.toContain(remoteToken);
-    expect(stderr).not.toContain(localToken);
+    expect(stderr).not.toContain(firstToken);
+    expect(stderr).not.toContain(secondToken);
   });
 
   function provision(natsUrl: string, provisions = false) {

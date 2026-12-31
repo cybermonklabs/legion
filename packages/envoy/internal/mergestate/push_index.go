@@ -36,7 +36,7 @@ type pushIndex struct {
 }
 
 // WatchPushes follows the merge-state bucket for base pushes until ctx ends.
-func (l *Listener) WatchPushes(ctx context.Context, client Watched) {
+func (l *Listener) WatchPushes(ctx context.Context, client Watched, opts ...kvwatch.Option) {
 	wait := watchFirstRetry
 	for ctx.Err() == nil {
 		changed := client.ConnectionChanged()
@@ -44,12 +44,14 @@ func (l *Listener) WatchPushes(ctx context.Context, client Watched) {
 		if conn != nil && js != nil && conn.IsConnected() {
 			kv, err := bus.OpenKeyValue(ctx, conn, js, bus.MergeStateBucket)
 			if err == nil {
-				l.followPushIndex(ctx, kv, conn, changed)
+				err = l.followPushIndex(ctx, kv, conn, changed, opts)
+			}
+			if err == nil {
 				wait = watchFirstRetry
 				continue
 			}
 			if ctx.Err() == nil {
-				l.log().Warn("merge-state push index could not open the bucket", "error", err, "retry_in", wait)
+				l.log().Warn("merge-state push index could not follow the bucket", "error", err, "retry_in", wait)
 			}
 		}
 		retry := time.NewTimer(wait)
@@ -64,9 +66,10 @@ func (l *Listener) WatchPushes(ctx context.Context, client Watched) {
 	}
 }
 
-func (l *Listener) followPushIndex(ctx context.Context, kv bus.KeyValue, conn *nats.Conn, changed <-chan struct{}) {
+func (l *Listener) followPushIndex(ctx context.Context, kv bus.KeyValue, conn *nats.Conn, changed <-chan struct{}, opts []kvwatch.Option) error {
 	i := &pushIndex{conn: conn, changed: changed, refill: make(chan struct{})}
-	i.watcher = kvwatch.New("merge-state push index", kv, i, kvwatch.WithLogger(l.log()))
+	options := append([]kvwatch.Option{kvwatch.WithLogger(l.log())}, opts...)
+	i.watcher = kvwatch.New("merge-state push index", kv, i, options...)
 	l.pushes.Store(i)
 	i.watcher.Start()
 	defer func() {
@@ -81,14 +84,14 @@ func (l *Listener) followPushIndex(ctx context.Context, kv bus.KeyValue, conn *n
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-changed:
-			return
+			return nil
 		case <-i.refill:
-			return
+			return nil
 		case <-repair.C:
 			if i.watcher.NeedsRead() {
-				return
+				return errWatchEnded
 			}
 		}
 	}
