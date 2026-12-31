@@ -115,10 +115,10 @@ export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
  *  `issue-create`. Default mints omit `p0`, `settings` and `issue-create`, leaving `person` and
  *  `approve` for a browser. `read` is a mark on the token and not a scope a credential acts under,
  *  so no act records it.
- *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
- *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
- *  step records, its plans and its role-holder publications, so no act records it either, and
- *  no personal token can hold it. */
+ *  `GET /api/v1/whoami` and `GET /api/v2/me` also name `legion-status` for a Legion daemon's own
+ *  broker token, which holds it alone: it proves that token for the daemon's step records, its
+ *  plans and its role-holder publications, so no act records it either, and no personal token can
+ *  hold it. */
 export const DISPATCH_TOKEN_SCOPES = [
   "person",
   "approve",
