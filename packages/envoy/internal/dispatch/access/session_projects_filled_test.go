@@ -118,7 +118,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 }
 
-func TestARosterIsReadThroughTheIndexesThatCompareIDsByTheirBytes(t *testing.T) {
+func TestARosterIsReadThroughTheIndexOfEachTable(t *testing.T) {
 	ctx := t.Context()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
@@ -128,12 +128,12 @@ func TestARosterIsReadThroughTheIndexesThatCompareIDsByTheirBytes(t *testing.T) 
 	keys := explaintest.NewIndexKeys(database.Pool)
 	const seqScanOff = "set local enable_seqscan = off"
 	plans := map[string]json.RawMessage{
-		"a fresh plan": explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, RosterSessionsSQL, []string{seqScanOff}, []string{"ses_one", "ses_two"}, viewer),
+		"a fresh plan": explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, RosterSessionsSQL, []string{seqScanOff}, []string{"no-record-one", "no-record-two"}, viewer),
 		"a reused plan": explaintest.AnalyzedGenericPlan(t, ctx, database.Pool, "roster_sessions", RosterSessionsSQL,
-			[]string{"text[]", "jsonb"}, []string{"'{ses_one,ses_two}'", "'" + string(viewer) + "'"}, seqScanOff),
+			[]string{"text[]", "jsonb"}, []string{"'{no-record-one,no-record-two}'", "'" + string(viewer) + "'"}, seqScanOff),
 	}
 	for name, plan := range plans {
-		for _, index := range []string{"session_projects_session_bytes", "agent_sessions_id_bytes", "session_reached_projects_session_bytes"} {
+		for _, index := range []string{"session_projects_session_bytes", "agent_sessions_id_bytes", "session_reached_projects_session_bytes", "session_owners_pair"} {
 			keys.RequireIndexKeyed(t, plan, index, "under "+name+", the roster's visibility", explaintest.CondRequired)
 		}
 	}
