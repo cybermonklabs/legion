@@ -188,7 +188,11 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 //     <comment id>:role:<role>:<mode>:<attempt>, for a role of native.RoleMaxBytes, a mode of the
 //     longest (steer and aside, 5 bytes) and an attempt of the most digits an int holds (19). The
 //     key of a message's delivery, <message id>:<mode> (model.MessageIdempotencyKey), and that of
-//     an outbox event's copy, its envelope id, are shorter.
+//     an outbox event's copy, its envelope id, are shorter. This bound is above the 2704 bytes of a
+//     btree entry, and may be: no index holds a dedupe key. The settle of a delivery writes none,
+//     and outbox_role_copy_expiries, where the expiry of an outbox event's copy records it, holds
+//     it in no index (TestNoIndexHoldsAKeptNoticesDedupeKey), so a key within the bound is never
+//     refused for its length (SQLSTATE 54000).
 //
 // TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints holds both bounds to those mints. A
 // notice within the bounds can still name a role whose index entry is longer than PostgreSQL

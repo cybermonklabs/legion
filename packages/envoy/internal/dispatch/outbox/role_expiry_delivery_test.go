@@ -1204,6 +1204,56 @@ func TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints(t *testing.T) 
 	}
 }
 
+// A kept notice's dedupe key may be longer than a btree entry holds (keptDedupeKeyMaxBytes is
+// above 2704 bytes), since no index holds one. Of the tables with a dedupe_key column, which
+// outbox_role_copy_expiries is, where the expiry of an outbox event's copy records the notice's
+// key, no index names the column, and a row whose key is random text of the bound's length is
+// stored. Each such table's indexes are listed, so a listing that reads no index fails, as does an
+// index that names the column, or PostgreSQL's refusal of a key of the bound (SQLSTATE 54000).
+func TestNoIndexHoldsAKeptNoticesDedupeKey(t *testing.T) {
+	rig := newRoleRig(t)
+	ctx := context.Background()
+	rows, err := rig.database.Pool.Query(ctx, `
+		select c.table_name, coalesce(string_agg(pg_get_indexdef(i.indexrelid), '; '), '')
+		from information_schema.columns c
+		left join pg_index i on i.indrelid = format('%I.%I', c.table_schema, c.table_name)::regclass
+		where c.table_schema = 'public' and c.column_name = 'dedupe_key'
+		group by c.table_name order by c.table_name`)
+	if err != nil {
+		t.Fatalf("list the indexes of the tables with a dedupe_key column: %v", err)
+	}
+	defer rows.Close()
+	indexes := map[string]string{}
+	for rows.Next() {
+		var table, definitions string
+		if err := rows.Scan(&table, &definitions); err != nil {
+			t.Fatalf("read the indexes of a table with a dedupe_key column: %v", err)
+		}
+		indexes[table] = definitions
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list the indexes of the tables with a dedupe_key column: %v", err)
+	}
+	if _, listed := indexes["outbox_role_copy_expiries"]; !listed {
+		t.Fatalf("the tables with a dedupe_key column are %v, want outbox_role_copy_expiries among them", indexes)
+	}
+	for table, definitions := range indexes {
+		if definitions == "" {
+			t.Errorf("table %s lists no index, want its key's index at least: the listing does not read its indexes", table)
+		}
+		if strings.Contains(definitions, "dedupe_key") {
+			t.Errorf("an index of table %s names its dedupe key: %s", table, definitions)
+		}
+	}
+	key := bus.PublishDedupePrefix + incompressible(t, keptDedupeKeyMaxBytes-len(bus.PublishDedupePrefix))
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
+		values (1, 'kept-delivery-longest-key', 1, 1, $1, now(), now())
+	`, key); err != nil {
+		t.Fatalf("store a dedupe key of %d bytes of random text: %v", len(key), err)
+	}
+}
+
 // A listener of another release can write an expiry notice's keep_for empty, null or as no string,
 // though this release's encoding omits an empty one and writes a string. Only a notice that holds
 // no keep_for was kept for the listener's default window of one hour: an empty, a null, or a
