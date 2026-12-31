@@ -151,16 +151,16 @@ async function executeWrite(
         201
       );
     }
-    if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-      return new Response("[]", { headers: { "Content-Type": "application/json" } });
+    if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+      return response({ items: [], total: 0, limit: 200, offset: 0 });
     }
     if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
       return response([]);
     }
-    if (target.pathname === "/api/v1/markdown/round-trip" && method === "POST") {
+    if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
       return response({ markdown: body.markdown });
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -179,7 +179,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/messages" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/messages" && method === "POST") {
       return response(withAdvice({ id: "message-1", issue_key: "DSP-42" }, advice));
     }
     if (target.pathname === "/api/v1/issues/DSP-42/comments" && method === "POST") {
@@ -197,7 +197,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/projects/DSP/artifacts" && method === "POST") {
+    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -232,7 +232,7 @@ async function executeWrite(
         versions: [],
       });
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/comments" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/comments" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -246,7 +246,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/asks" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/asks" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -259,7 +259,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/asks" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/asks" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -1056,8 +1056,8 @@ describe("the related-item check", () => {
             }),
           });
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return response([]);
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };
@@ -1407,6 +1407,26 @@ describe("dispatch_doc_edit's ask block checks", () => {
   });
 });
 
+test("dispatch_doc_edit names the answered ask whose decided words come back", async () => {
+  const result = await executeWrite(
+    "dispatch_doc_edit",
+    { issue: "DSP-42", artifact: "spec", ops: [{ op: "replace", find: "carries", with: "moves" }] },
+    advice({
+      answered_asks_reverting: [
+        {
+          id: "01234567-0000-4000-8000-000000000042",
+          question: "Which train carries the parcels?",
+        },
+      ],
+    })
+  );
+
+  expect(result.text).toEndWith(
+    'This edit changed what the answered ask 01234567-0000-4000-8000-000000000042 asks: "Which train carries the parcels?". ' +
+      "Dispatch writes back what the person answered when the document next settles, so this change does not last. A different question needs a new ask."
+  );
+});
+
 describe("a document write that superseded a person's approval", () => {
   const stored =
     "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no ask block in it decided since.";
@@ -1544,10 +1564,10 @@ describe("a document write that superseded a person's approval", () => {
         if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
           return response([plan]);
         }
-        if (target.pathname === "/api/v1/markdown/round-trip" && method === "POST") {
+        if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "POST") {
+        if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
           return response(withAdvice({ artifact: plan, version: { number: 2 } }, staled));
         }
         if (target.pathname === "/api/v1/artifacts/artifact-43/edits" && method === "POST") {
@@ -1555,8 +1575,8 @@ describe("a document write that superseded a person's approval", () => {
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return new Response("[]", { headers: { "Content-Type": "application/json" } });
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };
@@ -1693,12 +1713,12 @@ describe("a document write that superseded a person's approval", () => {
         ) {
           return response(projectPlan);
         }
-        if (target.pathname === "/api/v1/markdown/round-trip" && method === "POST") {
+        if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
         if (
-          (target.pathname === "/api/v1/issues/DSP-42/artifacts" ||
-            target.pathname === "/api/v1/projects/DSP/artifacts") &&
+          (target.pathname === "/api/v2/issues/DSP-42/artifacts" ||
+            target.pathname === "/api/v2/projects/DSP/artifacts") &&
           method === "POST"
         ) {
           return response(withAdvice({ artifact: document, version: { number: 2 } }, staled));
@@ -1708,8 +1728,8 @@ describe("a document write that superseded a person's approval", () => {
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return new Response("[]", { headers: { "Content-Type": "application/json" } });
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };

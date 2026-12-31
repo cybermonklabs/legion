@@ -3,8 +3,8 @@
 `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
 The deadline is each package's own, and the time that its test binary waits for slots of [the test connection budget](the-test-connection-budget.md) counts against it.
 
-The tests of `packages/envoy/internal/dispatch/api` are in 17 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
-`access`, `asks`, `checks`, `conversations`, `delivery`, `documents`, `github`, `going`, `graph`, `inbox`, `issues`, `legion`, `plain`, `rest`, `roundtrips`, `routes` and `search`.
+The tests of `packages/envoy/internal/dispatch/api` are in 18 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
+`access`, `asks`, `checks`, `conversations`, `delivery`, `dependencies`, `documents`, `github`, `going`, `graph`, `inbox`, `issues`, `legion`, `plain`, `rest`, `roundtrips`, `routes` and `search`.
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
 
@@ -21,7 +21,7 @@ A Legion issue pod does not run any of these packages whole: the shared issue pr
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
-Each of these shards has a 300-second deadline, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
+Each of these shards has a 300-second deadline, or 60 seconds in `dependencies`, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
 the source-guard tests (`source_guards_test`, in `issues`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issues`), run by name as targets of their own.
 `docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
@@ -127,7 +127,7 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 To run the store's Go tests with the same targets as CI, use the remote runner for all 30 shards and the separate `go_test_part` targets listed below.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
-Each target starts its own PostgreSQL server.
+Each target starts its own PostgreSQL server, except `store_calibration_test`, which needs none.
 `store_builtin_ranker_test` runs a plain build on PostgreSQL 17; `store_down_files_1_test` to `store_down_files_6_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
 The other targets run under the race detector on PostgreSQL 18.
 To rerun a test in a separate part, use that part's Bazel label.
@@ -150,7 +150,7 @@ Set `owner` to the login or team responsible for the run.
     shard=$((shard + 1))
   done
   for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
-    store_table_classes_test store_generated_sql_test store_reads_rest_on_test store_issue_policy_test; do
+    store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done

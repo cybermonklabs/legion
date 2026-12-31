@@ -10,6 +10,7 @@ import type {
 } from "@legion/contracts";
 import { uploadStoredName } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
+import type { BunFile } from "bun";
 import { commandName } from "../dispatch-command";
 import {
   type AsOfRead,
@@ -18,7 +19,7 @@ import {
   type DocumentArtifact,
 } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
-import { readPictureHead } from "../dispatch-pictures";
+import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
@@ -83,7 +84,7 @@ import {
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
-import { newestVersion, readUploadedFile } from "./uploaded-file";
+import { leavesOutVersion, newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
 
 const BLOCK_OPENING_CHARS = 60;
 
@@ -343,10 +344,10 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (artifact.versions === undefined && kind === "doc" && version !== undefined) {
+  if (version !== undefined && leavesOutVersion(artifact, version)) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
-  const versions = artifact.versions ?? [];
+  const versions = versionsOf(artifact) ?? [];
   const probed =
     version !== undefined
       ? versions.find((entry) => entry.number === version)
@@ -357,7 +358,7 @@ export async function docReadCommand(
   if (kind === "file" || kind === "image" || storedAsBytes) {
     return readUploadedFile(
       client,
-      artifact.versions === undefined ? await client.getArtifact(artifact.id, cut) : artifact,
+      "versions" in artifact ? artifact : await client.getArtifact(artifact.id, cut),
       resolved.owner.kind === "project"
         ? {
             project: artifact.project,
@@ -579,14 +580,15 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     })
     .catch((error: unknown) => Promise.reject(refusalWithCode(error)));
   const gaps = result.coverage ?? [];
+  const blocksAdvised = resolved.issue?.conversation_nodes !== true;
   const coverageLines = result.coverage_unread
     ? [
-        `Coverage of ${resolved.artifact.name}: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.`,
+        `Coverage of ${resolved.artifact.name}: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. ${blocksAdvised ? "Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : "Read the coverage again with dispatch read --issue."}`,
       ]
     : gaps.length === 0
       ? []
       : [
-          `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${gap}.`).join(" ")} Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.`,
+          `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${gap}.`).join(" ")}${blocksAdvised ? " Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : ""}`,
         ];
   const trailing = [...approvalFormLines(result, resolved.artifact.name), ...coverageLines];
   if (result.ask === null) {
@@ -708,6 +710,23 @@ const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
   image: "a picture",
 };
 
+async function fileCapRefusal(
+  client: () => DispatchClient,
+  file: BunFile
+): Promise<DispatchServiceError | undefined> {
+  const stats = await file.stat().catch(() => undefined);
+  if (stats === undefined || !stats.isFile() || stats.size <= PICTURE_UPLOAD_MAX_BYTES) {
+    return undefined;
+  }
+  try {
+    const { file_bytes: cap, file_too_large: words } = await client().limits();
+    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    return new DispatchServiceError("CAP_EXCEEDED", 413, words);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
   const given = optionalNumber(args, "delete_count");
@@ -728,6 +747,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
+  const askOnce = () => newClient(askOnceWithin(DRY_RUN_DEADLINE_MS));
   const check = artifactTextCheck({
     tool: input.tool,
     name,
@@ -735,11 +755,15 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     bytes: documentBytes,
     force,
     textClient: () => client,
-    fileClient: () => newClient(askOnceWithin(DRY_RUN_DEADLINE_MS)),
+    fileClient: askOnce,
   });
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
+  if (file !== undefined && documentBytes === undefined) {
+    const refusal = await fileCapRefusal(askOnce, file);
+    if (refusal !== undefined) throw refusal;
+  }
   const held =
     (path !== undefined || !blank) &&
     (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
@@ -758,7 +782,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     );
     throw new ToolInputError(input.tool, [
       artifactNameExistsProblem(
-        held.versions === undefined ? await client.getArtifact(held.id) : held,
+        "versions" in held ? held : await client.getArtifact(held.id),
         artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
         kind
       ),
@@ -797,7 +821,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       text: [
         path === undefined && content === undefined
           ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
-          : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
+          : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind as Artifact["kind"]]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
         ...reordered,
         ...adviceLines,
       ].join("\n"),
@@ -829,16 +853,18 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
   const path = optionalString(args, "path");
   let bytes: Uint8Array | undefined;
   if (content === undefined && path !== undefined) {
+    const file = uploadedFile(cwd, path, optionalString(args, "name"));
     try {
-      bytes = await documentFileBytes(
-        uploadedFile(cwd, path, optionalString(args, "name")),
-        uploadBytes
-      );
+      bytes = await documentFileBytes(file, uploadBytes);
     } catch (error) {
       return {
         kind: "refused",
         refusal: error instanceof Error ? error : new Error(messageFor(error)),
       };
+    }
+    if (bytes === undefined) {
+      const refusal = await fileCapRefusal(client, file);
+      if (refusal !== undefined) return { kind: "refused", refusal };
     }
   }
   const check = artifactTextCheck({

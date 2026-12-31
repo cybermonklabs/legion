@@ -11,11 +11,10 @@ A condition that no text meets can leave an operator query with no match, althou
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
 The separate `/api/v1/search/results` path makes a build older than that route refuse a search narrowed by more than `project` rather than silently return unnarrowed results during a rolling release; a build that serves the route but predates the `kind` filter still drops `kind`.
 
-Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that had their whole half of the time and reach that bound, or that an administrator cancels.
-Their search records do not distinguish that timed-out retry from a retry that found nothing.
-A search by an author runs its capped count before each read, in all of the time left, and its broadened read then has half of the time that was left before that count, or what the count left, if that is less.
-Where a count runs out of time, or a broadened read that had less than its half does, the search times out, because the first, empty answer would hide items that the search may hold.
-A keywords-only search then ends in a 503; a full search runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
+The broadened read has all of the time that the first read left.
+Where it runs out of time, or an administrator cancels it, the search times out, because the first, empty answer would hide items that the search may hold.
+A search that runs on keywords alone then ends in a 503; one whose meaning half ran too runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
+A search by an author runs its capped count before each read, in the same time, and times out in the same way where a count runs out.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
 In the joined meaning statement, a project-label test on an ask window can make the planner reread windows for each candidate.
@@ -49,7 +48,7 @@ A comment or document meaning arm over `embeddings` would have to scan its kind'
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 
-A search of the present finds an uploaded text file of an issue or a project by the words of the first 1 MiB of its latest version, and not by its name, where `DISPATCH_FILE_SEARCH` lets the file into the search table.
+Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 1 MiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
 At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
@@ -70,8 +69,6 @@ set statement_timeout = 0;
 insert into file_text_search_owed (artifact_id)
 select artifact_id from file_text where state = 'text'
 on conflict (artifact_id) do nothing;
-
-select pg_notify('dispatch_events', '');
 
 insert into search_items_queue (kind, item_id)
 select 'issue', key from issues
@@ -136,7 +133,7 @@ Keep each `offset 0` of the search statements.
 Without the one in the count's test of a hit, the planner can read `search_items` whole once the meaning arms make the hits look many.
 Without those around a hit's text, PostgreSQL copies the expression into each place that names the text and runs each copy.
 Without those in the near-copy and related-item matches, it reads a small project's rows once and tests each against each word, and every test decompresses the row's whole vector.
-Keep the rescore (`searchBM25RescoreDepth`) below pg_textsearch 1.7.0: a repack of `search_items` removes the HOT-chain defect that can corrupt multi-word index scores only until the next `bm25` build over rows that have such chains.
+Keep the rescore (`SearchBM25RescoreDepth`) below pg_textsearch 1.7.0: a repack of `search_items` removes the HOT-chain defect that can corrupt multi-word index scores only until the next `bm25` build over rows that have such chains.
 Measure from 1.7.0 on whether it is still needed.
 Rescoring cannot recover a candidate that an incorrect index score leaves outside the scan's limit.
 On production, a rescore of the first 20 answered the reference top 10 in 516 of 519 lists, as a rescore of 50 did, and took 0.64 s at the median against 1.00 s; with no rescore, 513 lists were right.
@@ -155,6 +152,17 @@ A name, the stored one and the one a query types, reads each `-`, `_`, `.` and `
 The same holds for a number inside a key, which the parser reads as a signed number: the vector of `SRCH-1042 follow-up` holds `-1042`, and its name the word `1042`, so `1042` finds that title.
 A title can therefore hold every word of a name query while its item's vector holds none, so the BM25 title scans ask for no query word in the vector, and the built-in read takes such a row in a second arm, for its title list alone.
 That arm runs in each search with a word to rank by whose kinds include issues or documents, reads every row of those kinds, since no index holds the names' words, and tests the name before the vector: on a scratch database of 30,293 issues, 61,250 documents and 1.4 million items, testing the out-of-line vector first cost about 172,000 buffers and 690 ms a search, and the name first 13,000 to 65,000 buffers.
+A document's stored name leaves out the ending of its file name (`store.SearchNameOfDocument`), so for documents alone the title scans read each word of the query without an ending `.md` or `.markdown` (`store.SearchDocumentNameWords`).
+Every other ending stays a word of the query, so `go.mod` and `package.json` keep their meaning, and a search for the full file name of a document with another ending, such as `notes.txt`, does not find it by its name, since its stored name leaves that ending out too.
+A query for `runbook.md` can also list `runbook.txt` by its name, which holds the words typed.
+A document's vector holds its text alone, so a quoted name meets its quotes in the document's own name, set before that vector where the two fit under PostgreSQL's limit on a vector's size as read, not as stored.
+The name, and the name without its ending where that ending is `.md` or `.markdown`, are each followed by a gap of places that no query word fills, so a phrase meets the name's words only in their own order and never runs from the name into the text.
+Write a quoted name as the document writes it, since `"lq73_reindex_playbook.md"` meets no name written with dashes, and `"notes"` meets no name `notes.txt`, which `notes` finds.
+PostgreSQL's parser can read a file name's `.md` as a word of its own, after punctuation or after a word with a non-ASCII letter, as in `Plan (v2).md` and `résumé.md`; a search in quotes, with no `OR` and no `-word`, still leaves that ending out of the name it asks for.
+A quoted name that a document's name meets is a match as written, so the search does not broaden, and lists only the items that meet the quotes.
+A search for a document's file name finds that document, with or without quotes.
+An issue's title is scored with the query's `md`, so an issue whose title writes the file name can come before the document.
+A name made only of stop words, as `about.md`, finds no title; a name with a dash after a space, as `Release plan - December.md`, reads its last part as a word to leave out; a further word that the name does not hold, quoted or not, a path before the name, a line number after it, as `lq73-reindex-playbook.md:12`, an ending outside the quotes, as `"Copy (1)".md`, two file names joined by `OR`, a name whose `.md` the parser reads as a word of its own in a search that writes `OR` or a `-word`, a search at a past time, the built-in ranker and a name that more than 100 documents hold may still miss the document by its name.
 Stored word counts can spare a long candidate the parse of its whole text when it is scored.
 Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
 The literal query and scan settings also avoid pg_textsearch plans that return nonmatches at score zero or sort on one constant score.
@@ -186,7 +194,7 @@ It also keeps recording issues' inputs, because until a run records an issue's n
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
 Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
-An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again after a failed one.
+An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again about ten minutes after one that failed or that skipped an item whose lock another session held.
 A restart of a `worker` process that does not hold the queue starts no repair pass.
 Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
@@ -202,7 +210,8 @@ No process embeds queued items until then, and a fill that is cut starts over, s
 The fill takes its table locks before its first read, so that its snapshot holds what a transaction that had one of those tables locked exclusively has committed.
 An ordinary write that commits after the snapshot leaves a mark, which the worker applies after the fill.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
-A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings` and `search_upkeep_embedding_rows`, which both repeat them.
+A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which all repeat them.
+The triggers `search_upkeep_embeddings_truncate` and `search_coverage_embeddings_truncate` list the kinds, so that migration replaces them too: after a truncate, a kind that they leave out is counted wrong until the next recount.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
 Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
@@ -251,26 +260,113 @@ Coverage fold and recount take one transaction-scoped lock, so a fold cannot add
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
 
+### Preparing the permanent search-upkeep switch
+
+Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
+Every serving process and the oldest permitted rollback release must hold those changes.
+Confirm completed activation and refill before recording historical activation.
+
+`20261230225000_embedding_window_restore` replaces the function that writes windows, so that a text that returns gets its current text, hash and block IDs back in the vector's row.
+It repairs later writes alone.
+The windows that were stale before it are repaired once, by the block-index worker, from the progress and the list of owners that `20261230225200_embedding_window_membership_repair` creates.
+That repair starts when search upkeep is active and every transaction that was open after the migration has ended, except index builds and compaction steps, which write no row.
+It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
+Ordinary indexing goes first in each round.
+While the repair writes the windows of one owner, it holds the lock of that owner's issue, so a save of any document, comment, message or ask of that issue waits.
+A document that belongs to no issue has a lock of its own.
+A window whose text and first block are unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
+
+An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.
+The worker tries it again, every 30 seconds while it settles none.
+
+Some documents cannot be repaired from what they store at that moment:
+
+- The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks; or it has no stored state, and its index is behind.
+  The repair asks for no index of such a document: ordinary indexing would give it no blocks, and its windows would go.
+
+- The stored text of the latest version does not parse, or a block of its index is not found in it.
+
+- The index is behind, and ordinary indexing refuses the document: its live text is not the latest version, and no settlement will bring it into one.
+
+- A retired document has blocks, but no row says of which version.
+
+- A block of the latest version has no ID in the live text or in the index, and the index is of that version or the document is retired.
+
+The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
+A later edit of such a document writes its windows as usual.
+Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
+
+`20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
+Never delete that record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
+The older trigger functions and their probe still behave as before; the record alone does not stop them.
+
+A rollback of the application image needs no schema downgrade.
+The down files of the record and of the window writer refuse once the record exists.
+Before the activation, undo the record's migration before the window writer's.
+Remove the repair's tables only after every process that uses them has stopped.
+
+Before a later deployment changes the probe, record the version of the window writer's migration and the database time after its commit.
+From a fresh connection that can read every session, confirm that no serving transaction started before that time remains, that no prepared transaction remains, and that no session in a transaction hides its start.
+A call that was already open can still run the earlier function body, so neither the migration's time nor a completed window marker replaces this check.
+
+The deployment that changes the probe does not wait for the end of the repair of the stale windows: the repair goes on after it, and a window that the repair has not reached keeps its vector or its place in the queue.
+
+The repair has ended once `completed_at is not null` in `embedding_window_membership_repair`.
+The schema allows it only when the earlier transactions have ended, all owners are listed and none is left without a reason.
+Then read which owners kept their old block IDs, by reason:
+
+```sql
+select reason, kind, count(*), min(id::text) as example
+from embedding_window_membership_owed
+group by reason, kind
+order by count(*) desc;
+```
+
+A row with no reason is an owner that the repair still tries.
+Ordinary indexing does not touch this list, so it can hold documents that were edited since and are right again: each count is an upper limit.
+
 ### Meaning search by project
 
 `DISPATCH_MEANING_VECTOR_ARMS` turns on reads alone: the copies in `meaning_vectors`, their repairs, the graph builds and the prewarm run either way, so that the graphs are ready before a search needs them.
 Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
 Until the fill is done, a search reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
 With the setting on, a search of the present finds comments and documents by meaning too; a search at a past time still finds them by their words alone.
+The header `Dispatch-Meaning-Vector-Arms: on` does for its own search, of the present or at a past time, what the setting does for every search.
+The related-item check does not read the header.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
 Where the fill's record cannot be read, a search leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.
+
+A search filtered by status, author or a written time reads the issues, asks and messages of a large project from the items that the filter keeps, and not from the project's vectors.
+It lists those items first and then ranks exactly their vectors, because a walk tests every near vector that the filter drops, and where it ends short of its depth the arm reads every vector of the project after it.
+The list stops at a bound, and past it the arm drops what it listed and does what a search without a filter does: it walks the project's graph, or reads every vector where the project has none.
+The bound follows from the walk that the list replaces (`meaningWalkBreakEvenVectors`), so change the walk's depth and not the bound; the measured cost behind it is in [the store's rules for reading the vectors](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#how-a-search-reads-the-vectors).
+Of a project's M vectors of a kind, n pass the filter, and a walk that hands up L rows tests about L × M / n vectors.
+A vector read by its item costs about as much as three that a walk tests (`meaningKeptVectorWalkRows`), so a read of the n costs what the walk costs where n is the square root of L × M / 3.
+A walk also stops testing after 20,000 vectors, so where fewer than L × M / 20,000 pass, it ends short and the full read follows: the bound is the larger of the two.
+Both terms take a filter to have nothing to do with the query, and a wrong bound costs time and, while the graphs are warm, no result that the search has without the list: the read by the items is exact, and past the bound the arm makes the approximate walk that it makes without the list.
+The bound counts vectors and not items, because each window of a long ask or message has a vector of its own: the list stops at one item past the bound, and the read of its vectors at one vector past it.
+A project without a partition, as each private one is, has its vectors counted only up to one past the exact bound of their kind (`ExactBound`), so its lists stop at a lower bound than their real number would give.
+
+Each list, and the count of the comments and documents that a filter keeps, starts from the searched projects and visits no item of another one, so neither a search's time nor the `filtered_pass` step in its record grows with a project that its reader may not see.
+Issues of a status or a span of dates are listed from the project's rows of `issues`, because `search_items` holds the time an issue was made and not its last change.
+No index holds that change, so a filter of dates alone reads the row of each issue of the project.
+An author's issues, and all asks and messages, are listed from `search_items`, whose worker is to follow 95 of 100 writes within 2 seconds (`SearchItemsQueueBatchTarget`), so such a search can miss a newer one, and nothing marks it.
+Three things keep PostgreSQL from planning a read of every project's rows: a list and a count run without sequential scans and merge joins (`meaningListSettings`), they take a column of each issue that no index holds (`meaningListedIssueFromHeap`), because the indexes of all projects' issues hold the status too, and they read an author's or a date's items by a range over the columns of the project's index (`meaningItemsOfAuthor`, `meaningItemsWritten`), because other indexes of `search_items` start with the kind.
+A list that tests an author or dates and also a status starts from the author's items, or from the asks or messages of those dates, if they are no more than the bound.
+Otherwise it looks up the items of the project's issues in that status, one issue after another, until it is past the bound, so at most it looks up each such issue once.
+A list that passes its bound, runs out of its time or finds one of its indexes still being built marks nothing, because the walk and the full read follow it.
 
 `degraded: meaning_partial` says that a search left out part of its meaning half, so an item that shares no word with the query can be missing.
 A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
 The cause says which part, and where several apply, the first in this order is named:
 
-- `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility.
+- `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility, or moved while the search ran and it had lost the connection that holds them in place.
 
 - `graph_cold`: a graph is not recorded as read into shared buffers, as after a restart of the database or a rebuild of the graph, until a pass of the prewarm has read it.
   An issue, ask or message graph in that state is still walked, so for those the cause says that the time for such walks ran out first.
 
-- `reach_failed`: the search could not read which vectors it can reach, or whether the fill is done.
+- `reach_failed`: the search could not read which vectors it can reach, whether they moved while it ran, or whether the fill is done.
 
 - `graph_held`: a rebuild swapped in a new comment or document graph while the search read the old one.
 
@@ -293,7 +389,7 @@ A helper that gets no connection within 5 ms stays out, so where the pool is ful
 
 A search of the present that a caller waits on gives its query embedding `searchEmbedBudget`, or until its keyword read answers where that is later, and then answers by keywords marked `degraded: embedder_unavailable`.
 The answerer's search has no such budget.
-A search at a past time has none either: it embeds before its statement.
+A search at a past time has none either: the statement of its page waits for the embedding.
 
 Each query embedding sends two calls to the model service at once and takes the first answer, so that one slow call does not decide how long the search waits.
 So query calls take twice the quota that their number suggests.
@@ -357,29 +453,29 @@ Hash operations use `work_mem` times `hash_mem_multiplier` (2 by default); pgvec
 The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
-With `DISPATCH_MEANING_VECTOR_ARMS` off, a search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
-With the setting off it also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
+With `DISPATCH_MEANING_VECTOR_ARMS` off and without its header, a search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
+Such a search also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
+That statement alone runs with a `work_mem` of 64 MB (`searchWordsMemory`): with less, the bitmap of the texts that hold a common word keeps whole pages, and PostgreSQL tests every text on them again.
 The page's statement takes that ranking as a parameter, and builds an issue only when its own rank, or that of a text on it, can reach the page.
+It reads the ranks of the issues from one `jsonb` object, because PostgreSQL expects one row from the ranked words and would compare each of them with each issue.
 The ranking reads every matching document with its project, so for a document only its issue waits for the rank.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
 Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.
-A search that names a project its reader may not see searches by keywords alone, so that neither the wait for an embedding nor a comparison of embedded texts tells that the project exists.
-At a past time its time does not tell how many texts the project holds either.
-At the present its time still grows with the number of the project's texts that match the words, because the search counts and ranks them before it drops them.
+A search that names only projects its reader may not see answers as one of a project that does not exist, before it runs any step of the search, so that its time tells nothing of the project.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
-With the setting on, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
+With the setting on or its header sent, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
 In a search of the present, a walk of a graph of `embeddings` that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
 On the graphs of `meaning_vectors`, a search of either time makes that check for issues, asks and messages, and keeps a short walk's rows for comments and documents.
 A search at a past time that reads `embeddings` needs no such check, because it walks no graph of `embeddings`.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
-Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh` ([Measuring search on a corpus database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#measuring-search-on-a-corpus-database)).
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh`.
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
@@ -421,10 +517,12 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
-Once any project is private, the record of a search that names no project filter, a search from the page of a project or an issue among them, is listed only to whoever sees every project and to the one who made it, because the search ran over every project; a restricted member gets no such record.
+Once any project is private, the record of a search that names no project filter, a search from the page of a project or an issue among them, is listed only to whoever sees every project and to the one who made it, because the search ran over every project.
+A restricted member gets no record of a search that names neither a project filter nor the project of a page, and of a search from the page of a project only their own, where they see that project.
 For a person at their own sign-in, the one who made it is the person, whichever of their credentials sent the search.
 For every other caller, whether or not its credential lists projects, it is only the session that searched, so an agent does not read what another agent of its person or its service searched.
-A record that holds no session, as each one that an earlier release stored, is no such caller's own, and a caller whose credential proves no session, such as a personal token or the shared agent token, has none of its own.
+For a delegated token, with which a daemon sends a request for a session, the session that searched is that session, not the daemon's, so the daemon does not read the words that the session searched for.
+A record that holds no session, as each one that an earlier release stored, is such a caller's own only where the record's caller is the caller's own session, and a caller whose credential proves no session, such as a personal token or the shared agent token, has none of its own.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
 Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
 `OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
@@ -455,12 +553,15 @@ They are zero where no such read ran, and name no kind and no project, because a
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
 A keyword search holds the count and the page too; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
-`searchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
+`SearchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
-When paging search records to a window's end, keep that end at least the search's duration plus `searchRecordStoreTimeout` before the read, because records are inserted after answers.
+When paging search records to a window's end, keep that end at least the search's duration plus `SearchRecordStoreTimeout` before the read, because records are inserted after answers.
 Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
+An opened hit of a search record that the caller may not list gets the same `404 SEARCH_RECORD_NOT_FOUND` as an id that no record has, so neither a `403` nor a `409` tells the caller that such a search exists or what it found.
+The hit's read also takes a search with no project filter, neither `project` nor `number_project`, when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that read an issue key directly still has to name only projects the caller sees, and a search that named a project its maker may no longer see still gets the `404`.
+A record does not say which personal token made it, so another personal token of the same person can also record a hit on that search; each hit is still checked against what that token may read now.
 
 ### Snippets
 
@@ -479,12 +580,13 @@ Forced creates and unforced creates share one near-copy read so the recorded ove
 Keep a nudge out of `title_matches`: released clients describe that member as a near copy the filer forced past.
 A forced create whose check does not answer records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
 A create that goes in because its refusal could not be recorded writes its row under the refusal's id, because that refusal's row can have committed unseen.
-Changes to the words that `pickRelatedTerms` picks for the near-copy check, to their weights, or to the scoring statement, require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore`: both came from a replay of the history that `packages/envoy/scripts/near-copy-replay.sh` exports, and no test repeats it.
+Changes to the words that `PickRelatedTerms` picks for the near-copy check, to their weights, or to the scoring statement, require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore`: both came from a replay of the history that `packages/envoy/scripts/near-copy-replay.sh` exports, and no test repeats it.
+What that script and `packages/envoy/scripts/related-recall.sh` export is production data: it is written with mode 600 and never committed.
 The lexemes of the project's own issue keys are left out of the scored terms so a spec is not refused for citing an issue it ruled out.
 The check reads an item that the search items worker has not taken yet from the item's own text, so it names every issue committed before it while the worker lags or is stopped.
 Plan its scoring statement for its values on every run: a prepared statement's generic plan knows neither the project nor how many terms were picked.
 The check reads the creator's access in its own snapshot, so an issue of a project that they lost after the create was admitted is no candidate.
-A keyed replay finds the issue in a stored `near_copy_check` note by the words before its key (`nearCopyCheckUnrecordedLead`), so a change of those words leaves the notes stored before it naming their issue to a caller who may no longer read it.
+A keyed replay finds the issue in a stored `near_copy_check` note by the words before its key (`NearCopyCheckUnrecordedLead`), so a change of those words leaves the notes stored before it naming their issue to a caller who may no longer read it.
 
 ### The related-item check
 

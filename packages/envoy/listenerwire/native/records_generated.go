@@ -170,10 +170,9 @@ const (
 // floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.
 var floorUnknownReasons = []FloorUnknownReason{FloorUnknownConsumerMissing, FloorUnknownExpired, FloorUnknownStreamReplaced, FloorUnknownUnreadable}
 
-// capabilityPattern is one capability word a session advertises, and visibleASCII an
-// identity without blanks. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	mailboxIDPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	visibleASCII      = regexp.MustCompile(`^[\x21-\x7e]+$`)
 )
 
@@ -192,7 +191,13 @@ const (
 	PresenceTmuxNameMaxBytes         = 256
 	PresenceTmuxLayoutMaxBytes       = 2000
 	PresenceTmuxIndexMax             = 2147483647
+	PresenceMailboxesMax             = 64
+	PresenceMailSessionMaxBytes      = 200
+	PresenceMailIdentityMaxBytes     = 97
 )
+
+// PresenceMaxBytes is the encoded maximum of a presence. Generated from ENVOY_PRESENCE_MAX_BYTES.
+const PresenceMaxBytes = 36939
 
 // The encoded maximum of a transfer record, and the most bytes of the topics it lists, which
 // ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.

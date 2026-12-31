@@ -1,0 +1,12 @@
+# nats-stores-silent-info-by-its-context: the shared reading is silent only once its context has an error, so an error at the deadline ends the read
+# package: ./internal/catchup/stores/
+# must fail: TestAnInfoWhoseTimeIsUpIsAskedAgain/in_the_shared_reading
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -141,5 +141,5 @@
+ 		deadline, _ := ctx.Deadline()
+ 		info, err := bus.ReadStreamInfo(ctx, flight.store.infoAPI, stream)
+-		unanswered := silent(err, deadline)
++		unanswered := err != nil && ctx.Err() != nil && !deadline.IsZero()
+ 		cancel()
+ 		p.snapshotMu.Lock()

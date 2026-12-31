@@ -81,6 +81,17 @@ const orders = [
     order:
       "a new connection takes the place of the old one → the log and the records are restored → the host ends the session → heartbeat is answered → all is healed",
   },
+  {
+    name: "the end waits for a refusal by the library itself whose wait is over before the bound",
+    start: "a refusal by the library itself that has to wait for a second",
+    order: "the host ends the session → all is healed",
+  },
+  {
+    name: "the end does not wait for a new place whose receipt has to wait beyond the bound",
+    start: "a receipt that has to wait for a minute",
+    order:
+      "a copy is stored, and its live copy is lost → heartbeat is answered → mail is answered → the host handles the oldest → the host ends the session → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {

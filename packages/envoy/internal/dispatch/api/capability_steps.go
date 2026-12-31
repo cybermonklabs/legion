@@ -106,7 +106,7 @@ func noDeclarationReason(command string) string {
 		}
 	}
 	if rows, writes := goingtools.WritesV2()[command]; writes && len(rows) == 0 {
-		return command + " has no /api/v2 route yet, and its /api/v1 route is no declaration, so no declaration covers it"
+		return command + " is bound to no /api/v2 route yet, and its /api/v1 route is no declaration, so no declaration covers it"
 	}
 	if slices.ContainsFunc(toolspec.DispatchTools, func(tool toolspec.DispatchTool) bool { return tool.Name == command }) {
 		return command + " is a read, which the going catalogue maps to no write, so no declaration covers it"
@@ -156,6 +156,9 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall,
 	called := call.arguments
 	for _, name := range call.ignored {
 		gaps = append(gaps, inputNotDeclaredGap(name))
+	}
+	if call.elsewhere != "" {
+		return nil, append(gaps, routeNotChosenGap(call.elsewhere))
 	}
 	route, path, chosen := core.ChooseGoingRoute(entry, called, session)
 	if !chosen {

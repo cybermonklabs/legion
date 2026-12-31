@@ -794,6 +794,7 @@ const (
 	ClaimStarting      ClaimWord = "starting"
 	ClaimRunning       ClaimWord = "running"
 	ClaimFailedToStart ClaimWord = "failed to start"
+	ClaimExhausted     ClaimWord = "exhausted"
 )
 
 func ClaimWordOf(state supervise.ClaimState) ClaimWord {
@@ -806,6 +807,8 @@ func ClaimWordOf(state supervise.ClaimState) ClaimWord {
 		return ClaimRunning
 	case supervise.StateFailed:
 		return ClaimFailedToStart
+	case supervise.StateExhausted:
+		return ClaimExhausted
 	default:
 		panic(fmt.Sprintf("api: the claim state %q has no claim word", state))
 	}

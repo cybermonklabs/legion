@@ -77,7 +77,7 @@ func TestArchitectStopAtTmuxCreation(t *testing.T) {
 			const key = "TEST-1"
 			if split {
 				g.rt.markers = append(g.rt.markers, "sleep 60")
-				if _, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60")); err != nil {
+				if _, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60"), runtime.TmuxLocator{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -130,14 +130,14 @@ func TestArchitectStopAtTmuxCreation(t *testing.T) {
 			}
 			pane := paneCommand([]string{"-e", "VALUE=a'b $HOME; #{}\nnext"}, `test "$VALUE" = "a'b \$HOME; #{}
 next" && exec sleep 60`)
-			if _, err := g.rt.openPane(ctx, spec, "", pane); !errors.Is(err, runtime.ErrProcessStartStopped) {
+			if _, err := g.rt.openPane(ctx, spec, "", pane, runtime.TmuxLocator{}); !errors.Is(err, runtime.ErrProcessStartStopped) {
 				t.Fatalf("delayed %s = %v, want a refusal from the server", verbWanted, err)
 			}
 			if panes, err := g.tmux("list-panes", "-a", "-F", "#{pane_id}"); split && (err != nil || strings.Count(panes, "%") != 1) || !split && err == nil {
 				t.Fatalf("after refusal, tmux panes = %q, %v", panes, err)
 			}
 			stopFirst = false
-			loc, err := g.rt.openPane(ctx, spec, "", pane)
+			loc, err := g.rt.openPane(ctx, spec, "", pane, runtime.TmuxLocator{})
 			if err != nil || loc.Tmux == nil || loc.Incarnation == "" || checked != wantChecks || finished != 2 || creates != 2 {
 				t.Fatalf("created first = %+v, %v, checks %d, finishes %d, creates %d", loc, err, checked, finished, creates)
 			}
@@ -150,7 +150,7 @@ func TestLostArchitectPaneReplyReapsOnlyThatStart(t *testing.T) {
 	g := newRig(t)
 	ctx := t.Context()
 	const key = "TEST-1"
-	peer, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60"))
+	peer, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60"), runtime.TmuxLocator{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestLostArchitectPaneReplyReapsOnlyThatStart(t *testing.T) {
 		}
 		return res, err
 	}
-	if _, err := g.rt.openPane(ctx, spec, "", paneCommand(nil, "exec sleep 60")); err == nil || errors.Is(err, runtime.ErrProcessStartStopped) || !lost || !finished {
+	if _, err := g.rt.openPane(ctx, spec, "", paneCommand(nil, "exec sleep 60"), runtime.TmuxLocator{}); err == nil || errors.Is(err, runtime.ErrProcessStartStopped) || !lost || !finished {
 		t.Fatalf("lost reply = %v, lost %t, cleanup confirmed %t", err, lost, finished)
 	}
 	if panes := g.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); panes != peer.Tmux.Pane {

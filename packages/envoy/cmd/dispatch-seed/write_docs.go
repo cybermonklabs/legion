@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -101,8 +102,11 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	var starts map[string]int
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
 		if r.form.HasTaskRunStarts() {
-			var err error
-			starts, err = versions.TaskRunStartsForWrite(ctx, tx, document.ID, number, markdown, &starts)
+			ids, err := versions.StoredPlanTaskIDs(markdown)
+			if err != nil {
+				return fmt.Errorf("version %d task run starts: %w", number, err)
+			}
+			starts, err = versions.TaskRunStartsForWrite(ctx, tx, document.ID, number, ids, &starts)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}
@@ -143,7 +147,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		if rendered.number == document.Versions {
 			citations = located
 		}
-		_, won, blockWrite, err := refs.IndexBlocks(ctx, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
+		_, won, blockWrite, err := refsindex.IndexBlocks(ctx, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
 			rendered.markdown, rendered.blocks, citations, nil, seedOrigins, refs.TypedFacts{})
 		if err != nil {
 			return fmt.Errorf("index blocks: %w", err)
