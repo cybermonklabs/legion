@@ -640,18 +640,31 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 	testSeededColdStart(t, true)
 }
 
+func upkeepPhaseClock(t *testing.T) func(string) {
+	start := time.Now()
+	return func(phase string) {
+		t.Helper()
+		end := time.Now()
+		t.Logf("upkeep test=%q phase=%q elapsed=%v", t.Name(), phase, end.Sub(start))
+		start = end
+	}
+}
+
 func testSeededColdStart(t *testing.T, dropped bool) {
 	t.Helper()
+	phase := upkeepPhaseClock(t)
 	db := storetest.WithCoverageClock(t, storetest.Open(t))
 	if dropped {
 		upkeepExec(t, db, kepttriggers.DropSQL)
 	}
 	holdHeadUpkeepRecount(t, db)
+	phase("database template and held recount")
 	seed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../dispatch-seed"})
 	cmd := exec.CommandContext(t.Context(), seed, "--no-migrate", "--scale", "0.0002", "--database-url", db.Pool.Config().ConnString())
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("seed the cold start: %v\n%s", err, output)
 	}
+	phase("seed binary and data")
 	var kind, window, first, second string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select kind,id from embedding_queue where kind='document_block' order by id limit 1`).Scan(&kind, &window))
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select min(id),max(id) from embeddings where kind='issue' and embedding is not null`).Scan(&first, &second))
@@ -674,6 +687,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		create trigger test_hold_upkeep_fill before delete on search_upkeep_counts
 		for each statement execute function test_hold_upkeep_fill()`)
 	fillPID, releaseFill := holdUpkeepSessionLock(t, db, "hashtext($1)", "test-upkeep-fill")
+	phase("seed assertions and held setup")
 	p := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "1"}})
 	defer func() {
 		if t.Failed() {
@@ -684,6 +698,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	if !dropped {
 		p.awaitLoggedLine(t, coverageRecountedLine)
 	}
+	phase("first server start and recount")
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
 		requireBothUpkeepRoutesNotFilled(t, p)
@@ -697,6 +712,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID).Scan(&waiters))
 		return readWith(waiters, p.Output), waiters > 0
 	})
+	phase("first cold edit and first fill reaches its lock")
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
 		requireBothUpkeepRoutesNotFilled(t, p)
@@ -706,6 +722,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	releaseFill()
 	waitForUpkeepGate(t, db, true)
 	waitForNoUpkeepMarks(t, db)
+	phase("second cold edit and activation")
 	requireUpkeepItemsSame(t, seeded, requireUpkeepItemsMatchSource(t, db, headShape), first, second)
 	if !upkeepSQLBool(t, db, `select count(*)=2 from embedding_queue where kind='issue' and id=any($1) and text_snapshot like 'A cold edit%'`, []string{first, second}) ||
 		!upkeepSQLBool(t, db, `select count(*)=2 and count(distinct id)=2 from search_upkeep_enqueues
@@ -715,22 +732,28 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	requireSeededUpkeepSnapshot(t, unedited, seededUpkeepSnapshot(t, db, first, second))
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
+	phase("activation assertions")
 	stop(t, p)
+	phase("first server stop")
 	env, _ := upkeepModel(t, "")
 	p = startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: env})
 	p.waitHealthy(t)
+	phase("second server start")
 	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedding is not null)
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
+	phase("first seeded vector")
 	testwait.Until(t, "the model to finish the seed's other waiting items", func() (withOutput[int], bool) {
 		var pending int
 		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) from embedding_queue where not dead`).Scan(&pending))
 		return readWith(pending, p.Output), pending == 0
 	})
+	phase("remaining seeded vectors")
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireUpkeepItemsMatchSource(t, db, headShape)
 	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
 	requireNoUpkeepMarks(t, db)
+	phase("final assertions")
 }
 
 func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {

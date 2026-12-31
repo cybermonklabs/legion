@@ -1651,21 +1651,31 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 
 func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) {
 	t.Parallel()
+	phase := upkeepPhaseClock(t)
+	t.Cleanup(func() { phase("case cleanup") })
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	phase("previous schema template")
 	dispatchSlots.reserve(t, 3)
 	tools := storetest.RequireClients(t, builds.database)
+	phase("case slots and dump tools")
 	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
+	phase("previous boot to healthy")
 	world := writePreviousWorld(t, builds)
+	phase("previous writes")
 	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
+	phase("upgrade launch")
 	awaitVersionReadBackUpgrade(t, builds, world)
+	phase("upgrade waits and checks")
 	for _, approval := range world.approvals {
 		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
 	}
 	written, _ := writeHeadVersions(t, builds, world)
-	checkTheRestore(t, builds, tools, world, world.reads(t), written)
+	phase("head approvals and writes")
+	checkTheRestore(t, builds, tools, world, world.reads(t), written, phase)
+	phase("restore returns")
 }
 
-func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {
+func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion, phase func(string)) {
 	t.Helper()
 	deltas := deltasOf(t, builds, world.documents)
 	headText := make(map[int]string, len(written))
@@ -1676,6 +1686,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
 	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
+	phase("pre-dump reads and their setup")
 	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
 	releasePlanIndex()
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
@@ -1683,14 +1694,17 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	if planTaskRuns != wantPlanTaskRuns {
 		t.Fatalf("the plan's stored task run maps before the dump are %s, want %s", planTaskRuns, wantPlanTaskRuns)
 	}
+	phase("pre-dump checks")
 	began := time.Now()
-	restored := restoreReadBack(t, builds, tools)
+	restored := restoreReadBack(t, builds, tools, phase)
+	phase("open restored store")
 	restoredTaskRuns := world.storedPlanTaskRuns(t, restored)
 	_, nats := multiprocessNATS(t)
 	options := builds.options(versionPassOff())
 	options.NATSURL = nats
 	process := builds.executable.start(t, databaseURLOf(t, restored), options)
 	waitTwoBuildHealthy(t, process)
+	phase("boot restored store and NATS")
 	t.Run("restore", func(t *testing.T) {
 		if restoredTaskRuns != planTaskRuns {
 			t.Errorf("the plan's stored task run maps immediately after restore, before boot, are %s, want the maps stored before the dump: %s", restoredTaskRuns, planTaskRuns)
@@ -1701,6 +1715,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
 		reading := readEvery(reads, world.readThroughPlanIndexGap(t, restored, process))
+		phase("restored reads and their setup")
 		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading)
 		lines, _ := dumped.differences(reading, oneBuild)
 		for _, line := range lines {
@@ -1718,10 +1733,12 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 			}
 		}
 		t.Logf("the dump, the restore, the boot, the %d reads and the reads of the %d versions this build wrote at the head before the dump took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
+		phase("restored version comparisons")
 	})
 	t.Run("save after the restore: the pass makes the version before the save a delta, and every version of the document reads back the same", func(t *testing.T) {
 		deltas = append(deltas, saveOnTheRestoredDatabase(t, process, restored, world, dumped, headText))
 	})
+	phase("live save and validation")
 	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
 		var deltaReads []versionRead
 		var headDeltas []int
@@ -1792,7 +1809,9 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 			}
 		}
 	})
+	phase("destructive controls")
 	stop(t, process)
+	phase("stop restored server")
 }
 
 func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored *store.Store, world *previousWorld, dumped versionManifest, headText map[int]string) readBackDelta {
@@ -1864,9 +1883,12 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 	return deltas
 }
 
-func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.Clients) *store.Store {
+func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.Clients, phase func(string)) *store.Store {
 	t.Helper()
-	restoredURL := tools.Restore(t, tools.Dump(t, builds.database))
+	dump := tools.Dump(t, builds.database)
+	phase("dump")
+	restoredURL := tools.Restore(t, dump)
+	phase("restore")
 	restored, err := store.Open(context.Background(), restoredURL)
 	if err != nil {
 		t.Fatalf("open the restored database: %v", err)
