@@ -6142,7 +6142,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStateEventsTakeTheirSequenceInCommitOrder"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepStandsReadsTheJoinedStepsStandingAndReport"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsItsOwnRowsClaim"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows"]	300	-
