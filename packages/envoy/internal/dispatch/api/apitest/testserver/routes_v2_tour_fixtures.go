@@ -55,6 +55,7 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	stepFixture                 *TourFixture
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {

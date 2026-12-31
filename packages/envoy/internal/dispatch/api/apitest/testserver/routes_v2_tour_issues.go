@@ -385,7 +385,7 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
+				issue := tour.stepIssue(t)
 				return TourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.SubscribeToIssue(t, issue.Key)}, As: alice}
 			},
 			Missing: issueMissing,
@@ -523,9 +523,17 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
+	session := tour.subscriberSession()
 	tour.Listener.Mu.Lock()
 	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
 	tour.Listener.Mu.Unlock()
 	return session
+}
+
+func (tour *RouteTour) subscriberSession() string {
+	id := uuid.NewString()
+	if tour.stepFixture == nil {
+		id = id[:8]
+	}
+	return "session-tour-subscriber-" + id
 }

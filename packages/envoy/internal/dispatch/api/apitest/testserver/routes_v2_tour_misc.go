@@ -480,7 +480,7 @@ func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 
 func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
-	tour.Issue(t)
+	tour.stepIssue(t)
 	response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())

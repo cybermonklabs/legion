@@ -30,8 +30,9 @@ func threadsTourSteps() []TourStep {
 		}
 	}
 	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.stepIssue(t)) }
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
+	targetedForStep := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.stepIssue(t)) }
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
 	commentState := func(name string, object func(*testing.T, *RouteTour) string, body map[string]any) TourStep {
 		return TourStep{
@@ -161,7 +162,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Status: http.StatusCreated,
-			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
+			Setup: on("id", targetedForStep, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
@@ -178,7 +179,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Status: http.StatusCreated,
-			Setup:   on("id", targeted, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
+			Setup:   on("id", targetedForStep, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
 			Missing: messageMissing,
 		},
 		{
