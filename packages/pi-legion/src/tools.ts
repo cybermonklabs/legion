@@ -154,9 +154,7 @@ async function agentAction(
 
 const STATE_FILTERS = ["issue", "issues", "phase", "settings"] as const;
 
-type SummaryClaim = NonNullable<
-  NonNullable<NonNullable<LegionIssue["claims"]>[string]>["claim"]
->;
+type SummaryClaim = NonNullable<NonNullable<NonNullable<LegionIssue["claims"]>[string]>["claim"]>;
 
 const claimOver = (state: SummaryClaim["state"], phase: string): boolean =>
   state === "retired" || (state === "queued" && phase === "done");
