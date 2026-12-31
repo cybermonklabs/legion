@@ -71,6 +71,12 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 }
 
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
+	issued := false
+	defer func() {
+		if failed != nil && !issued {
+			failed = runtime.NoProcessStarted(failed)
+		}
+	}()
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -137,6 +143,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
 	// this launch then holds the turn of, rather than making its own (adoptGuest).
 	var s *sandbox
+	adopts := false
 	if taskPod {
 		s, err = r.storedSandbox(l.name)
 		if err != nil {
@@ -152,6 +159,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		if guestRelease != nil {
 			defer guestRelease()
+			adopts = true
 		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
@@ -226,6 +234,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
 			if bounded.Err() != nil {
 				return fail("complete its warm pod's adoption", err)
+			}
+			if !adopts {
+				if err := r.awaitsReports(spec, pod); err != nil {
+					return fail("keep the adopted warm pod for its reports", err)
+				}
 			}
 			r.log.Warn("sandbox runtime: replacing an adopted warm pod whose adoption could not be completed",
 				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim, "err", err)
@@ -456,6 +469,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				})
 			}
 		}
+		if live && covered && kind == launchReplacement {
+			if err := r.awaitsReports(spec, pod); err != nil {
+				return fail("keep the live issue pod for its reports", err)
+			}
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -548,6 +566,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
+	loc.OutsideTask = spec.TaskScope
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
 	}
@@ -652,6 +671,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
+	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
@@ -707,6 +727,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
 		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
 	}
+	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, command); err != nil {
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		if stopErr != nil && spec.OrderProcessStart != nil {
@@ -1287,6 +1308,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
 					}
 					return nil, conflict
+				}
+				if pod := r.storedPod(s.Name); r.livePod(s, pod) {
+					if err := r.awaitsReports(l.spec, pod); err != nil {
+						return nil, err
+					}
 				}
 				if ownsScopedVolume(s) {
 					reading, cancel := call(ctx)

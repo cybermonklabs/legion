@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -198,7 +199,7 @@ func TestASenderThatWaitedOnAClaimLeavesItStanding(t *testing.T) {
 			return false, err
 		}
 		<-checked
-		return api.AskWaitsOn(ctx, q, askID, login, now)
+		return platform.AskWaitsOn(ctx, q, askID, login, now)
 	}
 	sending, release := blockedSends(&first)
 	firstDone, firstErr := f.sendDueIn(first, f.waiting, func() { check(); release() })
@@ -329,7 +330,7 @@ func TestASendWhoseDeliveryIsFoundAgainLeavesTheNewDeliveryToBeSent(t *testing.T
 				response, err := base.RoundTrip(req)
 				f.answer(ask)
 				f.reconcile()
-				f.exec(`update asks set state = 'open', answer = null where id = $1`, ask)
+				f.exec(`select by_hand.settle($1, 'open')`, ask)
 				f.clock.Advance(time.Microsecond)
 				f.reconcile()
 				due = f.clock.Now()

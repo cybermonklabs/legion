@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,10 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,11 +28,10 @@ import (
 
 // Each session a comment mentions replies to its own delivery the moment the comment has
 // answered, because the comment's creation pinned each attempt of a session target to the session
-// that target names, with no lookup (R1, dispatch://INFRA-7343). An attempt left unpinned - a
-// role's - names nobody's delivery until the relay resolves it after the commit, so a reply before
-// that is refused. Each case runs on a held clock, on which no timer of the server's fires, and
-// checks that the comment answered with each attempt pinned before any session replies
-// (requirePinnedAtCreation).
+// that target names, with no lookup. An attempt left unpinned - a role's - names nobody's delivery
+// until the relay resolves it after the commit, so a reply before that is refused. Each case runs
+// on a held clock, on which no timer of the server's fires, and checks that the comment answered
+// with each attempt pinned before any session replies (requirePinnedAtCreation).
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
@@ -63,7 +62,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 		requirePinnedAtCreation(t, database, comment, map[string]string{"session:s1": "s1", "session:s2": "s2"})
 		for _, target := range []string{"session:s1", "session:s2"} {
 			sessionID := target[len("session:"):]
-			response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+			response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": sessionID}, "target": target, "attempt": 1,
 				"body": "Reply from " + sessionID,
 			})
@@ -99,7 +98,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 		}))
 		requirePinnedAtCreation(t, database, comment, map[string]string{"role:reviewer": "s1", "session:s1": "s1"})
 		for _, target := range []string{"role:reviewer", "session:s1"} {
-			response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+			response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "target": target, "attempt": 1,
 				"body": "Reply for " + target,
 			})
@@ -168,7 +167,7 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
+				reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Delivery.CommentID+"/replies", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
 					"target": frame.Delivery.Target, "body": "Answered before the retry's send returned.",
 				})
@@ -188,7 +187,7 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 	testserver.SettledCommentDeliveries(t, database, comment.ID)
 
 	answerTheSend = true
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
@@ -212,13 +211,13 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 // A sender that dies between its send and its settle leaves the attempt pending, and the session
 // that frame reached has to be able to answer it still: the row names that session before the
 // send, so the answer is accepted whether or not the sender ever comes back. The attempt's own
-// receipt is owed by the sender that died and nobody else pays it, but the answer is not lost
-// and the reply is not refused for the life of the comment.
+// receipt is owed by a relay of its delivery intent, and this attempt has none, but the answer is
+// not lost and the reply is not refused for the life of the comment.
 //
-// A client that gives up no longer strands the attempt - a request's own send outlives its
-// connection - so the row a dead sender leaves is written here directly, and nothing in this
-// process sends attempt 2: the listener takes the one send of the comment's creation, which the
-// row checks once the session has answered.
+// A client that gives up strands no attempt, since a request's own send outlives its connection. So
+// the row a dead sender leaves is written here directly, and nothing in this process sends attempt
+// 2: the listener takes the one send of the comment's creation, which the row checks once the
+// session has answered.
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
@@ -254,7 +253,7 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 		t.Fatalf("attempt 2 = %q, want it left pending, naming the session its frame reached", stranded)
 	}
 
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2,
 		"target": "session:s1", "body": "It arrived before that sender died.",
 	})
@@ -266,6 +265,41 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	}
 	if sent := sends.Load(); sent != 1 {
 		t.Fatalf("the listener took %d sends, want the comment's one: attempt 2's answer was accepted with no send of it", sent)
+	}
+}
+
+func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
+	t.Parallel()
+	const session, target = "dropping", "session:dropping"
+	for _, row := range answeredPosts {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{})
+			if row.sends > 0 {
+				listener.AddSession(session, apitest.FakeSession{Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true})
+			}
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: row.takeover(),
+			})
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention answered between two tries", "before")
+			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+				"body": "Can you pick up the deploy?", "mentions": []map[string]any{{"target": target}},
+			}))
+			row.relayPastTheAnswer(t, handler, database, served, comment.ID, "/api/v1/comments/"+comment.ID+"/reply",
+				map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "target": target})
+
+			attempt, replied := apitest.CommentAttemptRow(t, database, comment.ID, target, 1), row.answer == "body"
+			if read := strings.Split(attempt, "/"); len(read) != 4 || read[0] != row.state || (read[2] != "") != replied || read[3] != session {
+				t.Fatalf("attempt 1 = %q, want it %s to %s, with a reply: %t", attempt, row.state, session, replied)
+			}
+			want := strings.Join(slices.Repeat([]string{attempt}, row.lines), " | ")
+			if receipts := apitest.CommentDeliveryReceipts(t, database, comment.ID, target, 1); receipts != want {
+				t.Fatalf("comment.delivery events for attempt 1 = %q, want %q; another sender claimed the attempt: %t", receipts, want, row.taken)
+			}
+			if sent := listener.SentTo(session); len(sent) != row.sends {
+				t.Fatalf("the listener took %d sends, want %d", len(sent), row.sends)
+			}
+		})
 	}
 }
 
