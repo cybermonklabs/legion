@@ -50,6 +50,8 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "--private-projects none alone, and it must be given. The copy finds by itself the projects that were private at the recovery point; for one switched to private since, restore from a newer recovery point"},
+		{"no log view", func(c *testCampaign) { c.start = dropFlags(c.start, "-log-view") }, "-log-view is required"},
+		{"a log view that is no view's name", func(c *testCampaign) { c.start = append(c.start, "-log-view", "example-view") }, `-log-view: -view "example-view" is not projects/`},
 		{"no list of the title check's columns", func(c *testCampaign) { c.start = dropFlags(c.start, "-title-check-accept") }, "-title-check-accept is required"},
 		{"an empty list of the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "" }, "names no column"},
 		{"a pattern for the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "comments.*" }, "no table.column"},

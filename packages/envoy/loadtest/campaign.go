@@ -90,6 +90,7 @@ func (d *campaignDuration) UnmarshalText(b []byte) error {
 type campaignConfig struct {
 	Table               string            `json:"table"`
 	Project             string            `json:"project"`
+	LogView             string            `json:"log_view,omitempty"`
 	ProdInstance        string            `json:"prod_instance"`
 	ProdAddress         string            `json:"prod_address"`
 	InstancePrefix      string            `json:"instance_prefix"`
@@ -5748,7 +5749,7 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 			return fmt.Errorf("the run %s's instance %s is on tier %q, whose vCPUs the campaign cannot read", j.Name, inst.Name, inst.Tier)
 		}
 		number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
-		args := []string{"judge", "-step", j.Dir, "-job", j.Name, "-namespace", cfg.Namespace, "-project", cfg.Project, "-run", j.Name,
+		args := []string{"judge", "-step", j.Dir, "-job", j.Name, "-namespace", cfg.Namespace, "-project", cfg.Project, "-view", cfg.LogView, "-run", j.Name,
 			"-instance", inst.Name, "-vcpus", strconv.Itoa(vcpus), "-from", from, "-to", to,
 			"-read-limit-iops", number(shape.ReadLimitIOPS), "-read-limit-mibps", number(shape.ReadLimitMiBps),
 			"-write-limit-iops", number(shape.WriteLimitIOPS), "-write-limit-mibps", number(shape.WriteLimitMiBps)}
@@ -5765,7 +5766,7 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 		if code != 0 && code != 1 && code != 2 {
 			return fmt.Errorf("judge -job %s exited %d, judging nothing", j.Name, code)
 		}
-		times := []string{"search-times", "-step", j.Dir, "-project", cfg.Project, "-namespace", cfg.Namespace, "-pod-prefix", j.Name + "-"}
+		times := []string{"search-times", "-step", j.Dir, "-project", cfg.Project, "-view", cfg.LogView, "-namespace", cfg.Namespace, "-pod-prefix", j.Name + "-"}
 		code, err = c.tools.Loadgen(ctx, times)
 		if err := commandFailed("search-times of "+j.Name, code, err); err != nil {
 			c.say("the run %s has no %s, which no verdict reads: %v. Cloud Logging keeps its lines for 30 days: loadgen %s", j.Name, searchTimesFile, err, strings.Join(times, " "))
@@ -8156,6 +8157,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	dumpSnapshot := fs.String("dump-snapshot", "", "the dump's snapshot, RFC 3339 (required with -dump-bucket)")
 	seedManifest := fs.String("seed-manifest", "", "with -dry-run, in place of -dump-bucket, -dump-prefix and -dump-snapshot, the named day's replay manifest whose seed (seed.dump_sha256) the dry run's copies restore and copy at multiple 1; the end of its replay window is the dump's snapshot, which bounds no copy")
 	seedIssue := fs.String("seed-issue", "", "the issue whose file artifacts the seed's parts are, which the campaign fetches through Dispatch's API (required with -seed-manifest)")
+	logView := fs.String("log-view", "", "the Cloud Logging view that the campaign reads its Jobs' logs through, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
 	project := fs.String("project", "", "the Google project whose Cloud Logging and Cloud Monitoring hold the Jobs' logs and the instances' series (required)")
 	prodInstance := fs.String("prod-instance", "", "production's Cloud SQL instance, which must not start with -instance-prefix (required)")
 	prodAddress := fs.String("prod-address", "", "production's Cloud SQL address, which every Job's target guard refuses (required)")
@@ -8442,6 +8444,9 @@ A common defect stays held until -first-passed.`)
 		st := c.st
 		if _, err := st.Config.SQLProxy.checked(st.Config.DryRun); err != nil {
 			return fmt.Errorf("-resume of a campaign whose state names no Cloud SQL Auth Proxy as production's: start a new one: %w", err)
+		}
+		if st.Config.LogView == "" {
+			return errors.New("-resume of a campaign whose state names no log view: start a new one, with -log-view")
 		}
 		if c.table, err = readShapeTable(st.Config.Table); err != nil {
 			return err
@@ -8748,7 +8753,7 @@ A common defect stays held until -first-passed.`)
 			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
-			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
+			config: campaignConfig{Project: *project, LogView: *logView, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
@@ -8819,7 +8824,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
 		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "version-pass", "server-commit", "repo",
-		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source", "title-check-accept"}
+		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source", "title-check-accept", "log-view"}
 	if in.seedManifest == "" {
 		required = append(required, "public-projects")
 	}
@@ -8918,6 +8923,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	table, err := readShapeTable(in.table)
 	if err != nil {
 		return err
+	}
+	if err := loggingViewGiven(cfg.LogView); err != nil {
+		return fmt.Errorf("-log-view: %w", err)
 	}
 	for _, ref := range []struct{ flag, value string }{{"image", cfg.Image}, {"dispatch-image", cfg.DispatchImage}} {
 		if !campaignDigestRef(ref.value) {
@@ -9701,8 +9709,12 @@ func (k kubeCampaignCluster) Fetch(ctx context.Context, name string, from, to ti
 		}
 		return k.fetchRecall(name, dir)
 	}
-	return jobFilesFetchCommand(ctx, []string{"-project", k.cfg.Project, "-namespace", k.cfg.Namespace, "-job", name, "-run", name,
-		"-from", stampUTC(from), "-to", stampUTC(to), "-out", dir}, googleTokenSource, loggingQuota)
+	return jobFilesFetchCommand(ctx, k.fetchArgs(name, from, to, dir), googleTokenSource, loggingQuota)
+}
+
+func (k kubeCampaignCluster) fetchArgs(name string, from, to time.Time, dir string) []string {
+	return []string{"-project", k.cfg.Project, "-view", k.cfg.LogView, "-namespace", k.cfg.Namespace, "-job", name, "-run", name,
+		"-from", stampUTC(from), "-to", stampUTC(to), "-out", dir}
 }
 
 func (k kubeCampaignCluster) recallDir(name string) string {
