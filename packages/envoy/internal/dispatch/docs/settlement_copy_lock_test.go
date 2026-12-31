@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -357,6 +358,110 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 			}
 			if open := openAsksUnder(t, service, "kept"); len(open) != 1 {
 				t.Fatalf("the settlement left open asks %v at the kept block, want the one it held", open)
+			}
+		})
+	}
+}
+
+// A settlement that puts a decided ask's words back and removes an open ask tries the copy lock once its plan is
+// under way. Refused, it starts again: the words go back once, one version and one repair are stored, and a comment on
+// an option that comes back is never recorded as orphaned, though the refused run stores the block ids it gave.
+func TestASettlementRefusedTheCopyLockPutsDecidedWordsBackOnce(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ stamped, overtaken bool }{
+		"every block has its id":                       {},
+		"with a block to stamp":                        {stamped: true},
+		"with a block to stamp, and an edit overtakes": {stamped: true, overtaken: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, _ := newTestService(t)
+			ctx := testwait.Context(t)
+			document := createProjectDocument(t, service.store, "# Parcels")
+			openParcels(t, service, document, parcelsDocument+"\n"+crewAsk)
+			decideParcels(t, service, document, true)
+			settleCurrentGeneration(t, service, document)
+			blockID := anchorOn(t, service, document, MarkComment, "Leaves at eight", 0)
+			typedInto(func(tree *pmdoc.Node) {
+				optionsOf(tree).Children = optionsOf(tree).Children[1:]
+				detached(tree, "crew")
+			})(t, service, document)
+			if test.stamped {
+				editAsPeer(t, service, document, appendUnidentifiedBlocks(t, "Typed while no one was connected.\n"))
+			}
+			recorded := func(kind string) (count int) {
+				if err := service.store.Pool.QueryRow(ctx, `select count(*) from events where type = $1`, kind).Scan(&count); err != nil {
+					t.Fatalf("count the events %s: %v", kind, err)
+				}
+				return count
+			}
+			versions, repairs, refreshes := latestVersionNumber(t, service, document), recorded("block.repaired"), recorded("comment.anchor_refreshed")
+			awaitRoomAppends(t, service, document, "reach persistence", service.waitForPendingUpdates)
+			awaitRoomAppends(t, service, document, "become durable", service.waitForDurableAppends)
+
+			var plans atomic.Int32
+			service.afterSettleReconcile = func(room string) {
+				if room == document && plans.Add(1) == 1 && test.overtaken {
+					service.settle = testServiceDeps(service.store).Settle
+					editAsPeer(t, service, document, replaceRun("Evening: Leaves at six.", "Evening: Leaves at seven."))
+				}
+			}
+			holder, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the copy lock's holder: %v", err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := advisorystore.LockProjectCopies("DOC").Exec(ctx, holder); err != nil {
+				t.Fatalf("take DOC's copy lock: %v", err)
+			}
+			settled := make(chan error, 1)
+			go func() {
+				settleNow(service, document)
+				settled <- nil
+			}()
+			waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+			if planned := plans.Load(); planned != 0 {
+				t.Errorf("the refused run finished %d plans, want none", planned)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("release DOC's copy lock: %v", err)
+			}
+			testwait.Receive(t, "the settlement to end", settled)
+			testwait.Until(t, "the document to owe no settlement", func() (int, bool) {
+				pending := settlementsPendingOf(t, service, document)
+				return pending, pending == 0
+			})
+
+			want := int32(1)
+			if test.overtaken {
+				want = 2
+			}
+			if planned := plans.Load(); planned != want {
+				t.Errorf("the settlement planned %d times, want %d", planned, want)
+			}
+			items := optionsOf(persistedProofTree(t, service.store, document)).Children
+			if len(items) != 2 || pmdoc.TextContent(items[0].Children[0]) != "Morning: Leaves at eight from platform two." || pmdoc.TextContent(items[1].Children[0]) != "Evening: Leaves at six." {
+				t.Errorf("the settled document reads\n%s\nwant both decided options", storedMarkdown(t, service.store, document))
+			}
+			requireAnchorRow(t, service, MarkComment, "Leaves at eight", blockID, false)
+			if open := openAsksOf(t, service, document); len(open) != 0 {
+				t.Errorf("the document's open asks stand on %q, want none: the question was removed", open)
+			}
+			for what, count := range map[string][2]int{
+				"versions":                 {latestVersionNumber(t, service, document) - versions, 1},
+				"repairs of a block":       {recorded("block.repaired") - repairs, 1},
+				"refreshes of the comment": {recorded("comment.anchor_refreshed") - refreshes, 0},
+			} {
+				if count[0] != count[1] {
+					t.Errorf("the settlement recorded %d %s, want %d", count[0], what, count[1])
+				}
+			}
+			stored, err := StoredTreeForTest(ctx, service.store, document)
+			if err != nil {
+				t.Fatalf("read the stored tree: %v", err)
+			}
+			if live := liveRoomTree(t, service, document); !stored.EqualWithBlockIDs(live) {
+				t.Errorf("the stored tree is not the live room's: stored blocks %q, live blocks %q", topBlockIDs(stored), topBlockIDs(live))
 			}
 		})
 	}

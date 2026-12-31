@@ -171,8 +171,8 @@ func TestEachConnectionOfTheStartIsUpWhenItReturnsWhileNATSAnswers(t *testing.T)
 	}
 }
 
+//nolint:paralleltest // it holds the later connections to 5 s of the wall clock.
 func TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn(t *testing.T) {
-	t.Parallel()
 	const try = 5 * time.Second
 	silent, silentURL := testnats.Start(t)
 	thaw := silent.Freeze(t)
@@ -196,8 +196,8 @@ func TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn(t *testing.T)
 	}
 }
 
+//nolint:paralleltest // each row holds the later connections to 5 s or 10 s of the wall clock.
 func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
-	t.Parallel()
 	const try = 5 * time.Second
 	for _, row := range []struct {
 		name        string
