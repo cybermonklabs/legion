@@ -3,10 +3,13 @@ package delivery
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -162,6 +165,183 @@ func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	}
 }
 
+// TestARowTakesTheDeployOfAnotherRowOnlyForTheLastMerge: a server of the release before can leave a row
+// of a pull request without the deploy that the other row has. The next pass gives it that deploy where it
+// has the same merge. Where it merged again and that commit is not known yet, the pass gives it none, and
+// its issue gets no event.
+func TestARowTakesTheDeployOfAnotherRowOnlyForTheLastMerge(t *testing.T) {
+	t.Parallel()
+	merge, merged := commitNumbered(101), time.Now().Add(-48*time.Hour)
+	for name, tc := range map[string]struct {
+		merge  string
+		merged time.Time
+		takes  bool
+		runs   []string
+	}{
+		"the row has the same merge":                       {merge: merge, merged: merged, takes: true, runs: []string{"900"}},
+		"the commit of the row's later merge is not known": {merged: merged.Add(2 * time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAttributionRig(t)
+			seedDeployedIssues(t, rig.ctx, rig.pool)
+			rig.merged(t, "acme/widgets", 1, merge, merged)
+			deploy := rig.deployedBy(t, commitNumbered(1), merged.Add(time.Hour), "900")
+			rig.compares.answer(commitNumbered(1), merge, answerBehind)
+			rig.pass(t)
+			rig.mergedOf(t, "Acme/Widgets", 1, tc.merge, tc.merged, new(deployedIssue))
+			rig.leftWithoutDeploy(t, "Acme/Widgets")
+
+			rig.pass(t)
+			want := map[string]int64{"acme/widgets": deploy, "Acme/Widgets": 0}
+			if tc.takes {
+				want["Acme/Widgets"] = deploy
+			}
+			if shown := rig.shownDeploys(t); !maps.Equal(shown, want) {
+				t.Errorf("after the pass the pull request shows the deploys %v, want %v", shown, want)
+			}
+			if got := rig.eventRuns(t); !slices.Equal(got, tc.runs) {
+				t.Errorf("%s has the deployed events of the runs %v, want %v", deployedIssue, got, tc.runs)
+			}
+		})
+	}
+}
+
+// TestARowTakesNoDeployThatASecondMergeClears: a pass is about to give a pull request's one row the deploy
+// of the other. In that time the second merge is stored in the other row, which clears its deploy. The row
+// takes nothing, and the next pass gives both rows the deploy that holds the second merge.
+func TestARowTakesNoDeployThatASecondMergeClears(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merged := time.Now().Add(-48 * time.Hour)
+	for _, repo := range []string{"acme/widgets", "Acme/Widgets"} {
+		rig.merged(t, repo, 1, commitNumbered(101), merged)
+	}
+	rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
+	rig.pass(t)
+	rig.leftWithoutDeploy(t, "Acme/Widgets")
+
+	second, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Rollback(rig.ctx) }()
+	if err := upsertPullRequestRow(rig.ctx, second, rowOfMerge("acme/widgets", 1, commitNumbered(102), merged.Add(2*time.Hour), nil), false, nil); err != nil {
+		t.Fatalf("store the second merge: %v", err)
+	}
+	pool, pid := oneConnectionPool(t, rig.pool)
+	taken := make(chan error, 1)
+	go func() { taken <- takeDeploysOfOtherRows(rig.ctx, pool) }()
+	if err, early := storetest.WaitForQueuedBehind(t, second, pid, taken); early {
+		t.Fatalf("the pass gave the deploys of other rows (%v) while the write of the second merge was open: the two did not overlap", err)
+	}
+	if err := second.Commit(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the pass to give the deploys of other rows", taken); err != nil {
+		t.Fatal(err)
+	}
+	if shown, want := rig.shownDeploys(t), map[string]int64{"acme/widgets": 0, "Acme/Widgets": 0}; !maps.Equal(shown, want) {
+		t.Errorf("once the second merge is stored the pull request shows the deploys %v, want %v", shown, want)
+	}
+
+	ofSecond := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(2), merged.Add(3*time.Hour))
+	rig.compares.answer(commitNumbered(2), commitNumbered(102), answerBehind)
+	rig.pass(t)
+	if shown, want := rig.shownDeploys(t), map[string]int64{"acme/widgets": ofSecond, "Acme/Widgets": ofSecond}; !maps.Equal(shown, want) {
+		t.Errorf("after the next pass the pull request shows the deploys %v, want %v", shown, want)
+	}
+}
+
+// TestAnIssueGetsTheEventOfADeployOnceUnderTwoSpellings: a pull request has a row for each spelling of its
+// repository, and one deploy. However its rows come to that deploy and to the issue, the issue gets the
+// event once, and no pass lists the pull request for that event again. Where each row has an issue of its
+// own, each issue gets the event.
+func TestAnIssueGetsTheEventOfADeployOnceUnderTwoSpellings(t *testing.T) {
+	t.Parallel()
+	const one, other = "acme/widgets", "Acme/Widgets"
+	type steps struct {
+		*attributionRig
+		stored func(repo string, issue *string)
+		ship   func()
+	}
+	issue, otherIssue := new(deployedIssue), new(deployedOtherIssue)
+	for name, tc := range map[string]struct {
+		run  func(t *testing.T, s steps)
+		also []string
+	}{
+		"both rows are there": {run: func(_ *testing.T, s steps) {
+			s.stored(one, issue)
+			s.stored(other, issue)
+			s.ship()
+		}},
+		"the other row comes after the event": {run: func(t *testing.T, s steps) {
+			s.stored(one, issue)
+			s.ship()
+			s.eventRuns(t)
+			s.stored(other, issue)
+		}},
+		"the other row gets the issue after the event": {run: func(t *testing.T, s steps) {
+			s.stored(one, issue)
+			s.stored(other, nil)
+			s.ship()
+			s.eventRuns(t)
+			s.stored(other, issue)
+		}},
+		"the other row comes between the list and the write": {run: func(t *testing.T, s steps) {
+			s.stored(one, issue)
+			s.ship()
+			listed, err := listUnrecordedShipped(s.ctx, s.pool, one)
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("the rows without the event of their deploy are %v (%v), want %s#1 alone", listed, err, one)
+			}
+			s.eventRuns(t)
+			s.stored(other, issue)
+			if wrote, err := recordDeployedEvent(s.ctx, s.pool, events.NewBroker(), listed[0]); err != nil || wrote {
+				t.Errorf("the write of the row that was listed first recorded the event again: %t (%v)", wrote, err)
+			}
+		}},
+		"one row moves to another issue after the event": {run: func(t *testing.T, s steps) {
+			s.stored(one, issue)
+			s.stored(other, issue)
+			s.ship()
+			s.eventRuns(t)
+			s.stored(other, otherIssue)
+		}},
+		"each row has an issue of its own": {also: []string{"900"}, run: func(_ *testing.T, s steps) {
+			s.stored(one, issue)
+			s.stored(other, otherIssue)
+			s.ship()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAttributionRig(t)
+			seedDeployedIssues(t, rig.ctx, rig.pool)
+			merged := time.Now().Add(-48 * time.Hour)
+			tc.run(t, steps{
+				attributionRig: rig,
+				stored:         func(repo string, issue *string) { rig.mergedOf(t, repo, 1, commitNumbered(101), merged, issue) },
+				ship: func() {
+					rig.deployedBy(t, commitNumbered(1), merged.Add(time.Hour), "900")
+					rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
+					rig.pass(t)
+				},
+			})
+			if got := rig.eventRuns(t); !slices.Equal(got, []string{"900"}) {
+				t.Errorf("%s has the deployed events of the runs %v, want 900 once", deployedIssue, got)
+			}
+			if got := rig.runsOf(t, deployedOtherIssue); !slices.Equal(got, tc.also) {
+				t.Errorf("%s has the deployed events of the runs %v, want %v", deployedOtherIssue, got, tc.also)
+			}
+			if listed, err := listUnrecordedShipped(rig.ctx, rig.pool, one); err != nil || len(listed) != 0 {
+				t.Errorf("the next pass lists %v (%v) for the event that the issue has, want none", listed, err)
+			}
+		})
+	}
+}
+
 // TestAPassThatLostItsLeaseAttributesNoDeploy: once another server holds the reconcile's lease, both
 // writes of the pass that held it before are refused, and no row takes a deploy.
 func TestAPassThatLostItsLeaseAttributesNoDeploy(t *testing.T) {
@@ -217,6 +397,25 @@ func (rig *attributionRig) shownDeploys(t *testing.T) map[string]int64 {
 		}
 	}
 	return shown
+}
+
+func (rig *attributionRig) leftWithoutDeploy(t *testing.T, repo string) {
+	t.Helper()
+	tx, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(rig.ctx) }()
+	if _, err := tx.Exec(rig.ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(rig.ctx, `update delivery_pull_requests set deploy_id = null, deploy_merge_sha = null, deploy_attributed_at = null
+		where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (rig *attributionRig) changesOf(t *testing.T, repo string) int {

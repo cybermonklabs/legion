@@ -25,6 +25,12 @@ type shippedPullRequest struct {
 	CompletedAt time.Time
 }
 
+const deployedEventRecorded = `exists (
+				select 1 from delivery_pull_requests recorded
+				where lower(recorded.repo) = lower(pr.repo) and recorded.number = pr.number and recorded.issue_key = pr.issue_key
+					and recorded.deploy_id = pr.deploy_id and recorded.deployed_event_at is not null
+			)`
+
 func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings DeliverySettings, broker *events.Broker) (int, error) {
 	shipped, err := listUnrecordedShipped(ctx, pool, settings.DeployRepo)
 	if err != nil {
@@ -65,7 +71,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 		from delivery_pull_requests pr
 		`+pullRequestShipJoin("pr")+`
 		where lower(pr.repo) = lower($1) and pr.merged_at is not null and pr.issue_key is not null
-			and pr.deployed_event_at is null and ship.ship_run is not null
+			and pr.deployed_event_at is null and ship.ship_run is not null and not `+deployedEventRecorded+`
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 	`, deployRepo)
 	if err != nil {
@@ -100,9 +106,12 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	if err != nil {
 		return false, err
 	}
+	if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return false, fmt.Errorf("lock the pull request: %w", err)
+	}
 	tag, err := tx.Exec(ctx, `
-		update delivery_pull_requests set deployed_event_at = now()
-		where repo = $1 and number = $2 and issue_key = $3 and deploy_id = $4 and deployed_event_at is null
+		update delivery_pull_requests pr set deployed_event_at = now()
+		where lower(pr.repo) = lower($1) and pr.number = $2 and pr.issue_key = $3 and pr.deploy_id = $4 and not `+deployedEventRecorded+`
 	`, pr.Repo, pr.Number, pr.IssueKey, pr.DeployID)
 	if err != nil {
 		return false, fmt.Errorf("mark the pull request: %w", err)
