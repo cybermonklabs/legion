@@ -29,6 +29,7 @@ import {
   codexPhaseNewsDirectory,
   completeCodexHookOutput,
   hasConfirmedCodexHookTake,
+  isCodexReminder,
   prepareCodexHookNews,
   writeCodexObservedWait,
 } from "../src/legion/codex-phase-news"
@@ -816,7 +817,7 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
       home,
       daemon: daemon.url.origin,
       generation: registration.generation,
-      holdQueue: activity === "tool-call",
+      ...(activity === "tool-call" && { holdQueue: "answer" }),
       env: {
         AGENT_SECRETS_KEY_DIR: home,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
@@ -888,6 +889,135 @@ test("Codex phase notices use the configured listener and the parent thread's br
 
 test("Codex joint phase ordering resets the unanswered reminder count on a matched tool call", () =>
   checkPhaseNotice("tool-call"))
+
+function owingDaemon(beforeTask?: () => Promise<void>) {
+  return Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    async fetch(request) {
+      switch (new URL(request.url).pathname) {
+        case "/legion/v1/claims/register":
+          return Response.json(registration)
+        case "/legion/v1/claims/ready":
+          return new Response(null, { status: 204 })
+        case "/legion/v1/claims/owed":
+          return Response.json({ owes: true, work: "the implementation" })
+        case "/legion/v1/claims/task":
+          await beforeTask?.()
+          return Response.json({ task: "" })
+        default:
+          return new Response(null, { status: 404 })
+      }
+    },
+  })
+}
+
+test.each([
+  {
+    fault: "is gone",
+    recorded: false,
+    cause: (root: string) => rename(root, `${root}.aside`),
+  },
+  {
+    fault: "takes no file",
+    recorded: false,
+    async cause(root: string) {
+      await rename(join(root, threadId), join(root, "aside"))
+      await writeFile(join(root, threadId), "")
+    },
+  },
+  {
+    fault: "is open to others",
+    recorded: true,
+    cause: (root: string) => chmod(root, 0o755),
+  },
+])(
+  "a phase reminder reaches Codex when the directory of its record $fault",
+  async ({ cause, recorded }) => {
+    const home = scratch()
+    let caused: Promise<void> | undefined
+    const daemon = owingDaemon(() => {
+      caused ??= cause(join(home, ".legion-phase-news"))
+      return caused
+    })
+    try {
+      const role = await startPhaseFixture({
+        home,
+        daemon: daemon.url.origin,
+        generation: registration.generation,
+        env: { LEGION_STALL_REMINDER_MS: "25" },
+      })
+      try {
+        await role.send(
+          { event: "turn-started", text: "Implement the change." },
+          { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+        )
+        const reminder = await until("the phase reminder to reach the native queue", () => {
+          expect(role.stderr()).not.toContain("did not reach this worker")
+          return role.queued[0]
+        })
+        expect(reminder.text).toContain("the implementation still owed")
+        expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(recorded)
+        if (!recorded) {
+          await until("the warning that the reminder has no record", () =>
+            role.stderr().includes("legion: a Codex phase reminder is sent with no record: "),
+          )
+        }
+      } finally {
+        await role.kill()
+      }
+    } finally {
+      await daemon.stop(true)
+    }
+  },
+)
+
+test("a phase reminder that a stop finds on its way to Codex still arrives", async () => {
+  const home = scratch()
+  const ended = "the lifecycle input ended"
+  const preload = join(home, "tell-input-end.ts")
+  await writeFile(
+    preload,
+    `process.stdin.once("end", () => process.stderr.write(${JSON.stringify(`${ended}\n`)}))
+`,
+  )
+  const daemon = owingDaemon()
+  try {
+    const role = await startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: registration.generation,
+      holdQueue: "greeting",
+      lifecyclePreload: preload,
+      env: { LEGION_STALL_REMINDER_MS: "25" },
+    })
+    try {
+      await role.send(
+        { event: "turn-started", text: "Implement the change." },
+        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+      )
+      await role.handled()
+      await until("the reminder to dial the native queue", () =>
+        role.queueMethods.includes("initialize"),
+      )
+      const finished = role.finish()
+      await until("the lifecycle to see its input end", () => role.stderr().includes(ended))
+      role.releaseQueue()
+      expect(await finished).toEqual({
+        code: 0,
+        stderr: `${ended}
+`,
+      })
+      expect(role.queued.map(({ text }) => text)).toEqual([
+        expect.stringContaining("the implementation still owed"),
+      ])
+    } finally {
+      await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
 
 test("an unsent wait report follows the same Codex thread across launch markers", async () => {
   const home = scratch()

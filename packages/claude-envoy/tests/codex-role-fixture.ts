@@ -97,7 +97,11 @@ export function codexRoleFixture() {
   }
 }
 
-export function nativeQueueStandIn(socket: string, thread: string, answer?: Promise<void>) {
+export function nativeQueueStandIn(
+  socket: string,
+  thread: string,
+  holds: { readonly greeting?: Promise<void>; readonly answer?: Promise<void> } = {},
+) {
   const methods: string[] = []
   const queued: { readonly text: string; readonly clientId: string }[] = []
   const waiting = new Set<string>()
@@ -120,6 +124,7 @@ export function nativeQueueStandIn(socket: string, thread: string, answer?: Prom
         }
         methods.push(method)
         if (method === "initialize" && params?.capabilities?.experimentalApi === true) {
+          await holds.greeting
           socket.send(JSON.stringify({ id, result: { userAgent: "codex-fixture" } }))
         } else if (method === "thread/queue/add" && methods.at(-2) === "initialized") {
           const input = params?.input?.[0]
@@ -134,7 +139,7 @@ export function nativeQueueStandIn(socket: string, thread: string, answer?: Prom
           }
           queued.push({ text: input.text, clientId })
           waiting.add(clientId)
-          await answer
+          await holds.answer
           socket.send(
             JSON.stringify({
               id,
@@ -151,7 +156,7 @@ export function nativeQueueStandIn(socket: string, thread: string, answer?: Prom
       },
     },
   })
-  return { queued, waiting, stop: () => server.stop(true) }
+  return { methods, queued, waiting, stop: () => server.stop(true) }
 }
 
 export async function startPhaseFixture(options: {
@@ -160,7 +165,7 @@ export async function startPhaseFixture(options: {
   readonly generation: number
   readonly thread?: string
   readonly env?: Readonly<Record<string, string>>
-  readonly holdQueue?: boolean
+  readonly holdQueue?: "greeting" | "answer"
   readonly initialWait?: { readonly waitingOn: string; readonly id: string }
   readonly lifecyclePreload?: string
 }) {
@@ -178,8 +183,11 @@ export async function startPhaseFixture(options: {
   await writeFile(token, `${bootToken}\n`, { mode: 0o600 })
   await writeFile(marker, JSON.stringify({ threadId: thread, transcriptPath }), { mode: 0o600 })
   const queueHold = Promise.withResolvers<void>()
-  if (options.holdQueue !== true) queueHold.resolve()
-  const queue = nativeQueueStandIn(queueSocket, thread, queueHold.promise)
+  const queue = nativeQueueStandIn(
+    queueSocket,
+    thread,
+    options.holdQueue === undefined ? {} : { [options.holdQueue]: queueHold.promise },
+  )
   const child = {
     cwd: home,
     env: {
@@ -267,6 +275,7 @@ export async function startPhaseFixture(options: {
   }
   return {
     queueSocket,
+    queueMethods: queue.methods,
     queued: queue.queued,
     waitingInputs: queue.waiting,
     releaseQueue: queueHold.resolve,

@@ -18,12 +18,12 @@ import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { z } from "zod"
 import { configuredValue } from "../claude-session"
 import {
+  addToCodexQueue,
   type CodexRelayDelivery,
   type CodexRelayNewsTarget,
   codexRelayDeliveryWasHandled,
   fitArgument,
   isCodexQueueRemote,
-  queueCodexRelayDelivery,
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
@@ -232,28 +232,19 @@ export async function runCodexPhaseLifecycle(deps: {
       const input = fitArgument(text, join(deps.home, "legion-messages"))
       lastReminder = { input, message: text }
       const clientId = Bun.randomUUIDv7()
-      await queueCodexRelayDelivery(
+      await addToCodexQueue({
         remote,
-        deps.home,
-        claim.sessionID,
-        input,
-        undefined,
-        stopping.signal,
-        undefined,
-        {
-          clientId,
-          async attempt(requireOpen) {
-            try {
-              recordCodexReminder(deps.home, claim.sessionID, clientId)
-            } catch (error) {
-              warn(`legion: a Codex phase reminder is sent with no record: ${messageFor(error)}`)
-            }
-            requireOpen()
-          },
-          accept: async () => undefined,
-          retry: async () => undefined,
+        threadId: claim.sessionID,
+        text: input,
+        clientId,
+        beforeAdd() {
+          try {
+            recordCodexReminder(deps.home, claim.sessionID, clientId)
+          } catch (error) {
+            warn(`legion: a Codex phase reminder is sent with no record: ${messageFor(error)}`)
+          }
         },
-      )
+      })
     },
     retainsCards: true,
     armTimer(callback, delay) {
