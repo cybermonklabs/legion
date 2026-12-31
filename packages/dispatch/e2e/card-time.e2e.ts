@@ -210,6 +210,29 @@ async function watch(page: Page, card: string): Promise<void> {
             box.left < window.innerWidth;
           if (inWindow && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
             marks.cardTime = String(performance.now());
+            const started = performance.now();
+            const focusable = element.closest("[data-ask-card]")?.querySelector<HTMLElement>(
+              "input, button, textarea, [tabindex]"
+            );
+            focusable?.focus({ preventScroll: true });
+            const focused = document.activeElement === focusable && focusable !== null;
+            let moved = 0;
+            let replaced = false;
+            const follow = () => {
+              if (!element.isConnected) replaced = true;
+              else {
+                const now = element.getBoundingClientRect();
+                moved = Math.max(moved, Math.abs(now.top - box.top), Math.abs(now.left - box.left));
+              }
+              if (performance.now() - started < 2500) {
+                requestAnimationFrame(follow);
+                return;
+              }
+              marks.cardMoved = String(Math.round(moved));
+              marks.cardReplaced = String(replaced);
+              marks.cardFocusKept = String(focused ? document.activeElement === focusable : "none");
+            };
+            requestAnimationFrame(follow);
             return;
           }
         }
@@ -316,6 +339,20 @@ async function sample(
       console.log(`CARDMISS ${JSON.stringify({ dist: LABEL, failures: failures.slice(0, 30), page, profile: profile.name, protocol: PROTOCOL, ...shown })}`);
       return;
     }
+    await tab
+      .waitForFunction(() => document.documentElement.dataset.cardFocusKept !== undefined, undefined, {
+        polling: 100,
+        timeout: 15_000,
+      })
+      .catch(() => undefined);
+    const settle = await tab.evaluate(() => ({
+      focusKept: document.documentElement.dataset.cardFocusKept ?? "unknown",
+      moved: Number(document.documentElement.dataset.cardMoved ?? "-1"),
+      questionReads: performance
+        .getEntriesByType("resource")
+        .filter((entry) => /^\/api\/v1\/issues\/[^/]+\/asks$/u.test(new URL(entry.name).pathname)).length,
+      replaced: document.documentElement.dataset.cardReplaced ?? "unknown",
+    }));
     const read = await tab.evaluate(() => {
       const paint = performance.getEntriesByName("first-contentful-paint")[0];
       const card = Number(document.documentElement.dataset.cardTime ?? "-1");
@@ -347,7 +384,7 @@ async function sample(
       console.log(`CARDWORDS ${JSON.stringify({ dist: LABEL, page, words })}`);
     }
     console.log(
-      `CARDTIME ${JSON.stringify({ dist: LABEL, errors, page, profile: profile.name, protocol: PROTOCOL, run, ...read })}`
+      `CARDTIME ${JSON.stringify({ dist: LABEL, errors, page, profile: profile.name, protocol: PROTOCOL, run, ...read, ...settle })}`
     );
     if (tracingCpu && origin !== undefined) {
       const complete = new Promise<void>((resolve) => cdp.on("Tracing.tracingComplete", () => resolve()));

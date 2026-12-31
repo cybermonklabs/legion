@@ -99,6 +99,23 @@ if rows and "code" in rows[0]:
                     f"{profile:6} {page:5} {dist:6} fcp {med('fcp'):6.0f} block {med('block'):6.0f} code {med('code'):6.0f} data {med('data'):6.0f} card {med('card'):6.0f} scripts {med('scripts'):4.0f} bytes {med('scriptBytes'):8.0f}"
                 )
 
+if rows and "moved" in rows[0]:
+    print("after the card showed, 2.5 s: largest move in px (median, max), runs where the card was drawn again, runs where the card lost the focus")
+    for profile in ("normal", "slow"):
+        for page in READ_PAGES:
+            parts = []
+            for dist in DISTS:
+                mine = [r for r in rows if r["dist"] == dist and r["page"] == page and r["profile"] == profile]
+                if not mine:
+                    continue
+                moved = [r["moved"] for r in mine]
+                again = sum(1 for r in mine if r["replaced"] == "true")
+                lost = sum(1 for r in mine if r["focusKept"] == "false")
+                unknown = sum(1 for r in mine if r["focusKept"] not in ("true", "false"))
+                reads = sorted({r.get("questionReads", -1) for r in mine})
+                parts.append(f"{dist} moved {statistics.median(moved):.0f}/{max(moved):.0f} again {again} lost focus {lost} no focus {unknown} question reads {reads}")
+            print(f"{profile:6} {page:5} | " + " | ".join(parts))
+
 
 def short(path):
     path = re.sub(r"-[A-Za-z0-9_-]{8}\.js$", ".js", path)
