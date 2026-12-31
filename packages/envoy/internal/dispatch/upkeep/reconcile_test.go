@@ -2,6 +2,7 @@ package upkeep_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -245,6 +246,10 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 			w, _ := f.worker(t)
 			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
 				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
+			errCut := errors.New("the activation is cut")
+			cut, stop := context.WithCancelCause(ctx)
+			defer stop(nil)
+			var cutting atomic.Bool
 			reachHeld := func(ctx context.Context) <-chan error {
 				t.Helper()
 				began := time.Now()
@@ -252,6 +257,9 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 				w.BeforeHeldRetry(func() {
 					if waited := int64(time.Since(began)); !first.CompareAndSwap(0, waited) {
 						second.CompareAndSwap(0, waited)
+					}
+					if cutting.Load() {
+						stop(errCut)
 					}
 				})
 				ran := async(func() error { return w.Activate(ctx) })
@@ -267,17 +275,15 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 				}
 				return ran
 			}
-			cut, cancel := context.WithCancel(ctx)
-			defer cancel()
 			first := reachHeld(cut)
 			write := begin(t, f, pgx.ReadCommitted)
 			must(t, testwait.Receive(t, "a write to "+other+" to take its owner while the reconcile waits for "+held, async(func() error {
 				return store.LockOwners(ctx, write, store.IssueOwner(other))
 			})))
 			must(t, write.Rollback(ctx))
-			cancel()
-			if err := testwait.Receive(t, "the cut activation to end", first); err == nil {
-				t.Fatalf("an activation cut while %s was held ended without an error", held)
+			cutting.Store(true)
+			if err := testwait.Receive(t, "the cut activation to end", first); !errors.Is(err, errCut) {
+				t.Fatalf("an activation cut while it waited for %s ended with %v, want the cause of the cut and no further try", held, err)
 			}
 
 			second := reachHeld(ctx)
