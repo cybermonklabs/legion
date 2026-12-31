@@ -53,16 +53,15 @@ func TestATaskLaunchAfterAPersonsTodoOfAStoppedRootLaunchesTheWorkerWhoseHourWas
 	}
 }
 
-// The failed-launch hour starts over only at the first task launch after a person's todo. A new attempt that
-// no todo came before launches nothing while the hour is full, before any todo and after the todo's
-// re-admission was taken, so the re-admission is no free retry.
-func TestATaskLaunchStartsTheFailedLaunchHourOverOnlyOnceForAPersonsTodo(t *testing.T) {
+// The failed-launch hour starts over at the first task launch of a new attempt and, once, at the first task
+// launch after a person's todo. A repeat of the attempt whose launches failed launches nothing while the hour
+// is full, before any todo and after the todo's re-admission was taken, so the re-admission is no free retry.
+func TestATaskLaunchStartsTheFailedLaunchHourOverForANewAttemptAndOnceForAPersonsTodo(t *testing.T) {
 	t.Parallel()
 	r := newReadmitTaskRig(t)
 	r.failedWithinTheHour()
 
-	r.newAttempt()
-	r.launchNothing("a new attempt before any todo")
+	r.launchNothing("a repeat of the attempt that failed, before any todo")
 
 	r.stopByPerson()
 	r.todoByPerson()
@@ -78,8 +77,14 @@ func TestATaskLaunchStartsTheFailedLaunchHourOverOnlyOnceForAPersonsTodo(t *test
 		t.Fatalf("%s is %s counting the failed launches %v, want failed with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
 	}
 
+	r.launchNothing("a repeat of the attempt after the todo's re-admission was taken")
+
 	r.newAttempt()
-	r.launchNothing("a new attempt after the todo's re-admission was taken")
+	r.launch()
+	if got := len(r.rt.CallsOf("Spawn")); got != 5 {
+		t.Fatalf("the worker was launched %d times in all, want 5: the 4 before and the 1 of the new attempt", got)
+	}
+	wantReadmitTaskLaunched(t, r.worker())
 }
 
 func TestFirstTaskLaunchRespectsTheClaimStop(t *testing.T) {

@@ -1316,7 +1316,8 @@ Read the `cause` on its line,
 `supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
 and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
 controller, or a person's re-admission of its issue (a move of it or of its tree's root back to
-`todo`), clears the count and launches the claim at once.
+`todo`), clears the count and launches the claim at once. For a task claim that failed, the first
+launch of a new attempt of its task does the same, and a repeat of the attempt that failed does not.
 
 A claim whose process the daemon found dead before the restart is on that list as well.
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in

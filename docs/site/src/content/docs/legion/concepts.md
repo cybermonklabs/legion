@@ -1066,17 +1066,18 @@ claim's launches failed launch_failure_limit times within the hour; …`, with `
 list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn.
 Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
 Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
-`--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`) clears the count: each launches the claim at
+`--fresh-session`, or the controller's retry or fresh session), a person's re-admission of the
+issue (a move of it, or of its tree's root, back to `todo`), or, for a task claim that failed, the
+first launch of a new attempt of its task clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
-back takes it there. The daemon's next attempt of the same start, every later phase's start, and
-the daemon's own restart of a failed architect later in the same run leave the failures counted
-since. The project controller's own claim is held the same way: its keeper's retry launches
-nothing inside the hour, and the operator's `legion claims retry` of the controller, which the
-daemon otherwise leaves to the keeper, is taken while the controller is held and launches it at
-once.
+back takes it there. A repeat of a task's attempt that failed, the daemon's next attempt of the same
+start, every later phase's start, and the daemon's own restart of a failed architect later in the
+same run leave the failures counted since. The project controller's own claim is held the same
+way: its keeper's retry launches nothing inside the hour, and the operator's `legion claims retry`
+of the controller, which the daemon otherwise leaves to the keeper, is taken while the controller
+is held and launches it at once.
 
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
