@@ -201,19 +201,21 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		bucket := req.Buckets[candidate.region]
 		bytes, err := store.Download(transfer, bucket, req.Repo, req.RepositoryID, req.Engine.Hash, candidate.entry, stage)
 		if err != nil {
+			var cause error = fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err)
+			failure := err
+			if errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+				cause = &typedReason{reason: fmt.Sprintf("%s parent %s: parent objects failed verification", candidate.region, candidate.entry.Generation), err: err}
+				failure = cause
+			}
 			if clear := os.RemoveAll(stage); clear != nil {
-				return nil, nil, 0, errors.Join(err, clear)
+				return nil, nil, 0, errors.Join(failure, clear)
 			}
 			if ctx.Err() != nil {
 				return nil, nil, 0, ctx.Err()
 			}
 			var local *os.PathError
 			if errors.As(err, &local) {
-				return nil, nil, 0, err
-			}
-			cause := fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err)
-			if errors.Is(err, codegraphbases.ErrObjectIntegrity) {
-				cause = &typedReason{reason: fmt.Sprintf("%s parent %s: parent objects failed verification", candidate.region, candidate.entry.Generation), err: err}
+				return nil, nil, 0, failure
 			}
 			if errors.Is(err, storage.ErrObjectNotExist) && transfer.Err() == nil {
 				missing = append(missing, cause)
