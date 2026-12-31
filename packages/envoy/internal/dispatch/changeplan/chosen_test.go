@@ -215,7 +215,7 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 	t.Parallel()
 	change := hearing(commenting("several", "op:status", "beyond"), `{"body":"`+commentSaid+`"}`)
 	change.choices["route"], change.choices["next"], change.choices["status:DEMO-1"] = changeIssue, "issues", "done"
-	change.turns = map[int]map[string]string{3: {"route": postComment}}
+	change.turns = map[int]map[string]string{3: {"route": postComment, "next": noRoute}}
 	outcome, got := plannedChosen(t, change, Request{Words: "close this and comment that it shipped on Monday", Issue: "DEMO-1", Project: "DEMO"})
 	if want := []string{`PATCH DEMO-1 {"status":"done"}`, commentRow}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
@@ -229,7 +229,7 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 
 	made := hearing(commenting("several", "op:create", "op:block", "described", "others", "wait:DEMO-1:$0"), `{"body":"`+commentSaid+`"}`)
 	made.titles, made.choices["next"] = `{"issues":[{"title":"Change the schema"}]}`, "issues"
-	made.turns = map[int]map[string]string{3: {"route": createIssue}}
+	made.turns = map[int]map[string]string{3: {"route": createIssue, "next": noRoute}}
 	outcome, got = plannedChosen(t, made, Request{Words: "comment on DEMO-1 that it waits for the schema, and file a schema change that blocks DEMO-1", Project: "DEMO"})
 	want := []string{commentRow, `POST issues {"project":"DEMO","title":"Change the schema"}`, `PATCH DEMO-1 {"needs_add":["$1"]}`}
 	if !slices.Equal(got, want) {
@@ -237,6 +237,27 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 	}
 	if needs := outcome.Proposal.Changes[2].Needs; !slices.Equal(needs, []int{1}) {
 		t.Errorf("the block needs changes %v, want the new issue's, 1", needs)
+	}
+}
+
+func TestAThirdWriteIsChosenWhenTheWordsAskForOne(t *testing.T) {
+	t.Parallel()
+	source := hearing(commenting("several", "op:assignee", "this"), `{"body":"`+commentSaid+`"}`)
+	source.people = []Person{{Name: "Ana", Email: "ana@example.com"}}
+	source.choices["value:verdict"], source.choices["assignee:DEMO-1"] = "approve", "ana@example.com"
+	source.turns = map[int]map[string]string{
+		2: {"route": reviewIssue, "next": "issues"},
+		3: {"route": postComment, "next": "issues"},
+		4: {"route": changeIssue, "next": noRoute},
+	}
+	_, got := plannedChosen(t, source, Request{Words: "approve this, comment that it shipped on Monday, and assign it to Ana", Issue: "DEMO-1", Project: "DEMO"})
+	want := []string{`POST DEMO-1/reviews {"verdict":"approve"}`, commentRow, `PATCH DEMO-1 {"assignee":"ana@example.com"}`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s: a row for each of the three writes the words ask for", got, want)
+	}
+	route := (*source.asked)[3]["route"]
+	if taken := offered(t, route); slices.Contains(taken, reviewIssue) || !slices.Contains(taken, changeIssue) {
+		t.Errorf("the third route choice offers %v; want every write but the one chosen already", taken)
 	}
 }
 
