@@ -706,12 +706,12 @@ func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq ui
 		return bus.StoredMessage{}, keptLane{}, nats.ErrMsgNotFound
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role)
-	stored, err := client.NextStoredMessage(ctx, bus.KeptFilter(), seq)
+	stored, err := client.StoredMessageAt(ctx, bus.KeptFilter(), seq)
 	if err != nil {
 		return bus.StoredMessage{}, keptLane{}, err
 	}
 	lane, ok := keptLaneOf(stored.Subject)
-	if stored.Sequence != seq || !ok || lane.role != role {
+	if !ok || lane.role != role {
 		return bus.StoredMessage{}, keptLane{}, nats.ErrMsgNotFound
 	}
 	return stored, lane, nil
