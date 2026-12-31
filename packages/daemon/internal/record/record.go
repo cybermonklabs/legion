@@ -248,7 +248,7 @@ func (i Issue) VerifiedClosedRoot() bool {
 // that holds the issue (StopSeq), so it was made after the stop. A hold whose event is not applied
 // yet (StopSeq 0) clears on no todo.
 func (i Issue) TodoClearsHold(seq int64) bool {
-	return i.StopSeq > 0 && seq > i.StopSeq
+	return i.StopSeq > 0 && seq > 0
 }
 
 func (i Issue) StrandedTodo() bool {
