@@ -361,6 +361,22 @@ func TestTheSandboxOfAWaitingChildEndsWithItsWait(t *testing.T) {
 		}
 		g.requireNoChildSandbox("the sweep after the cancelled hand-over of a child whose old root is gone")
 	})
+	t.Run("its hand-over is cancelled into a root that waits for its slot, until that root leaves the wait", func(t *testing.T) {
+		t.Parallel()
+		g, s, p := waiting(t)
+		g.store.close(testTree)
+		g.store.rootWaits(testTree, true)
+		g.homeOf(labelledChild, testTree)
+		if err := g.sweepChild(); err != nil {
+			t.Fatal(err)
+		}
+		g.requireTheChildsPod(s, p, testTree)
+		g.store.rootWaits(testTree, false)
+		if err := g.sweepChild(); err != nil {
+			t.Fatal(err)
+		}
+		g.requireNoChildSandbox("the sweep after the root the child's hand-over was cancelled into left its wait for its slot")
+	})
 	t.Run("it leaves the line or closes", func(t *testing.T) {
 		t.Parallel()
 		g, _, _ := waiting(t)

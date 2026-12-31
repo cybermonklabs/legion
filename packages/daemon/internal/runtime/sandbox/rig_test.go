@@ -588,15 +588,15 @@ func (s *fakeStore) close(tree string) {
 	s.closed[tree] = true
 }
 
-// rootWaits makes the root of tree wait for its slot: its tree is not live, and it opens again when the root is
-// admitted.
-func (s *fakeStore) rootWaits(tree string) {
+// rootWaits sets whether the root of tree waits for its slot: its tree is not live, and it opens again when the
+// root is admitted.
+func (s *fakeStore) rootWaits(tree string, waits bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.waiting == nil {
 		s.waiting = map[string]bool{}
 	}
-	s.waiting[tree] = true
+	s.waiting[tree] = waits
 }
 
 func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) runtime.SpawnSpec {
