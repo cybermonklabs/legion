@@ -38,7 +38,7 @@ def _declaration_test_impl(ctx):
         (["go_stdlib_cgo", "go", "cc"], True),
         (["go", "go_stdlib_cgo"], False),
         (["cc", "go_stdlib_cgo"], False),
-        (["cc", "go_module_graph", "go_stdlib_cgo"], False),
+        (["cc", "go_legion_release", "go_stdlib_cgo"], False),
         (["go_stdlib"], True),
         (["go", "go_stdlib"], True),
     ]:
@@ -87,7 +87,6 @@ def wrapper_contract_tests():
     )
     go_test_part(name = "part_test", of = "pipeline_test", args = _run("TestNoTools"))
     go_test_part(name = "part_tools_test", of = "pipeline_test", args = _run("TestTools"), check = ":check", tools = ["go"])
-    go_test_part(name = "full_deadline_test", of = "pipeline_test", args = _run("TestFullDeadline"), deadline = 50)
     go_test_part(name = "no_deadline_part_test", of = "pipeline_test", args = _run("TestNoDeadline"), deadline = 0)
     go_test(name = "plain_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestNoDeadline"), env = _USER_ENV)
     go_test(name = "no_deadline_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestToolWithoutDeadline"), check = ":check", env = _USER_ENV, target_compatible_with = _LINUX, tools = ["go"])

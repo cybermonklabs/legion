@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -21,10 +22,11 @@ import (
 
 const (
 	feedRole   = "legion-tt-controller"
-	feedTopic  = "notifications.role.legion-tt-controller"
 	feedHolder = "ses_feed_controller"
 	feedText   = "Created TT-1: Test issue\nTT-1 now serves board"
 )
+
+var feedTopic = subjectnamestest.RoleTopic(feedRole)
 
 func appendFeedCopy(t *testing.T, rig *roleRig, actor model.Actor) model.Event {
 	t.Helper()
@@ -69,7 +71,7 @@ func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t 
 
 func requireFeedRecipient(t *testing.T, rig *roleRig, event model.Event, state, holder string) {
 	t.Helper()
-	answer, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+	answer, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 	if err != nil {
 		t.Fatalf("select the feed's write recipients: %v", err)
 	}
@@ -480,7 +482,7 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 		t.Fatalf("hold back the first window of controller feeds: %v", err)
 	}
 	writes = append(writes, model.Event{
-		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: map[string]any{"name": "Renamed"},
+		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Renamed"}},
 	})
 	appended := appendEvents(t, rig.database, rig.broker, writes...)
 	control := appended[len(appended)-1]

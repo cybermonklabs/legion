@@ -15,6 +15,7 @@ import * as ts from "typescript";
 
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 const EXEMPT_TEXT_IDENTIFIERS = new Set(["checkboxAccent", "disclosureButtonText"]);
@@ -29,7 +30,7 @@ const classesSource = ["shell-classes.ts", "classes.ts"]
 const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
 
 const THEME_COLOUR_NAMES: ReadonlySet<string> = new Set(
-  themeTokenDeclarations(readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block !== "dark :root")
     .map(({ property }) => property.slice("--color-".length))
 );
@@ -168,7 +169,9 @@ for (const statement of classesFile.statements) {
     } else if (ts.isTemplateExpression(initializer)) {
       value = initializer.head.text;
       for (const { expression, literal } of initializer.templateSpans) {
-        const part = ts.isIdentifier(expression) ? classStrings.get(expression.text) : undefined;
+        let part: string | undefined;
+        if (ts.isStringLiteralLike(expression)) part = expression.text;
+        if (ts.isIdentifier(expression)) part = classStrings.get(expression.text);
         if (part === undefined) {
           throw new Error(`Could not resolve ${expression.getText(classesFile)} in ${name.text}`);
         }

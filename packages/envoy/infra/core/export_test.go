@@ -25,10 +25,11 @@ type (
 // starts its server from, so a mutated declaration reaches the server, where the test's canary
 // catches it, never a refusal.
 func UnverifiedRender(a Authorization, header []string, l natslayout.Layout) (string, error) {
-	if err := a.Validate(); err != nil {
+	a, err := a.validated()
+	if err != nil {
 		return "", err
 	}
-	a, err := a.withHeldGrants()
+	a, err = a.withHeldGrants()
 	if err != nil {
 		return "", err
 	}

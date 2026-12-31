@@ -1,9 +1,10 @@
 kind: Changed
 body: |-
   The two buttons above the message box of an agent's live view are round pills with the count in
-  bold and a mark of the state: a half-filled disc while to-dos are left, a turning ring while a
-  subagent runs, and "failed" in words when none runs and one failed. In a wide view they keep one
-  row and a long to-do is cut; in a narrow one the to-do pill shows the count alone.
+  bold and a mark of the state: a half-filled disc once a to-do is begun and some are left, a
+  turning ring while a subagent runs, and "failed" in words when none runs and one failed. In a
+  wide view they keep one row and a long to-do is cut; in a narrow one the to-do pill shows the
+  count alone.
 time: 2026-12-28T21:38:00Z
 custom:
   Issue: LINUX-2501

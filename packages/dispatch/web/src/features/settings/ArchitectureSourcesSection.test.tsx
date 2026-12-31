@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -324,6 +324,8 @@ test.each([
         name: label,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
       });
+      const writer = role === "button" ? label : "Add source";
+      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
       cleanup();
@@ -334,6 +336,44 @@ test.each([
     }
   }
 );
+
+test("Add source, held while a delete is out, asks for the missing repository and sends nothing", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const stubs = [
+    spyOn(api, "listArchitectureSources").mockResolvedValue([architectureSource]),
+    spyOn(api, "listProjects").mockResolvedValue([core]),
+    spyOn(api, "deleteArchitectureSource").mockReturnValue(answer.promise),
+  ];
+  const put = spyOn(api, "putArchitectureSource");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ArchitectureSourcesSection />
+      </QueryClientProvider>
+    );
+    const section = within(await screen.findByRole("region", { name: "Architecture sources" }));
+    await user.click(
+      await section.findByRole("button", {
+        name: "Delete architecture source legion/arch for CORE",
+      })
+    );
+    const add = section.getByRole("button", { name: "Add source" });
+    expect(add).toHaveAttribute("aria-busy", "true");
+    const asked = jest.fn();
+    section.getByLabelText("Source repository").addEventListener("invalid", asked);
+    await user.click(add);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(put).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    cleanup();
+    queryClient.clear();
+    put.mockRestore();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
 
 function renderSourceForm() {
   const server = sourceServer([]);
@@ -575,6 +615,44 @@ test("the sources' box takes tabindex -1 while a source is listed, and none whil
     expect(emptyBox?.hasAttribute("tabindex")).toBe(false);
   } finally {
     page.restore();
+  }
+});
+
+test("while one source refreshes only its Refresh is busy, and Refresh of every other source is held and says why", async () => {
+  const user = userEvent.setup();
+  const server = sourceServer([architectureSource, { ...architectureSource, repo: "acme/infra" }]);
+  const answer = Promise.withResolvers<never>();
+  const sync = spyOn(api, "syncArchitectureSource").mockReturnValue(answer.promise);
+  const page = await sourcesOf(server.list, server.put, server.remove);
+  const refresh = (repo: string) =>
+    page.section.getByRole<HTMLButtonElement>("button", {
+      name: `Refresh architecture source ${repo} for CORE`,
+    });
+  try {
+    await page.section.findByRole("cell", { name: "acme/infra" });
+    await user.click(refresh("acme/infra"));
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
+    expect(refresh("acme/infra")).toHaveAttribute("aria-busy", "true");
+    expect(refresh("acme/infra")).toHaveTextContent("Refreshing…");
+    expect(refresh("acme/infra")).not.toHaveAccessibleDescription();
+
+    const other = refresh("legion/arch");
+    expect(heldNotDisabled(other, "Refresh legion/arch")).toBe(true);
+    expect(other).not.toHaveAttribute("aria-busy");
+    expect(other).toHaveAccessibleDescription("Another source is refreshing.");
+    act(() => other.focus());
+    await user.keyboard("{Enter}");
+    await user.click(other);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(other).toHaveFocus();
+
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
+    await waitFor(() => expect(other).not.toHaveAttribute("aria-disabled"));
+    expect(other).not.toHaveAccessibleDescription();
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
+    page.restore();
+    sync.mockRestore();
   }
 });
 

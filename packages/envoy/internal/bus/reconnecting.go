@@ -17,12 +17,17 @@ var ErrReconnecting = errors.New("NATS is reconnecting")
 
 type reconnectingSend struct {
 	refusal error
+	conn    *nats.Conn
 }
 
 func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Error() }
 func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.refusal} }
 
 func Reconnecting(err error) error {
+	return reconnectingOn(nil, err)
+}
+
+func reconnectingOn(conn *nats.Conn, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -31,7 +36,7 @@ func Reconnecting(err error) error {
 		return err
 	}
 	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) {
-		return reconnectingSend{refusal: err}
+		return reconnectingSend{refusal: err, conn: conn}
 	}
 	return err
 }
@@ -213,10 +218,20 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
 		return Reconnecting(err)
 	}
-	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
+	unsent := func() bool {
+		switch conn.Status() {
+		case nats.CONNECTED:
+			return errors.Is(err, ErrNoServerVersion)
+		case nats.DRAINING_SUBS, nats.DRAINING_PUBS, nats.CLOSED:
+			return false
+		default:
+			return true
+		}
+	}
+	if reconnecting, answered := readWithin(ctx, unsent); answered && !reconnecting {
 		return Reconnecting(err)
 	}
-	return reconnectingSend{refusal: err}
+	return reconnectingSend{refusal: err, conn: conn}
 }
 
 func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) error {
@@ -247,6 +262,21 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) 
 	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
 		return j.JetStreamContext.UpdateStream(cfg, opts...)
 	})
+}
+
+func (j namedRequests) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	ctx, cancel := j.servedContext(opts)
+	defer cancel()
+	return namedCall(j, ctx, func() (servedStream, error) { return readStreamServed(ctx, j.conn, stream) })
+}
+
+func (j namedRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if !settings.allowBatched {
+		return j.UpdateStream(cfg, opts...)
+	}
+	ctx, cancel := j.servedContext(opts)
+	defer cancel()
+	return namedCall(j, ctx, func() (*nats.StreamInfo, error) { return updateStreamAllowingBatches(ctx, j.conn, cfg) })
 }
 
 func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
@@ -329,6 +359,11 @@ func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOp
 
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
+		if j.conn != nil {
+			if _, err := ServerVersion(j.conn); err != nil {
+				return nil, err
+			}
+		}
 		return j.JetStreamContext.KeyValue(bucket)
 	})
 }

@@ -80,6 +80,9 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the store's over mark of the claim's row, which the supervisor reads to let the machine of a claim that is over leave it; the claim's state and its issue's status, both served, say the same"},
 	{Field: "ProjectReleaseStopped", Column: ColumnWithheld,
 		Reason: "the store's mark of a queued claim the project release stopped, which the boot reads to start it again and any later end or launch clears; the claim's state, served, says it is queued, and no view names the release"},
+	{Field: "BootRelaunchOwed", Column: ColumnWithheld,
+		Reason: "supervision reads this mark to finish an interrupted launch or a launch owed by the end of a pause"},
+	{Field: "BootRelaunchCancelled", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts", "launchFailures"},
 		Reason: "the four counts a failed claim failed with, read against the limits in `settings`, served inside the failure record, which is where a reader acts on them; the launch-failure count also stands beside the registration deadline while a machine watches the claim's process"},
 	{Field: "LaunchFailureTimes", Column: ColumnWithheld,
@@ -296,7 +299,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "StoppedBy", Column: ColumnWithheld,
-		Reason: "the issue key of the stop that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait. This does not make the child closed in Dispatch. A stopped root needs its own person's todo or a todo from approval of its primary spec; a stopped member may also resume on its project's controller's todo"},
+		Reason: "the source of the stop, an issue key or record.HiddenAncestor, that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait. This does not make the child closed in Dispatch. A stopped root needs its own person's todo or a todo from approval of its primary spec; a stopped member may also resume on its project's controller's todo"},
 	{Field: "StopSeq", Column: ColumnWithheld,
 		Reason: "the sequence, in the issue's own Dispatch event log, of the stop event or issue.stopped notice of the stop that holds it, or 0 before either is applied. A todo clears the hold only when it is later. It orders the daemon's own applies, and no reader acts on it"},
 }

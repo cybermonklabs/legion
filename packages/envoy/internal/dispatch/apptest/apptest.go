@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // Package apptest composes Dispatch's router over the module list of package app for a test: with
 // no database, an in-memory people store, header identity and the test hooks on, mounted on a
 // recording mux, so a test reads every route the server registers from the mounting itself.
@@ -9,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -56,7 +58,7 @@ func New(t testing.TB, options ...Option) Server {
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
+	composed, faults := app.Compose(set.modules, core.Deps{TestHooks: testHooks(!set.noTestHooks)})
 	if len(faults) > 0 {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}
@@ -66,7 +68,7 @@ func New(t testing.TB, options ...Option) Server {
 	return Server{Mux: mux, Composed: composed}
 }
 
-func appContext(t testing.TB, testHooks bool) *routes.AppContext {
+func appContext(t testing.TB, hooked bool) *routes.AppContext {
 	t.Helper()
 	people := &memoryPeople{people: map[string]auth.PersonMembership{}}
 	who := identity.HeaderIdentity{People: people}
@@ -77,12 +79,12 @@ func appContext(t testing.TB, testHooks bool) *routes.AppContext {
 		}
 	})
 	ctx, err := routes.BuildAppContext(routes.AppContextOptions{
-		SigningKey:       auth.SingleSigningKey("apptest-signing-key"),
-		People:           people,
-		Identity:         who,
-		Docs:             documents,
-		Lifetime:         t.Context(),
-		TestHooksEnabled: testHooks,
+		SigningKey: auth.SingleSigningKey("apptest-signing-key"),
+		People:     people,
+		Identity:   who,
+		Docs:       documents,
+		Lifetime:   t.Context(),
+		TestHooks:  testHooks(hooked),
 	})
 	if err != nil {
 		t.Fatalf("build the application context: %v", err)

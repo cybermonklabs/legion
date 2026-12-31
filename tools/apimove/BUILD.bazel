@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "apimove_lib",
+    srcs = [
+        "audit.go",
+        "bridge.go",
+        "callback.go",
+        "decls.go",
+        "decoded.go",
+        "diagnostic_names.go",
+        "external.go",
+        "external_fixtures.go",
+        "external_source_edits.go",
+        "interface_names.go",
+        "issue_key_census.go",
+        "literal.go",
+        "load.go",
+        "main.go",
+        "plan.go",
+        "registration.go",
+        "render.go",
+        "rewrite.go",
+        "server_state.go",
+        "twins.go",
+        "verify.go",
+        "wire_fields.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/apimove",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "apimove",
+    embed = [":apimove_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "apimove_test",
+    size = "small",  # keep
+    srcs = [
+        "external_source_edits_test.go",
+        "issue_key_census_test.go",
+        "move_test.go",
+        "refusal_names_test.go",
+        "route_policy_fields_test.go",
+        "server_state_test.go",
+        "wire_fields_test.go",
+    ],
+    embed = [":apimove_lib"],
+)

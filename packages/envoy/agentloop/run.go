@@ -71,16 +71,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		if end.fault == "" {
 			r.finish(&result, stream)
 		}
-		cutAgain, outOfForm := r.callAgain(runCtx, result), r.outOfForm(runCtx, result)
-		if cutAgain || outOfForm {
+		if r.outOfForm(runCtx, result) {
 			produced := stream.ResponseMessages()
 			messages = slices.Concat(messages, produced[:len(produced)-len(stream.Response().Messages)])
 			r.dropped()
-			if outOfForm {
-				r.bound = r.before + 1
-			} else {
-				r.cut++
-			}
+			r.bound = r.before + 1
 			continue
 		}
 		refusal, again := r.refusal(runCtx, result)
@@ -101,11 +96,6 @@ func (r *run) ask(ctx context.Context, opts []aisdk.StreamOption, messages []pro
 	return stream
 }
 
-func (r *run) callAgain(ctx context.Context, result Result) bool {
-	return result.Fault == FaultLength && r.cut < r.req.CallAgainWhenCut &&
-		len(result.Steps) < r.bound && ctx.Err() == nil
-}
-
 func (r *run) outOfForm(ctx context.Context, result Result) bool {
 	return result.Fault == FaultMalformed && anthropicKind(r.kind) && len(r.req.Tools) > 0 &&
 		len(result.Steps) < r.bound && ctx.Err() == nil
@@ -122,9 +112,6 @@ func (r *run) askedAgain(refusal string) {
 func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
-	if len(r.steps)-r.before > 1 {
-		r.required, r.oneOf = nil, ""
-	}
 	r.before = len(r.steps)
 	r.mu.Unlock()
 }
@@ -365,10 +352,10 @@ type run struct {
 	*caller
 	req Request
 
-	before, asked, cut, bound int
-	required                  []string
-	oneOf                     string
-	unforced                  bool
+	before, asked, bound int
+	required             []string
+	oneOf                string
+	unforced             bool
 
 	order callOrder
 
@@ -544,9 +531,6 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		}
 		markCache(messages, len(messages)-1)
 		result.Messages = messages
-	}
-	if last && r.req.LastCall != "" {
-		result.Messages = slices.Concat(messages, []provider.Message{provider.UserText(r.req.LastCall)})
 	}
 	return result, nil
 }

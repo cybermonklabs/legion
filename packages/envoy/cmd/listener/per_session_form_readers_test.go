@@ -64,9 +64,9 @@ type formServer struct {
 func startFormServer(t *testing.T) *formServer {
 	t.Helper()
 	grants := [3]natsgrant.Permissions{
-		byDispatch: natsgrant.Dispatch("forms-dispatch"),
-		byWebhook:  natsgrant.WebhookListener("forms-webhook"),
-		byListener: natsgrant.Listener("forms-listener"),
+		byDispatch: natsgrant.Dispatch("forms-dispatch", storeWords),
+		byWebhook:  natsgrant.WebhookListener("forms-webhook", storeWords),
+		byListener: natsgrant.Listener("forms-listener", storeWords),
 	}
 	var seeds [3]string
 	var users []testnats.GrantedUser
@@ -146,8 +146,7 @@ func formsEnvelope(t *testing.T, data []byte) contracts.Envelope {
 
 func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	t.Helper()
-	item := formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")),
-		contracts.AgentSubject(project, session), "dispatch-form-"+project))
+	item := formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.AgentSubject(project, session), "dispatch-form-"+project))
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
 }
 
@@ -164,9 +163,8 @@ func mergeStateFormCopy(t *testing.T, session string) formsCopy {
 
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
-	direct := formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, session,
-		apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
-		map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session)))
+	direct := formsEnvelope(t, withTopic(t, personsSend(t, session, session, "", "Look at the build.", "", "m-1:steer"),
+		contracts.AgentSubject(contracts.NoProject, session)))
 	direct.SourceEventID = "forms-direct-message"
 	secret := `{"type":"secret-request","request_id":"req-forms-1","state":"approved"}`
 	wake := contracts.AgentSendEnvelope(session, "secret-request-req-forms-1", contracts.Message{Source: "envoy", Text: "secret request approved", Payload: &secret})
@@ -203,7 +201,7 @@ func agentSubjectCopy(t *testing.T, session string) formsCopy {
 
 func issueOfProject(t *testing.T) formsCopy {
 	t.Helper()
-	item := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "A comment on the issue.")),
+	item := formsEnvelope(t, dispatchComment(t, formsProject, "A comment on the issue.",
 		contracts.DispatchIssueSubject(formsProject, formsProject+"-1", "comment.created"), "dispatch-issue"))
 	return newFormsCopy(t, item.Topic, byDispatch, fixedIDs(item, "forms-issue-event"), nil)
 }
@@ -461,14 +459,13 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 			t.Fatalf("record the interest row A left: %v", err)
 		}
 		consumer := "listener-forms-" + id.New()
-		subscription, err := startListenerSubscription(t.Context(), client, consumer, jetStreamDeliveryHandler(cfg), nil)
+		subscription, err := startListenerSubscription(t.Context(), client, consumer, uncancelled(jetStreamDeliveryHandler(cfg)), nil)
 		if err != nil {
 			t.Fatalf("start the durable: %v", err)
 		}
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-		forward := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "Kept for the role.")),
-			contracts.RoleSubject(formsProject, "forms-role"), "dispatch-forward"))
+		forward := formsEnvelope(t, dispatchComment(t, formsProject, "Kept for the role.", contracts.RoleSubject(formsProject, "forms-role"), "dispatch-forward"))
 		mergeState := mergeStateFormCopy(t, formsA)
 		misnamed := formsEnvelope(t, mergeState.data)
 		misnamed.Topic = contracts.LegacyAgentSubject(formsB)
