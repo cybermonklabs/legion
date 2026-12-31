@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   effectiveMode,
   loadConfig,
   type ProxyConfig,
 } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { queueDailyFailure } from "../../../skills/owner-proxy/scripts/lib/daily-failure-queue.ts";
 import {
   type ModeHoldAnswer,
   type ModeHoldInput,
@@ -178,6 +179,11 @@ credentials: {dispatch: {read: TEST_READ, write: TEST_WRITE}}
     notices,
     confirmed,
     correction,
+    async isOwnerHold(key: string) {
+      return (await ledger.readDays()).some(
+        (row) => row.type === "mode_hold" && row.scope === "owner" && key === `mode-hold-${row.id}`
+      );
+    },
     async qualifyHold(scope: "owner" | "project", project: string, index: number) {
       await correction(
         await confirmed(index, project, scope),
@@ -199,38 +205,43 @@ credentials: {dispatch: {read: TEST_READ, write: TEST_WRITE}}
 function holdWake(
   config: ProxyConfig,
   delivery: ModeHoldInput["delivery"],
-  beforeReport?: () => void
+  {
+    beforeReport,
+    deliveryAt,
+  }: {
+    beforeReport?: () => void;
+    deliveryAt?: (destination: string) => ModeHoldInput["delivery"];
+  } = {}
 ) {
   const failures: Parameters<NonNullable<ModeHoldInput["reportFailure"]>>[0][] = [];
   return {
     failures,
     wake: (at = now, currentConfig = config) => {
       const ledger = openLedger(config.ledger);
-      return reconcileModeHolds({
+      const input = {
         config: currentConfig,
         ledger,
         session: "example-proxy",
         now: at,
-        delivery,
-        async reportFailure(failure) {
+        delivery:
+          currentConfig.report_to && currentConfig.report_to !== config.report_to
+            ? (deliveryAt?.(currentConfig.report_to) ?? delivery)
+            : delivery,
+        deliveryAt,
+        async reportFailure(failure: (typeof failures)[number]) {
           beforeReport?.();
-          failures.push(failure);
-          await ledger.append(
-            newEntry({
-              type: "report",
-              kind: "proxy",
-              at: at.toISOString(),
-              session: "example-proxy",
-              actor: "agent:example-proxy",
-              state: failure.state ?? "reported",
-              failure_key: failure.key,
-              failure_type: failure.type,
-              write_operation: failure.operation,
-              delivery_pending: ["owner"],
-            })
-          );
+          const previousStateHome = process.env.XDG_STATE_HOME;
+          process.env.XDG_STATE_HOME = dirname(config.ledger);
+          try {
+            await queueDailyFailure(ledger, "example-proxy", at, failure);
+            failures.push(failure);
+          } finally {
+            if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+            else process.env.XDG_STATE_HOME = previousStateHome;
+          }
         },
-      });
+      };
+      return reconcileModeHolds(input);
     },
   };
 }
@@ -243,7 +254,7 @@ test("a refused owner hold ask keeps both holds and the project notice", async (
   const { wake, failures } = holdWake(f.config, {
     ...f.delivery,
     async openAsk(input) {
-      if (input.question.includes("across your projects")) {
+      if (await f.isOwnerHold(input.key)) {
         ownerAttempts++;
         throw new DispatchCreateRefused("FORBIDDEN");
       }
@@ -263,9 +274,98 @@ test("a refused owner hold ask keeps both holds and the project notice", async (
   expect(effectiveMode(f.config, history, "questions", "OTHER")).toBe("shadow");
   expect(f.notices).toHaveLength(1);
   expect(ownerAttempts).toBe(1);
-  expect(failures).toMatchObject([
-    { operation: "mode_hold_ask", message: expect.stringContaining("FORBIDDEN") },
+  expect(failures).toMatchObject([{ operation: "mode_hold_ask", type: "write_refused" }]);
+  expect(history.filter((row) => row.type === "report")).toMatchObject([
+    { failure_type: "write_refused", delivery_pending: ["owner"] },
   ]);
+});
+
+test("a refused hold can resume after report_to moves to a destination that accepts its ask", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  const attempts: { destination: string; key: string }[] = [];
+  const recoveredKeys: string[] = [];
+  const refusals = (destination: string) => ({
+    ...f.delivery,
+    async openAsk(input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0]) {
+      attempts.push({ destination, key: input.key });
+      throw new DispatchCreateRefused("FORBIDDEN");
+    },
+  });
+  const middle = "dispatch://TEST-8";
+  const final = "dispatch://TEST-9";
+  const ask = { id: "moved-ask", link: `${final}/ask/moved-ask` };
+  const { wake } = holdWake(f.config, refusals("dispatch://TEST-7"), {
+    deliveryAt(destination) {
+      if (destination === middle) return refusals(destination);
+      return {
+        async openAsk(
+          input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0] & { readOnly?: boolean }
+        ) {
+          if (input.readOnly) {
+            recoveredKeys.push(input.key);
+            return ask;
+          }
+          attempts.push({ destination, key: input.key });
+          await input.onUnknown?.("moved-request");
+        },
+        async postReport() {
+          return { link: `${destination}/comment/hold` };
+        },
+        async readAsk() {
+          return {
+            id: "moved-answer",
+            by: owner,
+            answeredAt: tomorrow.toISOString(),
+            selected: ["Resume decide"],
+            link: ask.link,
+          };
+        },
+      };
+    },
+  });
+  await wake();
+  await wake(tomorrow);
+  await wake(tomorrow, { ...f.config, report_to: middle });
+  await wake(tomorrow, { ...f.config, report_to: middle });
+  await wake(tomorrow);
+  await wake(tomorrow);
+  await wake(tomorrow, { ...f.config, report_to: final });
+  await wake(tomorrow, { ...f.config, report_to: final });
+
+  const history = await f.ledger.readDays();
+  expect(attempts.map(({ destination }) => destination)).toEqual([
+    "dispatch://TEST-7",
+    middle,
+    "dispatch://TEST-7",
+    final,
+  ]);
+  expect(new Set(attempts.map(({ key }) => key)).size).toBe(4);
+  expect(recoveredKeys).toEqual([attempts[3]?.key]);
+  expect(history.filter((row) => row.type === "mode_hold_ask" && row.ask_id)).toMatchObject([
+    { ask_id: ask.id, publication_key: attempts[3]?.key },
+  ]);
+  expect(effectiveMode(f.config, history, "questions", "TEST")).toBe("decide");
+  expect(history.filter((row) => row.type === "mode_hold_cleared")).toMatchObject([
+    { ask_id: ask.id, answer_id: "moved-answer" },
+  ]);
+  const failureReports = history.filter(
+    (row) => row.type === "report" && row.failure_type === "write_refused"
+  );
+  expect(failureReports).toMatchObject([
+    {
+      failure_type: "write_refused",
+      failure_item: "dispatch://TEST-7",
+      delivery_pending: ["owner"],
+    },
+    { failure_type: "write_refused", failure_item: middle, delivery_pending: ["owner"] },
+    {
+      failure_type: "write_refused",
+      failure_item: "dispatch://TEST-7",
+      delivery_pending: ["owner"],
+    },
+  ]);
+  expect(new Set(failureReports.map((row) => row.failure_key)).size).toBe(3);
 });
 
 test("a refused hold report leaves the saved ask available to clear that hold", async () => {
@@ -277,10 +377,9 @@ test("a refused hold report leaves the saved ask available to clear that hold", 
   let ownerAnswer: ModeHoldAnswer | undefined;
   const { wake, failures } = holdWake(f.config, {
     ...f.delivery,
-    openAsk: (input) =>
-      input.question.includes("across your projects")
-        ? Promise.resolve(ownerAsk)
-        : f.delivery.openAsk(input),
+    async openAsk(input) {
+      return (await f.isOwnerHold(input.key)) ? ownerAsk : f.delivery.openAsk(input);
+    },
     async postReport(key, body) {
       if (body.includes(ownerAsk.link)) {
         ownerReports++;
@@ -327,15 +426,17 @@ test("a refused hold keeps its diagnostic pending while failure intake is unavai
     {
       ...f.delivery,
       async openAsk(input) {
-        if (input.question.includes("across your projects")) {
+        if (await f.isOwnerHold(input.key)) {
           ownerAttempts++;
           throw new DispatchCreateRefused("FORBIDDEN");
         }
         return f.delivery.openAsk(input);
       },
     },
-    () => {
-      if (!intakeAvailable) throw new Error("Failure intake is temporarily unavailable");
+    {
+      beforeReport() {
+        if (!intakeAvailable) throw new Error("Failure intake is temporarily unavailable");
+      },
     }
   );
 
@@ -349,27 +450,155 @@ test("a refused hold keeps its diagnostic pending while failure intake is unavai
   expect(failures).toMatchObject([{ operation: "mode_hold_ask" }]);
 });
 
+test("a missing hold failure reporter leaves a real refusal pending for the next wake", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  let attempts = 0;
+  const delivery = {
+    ...f.delivery,
+    async openAsk() {
+      attempts++;
+      throw new DispatchCreateRefused("FORBIDDEN");
+    },
+  };
+  await reconcileModeHolds({
+    config: f.config,
+    ledger: f.ledger,
+    session: "example-proxy",
+    now,
+    delivery,
+  });
+  const refused = (await f.ledger.readDays()).find((row) => row.state === "dispatch_refused");
+  expect(refused).toMatchObject({ failure_pending: true, failure_key: expect.any(String) });
+
+  const { wake } = holdWake(f.config, delivery);
+  await wake(tomorrow);
+  await wake(tomorrow);
+  const reports = (await f.ledger.readDays()).filter((row) => row.type === "report");
+  expect(reports).toMatchObject([
+    {
+      failure_key: refused?.failure_key,
+      failure_type: "write_refused",
+      delivery_pending: ["owner"],
+    },
+  ]);
+  expect(attempts).toBe(1);
+});
+
 test("a transient hold ask error lets the project notice through and the owner ask recover", async () => {
   const f = await fixture();
   await f.qualifyHold("owner", "TEST", 1);
   await f.qualifyHold("project", "OTHER", 3);
   let ownerReachable = false;
-  const { wake } = holdWake(f.config, {
+  const original = {
     ...f.delivery,
-    async openAsk(input) {
-      if (!ownerReachable && input.question.includes("across your projects"))
+    async openAsk(input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0]) {
+      if (!ownerReachable && (await f.isOwnerHold(input.key)))
         throw new Error("Dispatch is temporarily unavailable");
       return f.delivery.openAsk(input);
     },
+  };
+  let movedAsks = 0;
+  const { wake } = holdWake(f.config, original, {
+    deliveryAt: (destination) =>
+      destination === "dispatch://TEST-7"
+        ? original
+        : {
+            ...f.delivery,
+            async openAsk(input) {
+              movedAsks++;
+              return f.delivery.openAsk(input);
+            },
+          },
   });
 
   await wake();
   expect(f.notices).toHaveLength(1);
   ownerReachable = true;
-  await wake(tomorrow);
-  await wake(tomorrow);
+  const moved = { ...f.config, report_to: "dispatch://TEST-8" };
+  await wake(tomorrow, moved);
+  await wake(tomorrow, moved);
+  expect(movedAsks).toBe(0);
   expect(f.notices).toHaveLength(2);
   expect(f.notices[0]).not.toBe(f.notices[1]);
+  const history = await f.ledger.readDays();
+  expect(history.filter((row) => row.type === "report")).toMatchObject([
+    { write_operation: "mode_hold_ask", delivery_pending: ["owner"] },
+  ]);
+});
+
+test("a hold notice is pinned before delivery and recovered at the original destination", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  const originalDestination = "dispatch://TEST-7";
+  const called: string[] = [];
+  let pinAtFirstCall: ProxyEntry | undefined;
+  const notice = `${originalDestination}/comment/hold-that-arrived`;
+  const original = {
+    ...f.delivery,
+    async postReport() {
+      called.push(originalDestination);
+      if (called.length === 1) {
+        pinAtFirstCall = (await f.ledger.readDays()).find((row) => row.type === "mode_hold_notice");
+        throw new Error("The notice response was lost");
+      }
+      return { link: notice };
+    },
+  };
+  const { wake } = holdWake(f.config, original, {
+    deliveryAt: (destination) =>
+      destination === originalDestination
+        ? original
+        : {
+            ...f.delivery,
+            async postReport() {
+              called.push(destination);
+              return { link: `${destination}/comment/duplicate` };
+            },
+          },
+  });
+  await wake();
+  await wake(tomorrow, { ...f.config, report_to: "dispatch://TEST-8" });
+  await wake(tomorrow, { ...f.config, report_to: "dispatch://TEST-8" });
+
+  expect(called).toEqual([originalDestination, originalDestination]);
+  expect(pinAtFirstCall).toMatchObject({ request_key: expect.any(String) });
+  const history = await f.ledger.readDays();
+  expect(history.filter((row) => row.type === "mode_hold_notice" && row.link)).toMatchObject([
+    { link: notice },
+  ]);
+  expect(history.filter((row) => row.type === "report")).toMatchObject([
+    { write_operation: "mode_hold_notice", delivery_pending: ["owner"] },
+  ]);
+});
+
+test("failure to read a hold answer queues one owner notice and keeps polling that ask", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  let answerReadable = false;
+  const { wake } = holdWake(f.config, {
+    ...f.delivery,
+    async readAsk(id) {
+      if (!answerReadable) throw new Error("Dispatch is temporarily unavailable");
+      return f.delivery.readAsk(id);
+    },
+  });
+  await wake();
+  await wake(tomorrow);
+  expect((await f.ledger.readDays()).filter((row) => row.type === "report")).toMatchObject([
+    { failure_type: "source_unreadable", delivery_pending: ["owner"] },
+  ]);
+
+  f.answer({
+    id: "owner-resume",
+    by: owner,
+    answeredAt: tomorrow.toISOString(),
+    selected: ["Resume decide"],
+    link: "dispatch://TEST-7/ask/notice-ask",
+  });
+  answerReadable = true;
+  await wake(tomorrow);
+  expect(effectiveMode(f.config, await f.ledger.readDays(), "questions", "TEST")).toBe("decide");
 });
 
 test("two distinct confirmed acts overturned by the owner cap all decide projects at shadow until the exact ask is answered", async () => {
@@ -457,14 +686,34 @@ test.each([{ state: "committed_unattributed" }, { state: "unknown" }] as const)(
     const f = await fixture();
     await f.qualifyHold("owner", "TEST", 1);
     let receiptAvailable = false;
-    const { wake, failures } = holdWake(f.config, {
+    let attemptedWrites = 0;
+    let recoveryReads = 0;
+    const original = {
       ...f.delivery,
-      async openAsk(input) {
+      async openAsk(
+        input: Parameters<ModeHoldInput["delivery"]["openAsk"]>[0] & { readOnly?: boolean }
+      ) {
+        if (input.readOnly) recoveryReads++;
+        else attemptedWrites++;
         if (receiptAvailable) return f.delivery.openAsk(input);
         const onMissingReceipt =
           state === "unknown" ? input.onUnknown : input.onCommittedUnattributed;
         if (!onMissingReceipt) throw new Error("The hold ask receipt is unavailable");
         await onMissingReceipt("fixture-request");
+      },
+    };
+    const { wake, failures } = holdWake(f.config, original, {
+      deliveryAt(destination) {
+        if (destination === "dispatch://TEST-7") return original;
+        return {
+          ...f.delivery,
+          async openAsk() {
+            throw new Error("The ask is not on the moved issue");
+          },
+          async readAsk() {
+            throw new Error("The answer is not on the moved issue");
+          },
+        };
       },
     });
 
@@ -486,14 +735,15 @@ test.each([{ state: "committed_unattributed" }, { state: "unknown" }] as const)(
       selected: ["Resume decide"],
       link: "dispatch://TEST-7/ask/notice-ask",
     };
+    const moved = { ...f.config, report_to: "dispatch://TEST-8" };
     receiptAvailable = true;
-    await wake(tomorrow, { ...f.config, report_to: "dispatch://TEST-8" });
-    expect(f.notices).toHaveLength(0);
     f.answer({ ...reply, answeredAt: "2026-11-09T03:04:00Z" });
-    await wake(tomorrow);
+    await wake(tomorrow, moved);
+    expect(attemptedWrites).toBe(1);
+    expect(recoveryReads).toBe(2);
     expect(effectiveMode(f.config, await f.ledger.readDays(), "questions", "TEST")).toBe("shadow");
     f.answer(reply);
-    await wake(tomorrow);
+    await wake(tomorrow, moved);
     const recovered = await f.ledger.readDays();
     expect(effectiveMode(f.config, recovered, "questions", "TEST")).toBe("decide");
     expect(recovered.filter((row) => row.type === "mode_hold_cleared")).toMatchObject([

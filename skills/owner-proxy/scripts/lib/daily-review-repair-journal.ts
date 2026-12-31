@@ -1,35 +1,76 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Kind } from "./config.ts";
+import { dailyKeyExpired } from "./daily-publication.ts";
 import {
   type ReviewRepairReceipt,
   type ReviewRepairRequest,
   text,
   time,
 } from "./daily-review-repair-contract.ts";
+import { appendRunReportOnce, withDailyReportDelivery } from "./daily-run-report-file.ts";
 import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
-import { asObject } from "./json.ts";
+import { asObject, field } from "./json.ts";
 import { type Ledger, LedgerConflictError, sameItem } from "./ledger.ts";
-import { appendRunReportOnce, withDailyReportDelivery } from "./run-report-file.ts";
 
 const journalType = "review_repair_attempt";
-const dispatchKeyRetentionMs = 24 * 60 * 60 * 1_000;
 
 export function replayRepairWrite(
   attempt: ProxyEntry,
   write: ReviewRepairRequest
 ): ReviewRepairRequest | undefined {
-  const age = Date.now() - Date.parse(attempt.at);
+  const now = Date.now();
+  const started = Date.parse(attempt.at);
   if (
     write.source === "dispatch" &&
     write.key === attempt.id &&
     text(attempt.session) &&
-    age >= 0 &&
-    age < dispatchKeyRetentionMs &&
+    started <= now &&
+    !dailyKeyExpired(started, now) &&
     isDeepStrictEqual(attempt.write_request, write)
   ) {
     return attempt.write_request as ReviewRepairRequest;
   }
+}
+
+async function appendReplayProof(
+  ledger: Ledger,
+  records: readonly ProxyEntry[],
+  attempt: ProxyEntry,
+  stage: "absence_verified" | "readback_only"
+) {
+  const latest = records.findLast((row) => row.type !== "cover_act" && sameItem(row, attempt));
+  const { id, at: _at, write_request: _writeRequest, ...fields } = attempt;
+  await ledger.append(newEntry({ ...fields, stage, attempt_id: id }), {
+    ifLatest: latest?.id ?? null,
+  });
+}
+
+export async function recordRepairAbsence(ledger: Ledger, attempt: ProxyEntry) {
+  if (field(attempt.write_request, "source") !== "dispatch") return;
+  const records = await ledger.readDays();
+  if (repairWriteCommitted(records, attempt) || repairWriteRefusal(records, attempt)) return;
+  await appendReplayProof(ledger, records, attempt, "absence_verified");
+}
+
+export async function claimRepairReplay(ledger: Ledger, attempt: ProxyEntry) {
+  if (field(attempt.write_request, "source") !== "dispatch") return false;
+  const records = await ledger.readDays();
+  const proof = records.findLast(
+    (row) =>
+      row.type === journalType &&
+      row.attempt_id === attempt.id &&
+      row.session === attempt.session &&
+      (row.stage === "absence_verified" || row.stage === "readback_only")
+  );
+  if (
+    proof?.stage !== "absence_verified" ||
+    repairWriteCommitted(records, attempt) ||
+    repairWriteRefusal(records, attempt)
+  )
+    return false;
+  await appendReplayProof(ledger, records, attempt, "readback_only");
+  return true;
 }
 
 export function repairWriteCommitted(records: readonly ProxyEntry[], attempt: ProxyEntry) {

@@ -14,10 +14,9 @@ import {
   type ReviewComment,
   reviewCommentTarget,
 } from "./daily-review-comments.ts";
-import type { ReviewedCorrection } from "./daily-review-correction.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import type { Ledger } from "./ledger.ts";
+import { type Ledger, sameItem } from "./ledger.ts";
 
 export interface FeedbackInput {
   config: ProxyConfig;
@@ -44,45 +43,28 @@ export async function recordDailyFeedback({
   const processed = new Set(
     records.filter((entry) => entry.trigger === "correction").map((entry) => entry.answer_event_id)
   );
-  const append = async (fields: Record<string, unknown>) => {
-    const entry = await ledger.append(newEntry({ at, session, actor, ...fields }));
-    records.push(entry);
-  };
-  const label = async (
-    target: ProxyEntry,
-    source: "daily_review" | "dispatch",
-    id: string,
-    answerAt: string,
-    link: string,
-    body: string,
-    decision: ReviewedCorrection,
-    previousAnswer?: Record<string, unknown>,
-    corrects = target.id
-  ) => {
-    await append({
-      type: "owner_answer",
-      kind: target.kind,
-      project: target.project,
-      item: target.item,
-      revision: target.revision,
-      mode: target.mode,
-      actor: `person:${owner}`,
-      trigger: "correction",
-      source,
-      answer_event_id: id,
-      answered_at: answerAt,
-      corrects,
-      answer: body,
-      previous_answer: previousAnswer,
-      link,
-      feedback: decision.overturn ? "disagree" : "lesson",
-      cost: decision.cost,
-      ...(decision.replacement && { owner_answer: { replacement: decision.replacement } }),
-    });
-    processed.add(id);
+  const entryFor = (fields: Record<string, unknown>) => newEntry({ at, session, actor, ...fields });
+  const appendBatch = async (entries: readonly ProxyEntry[]) => {
+    const groups = new Map<string, ProxyEntry[]>();
+    for (const entry of entries) {
+      const first =
+        entry.item && entry.arrived == null
+          ? records.find((record) => sameItem(record, entry))
+          : undefined;
+      const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
+      const group = groups.get(day);
+      if (group) group.push(entry);
+      else groups.set(day, [entry]);
+    }
+    for (const group of groups.values()) {
+      const saved =
+        group.length === 1 ? [await ledger.append(group[0])] : await ledger.appendBatch(group);
+      for (const entry of saved) records.push(entry);
+    }
   };
 
   const repairs = [...new Set(dispatchRepairAnswers(records).values())];
+  const corrections: ProxyEntry[] = [];
   for (const entry of [...records]) {
     if (
       entry.type !== "owner_answer" ||
@@ -127,18 +109,30 @@ export async function recordDailyFeedback({
           matchesConfirmedAnswer(record, previous)
       );
     if (!act) continue;
-    await label(
-      act,
-      "dispatch",
-      id,
-      answerAt,
-      entry.item,
-      String(answer.text ?? selectionLabels(answer.selected)?.join(", ") ?? ""),
-      { overturn: true, cost: 0 },
-      previous,
-      repair?.checkpoint.id
+    corrections.push(
+      entryFor({
+        type: "owner_answer",
+        kind: act.kind,
+        project: act.project,
+        item: act.item,
+        revision: act.revision,
+        mode: act.mode,
+        actor: `person:${owner}`,
+        trigger: "correction",
+        source: "dispatch",
+        answer_event_id: id,
+        answered_at: answerAt,
+        corrects: repair?.checkpoint.id ?? act.id,
+        answer: String(answer.text ?? selectionLabels(answer.selected)?.join(", ") ?? ""),
+        previous_answer: previous,
+        link: entry.item,
+        feedback: "disagree",
+        cost: 0,
+      })
     );
+    processed.add(id);
   }
+  await appendBatch(corrections);
 
   const handledComments = new Set(
     records
@@ -167,6 +161,7 @@ export async function recordDailyFeedback({
       continue;
     }
     const reviewed = new Set<string>();
+    const reviewComments: ProxyEntry[] = [];
     for (const comment of comments) {
       const targetId = reviewCommentTarget(source, comment, owner);
       if (!targetId || Date.parse(comment.at) > now.getTime()) continue;
@@ -179,24 +174,27 @@ export async function recordDailyFeedback({
         continue;
       reviewed.add(target.id);
       if (handledComments.has(comment.id)) continue;
-      await append({
-        type: "review_comment",
-        kind: target.kind,
-        item: target.item,
-        project: target.project,
-        revision: target.revision,
-        mode: target.mode,
-        state: "final",
-        entry_id: target.id,
-        ...(source.kind === "review" ? { review_id: reviewId } : { report_id: row.id }),
-        answer_event_id: comment.id,
-        answered_at: comment.at,
-        link: comment.link,
-        block: comment.block,
-        answer: comment.body,
-      });
+      reviewComments.push(
+        entryFor({
+          type: "review_comment",
+          kind: target.kind,
+          item: target.item,
+          project: target.project,
+          revision: target.revision,
+          mode: target.mode,
+          state: "final",
+          entry_id: target.id,
+          ...(source.kind === "review" ? { review_id: reviewId } : { report_id: row.id }),
+          answer_event_id: comment.id,
+          answered_at: comment.at,
+          link: comment.link,
+          block: comment.block,
+          answer: comment.body,
+        })
+      );
       handledComments.add(comment.id);
     }
+    await appendBatch(reviewComments);
     if (source.kind !== "review" || (!askId && !expires)) continue;
     const unreviewed = source.entryIds.filter(
       (id) =>
@@ -208,13 +206,11 @@ export async function recordDailyFeedback({
     const answer = askId && !expires ? await delivery.readAsk(askId) : undefined;
     if (!expires && (!answer || answer.token !== undefined || answer.by.toLowerCase() !== owner))
       continue;
-    for (const id of unreviewed)
-      await append({
-        type: "review_unreviewed",
-        kind: "proxy",
-        review_id: reviewId,
-        entry_id: id,
-      });
+    await appendBatch(
+      unreviewed.map((id) =>
+        entryFor({ type: "review_unreviewed", kind: "proxy", review_id: reviewId, entry_id: id })
+      )
+    );
   }
   if (sourceError !== undefined) throw sourceError;
 }

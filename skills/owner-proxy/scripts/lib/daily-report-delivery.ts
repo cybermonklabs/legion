@@ -1,15 +1,18 @@
 import type { ProxyConfig } from "./config.ts";
 import { type DailyFailure, queueDailyFailure } from "./daily-failure-queue.ts";
 import {
-  DAILY_REQUEST_KEY_TTL_MS,
-  DailyDispatchReadError,
+  DAILY_ISSUE_DESTINATION,
+  dailyKeyExpired,
   dailyReportKey,
-  dailyReviewDispatch,
-} from "./daily-review-dispatch.ts";
+  type PublicationRead,
+  readDailyPublication,
+} from "./daily-publication.ts";
+import { DailyDispatchReadError, dailyReviewDispatch } from "./daily-review-dispatch.ts";
+import type { DailyRunReport } from "./daily-run-report-file.ts";
 import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import type { Ledger } from "./ledger.ts";
-import { type DailyRunReport, runReportPath } from "./run-report-file.ts";
+import { runReportPath } from "./run-report-file.ts";
 
 interface DeliveryContext {
   config: ProxyConfig;
@@ -27,15 +30,15 @@ interface Attempt {
   refusal?: string;
 }
 
-function reportAttempts(records: readonly ProxyEntry[], saved: DailyRunReport, initialKey: string) {
+function reportAttempts(
+  records: readonly ProxyEntry[],
+  day: string,
+  destination: string,
+  initialKey: string
+) {
   const attempts = new Map<string, Attempt>();
   for (const row of records) {
-    if (
-      row.type !== "daily_report" ||
-      row.day !== saved.day ||
-      row.destination !== saved.destination
-    )
-      continue;
+    if (row.type !== "daily_report" || row.day !== day || row.destination !== destination) continue;
     switch (row.state) {
       case "posting":
       case "post_refused":
@@ -59,13 +62,8 @@ function reportAttempts(records: readonly ProxyEntry[], saved: DailyRunReport, i
   }
   return [...attempts.values()];
 }
-
 function unavailableDestination(error: unknown): boolean {
-  if (error instanceof DailyDispatchReadError) return [403, 404, 410].includes(error.status);
-  return (
-    error instanceof DispatchCreateRefused &&
-    ["FORBIDDEN", "NOT_FOUND", "ISSUE_NOT_FOUND"].includes(error.code)
-  );
+  return error instanceof DailyDispatchReadError && [403, 404, 410].includes(error.status);
 }
 
 export async function deliverDailyReport(
@@ -73,11 +71,26 @@ export async function deliverDailyReport(
   saved: DailyRunReport,
   fresh: boolean
 ) {
-  const { day, destination } = saved;
+  const { day } = saved;
+  const records = await ledger.readDays();
+  const priorRefusal = records.findLast(
+    (row) => row.type === "daily_report" && row.day === day && row.state === "refused"
+  );
+  const opening = priorRefusal ? records.indexOf(priorRefusal) + 1 : 0;
+  const retryRows = records.slice(opening);
+  const retryDestination = retryRows.findLast(
+    (row) => row.type === "daily_report" && row.day === day && row.state === "posting"
+  )?.destination;
+  const destination =
+    typeof retryDestination === "string"
+      ? retryDestination
+      : priorRefusal
+        ? config.report_to
+        : saved.destination;
   const common = { type: "daily_report", kind: "proxy", day, session, actor: `agent:${session}` };
   const result = { day, acts: saved.acts };
   const settle = async (
-    state: "sent" | "local" | "unknown" | "destination_notice_pending",
+    state: "sent" | "local" | "unknown" | "refused" | "destination_notice_pending",
     link?: string,
     failureKey?: string
   ) => {
@@ -97,36 +110,31 @@ export async function deliverDailyReport(
     return { ...result, state, link };
   };
   if (!destination) return settle("local", runReportPath());
-
-  const records = await ledger.readDays();
-  if (
-    records.some(
-      (row) =>
-        row.type === "daily_report" && row.day === day && row.state === "destination_notice_pending"
-    )
-  ) {
-    return { ...result, state: "destination_notice_pending", link: undefined };
-  }
   const marker = `daily-report-${day}`;
-  const initialKey = saved.key ?? dailyReportKey(destination, config.owner.email, marker);
-  const attempts = reportAttempts(records, saved, initialKey);
+  const initialKey = priorRefusal
+    ? dailyReportKey(destination, config.owner.email, `${marker}:${priorRefusal.id}`)
+    : (saved.key ?? dailyReportKey(destination, config.owner.email, marker));
+  const attempts = reportAttempts(retryRows, day, destination, initialKey);
   const attempt: Attempt = attempts.at(-1) ?? { key: initialKey, times: new Map() };
-  const legacy = !fresh && attempts.length === 0 && typeof saved.session === "string";
+  const legacy = !fresh && !priorRefusal && attempts.length === 0;
   const senders = new Set(attempts.flatMap(({ times }) => [...times.keys()]));
   if (legacy && saved.session) senders.add(saved.session);
-  const expired = [...attempt.times.values()].some(
-    (at) => !Number.isFinite(at) || now.getTime() - at >= DAILY_REQUEST_KEY_TTL_MS
-  );
+  const expired = [...attempt.times.values()].some((at) => dailyKeyExpired(at, now.getTime()));
   const moved = destination !== config.report_to;
   const queue = (failure: DailyFailure) => queueDailyFailure(ledger, session, now, failure);
-  const unknown = async () => {
-    const key = `daily-report-unknown:${destination}:${day}`;
+  const unconfirmed = async (state: "unknown" | "committed_unattributed") => {
+    const key = `daily-report-${state}:${destination}:${day}`;
     await queue({
       key,
-      type: "dispatch_publication_unknown",
-      state: "unknown",
+      type:
+        state === "unknown" ? "dispatch_publication_unknown" : "dispatch_committed_unattributed",
+      state,
       operation: "daily_report",
-      message: `Delivery of the daily report for ${day} to ${destination} is unknown.`,
+      day,
+      message:
+        state === "unknown"
+          ? `Delivery of the daily report for ${day} to ${destination} is unknown.`
+          : `Dispatch accepted the daily report for ${day} to ${destination}, but its receipt could not be confirmed.`,
     });
     return settle("unknown", undefined, key);
   };
@@ -140,25 +148,35 @@ export async function deliverDailyReport(
     });
     return settle("destination_notice_pending", undefined, key);
   };
-  if (moved && !/^dispatch:\/\/[A-Z][A-Z0-9]*-\d+$/.test(destination)) return undeliverable();
+  if (moved && !DAILY_ISSUE_DESTINATION.test(destination)) return undeliverable();
+  const transport = dailyReviewDispatch({ ...config, report_to: destination }, session);
+  const readback = async () => {
+    let unavailable = false;
+    const recovered = await readDailyPublication(
+      () => transport.readDailyReport(marker, saved.body, senders),
+      {
+        committed: attempt.committed,
+        absenceProven: !legacy || typeof saved.session === "string",
+        onReadFailure(error) {
+          unavailable = moved && unavailableDestination(error);
+        },
+      }
+    );
+    return { recovered, unavailable };
+  };
+  const settleReadback = (recovered: PublicationRead<{ link: string }>) => {
+    if (recovered.state === "sent") return settle("sent", recovered.receipt.link);
+    if (recovered.state === "unknown" || recovered.state === "committed_unattributed")
+      return unconfirmed(recovered.state);
+  };
 
   try {
     if (attempt.refusal) throw new DispatchCreateRefused(attempt.refusal);
-    const transport = dailyReviewDispatch({ ...config, report_to: destination }, session);
-    if (legacy || moved || expired || attempt.committed) {
-      let receipt: { link: string } | undefined;
-      try {
-        receipt = await transport.readDailyReport(marker, saved.body, senders);
-      } catch (error) {
-        if (moved && unavailableDestination(error)) return undeliverable();
-        if (expired) return unknown();
-        throw error;
-      }
-      if (receipt) return settle("sent", receipt.link);
-      if (attempt.committed) {
-        if (expired) return unknown();
-        throw new Error(`Cannot confirm the report on ${destination.slice("dispatch://".length)}`);
-      }
+    if (moved || legacy || senders.size > 0 || attempt.committed) {
+      const { recovered, unavailable } = await readback();
+      if (unavailable) return undeliverable();
+      const settled = settleReadback(recovered);
+      if (settled) return settled;
     }
 
     const key = expired
@@ -177,11 +195,9 @@ export async function deliverDailyReport(
         }),
         { ifRunning: state === "posting" }
       );
-    const receipt = await transport.postDailyReport(marker, key, saved.body, {
-      senders,
+    const outcome = await transport.postDailyReport(marker, key, saved.body, {
       async beforePost() {
         if (!alreadyAttempted) await record("posting");
-        senders.add(session);
       },
       async recordRefusal() {
         if (!alreadyAttempted) await record("post_refused");
@@ -191,11 +207,26 @@ export async function deliverDailyReport(
       },
       async recordCommitted() {
         await record("post_committed");
+        attempt.committed = true;
       },
     });
-    return settle("sent", receipt.link);
+    if (outcome) return settle("sent", outcome.link);
+    senders.add(session);
+    const { recovered, unavailable } = await readback();
+    if (unavailable) return undeliverable();
+    const settled = settleReadback(recovered);
+    if (settled) return settled;
+    throw new Error(`Cannot confirm the report on ${destination.slice("dispatch://".length)}`);
   } catch (error) {
-    if (moved && unavailableDestination(error)) return undeliverable();
-    throw error;
+    if (!(error instanceof DispatchCreateRefused)) throw error;
+    const key = `daily-report-refused:${destination}:${day}`;
+    await queue({
+      key,
+      type: "write_refused",
+      operation: "daily_report",
+      day,
+      message: `Dispatch refused the daily report for ${day} to ${destination} (${error.code}).`,
+    });
+    return settle("refused", undefined, key);
   }
 }

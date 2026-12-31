@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { recordDailyFeedback } from "../../../skills/owner-proxy/scripts/lib/daily-feedback.ts";
+import { renderDailyReport } from "../../../skills/owner-proxy/scripts/lib/daily-report.ts";
+import type { ReviewRepairRequest } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
 import { processReviewComment } from "../../../skills/owner-proxy/scripts/lib/daily-review-worker.ts";
 import "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
 import { scheduledDailyWork } from "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
@@ -156,7 +158,7 @@ test.each(["sent", "document_sent"] as const)(
       delivery: repairDelivery,
       async interpret() {
         interpreted++;
-        return { overturn: true, cost: 0.01 };
+        return { classification: "decision", overturn: true, cost: 0.01 };
       },
     });
     reads = 0;
@@ -175,6 +177,8 @@ test.each(["sent", "document_sent"] as const)(
     expect(history.filter((row) => row.type === "review_comment")).toHaveLength(1);
     expect(interpreted).toBe(1);
     expect(history.find((entry) => entry.trigger === "correction")).toMatchObject({
+      classification: "decision",
+      feedback: "disagree",
       actor: `person:${owner}`,
       corrects: verdict.id,
       answer_event_id: comment.id,
@@ -188,3 +192,160 @@ test.each(["sent", "document_sent"] as const)(
     ]);
   }
 );
+
+test.each([
+  {
+    description: "a fact question",
+    body: "How many checks passed on this run?",
+    classification: "observation",
+  },
+  {
+    description: "an open thought",
+    body: "Perhaps we could use the existing queue. I am still thinking about it.",
+    classification: "observation",
+  },
+  {
+    description: "a decision that keeps the original act",
+    body: "Keep this answer. For later runs, require both checks before using the queue.",
+    classification: "decision",
+  },
+] as const)("right owner decision status for $description", async (example) => {
+  const f = await fixture();
+  const verdict = await f.append({
+    ...f.item,
+    item: "dispatch://TEST-7/ask/d5f70609-69d0-44c8-a5b0-3fe0e1410cd8",
+    mode: "shadow",
+    type: "verdict",
+    verdict: "act",
+  });
+  const review = await f.append({
+    type: "daily_review",
+    kind: "proxy",
+    state: "sent",
+    document,
+    sections: { block: verdict.id },
+    entry_ids: [verdict.id],
+    expires_at: "2026-11-06T03:00:00Z",
+  });
+  const comment = {
+    id: "f9864db0-a1e8-4387-80cf-dfadb198e89d",
+    block: "block",
+    by: owner,
+    at: "2026-11-05T05:00:00Z",
+    link: `${document}/comment/f9864db0-a1e8-4387-80cf-dfadb198e89d`,
+    body: example.body,
+  };
+  const delivery = {
+    async readComments(source: string) {
+      expect(source).toBe(document);
+      return [comment];
+    },
+    async readAsk() {
+      throw new Error("The review window already closed");
+    },
+  };
+  await recordDailyFeedback({ ...f, now, session: "parent", delivery });
+  const [queued] = (await f.ledger.readDays()).filter((row) => row.type === "review_comment");
+  if (!queued) throw new Error("Expected the authenticated review comment to be queued");
+  const requests: ReviewRepairRequest[] = [];
+  const args = {
+    ...f,
+    now,
+    id: queued.id,
+    session: "review-worker",
+    delivery: {
+      ...delivery,
+      session: "review-worker",
+      async request(request: ReviewRepairRequest) {
+        requests.push(request);
+        if (request.method === "POST" || request.method === "PUT")
+          throw new Error("This comment leaves the original verdict in place");
+        return { key: "TEST-7", resolved_repo: "Example/Queue" };
+      },
+    },
+    async interpret() {
+      return { classification: example.classification, overturn: false, cost: 0.02 } as const;
+    },
+  };
+  expect(await processReviewComment(args)).toEqual({ state: "labelled" });
+  expect(await processReviewComment(args)).toEqual({ state: "settled" });
+  const history = await f.ledger.readDays();
+  expect(history.filter((row) => row.type === "review_unreviewed")).toEqual([]);
+  expect(history.filter((row) => row.type === "review_withdrawn")).toEqual([]);
+  const decision = example.classification === "decision";
+  expect(requests.map(({ path }) => path)).toEqual(decision ? ["/api/v1/issues/TEST-7"] : []);
+  const answers = history.filter((row) => row.type === "owner_answer");
+  expect(answers).toHaveLength(decision ? 1 : 0);
+  const labels = history.filter(
+    (row) => row.comment_entry_id === queued.id && row.classification !== undefined
+  );
+  expect(labels).toHaveLength(1);
+  expect(labels).toMatchObject([
+    {
+      type: decision ? "owner_answer" : "review_comment_done",
+      classification: example.classification,
+      actor: `person:${owner}`,
+      item: verdict.item,
+      project: verdict.project,
+      revision: verdict.revision,
+      entry_id: verdict.id,
+      review_id: review.id,
+      source: "daily_review",
+      answer_event_id: comment.id,
+      answered_at: comment.at,
+      answer: comment.body,
+      link: comment.link,
+      cost: 0.02,
+    },
+  ]);
+  if (decision) {
+    expect(answers[0]).toMatchObject({
+      corrects: verdict.id,
+      trigger: "correction",
+      feedback: "lesson",
+      owner_answer: { repository: "example/queue" },
+    });
+  } else {
+    expect(labels[0]?.corrects).toBeUndefined();
+    expect(labels[0]?.trigger).toBeUndefined();
+    expect(labels[0]?.owner_answer).toBeUndefined();
+  }
+  const report = await renderDailyReport({
+    records: history,
+    config: f.config,
+    from: new Date("2026-11-06T03:00:00Z"),
+    to: new Date("2026-11-07T03:00:00Z"),
+    reviewWritten: true,
+  });
+  expect(report.body).toContain("Model cost: $0.0200.");
+});
+
+test("an explicit question selection is an overturning decision without a model", async () => {
+  const interpreter = import.meta.resolve(
+    "../../../skills/owner-proxy/scripts/lib/daily-review-correction.ts"
+  );
+  const child = Bun.spawn({
+    cmd: [
+      process.execPath,
+      "--eval",
+      `import { interpretReviewCorrection } from ${JSON.stringify(interpreter)};
+       const result = await interpretReviewCorrection({}, {kind: "questions"}, "Select: green");
+       console.log(JSON.stringify(result));`,
+    ],
+    env: { ...process.env, OWNER_PROXY_OMP: "/explicit-selection-test-has-no-model/omp" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [exit, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  if (exit !== 0) throw new Error(stderr);
+  expect(JSON.parse(stdout)).toEqual({
+    classification: "decision",
+    overturn: true,
+    replacement: { kind: "question" },
+    cost: 0,
+  });
+});

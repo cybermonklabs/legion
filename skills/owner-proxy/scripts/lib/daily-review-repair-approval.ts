@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type DispatchRepairContext,
+  matchesOwnerRepairWords,
   matchesSettledDispatchAsk,
   prepareRepair,
   type RepairOperation,
@@ -150,7 +151,6 @@ export async function approvalRepair(
     async match(source, session, key, tokenId) {
       const replacementAnswer = asObject(source.ask.answer);
       const at = replacementAnswer?.at;
-      const reason = repairWords(replacement.reason, key, true);
       if (
         !matchesAsk(source.ask) ||
         !tokenId ||
@@ -158,7 +158,7 @@ export async function approvalRepair(
         !time(at) ||
         Date.parse(at) < Date.parse(correction.answered_at) ||
         at === answerAt ||
-        replacementAnswer.text !== reason ||
+        !matchesOwnerRepairWords(replacementAnswer.text, replacement.reason, key) ||
         !isDeepStrictEqual(replacementAnswer.selected, [nextChoice]) ||
         !sameLogin(replacementAnswer.user, owner) ||
         !hasSender(replacementAnswer.act, session, tokenId) ||
@@ -172,7 +172,7 @@ export async function approvalRepair(
             review.artifact_id === document.artifact_id &&
             review.version === document.version &&
             review.state === replacement.action &&
-            review.reason === reason &&
+            review.reason === replacementAnswer.text &&
             time(review.created_at) &&
             Date.parse(review.created_at) >= Date.parse(correction.answered_at) &&
             actor?.kind === "user" &&

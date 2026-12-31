@@ -76,7 +76,7 @@ export async function dailyFeedbackCounts(
   const counts = { agreements: 0, disagreements: 0 };
   const feedbackEventIds: number[] = [];
   const lateFeedback: NonNullable<FeedbackCounts["lateFeedback"]>[number][] = [];
-  const feedbackRetryFrom = { ...retryFrom };
+  const feedbackRetryFrom: Record<string, string> = {};
   const unreadableAskIds: string[] = [];
   const fromTime = from.getTime();
   for (const [id, proxySenders] of asks) {
@@ -129,7 +129,6 @@ export async function dailyFeedbackCounts(
       feedbackRetryFrom[id] = earlierRetry ?? from.toISOString();
       continue;
     }
-    delete feedbackRetryFrom[id];
     for (const row of entries) {
       const event = row.kind === "agreement" ? row.originalAnswerEventId : row.changedAnswerEventId;
       if (

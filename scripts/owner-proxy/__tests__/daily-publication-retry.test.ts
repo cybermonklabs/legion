@@ -75,7 +75,11 @@ interface Attempt {
   body: string;
 }
 
-async function fixture(operation: Operation, interruption: Interruption) {
+async function fixture(
+  operation: Operation,
+  interruption: Interruption,
+  missingReceiptField?: "author" | "id"
+) {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-publication-"));
   const { path, lookup, source } = operations[operation];
   const attempts: Attempt[] = [];
@@ -100,10 +104,16 @@ async function fixture(operation: Operation, interruption: Interruption) {
       if (request.method === "GET" && url.pathname === lookup) {
         const visible = hideRead || hideCommitted ? [] : rows;
         hideRead = false;
-        if (operation !== "review document") return Response.json(visible);
+        if (operation !== "review document") {
+          return Response.json(
+            missingReceiptField
+              ? visible.map((row) => ({ ...row, [missingReceiptField]: undefined }))
+              : visible
+          );
+        }
         const artifact = visible[0];
         return artifact
-          ? Response.json({ id: artifact.id, kind: "doc" })
+          ? Response.json({ id: artifact.id, kind: "doc", created_by: artifact.author })
           : new Response("ARTIFACT_NOT_FOUND: fixture", { status: 404 });
       }
       if (request.method === "GET" && url.pathname === `/api/v1/artifacts/${documentId}/text`) {
@@ -130,7 +140,7 @@ async function fixture(operation: Operation, interruption: Interruption) {
         }
         if (interruption === "write accepted but response lost") {
           write(attempted);
-          hideRead = true;
+          hideRead = missingReceiptField === undefined;
           return unavailable();
         }
         pending = attempted;
@@ -301,6 +311,41 @@ test.each(cases)(
   120_000
 );
 
+test.each([
+  ["daily review ask", "author"],
+  ["mode hold ask", "id"],
+  ["mode hold notice", "author"],
+] as const)(
+  "%s does not resend when a matching row lacks its %s",
+  async (operation, field) => {
+    const f = await fixture(operation, "write accepted but response lost", field);
+    try {
+      expect(await f.publish()).toMatchObject({ error: expect.any(String) });
+      expect(f.rows).toHaveLength(1);
+      const retry = await f.publish("replacement-publisher");
+      expect(f.attempts).toHaveLength(1);
+      expect(retry).toMatchObject({ error: expect.any(String) });
+    } finally {
+      await f.close();
+    }
+  },
+  120_000
+);
+
+test("a verified review ask receipt wins over an incomplete matching row", async () => {
+  const operation = "daily review ask";
+  const f = await fixture(operation, "write accepted but response lost");
+  try {
+    expect(await f.publish()).toMatchObject({ error: expect.any(String) });
+    expect(f.rows).toHaveLength(1);
+    f.rows.unshift({ ...f.rows[0], id: "incomplete", author: undefined });
+    expect(await f.publish("replacement-publisher")).toEqual(operations[operation].result);
+    expect(f.attempts).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+}, 30_000);
+
 test.each(Object.keys(operations) as Operation[])(
   "%s reads back a committed write with no receipt without sending another POST",
   async (operation) => {
@@ -339,35 +384,17 @@ test.each(Object.keys(operations) as Operation[])(
   }
 );
 
-test.each([false, true])(
-  "a pre-send omission keeps only earlier ambiguous senders (%p)",
-  async (earlierAttempt) => {
-    const f = await fixture("daily review ask", "503 before any write");
-    try {
-      if (earlierAttempt) {
-        expect(await f.publish()).toMatchObject({ error: expect.any(String) });
-        expect(f.attempts).toHaveLength(1);
-      }
-      expect(await f.publish(session, true)).toMatchObject({
-        error: expect.stringContaining("wake limit"),
-      });
-      expect(f.attempts).toHaveLength(earlierAttempt ? 1 : 0);
-      f.rows.push({
-        id: "source-ask",
-        author: { kind: "session", id: session },
-        question: `Read the isolated review.\n\n<!-- owner-proxy:daily-review-${day} -->`,
-        asked_of: recipient,
-      });
-      const result = await f.publish("replacement-publisher", false, fixtureTime + 300_000);
-      if (earlierAttempt) {
-        expect(result).toEqual({ id: "source-ask", link: `dispatch://${issue}/ask/source-ask` });
-      } else {
-        expect(result).toMatchObject({ error: expect.any(String) });
-      }
-      expect(f.attempts).toHaveLength(1);
-    } finally {
-      await f.close();
-    }
-  },
-  120_000
-);
+test("a daily review ask is delivered while the R13 notice budget is exhausted", async () => {
+  const f = await fixture("daily review ask", "503 before any write");
+  try {
+    expect(await f.publish(session, true)).toMatchObject({ error: expect.any(String) });
+    expect(f.attempts).toHaveLength(1);
+    const result = await f.publish("replacement-publisher", true, fixtureTime + 300_000);
+    expect(result).toEqual(operations["daily review ask"].result);
+    expect(f.attempts).toHaveLength(2);
+    expect(f.attempts[1]).toEqual(f.attempts[0]);
+    expect(f.rows).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+}, 120_000);

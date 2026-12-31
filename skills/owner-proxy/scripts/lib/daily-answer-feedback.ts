@@ -3,6 +3,7 @@ import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { type DispatchAskTarget, dispatchAskTarget } from "./dispatch-ask.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
+import { withoutAttributionLines } from "./proxy-attribution.ts";
 
 export function selectionLabels(value: unknown) {
   if (!Array.isArray(value) || !value.every((label) => typeof label === "string")) return undefined;
@@ -37,7 +38,7 @@ export function matchesPersonalDecision(
 ) {
   const labels = selectionLabels(selected);
   if (owner.selected.length || labels?.length) return isDeepStrictEqual(owner.selected, labels);
-  return owner.text.trim() === script.replace(/\s*The owner's proxy wrote this\.$/, "").trim();
+  return withoutAttributionLines(owner.text) === withoutAttributionLines(script);
 }
 
 export function matchesConfirmedAnswer(entry: ProxyEntry, previous: Record<string, unknown>) {
@@ -196,10 +197,5 @@ export function answerChanged(answer: Record<string, unknown>, previous: Record<
   const to = selectionLabels(answer.selected);
   if (from && to && (from.length || to.length)) return !isDeepStrictEqual(from, to);
   if (typeof previous.text !== "string" || typeof answer.text !== "string") return false;
-  const clean = (text: string) =>
-    text
-      .trim()
-      .replace(/\s*The owner's proxy wrote this\.$/, "")
-      .trim();
-  return clean(previous.text) !== clean(answer.text);
+  return withoutAttributionLines(previous.text) !== withoutAttributionLines(answer.text);
 }

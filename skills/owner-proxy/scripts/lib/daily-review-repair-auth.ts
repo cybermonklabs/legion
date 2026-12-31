@@ -55,7 +55,7 @@ export async function authenticated(ctx: RepairContext, records: ProxyEntry[]) {
     correction.report_id !== undefined
       ? row.type === "daily_report" && row.id === correction.report_id
       : row.type === "daily_review" &&
-        row.state === "sent" &&
+        (row.state === "sent" || row.state === "document_sent") &&
         text(row.document) &&
         correction.link === `${row.document}/comment/${commentID}` &&
         Array.isArray(row.entry_ids) &&

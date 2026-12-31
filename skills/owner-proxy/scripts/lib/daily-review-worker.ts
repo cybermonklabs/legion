@@ -3,6 +3,7 @@ import type { FeedbackInput } from "./daily-feedback.ts";
 import { dailyCommentSource, matchesRecordedComment } from "./daily-review-comments.ts";
 import { interpretReviewCorrection } from "./daily-review-correction.ts";
 import { type ReviewRepairDelivery, repairDailyReviewAct } from "./daily-review-repair.ts";
+import { withDailyReportDelivery } from "./daily-run-report-file.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
@@ -72,45 +73,61 @@ export async function processReviewComment({
       : row.type === "daily_review" && row.id === work.review_id
   );
   const source = publication && dailyCommentSource(publication);
-  const append = (fields: Record<string, unknown>) =>
-    ledger.append(
-      newEntry({
-        kind: work.kind,
-        at: now.toISOString(),
-        session,
-        actor: `agent:${session}`,
-        comment_entry_id: id,
-        ...fields,
-      })
-    );
-  async function finish(state: string, reason?: string) {
-    await append({ type: "review_comment_done", state, reason });
+  const entry = (fields: Record<string, unknown>) =>
+    newEntry({
+      kind: work.kind,
+      at: now.toISOString(),
+      session,
+      actor: `agent:${session}`,
+      comment_entry_id: id,
+      ...fields,
+    });
+  async function finish(
+    state: string,
+    { reason, preceding }: { reason?: string; preceding?: Record<string, unknown> } = {}
+  ) {
+    const done = entry({ type: "review_comment_done", state, reason });
+    if (preceding) await ledger.appendBatch([entry(preceding), done]);
+    else await ledger.append(done);
     return { state, ...(reason && { reason }) };
   }
   const key = `daily-review-repair:${id}`;
   async function report(type: string, message: string) {
-    const history = await ledger.readDays();
-    if (
-      stopIsCurrent(history) ||
-      history.some((row) => row.type === "report" && row.failure_key === key)
-    )
-      return;
-    await reportUsingLedger(
-      config,
-      {
-        key,
-        type,
-        message,
-        at: new Date().toISOString(),
+    await withDailyReportDelivery(async () => {
+      const history = await ledger.readDays();
+      if (
+        stopIsCurrent(history) ||
+        history.some(
+          (row) => row.type === "report" && (row.failure_key === key || row.attempted_key === key)
+        )
+      )
+        return;
+      await reportUsingLedger(
+        config,
+        { key, type, message, at: now.toISOString(), session },
         session,
-      },
-      session,
-      ledger
-    );
+        ledger
+      );
+    });
   }
   if (!target || !source?.entryIds.includes(target.id)) {
-    return finish("refused", "Review source and act could not be matched");
+    return finish("refused", { reason: "Review source and act could not be matched" });
   }
+  let correction = records.find(
+    (row) => row.type === "owner_answer" && row.comment_entry_id === id
+  );
+  if (
+    correction?.feedback === "disagree" &&
+    target.type === "confirmed" &&
+    target.mode === "decide" &&
+    correction.answer_event_id === work.answer_event_id &&
+    correction.answered_at === work.answered_at &&
+    correction.link === work.link &&
+    correction.answer === work.answer &&
+    typeof correction.answered_at === "string" &&
+    Date.parse(correction.answered_at) <= now.getTime()
+  )
+    return repair(target, correction);
   const owner = config.owner.email.toLowerCase();
   const comment = (await delivery.readComments(source.link)).find(
     (row) =>
@@ -119,19 +136,22 @@ export async function processReviewComment({
   );
   if (!comment) {
     await report("source_unreadable", `Review comment could not be verified on ${target.item}`);
-    return finish("refused", "Review source no longer contains the recorded owner comment");
+    return finish("refused", {
+      reason: "Review source no longer contains the recorded owner comment",
+    });
   }
-  let correction = records.find(
-    (row) => row.type === "owner_answer" && row.comment_entry_id === id
-  );
   if (!correction) {
     const decision = await interpret(config, target, comment.body);
-    const repository = await correctionRepository(target, delivery);
+    const repository =
+      decision.classification === "decision"
+        ? await correctionRepository(target, delivery)
+        : undefined;
     const fresh = await ledger.readDays();
     if (stopIsCurrent(fresh)) return { stopped: true };
-    if (fresh.some((row) => row.type === "owner_answer" && row.comment_entry_id === id)) {
+    if (fresh.some((row) => row.type === "review_comment_done" && row.comment_entry_id === id))
+      return { state: "settled" };
+    if (fresh.some((row) => row.type === "owner_answer" && row.comment_entry_id === id))
       return { state: "pending" };
-    }
     const latest = fresh.findLast(
       (row) =>
         row.kind === target.kind &&
@@ -139,31 +159,37 @@ export async function processReviewComment({
         isDeepStrictEqual(row.revision, target.revision)
     );
     const label = newEntry({
-      type: "owner_answer",
+      type: decision.classification === "decision" ? "owner_answer" : "review_comment_done",
       kind: target.kind,
       item: target.item,
       project: target.project,
       revision: target.revision,
       mode: target.mode,
       state: "final",
+      at: now.toISOString(),
       session,
       actor: `person:${owner}`,
       comment_entry_id: id,
-      corrects: target.id,
-      trigger: "correction",
+      entry_id: target.id,
       source: "daily_review",
+      review_id: work.review_id,
       report_id: work.report_id,
       answered_at: comment.at,
       answer_event_id: comment.id,
       answer: comment.body,
       link: comment.link,
-      feedback: decision.overturn ? "disagree" : "lesson",
+      classification: decision.classification,
       cost: decision.cost,
-      ...((decision.replacement || repository) && {
-        owner_answer: {
-          ...(decision.replacement && { replacement: decision.replacement }),
-          ...(repository && { repository }),
-        },
+      ...(decision.classification === "decision" && {
+        corrects: target.id,
+        trigger: "correction",
+        feedback: decision.overturn ? "disagree" : "lesson",
+        ...((decision.replacement || repository) && {
+          owner_answer: {
+            ...(decision.replacement && { replacement: decision.replacement }),
+            ...(repository && { repository }),
+          },
+        }),
       }),
     });
     try {
@@ -173,39 +199,50 @@ export async function processReviewComment({
       throw error;
     }
   }
+  if (correction.type === "review_comment_done") return { state: "labelled" };
   if (correction.feedback !== "disagree") return finish("labelled");
   if (target.mode === "shadow") {
-    if (!records.some((row) => row.type === "review_withdrawn" && row.entry_id === target.id))
-      await append({
+    const exists = records.some(
+      (row) => row.type === "review_withdrawn" && row.entry_id === target.id
+    );
+    if (exists) return finish("withdrawn");
+    return finish("withdrawn", {
+      preceding: {
         type: "review_withdrawn",
         entry_id: target.id,
         answer_event_id: comment.id,
         link: comment.link,
-      });
-    return finish("withdrawn");
+      },
+    });
   }
   if (target.type !== "confirmed") return finish("labelled");
-  const result = await repairDailyReviewAct(config, target, correction, ledger, delivery);
-  if (result.state === "confirmed") {
-    if (
-      !records.some((row) => row.type === "review_repaired" && row.correction_id === correction?.id)
-    ) {
-      await append({
-        type: "review_repaired",
-        correction_id: correction.id,
-        entry_id: target.id,
-        repair: result.repair,
-        notice: result.notice,
+  return repair(target, correction);
+
+  async function repair(target: ProxyEntry, correction: ProxyEntry) {
+    const result = await repairDailyReviewAct(config, target, correction, ledger, delivery, now);
+    if (result.state === "confirmed") {
+      const exists = records.some(
+        (row) => row.type === "review_repaired" && row.correction_id === correction.id
+      );
+      if (exists) return finish("confirmed");
+      return finish("confirmed", {
+        preceding: {
+          type: "review_repaired",
+          correction_id: correction.id,
+          entry_id: target.id,
+          repair: result.repair,
+          notice: result.notice,
+        },
       });
     }
-    return finish("confirmed");
+    if (result.state === "pending") return result;
+    if (result.state === "unknown" && result.committedUnattributed) return result;
+    await report(
+      result.state === "refused" ? "write_refused" : "write_unknown",
+      `The repair of ${target.item} needs attention. ${result.reason}`
+    );
+    if (result.state === "refused") return finish("refused", { reason: result.reason });
+    if (result.state === "expired") return finish("unknown", { reason: result.reason });
+    return result;
   }
-  if (result.state === "pending") return result;
-  if (result.state === "unknown" && result.committedUnattributed) return result;
-  await report(
-    result.state === "unknown" ? "write_unknown" : "write_refused",
-    `The repair of ${target.item} needs attention. ${result.reason}`
-  );
-  if (result.state === "refused") return finish("refused", result.reason);
-  return result;
 }

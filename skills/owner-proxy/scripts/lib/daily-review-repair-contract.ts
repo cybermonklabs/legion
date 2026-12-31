@@ -3,6 +3,7 @@ import { explicitReviewChoices, reviewApprovalAction } from "./daily-review-choi
 import type { ReviewComment } from "./daily-review-dispatch.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { ATTRIBUTION, LEGACY_ATTRIBUTION, withoutAttributionLines } from "./proxy-attribution.ts";
 
 export interface ReviewRepairRequest {
   source: "dispatch" | "github";
@@ -27,10 +28,14 @@ export interface ReviewRepairReceipt {
   source_event_id?: number;
 }
 
+export type ReviewRepairRead =
+  | { state: "confirmed"; receipt: ReviewRepairReceipt }
+  | { state: "absent" | "unknown" };
+
 export type ReviewRepairResult =
   | { state: "confirmed"; repair: ReviewRepairReceipt; notice: ReviewRepairReceipt }
   | { state: "unknown"; reason: string; committedUnattributed?: true }
-  | { state: "pending" | "refused"; reason: string };
+  | { state: "pending" | "refused" | "expired"; reason: string };
 
 export type Replacement =
   | { kind: "question"; text?: string; selected: string[] }
@@ -93,22 +98,40 @@ export function prepareRepair<T>(operation: RepairOperation<T>, snapshot: T) {
     current: operation.current(snapshot),
     receipt: (session: string, key: string, tokenId?: string) =>
       operation.match(snapshot, session, key, tokenId),
-    async readBack(session: string, key: string, tokenId?: string) {
-      return operation.match(await operation.read(), session, key, tokenId);
+    async readBack(session: string, key: string, tokenId?: string): Promise<ReviewRepairRead> {
+      const value = await operation.read();
+      const receipt = await operation.match(value, session, key, tokenId);
+      if (receipt) return { state: "confirmed", receipt };
+      return { state: operation.current(value) ? "absent" : "unknown" };
     },
   };
 }
 
 export class RepairRefused extends Error {}
 
+export async function readRepairSource<T>(read: () => Promise<T>, started: boolean): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (started && error instanceof RepairRefused) throw new Error(error.message, { cause: error });
+    throw error;
+  }
+}
+
+const repairMarker = (key: string) => `<!-- owner-proxy-repair:${key} -->`;
+
 export function repairWords(words: string | undefined, key: string, owned: boolean): string {
-  return [
-    words,
-    owned ? "The owner's proxy wrote this." : undefined,
-    `<!-- owner-proxy-repair:${key} -->`,
-  ]
+  const marker = repairMarker(key);
+  return (owned ? [withoutAttributionLines(words ?? ""), marker, ATTRIBUTION] : [words, marker])
     .filter(Boolean)
     .join("\n\n");
+}
+
+export function matchesOwnerRepairWords(value: unknown, words: string | undefined, key: string) {
+  return (
+    value === repairWords(words, key, true) ||
+    value === [words, LEGACY_ATTRIBUTION, repairMarker(key)].filter(Boolean).join("\n\n")
+  );
 }
 
 export function text(value: unknown): value is string {

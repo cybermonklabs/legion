@@ -1,4 +1,5 @@
 import {
+  matchesOwnerRepairWords,
   type NoticeTarget,
   prepareRepair,
   type RepairContext,
@@ -130,7 +131,7 @@ export async function githubRepair(
           if (
             field(row, "event") === "review_dismissed" &&
             field(dismissed, "review_id") === review.id &&
-            field(dismissed, "dismissal_message") === repairWords(dismiss, key, true) &&
+            matchesOwnerRepairWords(field(dismissed, "dismissal_message"), dismiss, key) &&
             sameLogin(field(field(row, "actor"), "login"), config.owner.github)
           ) {
             return { id: String(id), link: `${original.item}#pullrequestreview-${review.id}`, at };

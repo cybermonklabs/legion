@@ -1,13 +1,14 @@
-import { getDailyDispatch, matchingDailyAsk } from "./daily-review-dispatch.ts";
+import { getDailyDispatch, readDailyAskReceiptId } from "./daily-review-dispatch.ts";
+import { readDailyAskAttempts } from "./daily-run-report-file.ts";
 import { field } from "./json.ts";
 import { isolatedReportOrigin } from "./report-destination.ts";
-import { readDailyAskAttempts } from "./run-report-file.ts";
 import type { WakeState } from "./wake-state.ts";
 
 export async function administrativeAskFilter(wake: WakeState) {
   const { records, runtime } = wake;
   const ids = new Set<string>();
-  for (const { type, state, ask_id } of records) {
+  const settledKeys = new Set<string>();
+  for (const { type, state, ask_id, day, hold_id, publication_key } of records) {
     if (typeof ask_id !== "string") continue;
     if (
       type === "mode_hold_ask" ||
@@ -15,6 +16,13 @@ export async function administrativeAskFilter(wake: WakeState) {
       (state === "sent" && (type === "daily_review" || type === "daily_report"))
     ) {
       ids.add(ask_id);
+      if (type === "daily_review" && typeof day === "string")
+        settledKeys.add(`daily-review-${day}`);
+      if (type === "mode_hold_ask" && typeof hold_id === "string") {
+        settledKeys.add(
+          typeof publication_key === "string" ? publication_key : `mode-hold-${hold_id}`
+        );
+      }
     }
   }
   const config = runtime.config;
@@ -46,23 +54,32 @@ export async function administrativeAskFilter(wake: WakeState) {
       });
       for (const [id, issue] of candidates) {
         const sendersByKey = attempts?.get(`dispatch://${issue}`);
-        if (!sendersByKey || ![...sendersByKey.values()].some((senders) => senders.size)) continue;
+        const pending = [...(sendersByKey ?? [])].filter(
+          ([key, senders]) => !settledKeys.has(key) && senders.size > 0
+        );
+        if (!pending.length) continue;
+        const path = `/api/v1/asks/${encodeURIComponent(id)}`;
         try {
-          const response = await getDailyDispatch(`/api/v1/asks/${encodeURIComponent(id)}`);
+          const response = await getDailyDispatch(path);
           const ask = field(response, "ask");
-          if (field(ask, "issue_key") !== issue) continue;
-          for (const [key, senders] of sendersByKey) {
-            if (matchingDailyAsk(ask, key, owner, senders) === id) {
-              ids.add(id);
-              break;
+          let incomplete: unknown;
+          for (const [key, senders] of pending) {
+            try {
+              if (readDailyAskReceiptId([ask], key, owner, senders, path, { id, issue })) {
+                ids.add(id);
+                break;
+              }
+            } catch (error) {
+              incomplete = error;
             }
           }
+          if (!ids.has(id) && incomplete) throw incomplete;
         } catch (error) {
           ids.add(id);
           await wake.report({
             kind: "questions",
             type: "source_unreadable",
-            key: `daily-review-ask-read:${issue}:${wake.at.slice(0, 10)}`,
+            key: `daily-review-ask-read:${issue}:${id}`,
             message: `Could not check pending owner proxy ask ${id}: ${String(error)}`,
           });
         }

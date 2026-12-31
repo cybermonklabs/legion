@@ -6,7 +6,7 @@ import { sameItem } from "./ledger.ts";
 
 const labels: Record<DailyReviewEvidence["reason"], string> = {
   scope: "Possible use of the owner's words outside their scope",
-  lesson: "Lesson drawn from an owner correction",
+  lesson: "Verdict applying an owner correction",
   close_call: "Close call with a large effect",
   owner_call: "Evidence against an earlier decision by the owner",
 };

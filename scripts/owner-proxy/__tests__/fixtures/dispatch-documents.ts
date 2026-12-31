@@ -202,6 +202,37 @@ export class DispatchDocuments {
     return { ok: true, text: `Applied 1 ops (version ${doc.version})` };
   };
 
+  docEditBatch = async (
+    edit: Omit<DocumentInsert, "after" | "markdown"> & {
+      inserts: readonly Pick<DocumentInsert, "after" | "markdown">[];
+    },
+    afterFirst?: () => void
+  ): Promise<CommandText> => {
+    const doc = this.#doc(edit.project, edit.slug);
+    if (!doc) throw new Error(`missing document ${edit.slug}`);
+    const guarded = () => edit.token === `sha256:${sha256(doc.markdown)}`;
+    const stale = { ok: false, text: "PRECONDITION_FAILED: the document changed" };
+    if (!guarded()) return stale;
+    const draft = { ...doc };
+    const offsets = new Map(
+      blocksOf(draft.id, draft.markdown).map(({ id, to }) => [`block:${id}`, to])
+    );
+    offsets.set("end", Buffer.byteLength(draft.markdown));
+    const inserts = [...edit.inserts].sort(
+      (left, right) => (offsets.get(right.after) ?? -1) - (offsets.get(left.after) ?? -1)
+    );
+    for (const [index, { after, markdown }] of inserts.entries()) {
+      const placed = this.#inserted(draft, after, markdown);
+      if (placed === null) throw new Error(`missing placement ${after}`);
+      draft.markdown = placed;
+      if (index === 0) afterFirst?.();
+    }
+    if (!guarded()) return stale;
+    doc.markdown = draft.markdown;
+    doc.version += 1;
+    return { ok: true, text: `Applied ${inserts.length} ops (version ${doc.version})` };
+  };
+
   /** Inserts after a block or at the end, unguarded, as another writer would. */
   insert(project: string, slug: string, after: string, markdown: string): void {
     const doc = this.#doc(project, slug);

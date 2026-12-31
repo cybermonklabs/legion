@@ -1,7 +1,7 @@
+import { appendRunReportOnce } from "./daily-run-report-file.ts";
 import { newEntry } from "./entry.ts";
 import { type ProxyFailure, reportFields } from "./failure-report.ts";
 import type { Ledger } from "./ledger.ts";
-import { appendRunReportOnce } from "./run-report-file.ts";
 
 export interface DailyFailure {
   key: string;
@@ -35,6 +35,7 @@ export async function queueDailyFailure(
     state: prior ? "delivery_pending" : (state ?? "delivery_pending"),
     day,
     write_operation: operation,
+    owner_delivery_required: true,
     at: failure.at,
     session,
     actor: `agent:${session}`,

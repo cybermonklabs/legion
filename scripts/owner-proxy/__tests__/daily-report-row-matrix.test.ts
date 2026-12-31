@@ -382,9 +382,10 @@ const cases: ReportCase[] = [
     includes: ["Stalled twice:", "waiting for job", "reached deployment success after 60 minutes"],
   },
   {
-    name: "report principle, retirement, other destination and future replacement",
+    name: "legacy prose principles are absent even when the report includes a confirmed act",
     records: [
       principle,
+      original,
       mustRetire,
       row("principle_retired", { line_id: mustRetire.id }),
       row("principle_line", { destination: "instructions", line: "A private instruction" }),
@@ -395,8 +396,14 @@ const cases: ReportCase[] = [
         at: to.toISOString(),
       }),
     ],
-    includes: ["Principle: Ask before deploying."],
-    excludes: ["Retire this principle", "A private instruction", "Future policy"],
+    acts: 1,
+    includes: ["events?ids=701"],
+    excludes: [
+      "Ask before deploying",
+      "Retire this principle",
+      "A private instruction",
+      "Future policy",
+    ],
   },
   {
     name: "draft report manifest, verdict, retry and owner correction cost",

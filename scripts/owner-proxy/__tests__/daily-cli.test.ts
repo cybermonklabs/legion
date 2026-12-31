@@ -48,6 +48,7 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
   if (state.markdown !== undefined || (command === 'artifact' && flag('--issue') !== 'TEST-7')) process.exit(73);
   const input = await Bun.stdin.text();
   state.markdown = command === 'artifact' ? input : JSON.parse(input).content;
+  state.documentAuthor = { kind: 'session', id: process.env.OMP_SESSION_ID };
   save();
   print({id:'review-document'});
 } else if (command === 'comment' && flag('--ref') === 'dispatch://TEST-7') {
@@ -73,7 +74,7 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
   print({offset:0, total:rows.length, limit:200, rows});
 } else if (path.startsWith('/api/v1/issues/TEST-7/artifacts/')) {
   if (!state.markdown) { console.log('ARTIFACT_NOT_FOUND: no document'); process.exit(1); }
-  print({id:'review-document',kind:'doc'});
+  print({id:'review-document',kind:'doc',created_by:state.documentAuthor});
 } else if (path === '/api/v1/artifacts/review-document/text?blocks=true') {
   let pos = 0;
   const blocks = [];
@@ -125,7 +126,6 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
     }
     if (state.loseReportReceipt && input.body?.includes('<!-- owner-proxy:daily-report-')) {
       state.loseReportReceipt = false;
-      state.failReportRead = true;
       save();
       console.error('fixture lost the accepted report receipt');
       process.exit(1);
@@ -483,7 +483,7 @@ test("daily report records an unreadable Inbox source and still reports confirme
   ]);
 }, 20_000);
 
-test.each([false, true])(
+test.each([false, true, "later partial snapshot"] as const)(
   "the daily report writes the Inbox answer event IDs it counts to the ledger (%p)",
   async (retry) => {
     const f = await fixture({ reportTo: false });
@@ -540,13 +540,44 @@ test.each([false, true])(
       expect(await readFile(unavailable.link, "utf8")).toContain(
         `Inbox feedback could not be read for 1 ask (${feedbackAsk}).`
       );
+      if (retry === "later partial snapshot") {
+        const original = await readFile(unavailable.link, "utf8");
+        const snapshot = JSON.parse(
+          original.split("\n").find((line: string) => line.includes('"type":"daily_report"')) ??
+            "null"
+        );
+        expect(snapshot?.feedback_retry_from).toHaveProperty(feedbackAsk);
+        await writeFile(
+          unavailable.link,
+          `${original}${JSON.stringify({
+            ...snapshot,
+            day: nextDay,
+            at: `${nextDay}T00:03:00Z`,
+            acts: 0,
+            act_keys: [],
+            feedback_retry_complete: undefined,
+            feedback_retry_from: { "01930000-0000-7000-8000-000000000022": `${day}T00:00:00Z` },
+          })}\n`
+        );
+        await f.ledger.append(
+          newEntry({
+            ...common,
+            at: `${nextDay}T00:03:00Z`,
+            type: "daily_report",
+            kind: "proxy",
+            day: nextDay,
+            state: "local",
+          })
+        );
+      }
     }
     await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], feedback }));
-    const reportDay = retry ? nextDay : day;
+    const reportDay = retry === "later partial snapshot" ? "2026-11-08" : retry ? nextDay : day;
     const result = await f.invoke("report", undefined, `${reportDay}T00:02:00Z`);
     expect(result.state).toBe("local");
     expect((await f.ledger.readDays()).filter((row) => row.type === "daily_report")).toMatchObject([
       ...(retry ? [{ state: "local", day, feedback_event_ids: [] }] : []),
+      ...(retry === "later partial snapshot" ? [{ state: "local", day: nextDay }] : []),
       { state: "local", day: reportDay, feedback_event_ids: [743] },
     ]);
     const saved = (await readFile(result.link, "utf8"))
@@ -633,44 +664,46 @@ test.each([
   30_000
 );
 
-test("round 6 replays the saved report key after the accepted receipt was lost", async () => {
+test("round 6 reads an accepted report whose response was lost", async () => {
   const f = await fixture();
-  expect((await f.invoke("review")).state).toBe("empty");
+  const at = "2026-11-06T00:01:00Z";
+  expect((await f.invoke("review", "original-parent", at)).state).toBe("empty");
   await writeFile(
     f.statePath,
     JSON.stringify({ asks: [], comments: [], loseReportReceipt: true, reportWrites: [] })
   );
-  await expect(f.invoke("report", "original-parent")).rejects.toThrow();
+  expect(await f.invoke("report", "original-parent", at)).toMatchObject({
+    state: "sent",
+    link: "dispatch://TEST-7/comment/row-0",
+  });
   const accepted = JSON.parse(await readFile(f.statePath, "utf8"));
   expect(accepted.comments).toHaveLength(1);
-  expect(await f.invoke("report", "replacement-parent")).toMatchObject({
+  expect(await f.invoke("report", "replacement-parent", at)).toMatchObject({
     state: "sent",
     link: "dispatch://TEST-7/comment/row-0",
   });
   const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
   expect(recovered.comments).toEqual(accepted.comments);
-  expect(recovered.reportReads).toBeUndefined();
-  expect(recovered.reportWrites).toEqual([
-    expect.objectContaining({ session: "original-parent" }),
-    { ...accepted.reportWrites[0], session: "replacement-parent" },
-  ]);
+  expect(recovered.reportReads).toBe(1);
+  expect(recovered.reportWrites).toEqual([expect.objectContaining({ session: "original-parent" })]);
   const reportPath = join(f.directory, "legion", "owner-proxy", "reports.jsonl");
   const checkpoint = JSON.parse((await readFile(reportPath, "utf8")).trim());
   expect(checkpoint.key).toBe(accepted.reportWrites[0].key);
 }, 40_000);
 
-test.each([false, true])(
+test.each([false, true, "normalized newlines", "no saved sender"] as const)(
   "an unfinished prior-day report reads back before sending (previously accepted: %s)",
   async (accepted) => {
     const f = await fixture();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = "2026-11-06";
     const boundary = Date.parse(`${today}T00:00:00Z`);
     const day = new Date(boundary - 86_400_000).toISOString().slice(0, 10);
     const at = `${day}T00:01:00Z`;
     const id = "01KAA000000000000000000009";
     const item = "dispatch://TEST-7/ask/from-prior-report";
     const session = "prior-report-parent";
-    const body = `Saved verdict for ${item}.\n\nCorrect act ${id}:`;
+    const lineBreak = accepted === "normalized newlines" ? "\r\n" : "\n";
+    const body = `Saved verdict for ${item}.${lineBreak}${lineBreak}Correct act ${id}:`;
     const destination = "dispatch://TEST-7";
     const key = "owner-proxy:fixture-prior-report";
     const directory = join(f.directory, "legion", "owner-proxy");
@@ -689,7 +722,7 @@ test.each([false, true])(
         destination,
         key,
         owner: "example-owner",
-        session,
+        session: accepted === "no saved sender" ? undefined : session,
       })}\n`,
       { mode: 0o600 }
     );
@@ -710,7 +743,7 @@ test.each([false, true])(
     const published = {
       id: "previously-accepted",
       author: { kind: "session", id: session },
-      body: `${body}\n\n<!-- owner-proxy:daily-report-${day} -->`,
+      body: `${body}\n\n<!-- owner-proxy:daily-report-${day} -->`.replace(/\r\n/g, "\n"),
     };
     await writeFile(
       f.statePath,
@@ -720,24 +753,52 @@ test.each([false, true])(
         reportWrites: [],
       })
     );
-    expect((await f.invoke("review")).state).toBe("empty");
-    expect(await f.invoke("report")).toMatchObject({ day: today, acts: 0, state: "sent" });
+    const clock = `${today}T00:01:00Z`;
+    const onlyPrior = typeof accepted === "string";
+    const todayState = onlyPrior ? "local" : "sent";
+    if (onlyPrior) {
+      await f.ledger.append(
+        newEntry({
+          type: "daily_report",
+          kind: "proxy",
+          state: "local",
+          day: today,
+          at: `${today}T00:00:00Z`,
+          acts: 0,
+          session: "local-review-parent",
+          actor: "agent:local-review-parent",
+        })
+      );
+    } else {
+      expect((await f.invoke("review", "local-review-parent", clock)).state).toBe("empty");
+    }
+    expect(await f.invoke("report", "local-review-parent", clock)).toMatchObject({
+      day: today,
+      acts: 0,
+      state: todayState,
+    });
     const source = JSON.parse(await readFile(f.statePath, "utf8"));
     const posts = source.comments;
-    expect(posts).toHaveLength(2);
+    expect(posts).toHaveLength(onlyPrior ? 1 : 2);
     expect(posts.filter((post: { body: string }) => post.body.includes(item))).toHaveLength(1);
     expect(posts[0].body).toEqual(published.body);
     expect(source.reportReads).toBe(1);
-    expect(source.reportWrites).toHaveLength(accepted ? 1 : 2);
-    const priorWrites = source.reportWrites.filter(
+    const writes = source.reportWrites as { key: string; input: { body: string } }[];
+    expect(writes).toHaveLength(onlyPrior ? 0 : accepted ? 1 : 2);
+    const priorWrites = writes.filter(
       (write: { input: { body: string } }) => write.input.body === published.body
     );
     expect(priorWrites.map((write: { key: string }) => write.key)).toEqual(accepted ? [] : [key]);
     if (accepted) expect(posts[0].id).toBe(published.id);
     expect((await f.ledger.readDays()).filter((row) => row.type === "daily_report")).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ day, state: "sent", acts: 1, correction_entry_ids: [id] }),
-        expect.objectContaining({ day: today, state: "sent", acts: 0 }),
+        expect.objectContaining({
+          day,
+          state: accepted === "no saved sender" ? "unknown" : "sent",
+          acts: 1,
+          correction_entry_ids: [id],
+        }),
+        expect.objectContaining({ day: today, state: todayState, acts: 0 }),
       ])
     );
   },

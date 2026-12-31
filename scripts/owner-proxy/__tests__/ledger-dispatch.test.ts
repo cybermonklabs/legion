@@ -57,10 +57,59 @@ function fixture(mode: "project" | "document") {
       return docs.docEdit({ ...edit, project: edit.key });
     },
   };
-  const ledger = openLedger(project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`, {
-    dispatch: deps,
+  const ref = project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`;
+  const ledger = openLedger(ref, { dispatch: deps });
+  return { docs, deps, ledger, slug, name, ref };
+}
+
+for (const mode of ["project", "document"] as const) {
+  test(`${mode} retries an entire conditional batch after a competing revision and commits one version`, async () => {
+    const { docs, deps, ref, slug } = fixture(mode);
+    const observation = newEntry({
+      type: "wake",
+      kind: "proxy",
+      at: `${day}T23:59:59Z`,
+      session: "parent-1",
+      actor: "proxy-writer",
+    });
+    const tokens: string[] = [];
+    const edits: string[][] = [];
+    let revisionWithoutBatch: string | undefined;
+    deps.insertBatch = async (edit) => {
+      tokens.push(edit.token);
+      edits.push(edit.inserts.map(({ markdown }) => markdown));
+      const before = docs.version("REC", slug);
+      const result = await docs.docEditBatch(
+        { ...edit, project: edit.key },
+        tokens.length === 1
+          ? () => docs.insert("REC", slug, "end", "The competing writer kept this.")
+          : undefined
+      );
+      if (tokens.length === 1) {
+        expect(result.text).toMatch(/^PRECONDITION_FAILED:/);
+        expect(docs.version("REC", slug)).toBe((before ?? 0) + 1);
+        revisionWithoutBatch = docs.markdown("REC", slug);
+      }
+      return result;
+    };
+    const ledger = openLedger(ref, { dispatch: deps });
+    expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+    expect(tokens).toHaveLength(2);
+    expect(tokens[1]).not.toBe(tokens[0]);
+    expect(edits).toHaveLength(2);
+    for (const operations of edits) {
+      expect(operations).toHaveLength(2);
+      expect(operations.some((markdown) => markdown.includes(found.id))).toBe(true);
+      expect(operations.some((markdown) => markdown.includes(observation.id))).toBe(true);
+    }
+    expect(revisionWithoutBatch).toContain("The competing writer kept this.");
+    expect(revisionWithoutBatch).not.toContain(found.id);
+    expect(revisionWithoutBatch).not.toContain(observation.id);
+    expect(docs.version("REC", slug)).toBe(3);
+    expect(await ledger.readDays()).toEqual([observation, found]);
+    expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+    expect(tokens).toHaveLength(2);
   });
-  return { docs, deps, ledger, slug, name };
 }
 
 test("a known arrival selects the document without listing the ledger's other days", async () => {

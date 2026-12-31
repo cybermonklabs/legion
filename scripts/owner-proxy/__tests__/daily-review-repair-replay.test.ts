@@ -9,8 +9,11 @@ import {
   repairDailyReviewAct,
 } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
 import { reportUnattributedRepair } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-journal.ts";
+import { processReviewComment } from "../../../skills/owner-proxy/scripts/lib/daily-review-worker.ts";
+import { scheduledDailyWork } from "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { claimReportPost } from "../../../skills/owner-proxy/scripts/lib/report-post-budget.ts";
 import {
   appendRunReport,
   runReportPath,
@@ -21,6 +24,7 @@ const issue = "FIX-10";
 const askId = "4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
 const askPath = `/api/v1/asks/${askId}`;
 const issuePath = `/api/v1/issues/${issue}`;
+const ownerReportPath = "/api/v1/issues/FIX-11/comments";
 const artifactId = "ae65ed3b-dfeb-4424-a68f-d021ba8eb994";
 const artifactPath = `/api/v1/artifacts/${artifactId}`;
 const priorReviewId = "ce921c8f-b620-4438-b641-4289e3d183c8";
@@ -92,7 +96,9 @@ type Scenario = {
   approval?: boolean;
   artifact?: boolean;
   unattested?: boolean;
+  exhaustedBudget?: boolean;
   transportReceipt?: "created" | "replayed";
+  readback?: "recovers" | "expires";
 };
 type Write = {
   operation: Operation;
@@ -111,7 +117,9 @@ async function exercise({
   approval,
   artifact,
   unattested,
+  exhaustedBudget,
   transportReceipt,
+  readback,
 }: Scenario) {
   const rootPath = artifact ? artifactPath : issuePath;
   const rootRef = artifact ? `dispatch://FIX/artifact/${artifactId}` : `dispatch://${issue}`;
@@ -171,6 +179,8 @@ async function exercise({
   const writes: Write[] = [];
   const repairs: (typeof previous)[] = [];
   const notices: Record<string, unknown>[] = [];
+  const ownerNotices: string[] = [];
+  let readbackReads = 0;
   const appliedKeys = new Map<string, Write>();
   let awaiting: Write | undefined;
   let committed: Write | undefined;
@@ -216,12 +226,17 @@ async function exercise({
       const url = new URL(request.url);
       const path = url.pathname;
       const answer = repairs.at(-1) ?? priorAnswer;
+      if (path === ownerReportPath && request.method === "POST") {
+        ownerNotices.push(await request.text());
+        return Response.json({ id: "owner-notice" }, { status: 201 });
+      }
       if (path === "/auth/whoami") {
         if (request.headers.get("Authorization") !== `Bearer ${fixtureCredential}`)
           return new Response(null, { status: 403 });
         return Response.json({ kind: "user", login: owner, session, token_id: tokenId });
       }
       if (path === askPath) {
+        if (operation === "repair") readbackReads++;
         if (operation === "repair" && failRead) return outage();
         return Response.json({ ask: { ...priorAsk, answer } });
       }
@@ -268,7 +283,10 @@ async function exercise({
         );
       }
       if (path === `${rootPath}/comments` && request.method === "GET") {
-        if (operation === "notice" && failRead) return outage();
+        if (operation === "notice") {
+          readbackReads++;
+          if (failRead) return readback ? Response.json([{ id: noticeId }]) : outage();
+        }
         return Response.json(
           changeProof && operation === "notice"
             ? notices.map((row) => ({ ...row, author: { kind: "session", id: "another-session" } }))
@@ -324,11 +342,15 @@ async function exercise({
         if (loss === "native refusal") {
           return Response.json({ code: "FORBIDDEN" }, { status: 403 });
         }
-        if (loss === "after apply") {
+        if (readback) {
+          awaiting = write;
+          failRead = true;
+        } else if (loss === "after apply") {
           apply(write);
           failRead = true;
         } else if (loss === "in flight") {
           awaiting = write;
+          if (write.key) return keyedConflict("KEY_IN_FLIGHT", write.key);
         } else if (loss === "committed before readback") {
           committed = write;
           if (transportReceipt && write.key) {
@@ -385,6 +407,15 @@ OWNER_PROXY_ACT_CREDENTIAL=${Bun.$.escape(fixtureCredential)} exec "$@"
       `#!${process.execPath}
 const [command, ...args] = process.argv.slice(2);
 const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+if (command === 'comment' && option('--ref') === 'dispatch://FIX-11') {
+  const response = await fetch(new URL(${JSON.stringify(ownerReportPath)}, process.env.DISPATCH_URL), {
+    method: 'POST',
+    body: await Bun.stdin.text(),
+  });
+  if (!response.ok) process.exit(76);
+  console.log(await response.text());
+  process.exit(0);
+}
 if (command !== 'api' || !option('--path')?.startsWith('/api/')) process.exit(74);
 const method = option('--method') ?? 'GET';
 const key = option('--idempotency-key');
@@ -436,25 +467,13 @@ ledger: ${ledgerPath}
 model: test-model
 kinds: {approvals: decide, questions: decide, code_owner_reviews: off, deployments: off}
 credentials: {dispatch: FIXTURE_OWNER}
+${readback ? "report_to: dispatch://FIX-11\nreport_project: FIX" : ""}
 `
     );
     const config = loadConfig(configPath);
     const start = newEntry({ type: "start", kind: "proxy", session, actor: `agent:${session}` });
     await ledger.append(act);
-    await ledger.append(feedback);
-    await ledger.append(start);
-    await ledger.append(
-      newEntry({
-        type: "grant_status",
-        kind: "proxy",
-        session,
-        actor: `agent:${session}`,
-        start_id: start.id,
-        config_at: config.changed_at,
-        write_grants: { FIXTURE_OWNER: "fixture-grant" },
-      })
-    );
-    await ledger.append(
+    const publication = await ledger.append(
       newEntry({
         type: "daily_review",
         kind: "proxy",
@@ -465,6 +484,36 @@ credentials: {dispatch: FIXTURE_OWNER}
         at: publishedAt,
         entry_ids: [act.id],
         sections: { "review-block": act.id },
+      })
+    );
+    const work = readback
+      ? await ledger.append(
+          newEntry({
+            type: "review_comment",
+            kind: act.kind,
+            session: "feedback-capture",
+            actor: `person:${owner}`,
+            entry_id: act.id,
+            review_id: publication.id,
+            block: "review-block",
+            answer_event_id: commentId,
+            answered_at: correctedAt,
+            answer: feedback.answer,
+            link: feedback.link,
+          })
+        )
+      : undefined;
+    await ledger.append(work ? { ...feedback, comment_entry_id: work.id } : feedback);
+    await ledger.append(start);
+    await ledger.append(
+      newEntry({
+        type: "grant_status",
+        kind: "proxy",
+        session,
+        actor: `agent:${session}`,
+        start_id: start.id,
+        config_at: config.changed_at,
+        write_grants: { FIXTURE_OWNER: "fixture-grant" },
       })
     );
     const review = {
@@ -481,6 +530,66 @@ credentials: {dispatch: FIXTURE_OWNER}
         ];
       },
     };
+    if (work) {
+      const runWorker = (now: Date) => {
+        const reopened = openLedger(ledgerPath);
+        return processReviewComment({
+          config,
+          id: work.id,
+          ledger: reopened,
+          now,
+          session: currentSession,
+          delivery: dailyReviewRepairDelivery(config, review, reopened),
+        });
+      };
+      async function scheduled(now: Date) {
+        const records = await ledger.readDays();
+        return scheduledDailyWork({ config, records, now }).some(
+          (entry) => entry.entry_id === work?.id
+        );
+      }
+      const firstWrites: Operation[] = operation === "repair" ? ["repair"] : ["repair", "notice"];
+      expect(await runWorker(new Date())).toMatchObject({ state: "unknown" });
+      expect(writes.map((write) => write.operation)).toEqual(firstWrites);
+      expect(ownerNotices).toEqual([expect.stringContaining("write_unknown")]);
+      const started = (await ledger.readDays()).find(
+        (row) => row.type === "review_repair_attempt" && row.stage === "repair"
+      );
+      if (!started || !awaiting) throw new Error("The first repair did not reach the fixture");
+      const expiresAt = new Date(Date.parse(started.at) + 86_400_000);
+      const justBefore = new Date(expiresAt.getTime() - 1);
+
+      process.env.OMP_SESSION_ID = currentSession = replacementSession;
+      failRead = readback === "expires";
+      expect(await scheduled(justBefore)).toBe(true);
+      const beforeRetry = readbackReads;
+      expect(await runWorker(justBefore)).toMatchObject({ state: "unknown" });
+      expect(readbackReads).toBeGreaterThan(beforeRetry);
+      expect(writes.map((write) => write.operation)).toEqual(firstWrites);
+      expect(ownerNotices).toHaveLength(1);
+
+      apply(awaiting);
+      failRead = false;
+      const stopAt = readback === "recovers" ? justBefore : expiresAt;
+      const beforeStop = readbackReads;
+      expect(await runWorker(stopAt)).toMatchObject({
+        state: readback === "recovers" ? "confirmed" : "unknown",
+      });
+      if (readback === "expires") expect(readbackReads).toBe(beforeStop);
+      expect(await scheduled(stopAt)).toBe(false);
+      expect(await runWorker(new Date(expiresAt.getTime() + 1))).toEqual({ state: "settled" });
+      expect(writes.map((write) => write.operation)).toEqual(
+        readback === "recovers" ? ["repair", "notice"] : firstWrites
+      );
+      expect(ownerNotices).toHaveLength(1);
+      const terminal = (await ledger.readDays()).filter(
+        (row) => row.type === "review_comment_done" && row.comment_entry_id === work.id
+      );
+      expect(terminal).toMatchObject([
+        { state: readback === "recovers" ? "confirmed" : "unknown", at: stopAt.toISOString() },
+      ]);
+      return;
+    }
     const run = () => {
       const reopened = openLedger(ledgerPath);
       return repairDailyReviewAct(
@@ -491,6 +600,19 @@ credentials: {dispatch: FIXTURE_OWNER}
         dailyReviewRepairDelivery(config, review, reopened)
       );
     };
+    if (exhaustedBudget) {
+      const realNow = Date.now;
+      const nextWindow = realNow() + 5 * 60_000;
+      Date.now = () => nextWindow;
+      try {
+        for (let post = 0; post < 3; post++) {
+          expect(await claimReportPost({ destination: rootRef })).toMatchObject({ sent: true });
+        }
+      } finally {
+        Date.now = realNow;
+      }
+      expect(await claimReportPost({ destination: rootRef })).toMatchObject({ sent: false });
+    }
     const first = await run();
     if (unattested) {
       expect(writes).toEqual([]);
@@ -521,11 +643,14 @@ credentials: {dispatch: FIXTURE_OWNER}
       ledger.readDays().then((rows) => rows.filter((row) => row.type === "review_repair_attempt"));
     expect(
       (await journal())
-        .filter((row) => row.stage !== "committed")
+        .filter((row) => row.stage !== "committed" && row.stage !== "absence_verified")
         .map((row) => row.stage)
         .sort()
     ).toEqual(
       operation === "repair" ? ["repair", "sending"] : ["notice", "repair", "repaired", "sending"]
+    );
+    expect((await journal()).filter((row) => row.stage === "absence_verified")).toHaveLength(
+      loss === "before apply" ? 1 : 0
     );
     failRead = invalid === "unreadable";
     changeProof = invalid === "mismatched";
@@ -602,7 +727,7 @@ credentials: {dispatch: FIXTURE_OWNER}
     }
     if (loss === "in flight") {
       expect(result.state).toBe("unknown");
-      expect(writes.filter((write) => write.operation === operation)).toHaveLength(2);
+      expect(writes.filter((write) => write.operation === operation)).toHaveLength(1);
       expect(operation === "repair" ? repairs : notices).toHaveLength(0);
       if (!awaiting) throw new Error("The original request did not reach the server");
       apply(awaiting);
@@ -621,13 +746,16 @@ credentials: {dispatch: FIXTURE_OWNER}
     expect(await run()).toEqual(result);
     expect(repairs).toHaveLength(1);
     expect(notices).toHaveLength(1);
+    const attribution = "Written by the owner's proxy, an agent that acts for the owner.";
+    const body = repairs[0]?.text ?? "";
+    expect(body.endsWith(`\n\n${attribution}`)).toBe(true);
+    expect(body.split(attribution)).toHaveLength(2);
     const rows = await journal();
     for (const stage of ["repair", "notice"] as const) {
       const attempts = writes.filter((write) => write.operation === stage);
       const checkpoints = rows.filter((row) => row.stage === stage);
       expect(checkpoints).toHaveLength(1);
-      const retries =
-        stage === operation && (loss === "before apply" || loss === "in flight") ? 2 : 1;
+      const retries = stage === operation && loss === "before apply" ? 2 : 1;
       expect(attempts).toHaveLength(retries);
       for (const write of attempts) {
         expect(write.key).toBe(checkpoints[0]?.id);
@@ -654,6 +782,16 @@ credentials: {dispatch: FIXTURE_OWNER}
   }
 }
 
+test.each([
+  { operation: "repair", readback: "recovers" },
+  { operation: "repair", readback: "expires" },
+  { operation: "notice", readback: "expires" },
+] as const)(
+  "an incomplete $operation readback sends no retry and $readback",
+  ({ operation, readback }) => exercise({ operation, loss: "before apply", readback }),
+  30_000
+);
+
 const scenarios: Scenario[] = [
   { operation: "repair", loss: "before apply" },
   { operation: "repair", loss: "after apply" },
@@ -664,11 +802,11 @@ const scenarios: Scenario[] = [
 ];
 
 for (const scenario of scenarios) {
-  test(
-    `${scenario.operation} reuses its server key after a response is lost ${scenario.loss}`,
-    () => exercise(scenario),
-    30_000
-  );
+  const behavior =
+    scenario.loss === "before apply"
+      ? "resends its original key after verified absence"
+      : `reads back the lost response ${scenario.loss} without a second POST`;
+  test(`${scenario.operation} ${behavior}`, () => exercise(scenario), 30_000);
 }
 
 const invalidProofs: Scenario[] = [
@@ -698,6 +836,12 @@ for (const operation of ["repair", "notice"] as const) {
 test(
   "an owner grant without destination attestation sends no repair POST",
   () => exercise({ operation: "repair", loss: "before apply", unattested: true }),
+  30_000
+);
+
+test(
+  "the repair and asker notice send under an exhausted failure-notice budget",
+  () => exercise({ operation: "repair", loss: "before apply", exhaustedBudget: true }),
   30_000
 );
 

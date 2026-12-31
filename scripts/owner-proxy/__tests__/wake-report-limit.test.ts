@@ -2,8 +2,14 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { queueDailyFailure } from "../../../skills/owner-proxy/scripts/lib/daily-failure-queue.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  deliverFailure,
+  reportFields,
+} from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { pendingReports } from "../../../skills/owner-proxy/scripts/lib/wake-reports.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
@@ -183,3 +189,114 @@ if [[ "$body" == *omitted* ]]; then exit 1; fi
     rmSync(dir, { recursive: true, force: true });
   }
 }, 90_000);
+
+test("a queued daily notice stays due after the R13 budget omits it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-daily-notice-limit-"));
+  try {
+    const ledger = openLedger(join(dir, "ledger.md"));
+    const now = new Date();
+    await ledger.append(
+      newEntry({ type: "start", kind: "proxy", state: "running", session, actor: session })
+    );
+    await queueDailyFailure(ledger, session, now, {
+      key: "daily-report-destination:dispatch://FIXTURE-9:2026-11-06",
+      type: "destination_unavailable",
+      operation: "daily_report",
+      message: "A report could not be delivered to its saved destination.",
+    });
+    const initial = [...pendingReports(await ledger.readDays())];
+    expect(initial).toHaveLength(1);
+    const [notice] = initial;
+    if (!notice) throw new Error("The daily notice was never queued");
+    await ledger.append(
+      newEntry({
+        ...reportFields(
+          notice.failure,
+          {
+            locallyRecorded: true,
+            ownerDelivered: false,
+            ownerOmitted: true,
+            pending: [],
+            errors: [],
+          },
+          notice.retryOf
+        ),
+        session,
+        actor: session,
+      })
+    );
+    const due = [...pendingReports(await ledger.readDays())];
+    expect(due.map(({ retryOf, previous }) => [retryOf, previous.pending])).toEqual([
+      [notice.retryOf, ["owner"]],
+    ]);
+    await ledger.append(
+      newEntry({
+        ...reportFields(
+          notice.failure,
+          {
+            locallyRecorded: true,
+            ownerDelivered: true,
+            pending: [],
+            errors: [],
+          },
+          notice.retryOf
+        ),
+        session,
+        actor: session,
+      })
+    );
+    expect([...pendingReports(await ledger.readDays())]).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.each([undefined, "dispatch://FIXTURE-9"])(
+  "a queued daily notice stops after a terminal owner destination outcome (%p)",
+  async (reportTo) => {
+    const dir = mkdtempSync(join(tmpdir(), "owner-proxy-daily-terminal-notice-"));
+    const previousState = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = dir;
+    try {
+      const ledgerPath = join(dir, "ledger.md");
+      const ledger = openLedger(ledgerPath);
+      await ledger.append(
+        newEntry({ type: "start", kind: "proxy", state: "running", session, actor: session })
+      );
+      await queueDailyFailure(ledger, session, new Date(), {
+        key: "daily-owner-notice-terminal-destination",
+        type: "destination_unavailable",
+        message: "The saved report could not be delivered.",
+      });
+      const [notice] = [...pendingReports(await ledger.readDays())];
+      if (!notice) throw new Error("The daily notice was never queued");
+      const attempt = await deliverFailure(
+        {
+          owner: { email: "owner@example.test", github: "example-owner" },
+          ledger: ledgerPath,
+          report_to: reportTo,
+        },
+        notice.failure,
+        undefined,
+        async () => {
+          throw new Error("No POST is expected without an attested destination");
+        },
+        notice.previous
+      );
+      expect(attempt.pending).toEqual([]);
+      expect(attempt.refusedDestination).toBe(reportTo);
+      await ledger.append(
+        newEntry({
+          ...reportFields(notice.failure, attempt, notice.retryOf),
+          session,
+          actor: session,
+        })
+      );
+      expect([...pendingReports(await ledger.readDays())]).toEqual([]);
+    } finally {
+      if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = previousState;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);

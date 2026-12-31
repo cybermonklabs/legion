@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { authenticatedAct, credentialEnv } from "./act-request.ts";
-import { captureCommand, captureKeyedDispatchCreate, dispatchApiAnswer } from "./commands.ts";
+import { captureCommand, captureNonReportDispatchCreate, dispatchApiAnswer } from "./commands.ts";
 import { credentialFor, loadConfig, type ProxyConfig } from "./config.ts";
 import {
   RepairRefused,
@@ -29,14 +29,12 @@ async function dispatchRepairPost(
   body: Record<string, unknown>,
   env: NodeJS.ProcessEnv
 ) {
-  const result = await captureKeyedDispatchCreate(path, attempt.id, body, {
+  const result = await captureNonReportDispatchCreate(path, attempt.id, body, {
     timeoutMs,
     env,
     keyedOutcome: true,
   });
   if (result.dispatchRefusal) throw new RepairRefused(result.dispatchRefusal.reason);
-  if (result.dispatchPostOmitted)
-    throw new Error("Dispatch repair write omitted by the wake limit");
   const outcome = decodeDispatchCreateOutcome(result);
   switch (outcome.status) {
     case "created":

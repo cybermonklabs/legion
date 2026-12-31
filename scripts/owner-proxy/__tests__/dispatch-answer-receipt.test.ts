@@ -5,7 +5,10 @@ import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import type { RepairContext } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-contract.ts";
 import { dispatchRepair } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-dispatch.ts";
-import { dispatchAnswerEventLink } from "../../../skills/owner-proxy/scripts/lib/dispatch-answer-receipt.ts";
+import {
+  dispatchAnswerDecision,
+  dispatchAnswerEventLink,
+} from "../../../skills/owner-proxy/scripts/lib/dispatch-answer-receipt.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const askId = "4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
@@ -57,6 +60,18 @@ const replacement = {
   text: "The owner's proxy wrote this.\n\n<!-- owner-proxy-repair:attempt -->",
   act: { session: "repair", token_id: "repair-token" },
 };
+
+test("decisions omit the repair marker and either generation of attribution", () => {
+  const decision = "Choose green.";
+  const marker = "<!-- owner-proxy-repair:attempt -->";
+  const current = "Written by the owner's proxy, an agent that acts for the owner.";
+  const legacy = "The owner's proxy wrote this.";
+  expect(dispatchAnswerDecision({ text: `${decision}\n\n${marker}\n\n${current}` })).toBe(decision);
+  expect(dispatchAnswerDecision({ text: `${decision}\n\n${legacy}\n\n${marker}` })).toBe(decision);
+  expect(
+    dispatchAnswerDecision({ text: `${decision}\n\n${marker}\n\n${legacy}\n\n${current}` })
+  ).toBe(decision);
+});
 
 function answerEvent(id: number, seq: number, answer: Answer): AnswerEvent {
   return {
@@ -207,7 +222,9 @@ test("a question repair names the replacement answer event and the chosen option
     const prepared = await rig.prepare();
     expect(prepared.current).toBe(true);
     rig.written();
-    const receipt = await prepared.readBack("repair", "attempt", "repair-token");
+    const readback = await prepared.readBack("repair", "attempt", "repair-token");
+    if (readback.state !== "confirmed") throw new Error(`Unconfirmed receipt: ${readback.state}`);
+    const { receipt } = readback;
     expect(receipt).toMatchObject({
       source_event_id: 81,
       link: "https://dispatch.example/api/v1/issues/FIX-10/events?ids=81",
@@ -219,7 +236,7 @@ test("a question repair names the replacement answer event and the chosen option
     expect(await rig.readLink(originalLink ?? "")).toMatchObject([
       { id: 42, payload: { answer: { selected: ["Blue"] } } },
     ]);
-    expect(await rig.readLink(receipt?.link ?? "")).toMatchObject([
+    expect(await rig.readLink(receipt.link)).toMatchObject([
       { id: 81, payload: { answer: { selected: ["Green"] } } },
     ]);
   }));

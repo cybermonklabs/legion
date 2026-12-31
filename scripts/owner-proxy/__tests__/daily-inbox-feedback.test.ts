@@ -174,17 +174,22 @@ test("a deployed server without filtered history does not trigger an unfiltered 
   expect(paths).toEqual([expected]);
 });
 
-test("no eligible confirmed Dispatch acts give zero feedback with no source reads", async () => {
+test("clears saved Inbox retries for disabled kinds and projects without reading Dispatch", async () => {
+  const paths: string[] = [];
   const counts = await dailyFeedbackCounts(
     config,
     records.slice(2),
-    from,
     to,
+    nextCutoff,
     async (_config, path) => {
+      paths.push(path);
       throw new Error(`Read feedback for a disabled scope: ${path}`);
-    }
+    },
+    [],
+    { [offProject]: from.toISOString(), [offKind]: from.toISOString() }
   );
   expect(counts).toEqual({ agreements: 0, disagreements: 0 });
+  expect(paths).toEqual([]);
 });
 
 function readAgreement(askId: string, eventId: number, judge: string, time: string, path: string) {
@@ -293,8 +298,29 @@ test("an unreadable Inbox agreement is recovered after the next cutoff", async (
   expect(alreadyReported).toEqual({ agreements: 0, disagreements: 0 });
 });
 
+test("clears an Inbox retry after a complete read finds no verified original answer", async () => {
+  const paths: string[] = [];
+  const filtered =
+    "/api/v2/me/answers?session=judge-live&token_id=token-judge-live&limit=200&offset=0";
+  const result = await dailyFeedbackCounts(
+    config,
+    records.slice(0, 1),
+    to,
+    nextCutoff,
+    async (_config, path) => {
+      paths.push(path);
+      if (path !== filtered) throw new Error(`Unexpected feedback read: ${path}`);
+      return { offset: 0, total: 0, limit: 200, items: [] };
+    },
+    [],
+    { [live]: from.toISOString() }
+  );
+  expect(result).toEqual({ agreements: 0, disagreements: 0 });
+  expect(paths).toEqual([filtered]);
+});
+
 test("an unresolved retry keeps the earliest unreadable window", async () => {
-  const retryFrom = { [live]: from.toISOString(), [offProject]: from.toISOString() };
+  const retryFrom = { [live]: from.toISOString() };
   const result = await dailyFeedbackCounts(
     config,
     records,
@@ -310,7 +336,6 @@ test("an unresolved retry keeps the earliest unreadable window", async () => {
   expect(result.unreadableAskIds).toEqual([live]);
   expect(result.feedbackRetryFrom).toEqual({
     [live]: "2026-11-05T03:00:00.000Z",
-    [offProject]: "2026-11-05T03:00:00.000Z",
   });
 });
 

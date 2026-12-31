@@ -236,6 +236,40 @@ test("file append reports ambiguous when a written entry cannot be read back", a
   expect(await reopened.readDays()).toEqual([found]);
 });
 
+test("an append batch preserves the original arrival day and exact repeat receipts", async () => {
+  const path = tempPath();
+  const ledger = openLedger(path);
+  const batch = [wake, found, retry];
+  expect(await ledger.appendBatch(batch)).toEqual(batch);
+  expect(await ledger.readDays(day, day)).toEqual([found, retry]);
+  expect(await ledger.readDays(next, next)).toEqual([wake]);
+  const bytes = readFileSync(path);
+  expect(await openLedger(path).appendBatch(batch)).toEqual(batch);
+  expect(readFileSync(path)).toEqual(bytes);
+});
+
+test("an append batch refuses a conflicting row before writing its valid sibling", async () => {
+  const path = tempPath();
+  const ledger = openLedger(path);
+  await ledger.append(found);
+  const bytes = readFileSync(path);
+  await expect(ledger.appendBatch([wake, { ...found, event_id: 30 }])).rejects.toThrow(
+    /Ledger conflict/
+  );
+  expect(readFileSync(path)).toEqual(bytes);
+  expect(await ledger.readDays()).toEqual([found]);
+});
+
+test("an append batch refuses a backend without an atomic writer", async () => {
+  const path = tempPath();
+  const backend = fileBackend(path);
+  delete backend.insertBatch;
+  await expect(createLedger(backend).appendBatch([wake, found])).rejects.toThrow(
+    "This ledger does not support atomic batches"
+  );
+  expect(await openLedger(path).readDays()).toEqual([]);
+});
+
 const library = new URL("../../../skills/owner-proxy/scripts/lib/ledger.ts", import.meta.url).href;
 
 function separateWriter(path: string, entry: unknown) {

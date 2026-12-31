@@ -7,6 +7,7 @@ import {
 import { approvalRepair } from "./daily-review-repair-approval.ts";
 import {
   type DispatchRepairContext,
+  matchesOwnerRepairWords,
   matchesSettledDispatchAsk,
   type NoticeTarget,
   prepareRepair,
@@ -187,7 +188,8 @@ function questionRepair(
         answer.at === previous.at ||
         Date.parse(answer.at) < Date.parse(correction.answered_at) ||
         !ownerAnswer(ctx, answer, session, tokenId) ||
-        !answerContent(answer, selected, repairWords(answerText, key, true))
+        !isDeepStrictEqual(answer.selected, selected) ||
+        !matchesOwnerRepairWords(answer.text, answerText, key)
       )
         return;
       return dispatchRepairReceipt(ctx, ask, previous, answer, session, tokenId);

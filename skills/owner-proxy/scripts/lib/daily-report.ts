@@ -1,9 +1,9 @@
 import { registeredKind, registeredSources } from "../kinds/registry.ts";
-import { activePrincipleLines } from "./active-principles.ts";
 import { KINDS, type ProxyConfig } from "./config.ts";
 import { personalDecision } from "./daily-answer-feedback.ts";
 import { followSummary } from "./daily-follow-summary.ts";
 import { repairDecision } from "./daily-review-repair-contract.ts";
+import type { DailyRunReport } from "./daily-run-report-file.ts";
 import {
   dispatchAnswerDecision,
   dispatchAnswerEventLink,
@@ -12,7 +12,6 @@ import {
 } from "./dispatch-answer-receipt.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
-import type { DailyRunReport } from "./run-report-file.ts";
 
 export interface FeedbackCounts {
   agreements: number;
@@ -54,7 +53,8 @@ export function costByKind(records: readonly ProxyEntry[], from: Date, to: Date)
     if (
       (entry.type === "verdict" ||
         entry.type === "retry" ||
-        (entry.type === "owner_answer" && entry.source === "daily_review")) &&
+        ((entry.type === "owner_answer" || entry.type === "review_comment_done") &&
+          entry.source === "daily_review")) &&
       typeof entry.cost === "number" &&
       Number.isFinite(entry.cost) &&
       inDailyWindow(entry.at, from, to)
@@ -418,17 +418,6 @@ export async function renderDailyReport({
   }
   const follow = followSummary(records, from, to, sourceLink);
   if (follow.length) lines.push("## Follow-through", "", ...follow, "");
-  for (const line of activePrincipleLines(records, to.getTime() - 1)) {
-    if (
-      line.destination !== "report" ||
-      typeof line.line !== "string" ||
-      !inDailyWindow(line.at, from, to)
-    )
-      continue;
-    lines.push(
-      `- Principle: ${inlineMarkdown(line.line)}. ${sourceLink("Owner's answer", line.answer_link)}.`
-    );
-  }
   if (missingReceiptOrigin)
     lines.splice(
       4,

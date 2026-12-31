@@ -1,13 +1,13 @@
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
-import type { ProxyEntry } from "./entry.ts";
 import {
   type DailyRunReport,
   type DailyRunReview,
   dailyReportStream,
   readDailyRunReports,
   readDailyRunReviews,
-} from "./run-report-file.ts";
+} from "./daily-run-report-file.ts";
+import type { ProxyEntry } from "./entry.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -28,13 +28,8 @@ export function dailyWindow(now: Date, reviewAt: string): DailyWindow | undefine
   return window;
 }
 
-export function completedDailyReports(records: readonly ProxyEntry[]) {
+export function completedDailyReports(records: readonly ProxyEntry[], currentDestination?: string) {
   const completed = new Map<string, ProxyEntry>();
-  const deliveredNotices = new Set(
-    records
-      .filter((row) => row.type === "report" && row.owner_delivered === true)
-      .map((row) => row.attempted_key ?? row.failure_key)
-  );
   for (const entry of records) {
     if (
       entry.type === "daily_report" &&
@@ -42,24 +37,37 @@ export function completedDailyReports(records: readonly ProxyEntry[]) {
       (entry.state === "sent" ||
         entry.state === "local" ||
         entry.state === "unknown" ||
-        (entry.state === "destination_notice_pending" &&
-          typeof entry.failure_key === "string" &&
-          deliveredNotices.has(entry.failure_key)))
+        entry.state === "refused" ||
+        entry.state === "destination_notice_pending")
     ) {
       completed.set(entry.day, entry);
+      if (
+        entry.state === "refused" &&
+        currentDestination &&
+        entry.destination !== currentDestination
+      ) {
+        completed.delete(entry.day);
+      }
     }
   }
   return completed;
 }
 
 export function dueDailyReportWindows(
-  config: Pick<ProxyConfig, "review_at">,
+  config: Pick<ProxyConfig, "review_at" | "report_to">,
   records: readonly ProxyEntry[],
   now: Date,
   reports: readonly DailyRunReport[],
   reviews: readonly DailyRunReview[]
 ): DailyWindow[] {
-  return dueDailyWindows(config, records, now, completedDailyReports(records), reports, reviews);
+  return dueDailyWindows(
+    config,
+    records,
+    now,
+    completedDailyReports(records, config.report_to),
+    reports,
+    reviews
+  );
 }
 
 export function dueDailyReviewWindows(
@@ -117,7 +125,11 @@ export function completedDailyReviews(records: readonly ProxyEntry[]) {
     if (
       entry.type === "daily_review" &&
       typeof entry.day === "string" &&
-      (entry.state === "sent" || entry.state === "local" || entry.state === "empty")
+      (entry.state === "sent" ||
+        entry.state === "local" ||
+        entry.state === "empty" ||
+        entry.state === "unknown" ||
+        entry.state === "committed_unattributed")
     ) {
       completed.set(entry.day, entry);
     }
@@ -150,7 +162,7 @@ export function scheduledDailyWork({
   pendingReview,
   pendingReport,
 }: {
-  config: Pick<ProxyConfig, "review_at">;
+  config: Pick<ProxyConfig, "review_at" | "report_to">;
   records: readonly ProxyEntry[];
   now: Date;
   retryEarlier?: boolean;
@@ -178,7 +190,7 @@ export function scheduledDailyWork({
   const today = dailyWindow(now, config.review_at);
   let window =
     today &&
-    (!completedDailyReports(records).has(today.day) ||
+    (!completedDailyReports(records, config.report_to).has(today.day) ||
       !completedDailyReviews(records).has(today.day))
       ? today
       : undefined;

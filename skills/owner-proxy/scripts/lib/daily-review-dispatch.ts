@@ -1,31 +1,32 @@
 import {
   captureCommand,
-  captureKeyedDispatchCreate,
-  type DispatchGet,
+  captureNonReportDispatchCreate,
   dispatchApiAnswer,
   dispatchCreateKey,
 } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ModeHoldAnswer } from "./daily-mode-holds.ts";
+import {
+  DAILY_ISSUE_DESTINATION,
+  dailyAskIdentity,
+  dailyKeyExpired,
+  dailyReportKey,
+  readDailyCreate,
+  readDailyPublication,
+} from "./daily-publication.ts";
 import { type ReviewComment, readReviewComments } from "./daily-review-comments.ts";
 import {
-  DispatchCreateRefused,
-  DispatchPublicationUnconfirmed,
-  decodeDispatchCreateOutcome,
-} from "./dispatch-create-outcome.ts";
+  type DailyPublicationJournal,
+  withDailyPublicationDelivery,
+} from "./daily-run-report-file.ts";
+import { DispatchPublicationUnconfirmed } from "./dispatch-create-outcome.ts";
 import { asObject, field } from "./json.ts";
 import { readDocumentText } from "./record-doc.ts";
 import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
-import { type DailyPublicationJournal, withDailyPublicationDelivery } from "./run-report-file.ts";
 
 export type { ReviewComment } from "./daily-review-comments.ts";
 export const DAILY_PROXY_ASK_PREFIX = "Owner proxy daily review and mode notice";
-export const DAILY_REQUEST_KEY_TTL_MS = 86_400_000;
-
-function requestExpired(journal: DailyPublicationJournal) {
-  const at = journal.firstAttemptAt;
-  return at !== undefined && (at === null || Date.now() - at >= DAILY_REQUEST_KEY_TTL_MS);
-}
+export { DAILY_REQUEST_KEY_TTL_MS, dailyReportKey } from "./daily-publication.ts";
 
 export class DailyDispatchReadError extends Error {
   constructor(
@@ -36,45 +37,98 @@ export class DailyDispatchReadError extends Error {
   }
 }
 
-export function matchingDailyAsk(
+function normalizeLineEndings(value: string) {
+  return value.replace(/\r\n?/g, "\n");
+}
+
+function matchesDailyAsk(row: unknown, key: string, recipient: string) {
+  const question = field(row, "question");
+  if (typeof question !== "string") return;
+  if (!normalizeLineEndings(question).split("\n").includes(`<!-- owner-proxy:${key} -->`))
+    return false;
+  const askedOf = field(row, "asked_of");
+  if (typeof askedOf === "string" && askedOf.toLowerCase() === recipient) return true;
+}
+
+function publicationWriter(row: unknown, fieldName = "author"): string | null | undefined {
+  const author = asObject(field(row, fieldName));
+  if (typeof author?.id !== "string" || !author.id.trim()) return;
+  if (author.kind !== "session" && author.kind !== "user") return;
+  const act = asObject(author.act);
+  if (author.act != null && !act) return;
+  const tokenId = act?.token_id;
+  const tokenName = act?.token_name;
+  if (
+    (tokenId != null && typeof tokenId !== "string") ||
+    (tokenName != null && typeof tokenName !== "string")
+  )
+    return;
+  if (tokenId || tokenName) return null;
+  if (author.kind === "session") return author.id;
+  if (!act) return null;
+  if (act.session_proven === true && typeof act.session === "string" && act.session.trim())
+    return act.session;
+}
+
+function matchingDailyAsk(
   row: unknown,
   key: string,
   recipient: string,
   senders: ReadonlySet<string>
 ): string | undefined {
-  const ask = asObject(row);
-  const sender = ownNameWriter(row);
+  const sender = publicationWriter(row);
+  const id = field(row, "id");
   if (
-    typeof ask?.id === "string" &&
-    sender !== undefined &&
-    senders.has(sender) &&
-    typeof ask.asked_of === "string" &&
-    ask.asked_of.toLowerCase() === recipient &&
-    typeof ask.question === "string" &&
-    ask.question.split(/\r?\n/).includes(`<!-- owner-proxy:${key} -->`)
-  )
-    return ask.id;
-}
-
-function ownNameWriter(row: unknown): string | undefined {
-  const author = asObject(field(row, "author"));
-  const act = asObject(author?.act);
-  const sender =
-    author?.kind === "session" ? author.id : act?.session_proven === true ? act.session : undefined;
-  if (
+    typeof id === "string" &&
+    id.trim() &&
     typeof sender === "string" &&
-    (act?.token_id == null || act.token_id === "") &&
-    (act?.token_name == null || act.token_name === "")
+    senders.has(sender) &&
+    matchesDailyAsk(row, key, recipient)
   )
-    return sender;
+    return id;
 }
 
-export function dailyReportKey(destination: string, owner: string, key: string) {
-  return dispatchCreateKey(
-    "daily-report",
-    destination.slice("dispatch://".length),
-    owner.toLowerCase(),
-    key
+function readPublicationReceiptId(
+  rows: readonly unknown[],
+  matches: (row: unknown) => boolean | undefined,
+  senders: ReadonlySet<string>,
+  path: string
+): string | undefined {
+  let incomplete = false;
+  for (const row of rows) {
+    const match = matches(row);
+    if (match === false) continue;
+    const sender = publicationWriter(row);
+    if (sender === null || (sender !== undefined && !senders.has(sender))) continue;
+    const id = field(row, "id");
+    if (match && sender !== undefined && typeof id === "string" && id.trim()) return id;
+    incomplete = true;
+  }
+  if (incomplete) throw new Error(`Dispatch returned an incomplete publication receipt at ${path}`);
+}
+
+export function readDailyAskReceiptId(
+  rows: readonly unknown[],
+  key: string,
+  recipient: string,
+  senders: ReadonlySet<string>,
+  path: string,
+  expected?: { id: string; issue: string }
+): string | undefined {
+  return readPublicationReceiptId(
+    rows,
+    (row) => {
+      const match = matchesDailyAsk(row, key, recipient);
+      if (!match) return match;
+      if (
+        expected &&
+        (field(row, "id") !== expected.id || field(row, "issue_key") !== expected.issue)
+      )
+        return;
+      return match;
+    },
+    senders,
+    path
   );
 }
 
@@ -87,41 +141,49 @@ async function dispatch(path: string) {
   return dispatchApiAnswer(result.code, result.stdout, result.stderr);
 }
 
+async function canonicalReviewMarkdown(markdown: string): Promise<string> {
+  const result = await captureCommand(
+    [
+      "dispatch",
+      "api",
+      "--path",
+      "/api/v1/markdown/round-trip",
+      "--method",
+      "POST",
+      "--body-file",
+      "-",
+    ],
+    { timeoutMs: 30_000, stdin: JSON.stringify({ markdown, new_document: true }) }
+  );
+  const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
+  const canonical = field(answer.body, "markdown");
+  if (answer.status !== 200 || typeof canonical !== "string") {
+    throw new Error("Dispatch could not render the saved review Markdown");
+  }
+  return canonical.replace(/\r\n/g, "\n");
+}
+
 async function create(
   path: string,
   key: string,
   body: Record<string, unknown>,
   journal: DailyPublicationJournal,
-  sender?: string
+  sender: string
 ) {
-  const forgetUnsentAttempt =
-    sender === undefined ? undefined : await journal.recordAttempt(sender);
-  const result = await captureKeyedDispatchCreate(path, key, body, {
+  const forgetUnsentAttempt = await journal.recordAttempt(sender);
+  const result = await captureNonReportDispatchCreate(path, key, body, {
     timeoutMs: 30_000,
     keyedOutcome: true,
   });
-  if (result.dispatchRefusal || result.dispatchPostOmitted) {
-    await forgetUnsentAttempt?.();
-    throw new Error(
-      result.dispatchRefusal?.reason ?? "Dispatch publication omitted by the wake limit"
-    );
-  }
-  const outcome = decodeDispatchCreateOutcome(result);
-  switch (outcome.status) {
-    case "created":
-    case "replayed":
-      await journal.recordCommitted();
-      return outcome.receipt;
-    case "committed_no_receipt":
-      await journal.recordCommitted();
-      return;
-    case "refused":
-      await journal.recordRefusal(outcome.code, forgetUnsentAttempt ? sender : undefined);
-      throw new DispatchCreateRefused(outcome.code);
-    case "in_flight":
-    case "uncertain":
-      return;
-  }
+  return readDailyCreate(result, {
+    async unsent() {
+      await forgetUnsentAttempt?.();
+    },
+    refused(code) {
+      return journal.recordRefusal(code, forgetUnsentAttempt ? sender : undefined);
+    },
+    committed: journal.recordCommitted,
+  });
 }
 
 export async function getDailyDispatch(path: string) {
@@ -131,7 +193,7 @@ export async function getDailyDispatch(path: string) {
 }
 
 export function dailyReviewDispatch(config: ProxyConfig, session: string) {
-  const issue = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/.exec(config.report_to ?? "")?.[1];
+  const issue = DAILY_ISSUE_DESTINATION.exec(config.report_to ?? "")?.[1];
   if (config.report_to && !issue)
     throw new Error("Daily reports need report_to to name a Dispatch issue");
   const ownerPath = issue && `/api/v1/issues/${issue}`;
@@ -151,21 +213,62 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
     return withDailyPublicationDelivery(
       JSON.stringify([isolatedReportOrigin(), key]),
       async (journal) => {
-        let meta = await dispatch(path);
-        if (
-          meta.status !== 200 &&
-          !String(field(meta.body, "error")).startsWith("ARTIFACT_NOT_FOUND:")
-        ) {
-          throw new Error(`Cannot read ${base}/artifact/${slug}`);
+        const read = async () => {
+          const meta = await dispatch(path);
+          if (
+            meta.status === 404 &&
+            String(field(meta.body, "error")).startsWith("ARTIFACT_NOT_FOUND:")
+          )
+            return;
+          const id = field(meta.body, "id");
+          if (meta.status !== 200 || typeof id !== "string" || !id.trim())
+            throw new Error(`Cannot read ${base}/artifact/${slug}`);
+          const sender = publicationWriter(meta.body, "created_by");
+          if (
+            !sender ||
+            (!journal.senders.has(sender) && !(journal.committed && !journal.senders.size))
+          )
+            throw new Error(
+              `The existing document ${base}/artifact/${slug} has no matching writer`
+            );
+          const link = `${base}/artifact/${slug}`;
+          const doc = await readDocumentText(dispatch, id, link);
+          const actual = doc.markdown.replace(/\r\n/g, "\n");
+          if (
+            actual !== markdown.replace(/\r\n/g, "\n") &&
+            actual !== (await canonicalReviewMarkdown(markdown))
+          )
+            throw new Error(`The existing document ${link} differs from the saved review`);
+          return { id, link, doc };
+        };
+        const beforeAttempt = !journal.senders.size && !journal.committed && !journal.unknown;
+        let result = await readDailyPublication(read, {
+          committed: journal.committed,
+          unknown: journal.unknown,
+          onReadFailure(error) {
+            if (beforeAttempt) throw error;
+          },
+        });
+        if (result.state === "absent") {
+          if (dailyKeyExpired(journal.firstAttemptAt, Date.now()))
+            await journal.renewAfterAbsence();
+          const requestKey =
+            journal.generation === 0
+              ? key
+              : dispatchCreateKey("daily-review-document", key, String(journal.generation));
+          await create(
+            `${ownerPath}/artifacts`,
+            requestKey,
+            { name, content: markdown },
+            journal,
+            session
+          );
+          result = await readDailyPublication(read, journal);
         }
-        if (meta.status !== 200 && !journal.committed) {
-          await create(`${ownerPath}/artifacts`, key, { name, content: markdown }, journal);
-          meta = await dispatch(path);
-        }
-        const id = field(meta.body, "id");
-        if (meta.status !== 200 || typeof id !== "string")
-          throw new Error(`Cannot confirm ${base}/artifact/${slug}`);
-        return { id, link: `${base}/artifact/${slug}` };
+        if (result.state === "sent") return result.receipt;
+        if (result.state === "absent") throw new Error(`Cannot confirm ${base}/artifact/${slug}`);
+        if (result.state === "unknown" && journal.senders.size > 0) await journal.recordUnknown();
+        throw new DispatchPublicationUnconfirmed(result.state, key);
       }
     );
   }
@@ -174,12 +277,16 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
     key,
     question,
     options,
+    readOnly = false,
+    recoverUnknown = false,
     onCommittedUnattributed,
     onUnknown,
   }: {
     key: string;
     question: string;
     options?: readonly string[];
+    readOnly?: boolean;
+    recoverUnknown?: boolean;
     onCommittedUnattributed?: (requestKey: string) => Promise<void>;
     onUnknown?: (requestKey: string) => Promise<void>;
   }) {
@@ -189,27 +296,22 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
     const marker = `<!-- owner-proxy:${key} -->`;
     const body = `${DAILY_PROXY_ASK_PREFIX}\n\n${question}\n\n${marker}`;
     const recipient = config.owner.email.toLowerCase();
-    const identity = JSON.stringify([isolatedReportOrigin(), base, recipient, key]);
+    const identity = dailyAskIdentity(isolatedReportOrigin(), base, recipient, key);
     const requestKey = dispatchCreateKey("daily-ask", base, recipient, key);
-    const readCurrent = async (journal: DailyPublicationJournal) => {
+    const readCurrent = (journal: DailyPublicationJournal) => async () => {
       if (!journal.senders.size) return;
-      try {
-        const rows = await getDailyDispatch(target.path);
-        if (!Array.isArray(rows)) throw new Error("Dispatch returned no review ask list");
-        for (const row of rows) {
-          const id = matchingDailyAsk(row, key, recipient, journal.senders);
-          if (id) return id;
-        }
-      } catch (error) {
-        const canReport =
-          (journal.committed && onCommittedUnattributed) ||
-          ((journal.unknown || requestExpired(journal)) && onUnknown);
-        if (!canReport) throw error;
-      }
+      const rows = await getDailyDispatch(target.path);
+      if (!Array.isArray(rows)) throw new Error("Dispatch returned no review ask list");
+      return readDailyAskReceiptId(rows, key, recipient, journal.senders, target.path);
     };
     return withDailyPublicationDelivery(identity, async (journal) => {
-      let id = await readCurrent(journal);
-      if (!id && !journal.committed && !journal.unknown && !requestExpired(journal)) {
+      const read = readCurrent(journal);
+      let recovered = await readDailyPublication(read, {
+        committed: journal.committed,
+        unknown: journal.unknown && !(recoverUnknown && journal.senders.size > 0),
+        absenceProven: !readOnly && !dailyKeyExpired(journal.firstAttemptAt, Date.now()),
+      });
+      if (recovered.state === "absent") {
         const receipt = await create(
           target.path,
           requestKey,
@@ -221,16 +323,16 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
           journal,
           session
         );
-        id =
-          matchingDailyAsk(receipt, key, recipient, journal.senders) ??
-          (await readCurrent(journal));
+        const id = matchingDailyAsk(receipt, key, recipient, journal.senders);
+        if (id) return { id, link: `${target.link}/ask/${id}` };
+        recovered = await readDailyPublication(read, journal);
       }
-      if (!id) {
-        if (journal.committed && onCommittedUnattributed) {
+      if (recovered.state !== "sent") {
+        if (recovered.state === "committed_unattributed" && onCommittedUnattributed) {
           await onCommittedUnattributed(requestKey);
           return;
         }
-        if (journal.unknown || requestExpired(journal)) {
+        if (recovered.state === "unknown") {
           await journal.recordUnknown();
           if (onUnknown) {
             await onUnknown(requestKey);
@@ -239,7 +341,7 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
         }
         throw new Error(`Cannot confirm daily proxy ask ${key}`);
       }
-      return { id, link: `${target.link}/ask/${id}` };
+      return { id: recovered.receipt, link: `${target.link}/ask/${recovered.receipt}` };
     });
   }
 
@@ -250,26 +352,29 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
   ) {
     if (!issue) throw new Error("Daily report delivery requires report_to");
     assertReportDestination(config);
-    const rows = await getDailyDispatch(`/api/v1/issues/${issue}/comments`);
+    const path = `/api/v1/issues/${issue}/comments`;
+    const rows = await getDailyDispatch(path);
     if (!Array.isArray(rows)) throw new Error(`Dispatch returned no comments list for ${issue}`);
     const marker = `<!-- owner-proxy:${markerKey} -->`;
-    for (const row of rows) {
-      const text = field(row, "body");
-      if (typeof text !== "string")
-        throw new Error(`Dispatch returned an incomplete comment on ${issue}`);
-      const matches =
-        body === undefined ? text.split(/\r?\n/).includes(marker) : text === `${body}\n\n${marker}`;
-      if (!matches || !senders.has(ownNameWriter(row) ?? "")) continue;
-      const id = field(row, "id");
-      if (typeof id !== "string") throw new Error(`A report on ${issue} has no receipt`);
-      return { link: `${base}/comment/${id}` };
-    }
+    const exact = body === undefined ? undefined : normalizeLineEndings(`${body}\n\n${marker}`);
+    const id = readPublicationReceiptId(
+      rows,
+      (row) => {
+        const text = field(row, "body");
+        if (typeof text !== "string") return;
+        const normalized = normalizeLineEndings(text);
+        if (!normalized.split("\n").includes(marker)) return false;
+        if (exact === undefined || normalized === exact) return true;
+      },
+      senders,
+      path
+    );
+    if (id) return { link: `${base}/comment/${id}` };
   }
 
   return {
     async publishReview(day: string, markdown: string) {
-      const { id, link } = await artifact(`owner-proxy-review-${day}.md`, markdown);
-      const doc = await readDocumentText(dispatch as DispatchGet, id, link);
+      const { link, doc } = await artifact(`owner-proxy-review-${day}.md`, markdown);
       const text = Buffer.from(doc.markdown);
       const sections: Record<string, string> = {};
       let active: string | undefined;
@@ -316,46 +421,32 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
       requestKey: string,
       body: string,
       delivery: {
-        senders: ReadonlySet<string>;
         beforePost(): Promise<void>;
         recordRefusal(): Promise<void>;
-        recordCommitted(): Promise<void>;
         recordNativeRefusal(code: string): Promise<void>;
+        recordCommitted(): Promise<void>;
       }
     ) {
       if (!issue) throw new Error("Daily report delivery requires report_to");
-      assertReportDestination(config);
       const path = `/api/v1/issues/${issue}/comments`;
       const marker = `<!-- owner-proxy:${markerKey} -->`;
       const text = `${body}\n\n${marker}`;
       await delivery.beforePost();
-      const result = await captureKeyedDispatchCreate(
+      const result = await captureNonReportDispatchCreate(
         path,
         requestKey,
         { body: text, mentions: [{ target: `person:${config.owner.email}` }] },
         { timeoutMs: 30_000, keyedOutcome: true }
       );
-      if (result.dispatchRefusal || result.dispatchPostOmitted) {
-        await delivery.recordRefusal();
-        throw new Error(
-          result.dispatchRefusal?.reason ?? "Dispatch publication omitted by the wake limit"
-        );
-      }
-      const outcome = decodeDispatchCreateOutcome(result);
-      if (outcome.status === "refused") {
-        await delivery.recordNativeRefusal(outcome.code);
-        throw new DispatchCreateRefused(outcome.code);
-      }
-      if (outcome.status === "created" || outcome.status === "replayed") {
-        const id = field(outcome.receipt, "id");
-        if (typeof id === "string") return { link: `${base}/comment/${id}` };
-      }
-      if (outcome.status !== "uncertain" && outcome.status !== "in_flight") {
-        await delivery.recordCommitted();
-        const readback = await readDailyReport(markerKey, body, delivery.senders);
-        if (readback) return readback;
-      }
-      throw new Error(`Cannot confirm the report on ${issue}`);
+      const receipt = await readDailyCreate(result, {
+        unsent: delivery.recordRefusal,
+        refused: delivery.recordNativeRefusal,
+        async committed(receipt) {
+          if (typeof field(receipt, "id") !== "string") await delivery.recordCommitted();
+        },
+      });
+      const id = field(receipt, "id");
+      if (typeof id === "string") return { link: `${base}/comment/${id}` };
     },
     async postReport(key: string, body: string) {
       if (!issue || !base) throw new Error("Daily report delivery requires report_to");
@@ -367,43 +458,34 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
       return withDailyPublicationDelivery(
         JSON.stringify([isolatedReportOrigin(), requestKey(0)]),
         async (journal) => {
-          const unconfirmed = async () => {
-            if (!journal.committed) await journal.recordUnknown();
-            throw new DispatchPublicationUnconfirmed(
-              journal.committed ? "committed_unattributed" : "unknown",
-              requestKey(journal.generation)
-            );
-          };
-          const readCurrent = async () => {
-            if (!journal.senders.size) return;
-            try {
-              return await readDailyReport(key, undefined, journal.senders);
-            } catch (error) {
-              if (journal.committed || journal.unknown || requestExpired(journal))
-                return unconfirmed();
-              throw error;
-            }
-          };
-          let readback = await readCurrent();
-          if (readback) return readback;
-          if (journal.committed || journal.unknown) return unconfirmed();
-          if (requestExpired(journal)) await journal.renewAfterAbsence();
-          const receipt = await create(
-            path,
-            requestKey(journal.generation),
-            {
-              body: `${body}\n\n${marker}`,
-              mentions: [{ target: `person:${config.owner.email}` }],
-            },
-            journal,
-            session
+          const read = () => readDailyReport(key, undefined, journal.senders);
+          let recovered = await readDailyPublication(
+            async () => (journal.senders.size ? read() : undefined),
+            journal
           );
-          const id = field(receipt, "id");
-          if (typeof id === "string") return { link: `${base}/comment/${id}` };
-          readback = await readCurrent();
-          if (readback) return readback;
-          if (journal.committed) return unconfirmed();
-          throw new Error(`Cannot confirm the report on ${issue}`);
+          if (recovered.state === "sent") return recovered.receipt;
+          if (recovered.state === "absent") {
+            if (dailyKeyExpired(journal.firstAttemptAt, Date.now()))
+              await journal.renewAfterAbsence();
+            const receipt = await create(
+              path,
+              requestKey(journal.generation),
+              {
+                body: `${body}\n\n${marker}`,
+                mentions: [{ target: `person:${config.owner.email}` }],
+              },
+              journal,
+              session
+            );
+            const id = field(receipt, "id");
+            if (typeof id === "string") return { link: `${base}/comment/${id}` };
+            recovered = await readDailyPublication(read, journal);
+            if (recovered.state === "sent") return recovered.receipt;
+          }
+          if (recovered.state === "absent")
+            throw new Error(`Cannot confirm the report on ${issue}`);
+          if (recovered.state === "unknown") await journal.recordUnknown();
+          throw new DispatchPublicationUnconfirmed(recovered.state, requestKey(journal.generation));
         }
       );
     },

@@ -4,12 +4,23 @@ import { queueDailyFailure } from "./daily-failure-queue.ts";
 import { type FeedbackInput, recordDailyFeedback } from "./daily-feedback.ts";
 import { type DailyFeedbackCounts, dailyFeedbackCounts } from "./daily-inbox-feedback.ts";
 import { reconcileModeHolds } from "./daily-mode-holds.ts";
+import { DAILY_REQUEST_KEY_TTL_MS } from "./daily-publication.ts";
 import { costByKind, renderDailyReport } from "./daily-report.ts";
 import { deliverDailyReport } from "./daily-report-delivery.ts";
 import { dailyReportKey, dailyReviewDispatch } from "./daily-review-dispatch.ts";
 import { dailyReviewRepairDelivery } from "./daily-review-repair.ts";
 import { renderDailyReview, selectDailyReview } from "./daily-review-selection.ts";
 import { processReviewComment } from "./daily-review-worker.ts";
+import {
+  type DailyRunReview,
+  dailyFeedbackRetryStarts,
+  dailyReportStream,
+  readDailyRunReports,
+  saveDailyRunReport,
+  saveDailyRunReview,
+  withDailyReportDelivery,
+  withDailyReviewDelivery,
+} from "./daily-run-report-file.ts";
 import {
   completedDailyReports,
   completedDailyReviews,
@@ -19,24 +30,18 @@ import {
   dueDailyReviewWindows,
   unfinishedDailyReviews,
 } from "./daily-schedule.ts";
+import { DispatchPublicationUnconfirmed } from "./dispatch-create-outcome.ts";
 import { newEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
-import {
-  appendRunReport,
-  appendRunReportOnce,
-  type DailyRunReview,
-  dailyReportStream,
-  readDailyRunReports,
-  runReportPath,
-  saveDailyRunReport,
-  saveDailyRunReview,
-  withDailyReportDelivery,
-  withDailyReviewDelivery,
-} from "./run-report-file.ts";
+import { appendRunReport, runReportPath } from "./run-report-file.ts";
+
+const REVIEW_ASK_UNATTRIBUTED =
+  "Dispatch accepted the review ask, but its receipt could not be confirmed.";
+const REVIEW_ASK_UNKNOWN = "Delivery of the review ask is unknown.";
 
 async function dailyDestination(destination: string | undefined) {
   if (!destination) return;
@@ -61,11 +66,11 @@ export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "deliver
   const reportFailure = async (key: string, type: string, message: string) => {
     const history = await input.ledger.readDays();
     if (history.some((entry) => entry.type === "report" && entry.failure_key === key)) return;
-    const failure = { key, type, message, at: input.now.toISOString(), session: input.session };
     if (!localOnly) {
-      await reportUsingLedger(input.config, failure, input.session, input.ledger);
+      await queueDailyFailure(input.ledger, input.session, input.now, { key, type, message });
       return;
     }
+    const failure = { key, type, message, at: input.now.toISOString(), session: input.session };
     await appendRunReport(failure);
     await input.ledger.append(
       newEntry({
@@ -92,6 +97,7 @@ export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "deliver
     ...input,
     delivery,
     localOnly,
+    deliveryAt: (report_to) => dailyReviewDispatch({ ...input.config, report_to }, input.session),
     reportFailure: (failure) => queueDailyFailure(input.ledger, input.session, input.now, failure),
   });
 }
@@ -194,9 +200,42 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
       return { day, state: "local", document };
     }
     assertReportDestination({ report_to: destination });
-    const expiresAt = new Date(Date.parse(saved.to) + 86_400_000).toISOString();
     const delivery = dailyReviewDispatch({ ...config, report_to: destination }, session);
-    const published = await delivery.publishReview(day, saved.body);
+    const published = await delivery
+      .publishReview(day, saved.body)
+      .catch(async (error: unknown) => {
+        if (!(error instanceof DispatchPublicationUnconfirmed)) throw error;
+        const type =
+          error.state === "unknown"
+            ? "dispatch_publication_unknown"
+            : "dispatch_committed_unattributed";
+        const reason = `Delivery of the review document for ${day} could not be confirmed.`;
+        await queueDailyFailure(ledger, session, now, {
+          key: `owner-proxy:review-document:${error.requestKey}`,
+          type,
+          state: error.state,
+          day,
+          item: destination,
+          operation: "daily_review_document",
+          message: reason,
+        });
+        await ledger.append(newEntry({ ...common, state: error.state, reason }), {
+          ifRunning: true,
+        });
+        return { day, state: error.state };
+      });
+    if ("state" in published) return published;
+    const priorDocument = records.findLast(
+      (row) =>
+        row.type === "daily_review" &&
+        row.day === day &&
+        row.state === "document_sent" &&
+        row.document === published.document
+    );
+    const expiresAt =
+      typeof priorDocument?.expires_at === "string"
+        ? priorDocument.expires_at
+        : new Date(now.getTime() + DAILY_REQUEST_KEY_TTL_MS).toISOString();
     if (stopIsCurrent(await ledger.readDays()))
       return { stopped: true, day, document: published.document };
     const publication = {
@@ -206,48 +245,28 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
       expires_at: expiresAt,
     };
     const documentReceipt =
-      records.findLast(
-        (row) =>
-          row.type === "daily_review" &&
-          row.day === day &&
-          row.state === "document_sent" &&
-          row.document === published.document
-      ) ??
+      priorDocument ??
       (await ledger.append(newEntry({ ...publication, state: "document_sent" }), {
         ifRunning: true,
       }));
+    let unconfirmed: "unknown" | "committed_unattributed" | undefined;
     const ask = await delivery.openReviewAsk({
       key: `daily-review-${day}`,
       question: `Read the [daily review](${published.document}). Comment on the sections that need a correction, then close this ask.`,
-      async onCommittedUnattributed(requestKey) {
-        const key = `owner-proxy:dispatch-committed-unattributed:daily-review-ask:${requestKey}`;
-        const checkpoint =
-          (await ledger.readDays()).find(
-            (row) => row.type === "report" && row.failure_key === key
-          ) ??
-          (await ledger.append(
-            newEntry({
-              ...common,
-              type: "report",
-              state: "committed_unattributed",
-              failure_key: key,
-              failure_type: "dispatch_committed_unattributed",
-              failure_item: published.document,
-              write_operation: "daily_review_ask",
-            }),
-            { ifRunning: true }
-          ));
-        await appendRunReportOnce({ ...checkpoint, failure_key: key });
-        await queueDailyFailure(ledger, session, now, {
-          key,
+      onCommittedUnattributed(requestKey) {
+        unconfirmed = "committed_unattributed";
+        return queueDailyFailure(ledger, session, now, {
+          key: `owner-proxy:dispatch-committed-unattributed:daily-review-ask:${requestKey}`,
           type: "dispatch_committed_unattributed",
+          state: "committed_unattributed",
           day,
           item: published.document,
           operation: "daily_review_ask",
-          message: "Dispatch accepted the review ask, but its receipt could not be confirmed.",
+          message: `${REVIEW_ASK_UNATTRIBUTED} Review day ${day}.`,
         });
       },
       onUnknown(requestKey) {
+        unconfirmed = "unknown";
         return queueDailyFailure(ledger, session, now, {
           key: `owner-proxy:dispatch-unknown:daily-review-ask:${requestKey}`,
           type: "dispatch_publication_unknown",
@@ -255,11 +274,18 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
           day,
           item: published.document,
           operation: "daily_review_ask",
-          message: `Delivery of the review ask for ${day} is unknown.`,
+          message: `${REVIEW_ASK_UNKNOWN} Review day ${day}.`,
         });
       },
     });
-    if (!ask) return { day, state: "pending", document: published.document };
+    if (!ask) {
+      if (!unconfirmed) return { day, state: "pending", document: published.document };
+      await ledger.append(
+        newEntry({ ...publication, state: unconfirmed, document_receipt_id: documentReceipt.id }),
+        { ifRunning: true }
+      );
+      return { day, state: unconfirmed, document: published.document };
+    }
     await ledger.append(
       newEntry({
         ...publication,
@@ -322,7 +348,7 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
   if (stopIsCurrent(records)) return { stopped: true };
   const stream = dailyReportStream(config);
   const fileReports = await readDailyRunReports(stream);
-  const completed = completedDailyReports(records);
+  const completed = completedDailyReports(records, config.report_to);
   const sent = completed.get(day);
   const result = sent && { day, state: sent.state, link: sent.link, acts: sent.acts };
   const reviews = await unfinishedDailyReviews(config, records, now).catch((error) => {
@@ -337,13 +363,15 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
   }
   const prepare = async ({ day, from, to }: DailyWindow) => {
     const review = records.findLast((entry) => entry.type === "daily_review" && entry.day === day);
-    const committed = records.some(
-      (entry) =>
-        entry.type === "report" &&
-        entry.state === "committed_unattributed" &&
-        entry.day === day &&
-        entry.write_operation === "daily_review_ask"
-    );
+    const committed =
+      review?.state === "committed_unattributed" ||
+      records.some(
+        (entry) =>
+          entry.type === "report" &&
+          entry.state === "committed_unattributed" &&
+          entry.day === day &&
+          entry.write_operation === "daily_review_ask"
+      );
     const reviewWritten = review?.state === "sent" || review?.state === "local";
     const reviewExpected =
       review !== undefined ||
@@ -354,16 +382,16 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
         ? undefined
         : committed
           ? {
-              state: "pending" as const,
-              reason: "Dispatch accepted the review ask, but its receipt could not be confirmed.",
+              state: "failed" as const,
+              reason: REVIEW_ASK_UNATTRIBUTED,
             }
-          : review?.state === "failed" && typeof review.reason === "string"
-            ? { state: "failed" as const, reason: review.reason }
-            : { state: "pending" as const, reason: "The scheduled review has not finished." };
+          : review?.state === "unknown"
+            ? { state: "failed" as const, reason: REVIEW_ASK_UNKNOWN }
+            : review?.state === "failed" && typeof review.reason === "string"
+              ? { state: "failed" as const, reason: review.reason }
+              : { state: "pending" as const, reason: "The scheduled review has not finished." };
     const destination = await dailyDestination(config.report_to);
-    const retryFrom = fileReports
-      .filter((saved) => saved.day < day && saved.feedback_retry_from !== undefined)
-      .sort((a, b) => b.day.localeCompare(a.day))[0]?.feedback_retry_from;
+    const retryFrom = dailyFeedbackRetryStarts(fileReports);
     let feedbackCounts: DailyFeedbackCounts | undefined;
     try {
       feedbackCounts = await dailyFeedbackCounts(
@@ -416,9 +444,8 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
       body,
       correction_entry_ids: correctionEntryIds,
       feedback_event_ids: feedbackCounts?.feedbackEventIds ?? [],
-      feedback_retry_from: feedbackCounts
-        ? (feedbackCounts.feedbackRetryFrom ?? {})
-        : (retryFrom ?? {}),
+      feedback_retry_from: feedbackCounts ? (feedbackCounts.feedbackRetryFrom ?? {}) : retryFrom,
+      ...(feedbackCounts && { feedback_retry_complete: true }),
       owner: config.owner.github,
       session,
       destination,

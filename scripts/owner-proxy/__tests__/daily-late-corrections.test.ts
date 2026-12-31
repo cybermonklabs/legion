@@ -308,7 +308,7 @@ test("a report-only correction repairs the exact confirmed answer and tells its 
             expected_answer_at: originalAnswer.at,
           });
           expect(body.text).toBe(
-            `${replacement}\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:${key} -->`
+            `${replacement}\n\n<!-- owner-proxy-repair:${key} -->\n\nWritten by the owner's proxy, an agent that acts for the owner.`
           );
           const attempt = (await f.ledger.readDays()).find((row) => row.id === key);
           if (!attempt) throw new Error("Repair write was not recorded before it was sent");
@@ -372,7 +372,12 @@ test("a report-only correction repairs the exact confirmed answer and tells its 
         async interpret(_config, target, body) {
           expect(target.id).toBe(f.act.id);
           expect(body).toBe(replacement);
-          return { overturn: true, cost: 0, replacement: { kind: "question", text: replacement } };
+          return {
+            classification: "decision",
+            overturn: true,
+            cost: 0,
+            replacement: { kind: "question", text: replacement },
+          };
         },
       });
     const priorOrigin = process.env.DISPATCH_PUBLIC_URL;
@@ -628,7 +633,7 @@ test.each([
         },
       },
       async interpret() {
-        return { overturn: false, cost: 0 };
+        return { classification: "decision", overturn: false, cost: 0 };
       },
     });
     expect(result).toEqual({ state: "labelled" });

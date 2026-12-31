@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { renderDailyReport } from "../../../skills/owner-proxy/scripts/lib/daily-report.ts";
-import { dailyReportKey } from "../../../skills/owner-proxy/scripts/lib/daily-review-dispatch.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { type Ledger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -13,10 +12,8 @@ const reportCommand = new URL(
   "../../../skills/owner-proxy/scripts/lib/daily-commands.ts",
   import.meta.url
 ).pathname;
-const wakeLimit = new URL(
-  "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts",
-  import.meta.url
-).pathname;
+const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
+  .pathname;
 const reportBudget = new URL(
   "../../../skills/owner-proxy/scripts/lib/report-post-budget.ts",
   import.meta.url
@@ -25,14 +22,13 @@ const owner = { email: "owner@example.test", github: "example-owner" };
 const destination = "dispatch://TEST-7";
 const origin = "http://127.0.0.1:1";
 const session = "00000000-0000-0000-0000-000000000001";
-const dayMs = 86_400_000;
 
 async function withDailyFixture(
   run: (fixture: {
     invoke(
       command: "wake" | "review" | "report",
       at?: string,
-      options?: { publisher?: string; omit?: boolean }
+      options?: { publisher?: string; refuse?: boolean; exhaustBudget?: boolean }
     ): Promise<{ code: number; json: Record<string, unknown>; stderr: string }>;
     ledger: Ledger;
     configPath: string;
@@ -113,7 +109,7 @@ esac
     const dispatchFixture = join(directory, "dispatch-fixture.ts");
     await writeFile(
       dispatchFixture,
-      String.raw`import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+      String.raw`import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 const [command, ...args] = Bun.argv.slice(2);
 const flag = (key) => args[args.indexOf(key) + 1];
 const file = process.env.OWNER_PROXY_FIXTURE_STATE;
@@ -127,11 +123,20 @@ const path = flag('--path');
 const print = (value, status = 'created') => console.log(JSON.stringify(
   args.includes('--keyed-outcome') ? {status,receipt:value} : value
 ));
+const canonicalReview = (markdown) => markdown.replaceAll('owner\\_proxy for PR \\#7', 'owner_proxy for PR #7');
 if (command === 'comment' && /^dispatch:\/\/TEST-[78]$/.test(flag('--ref'))) {
   state.failures ??= [];
   state.failures.push({ issue: flag('--ref'), body: await Bun.stdin.text() });
   save();
   print({ id: 'failure-comment' });
+  process.exit(0);
+}
+if (command === 'api' && path === '/api/v1/markdown/round-trip' && flag('--method') === 'POST') {
+  const input = JSON.parse(await Bun.stdin.text());
+  if (input.new_document !== true || input.markdown !== state.uploadedReviewMarkdown) process.exit(2);
+  state.reviewRoundTrips = (state.reviewRoundTrips ?? 0) + 1;
+  save();
+  print({ markdown: canonicalReview(input.markdown) });
   process.exit(0);
 }
 if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
@@ -142,8 +147,12 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     : JSON.parse(input);
   const id = name.replace(/\./g, '-');
   state.documents ??= {};
-  state.documents[id] = content;
-  state.markdown = content;
+  state.uploadedReviewMarkdown = content;
+  state.documents[id] = state.canonicalizeReview ? canonicalReview(content) : content;
+  state.markdown = state.documents[id];
+  state.documentAuthors ??= {};
+  state.documentAuthors[id] = { kind: 'session', id: process.env.OMP_SESSION_ID };
+  state.reviewPublishedAt ??= process.env.OWNER_PROXY_FIXTURE_TIME;
   save();
   print({ id });
 } else if (command === 'api' && path.startsWith('/api/v1/issues/TEST-7/artifacts/')) {
@@ -158,7 +167,7 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     console.log('ARTIFACT_NOT_FOUND: no review exists');
     process.exit(1);
   }
-  print({ id, kind: 'doc', created_at: state.reviewPublishedAt });
+  print({ id, kind: 'doc', created_at: state.reviewPublishedAt, created_by: state.documentAuthors?.[id] });
 } else if (command === 'api' && /^\/api\/v1\/artifacts\/[^/]+\/text\?blocks=true$/.test(path)) {
   const markdown = state.documents[path.split('/')[4]];
   const heading = /^## Review .+$/m.exec(markdown);
@@ -183,18 +192,46 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     process.exit(1);
   }
   if (!args.includes('--method')) {
+    if (isAsk && state.holdAskReadback === 'incomplete') {
+      print([{}]);
+      process.exit(0);
+    }
+    if (isAsk && state.holdAskReadback === 'absent') {
+      state.holdAskReads ??= [];
+      state.holdAskReads.push(issue);
+      save();
+    }
+    if (!isAsk && process.env.OWNER_PROXY_FIXTURE_CHANGE_ATTESTATION === '1')
+      chmodSync(process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION, 0o644);
+    if (!isAsk && state.reportWire) {
+      state.reportWire.push('GET');
+      save();
+    }
     if (state.failReportRead && path.endsWith('/comments')) {
       delete state.failReportRead;
       save();
       console.error('fixture could not read comment receipts');
       process.exit(1);
     }
-    const scoped = rows.filter((row) => (row.issue_key ?? 'TEST-7') === issue);
+    const hidden = !isAsk && state.hideOnceReport;
+    if (hidden) {
+      delete state.hideOnceReport;
+      save();
+    }
+    const scoped = rows.filter((row) => (row.issue_key ?? 'TEST-7') === issue && row.id !== hidden)
+      .map((row) => {
+        if (!(isAsk ? row.question : row.body)?.includes(state.hidePublicationWriter ?? '\0')) return row;
+        return {
+          ...row, author: undefined,
+          ...(state.editReadbackReport && !isAsk ? { body: 'Edited report\n\n' + state.hidePublicationWriter } : {}),
+        };
+      });
+    const visible = isAsk ? scoped : scoped.filter((row) => row.id !== state.hideCommittedNotice);
     print(isAsk ? scoped.filter((row) =>
       !(state.hideReviewAskDay && row.id === 'row-0' &&
         row.question.includes('<!-- owner-proxy:daily-review-' + state.hideReviewAskDay + ' -->')) &&
       !(state.holdFault?.outcome === 'committed' && row.question.includes(state.holdFault.marker))
-    ) : scoped);
+    ) : visible);
   } else {
     const input = JSON.parse(await Bun.stdin.text());
     const holdFault = isAsk && input.question.includes(state.holdFault?.marker ?? '\0')
@@ -207,6 +244,12 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
         console.log(JSON.stringify({ status: 'refused', code: 'FORBIDDEN' }));
         process.exit(1);
       }
+      if (holdFault === 'lost_before_create' && state.askWrites.length === 1) {
+        state.holdAskReadback = 'incomplete';
+        save();
+        console.error('dispatch: status: 503\nfixture lost the ask result before creating it');
+        process.exit(1);
+      }
       const previous = state.askReceipts?.[flag('--idempotency-key')];
       if (previous) {
         save();
@@ -216,6 +259,7 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     } else {
       const key = flag('--idempotency-key');
       if (!key || !args.includes('--keyed-outcome')) process.exit(5);
+      state.reportWire?.push('POST');
       state.reportWrites ??= [];
       state.reportWrites.push({ key, body: input.body, session: process.env.OMP_SESSION_ID });
       if (state.refuseNextReport) {
@@ -271,6 +315,12 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
     if (path.endsWith('/comments')) {
       state.reportReceipts ??= {};
       state.reportReceipts[flag('--idempotency-key')] = row;
+      if (state.commitHoldNotice && input.body?.includes(state.commitHoldNotice)) {
+        state.hideCommittedNotice = row.id;
+        save();
+        console.log(JSON.stringify({status: 'committed_no_receipt'}));
+        process.exit(0);
+      }
       const marker = 'owner-proxy:daily-report-';
       if (state.commitWithoutReportReceipt && input.body?.includes(marker + state.commitWithoutReportReceipt)) {
         delete state.commitWithoutReportReceipt;
@@ -281,10 +331,18 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
       }
       if (state.loseReportDay && input.body?.includes(marker + state.loseReportDay)) {
         delete state.loseReportDay;
+        if (state.hideLostReportOnce) state.hideOnceReport = row.id;
         save();
         console.error('dispatch: status: 503\nfixture lost the report receipt');
         process.exit(1);
       }
+    }
+    if (isAsk && state.askImpostor && input.question?.includes('<!-- owner-proxy:daily-review-')) {
+      const author = state.askImpostor === 'parent'
+        ? {kind: 'session', id: '00000000-0000-0000-0000-000000000001'}
+        : { kind: 'user', id: input.asked_of, act: {
+            session: process.env.OMP_SESSION_ID, session_proven: true, token_id: 'personal-token' }};
+      rows.push({ ...row, id: 'row-1', author });
     }
     save();
     if (path.endsWith('/asks') && state.hideReviewAskDay &&
@@ -312,25 +370,20 @@ exec flock --no-fork "$OWNER_PROXY_FIXTURE_STATE.lock" ${Bun.$.escape(process.ex
 `,
       { mode: 0o700 }
     );
-    const omittedReport = join(directory, "omitted-report.ts");
+    const exhaustedBudget = join(directory, "daily-report-budget.ts");
     await writeFile(
-      omittedReport,
+      exhaustedBudget,
       `import { dailyReportCommand } from ${JSON.stringify(reportCommand)};
+import { captureCommand } from ${JSON.stringify(commands)};
+import { claimReportPost } from ${JSON.stringify(reportBudget)};
 try {
-  let result;
-  if (await Bun.file(${JSON.stringify(reportBudget)}).exists()) {
-    const { claimReportPost } = await import(${JSON.stringify(reportBudget)});
-    for (let i = 0; i < 3; i++) await claimReportPost({ destination: ${JSON.stringify(destination)} });
-    result = await dailyReportCommand([], ${JSON.stringify(configPath)});
-  } else {
-    const { sendWakeReportPost, withWakeReportLimit } = await import(${JSON.stringify(wakeLimit)});
-    const noop = async () => {};
-    result = await withWakeReportLimit(async () => {
-      for (let i = 0; i < 3; i++) await sendWakeReportPost(noop, noop);
-      return dailyReportCommand([], ${JSON.stringify(configPath)});
-    });
-  }
-  console.log(JSON.stringify(result));
+  for (let i = 0; i < 3; i++) await claimReportPost({ destination: ${JSON.stringify(destination)} });
+  const result = await dailyReportCommand([], ${JSON.stringify(configPath)});
+  const notice = await captureCommand(
+    ["dispatch", "comment", "--ref", ${JSON.stringify(destination)}, "--body-file", "-"],
+    { timeoutMs: 1000, stdin: "Fixture R13 failure notice" }
+  );
+  console.log(JSON.stringify({ ...result, noticeCode: notice.code, noticeOmitted: notice.dispatchPostOmitted }));
 } catch (error) {
   console.log(JSON.stringify({ error: error.message }));
   process.exitCode = 1;
@@ -340,12 +393,12 @@ try {
     const invoke = async (
       command: "wake" | "review" | "report",
       at = clock,
-      { publisher = session, omit = false } = {}
+      { publisher = session, refuse = false, exhaustBudget = false } = {}
     ) => {
       if (at) await setClock(at);
       const args = [
         ...(at ? ["--preload", preload] : []),
-        ...(omit ? [omittedReport] : [cli, command, "--config", configPath]),
+        ...(exhaustBudget ? [exhaustedBudget] : [cli, command, "--config", configPath]),
       ];
       const child = Bun.spawn([process.execPath, ...args], {
         env: {
@@ -353,6 +406,8 @@ try {
           DISPATCH_URL: origin,
           OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attestation,
           OWNER_PROXY_FIXTURE_STATE: statePath,
+          OWNER_PROXY_FIXTURE_CHANGE_ATTESTATION: refuse ? "1" : undefined,
+          OWNER_PROXY_FIXTURE_TIME: at,
           XDG_STATE_HOME: directory,
           OMP_SESSION_ID: publisher,
         },
@@ -366,6 +421,7 @@ try {
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
+      if (refuse) await chmod(attestation, 0o600);
       if (!stdout) throw new Error(`${command} exited ${code}: ${stderr}`);
       return { code, json: JSON.parse(stdout), stderr };
     };
@@ -385,10 +441,8 @@ test.each([false, true])(
   "the daily wake retries a prior saved report after today's succeeds (committed without receipt: %s)",
   (committed) =>
     withDailyFixture(async (f) => {
-      const today = new Date().toISOString().slice(0, 10);
-      const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - dayMs)
-        .toISOString()
-        .slice(0, 10);
+      const today = "2026-11-06";
+      const yesterday = "2026-11-05";
       const body = "The saved prior-day report.";
       const snapshot = {
         type: "daily_report",
@@ -434,13 +488,16 @@ test.each([false, true])(
           ...(committed ? { commitWithoutReportReceipt: yesterday } : { failReportDay: yesterday }),
         })
       );
-      expect(await f.invoke("report", `${today}T00:01:00Z`)).toMatchObject({
-        code: 1,
-        json: { error: `Could not deliver the report for ${yesterday}` },
-      });
+      const first = await f.invoke("report", `${today}T00:01:00Z`);
+      if (committed) expect(first).toMatchObject({ code: 0, json: { day: today, state: "sent" } });
+      else
+        expect(first).toMatchObject({
+          code: 1,
+          json: { error: `Could not deliver the report for ${yesterday}` },
+        });
       const reports = (await f.ledger.readDays()).filter((row) => row.type === "daily_report");
       expect(reports.filter((row) => row.day === yesterday).map((row) => row.state)).toEqual(
-        committed ? ["posting", "post_committed"] : ["posting"]
+        committed ? ["posting", "post_committed", "unknown"] : ["posting"]
       );
       expect(reports.filter((row) => row.state === "sent")).toMatchObject([{ day: today }]);
       const wake = await f.invoke("wake", `${today}T00:02:00Z`);
@@ -480,7 +537,7 @@ test.each([false, true])(
 );
 
 test.each([false, true])(
-  "an omitted daily report keeps only authorized attempts for an old receipt (%p)",
+  "a pre-send refusal keeps only authorized attempts for an old receipt (%p)",
   (earlierAttempt) =>
     withDailyFixture(async (f) => {
       const day = "2026-11-06";
@@ -518,9 +575,9 @@ test.each([false, true])(
         );
         expect(await f.invoke("report", at)).toMatchObject({ code: 1 });
       }
-      expect(await f.invoke("report", at, { omit: true })).toMatchObject({
+      expect(await f.invoke("report", at, { refuse: true })).toMatchObject({
         code: 1,
-        json: { error: expect.stringContaining("wake limit") },
+        json: { error: expect.stringContaining("requires the attested isolated Dispatch origin") },
       });
       const saved = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(saved.comments).toEqual([]);
@@ -544,7 +601,7 @@ test.each([false, true])(
       });
       const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(recovered.comments).toHaveLength(earlierAttempt ? 1 : 2);
-      expect(recovered.reportWrites).toHaveLength(earlierAttempt ? 2 : 1);
+      expect(recovered.reportWrites).toHaveLength(1);
     }),
   30_000
 );
@@ -706,8 +763,11 @@ test(
       expect(saved).toMatchObject({ destination, to: "2026-11-05T12:00:00.000Z" });
 
       await appendVerdict(later, "Use the next day's answer");
-      await writeFile(f.statePath, JSON.stringify({ ...failed, hideReviewAskDay: earlier }));
-      expect(await f.invoke("review", `${later}T12:00:20Z`)).toMatchObject({ code: 0 });
+      await writeFile(
+        f.statePath,
+        JSON.stringify({ ...failed, hideReviewAskDay: earlier, lostAskResponse: true })
+      );
+      expect(await f.invoke("review", `${later}T12:00:20Z`)).toMatchObject({ code: 1 });
       expect(await reviewRows()).toMatchObject([{ day: later, state: "sent" }]);
       const pending = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(pending.asks).toHaveLength(2);
@@ -739,10 +799,11 @@ test(
           state: "sent",
           document: `${destination}/artifact/owner-proxy-review-2026-11-05-md`,
           ask_link: `${destination}/ask/row-0`,
-          expires_at: "2026-11-06T12:00:00.000Z",
+          expires_at: "2026-11-06T12:01:00.000Z",
         },
       ]);
       const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(recovered.askWrites).toHaveLength(3);
       expect(recovered.asks).toEqual(pending.asks);
       expect(recovered.askWrites).toEqual(pending.askWrites);
       expect(recovered.documents["owner-proxy-review-2026-11-05-md"]).toBe(saved.body);
@@ -839,7 +900,7 @@ async function roundSixStart(ledger: Ledger) {
   );
 }
 
-async function roundSixVerdict(ledger: Ledger) {
+async function roundSixVerdict(ledger: Ledger, situation = "The fixture needs a choice.") {
   return ledger.append(
     newEntry({
       type: "verdict",
@@ -858,7 +919,7 @@ async function roundSixVerdict(ledger: Ledger) {
         impact: 4,
         confidence: 0.4,
         asker: "Fixture owner",
-        situation: "The fixture needs a choice.",
+        situation,
         uncertainty: "The choice affects scope.",
         owner_words: [],
       },
@@ -893,22 +954,57 @@ test.each([false, true])(
   30_000
 );
 
-test("a typed refusal of the daily report prevents a replacement publisher from resending", () =>
+test.each([false, true])(
+  "a typed daily report refusal sends one owner notice and reopens only after a destination change (%p)",
+  (move) =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      await writeFile(
+        f.statePath,
+        JSON.stringify({ asks: [], comments: [], refuseNextReport: true })
+      );
+      const first = await f.invoke("report", roundSixReviewTime);
+      const accepted = { code: 0, json: { state: "refused" } };
+      expect(first).toMatchObject(accepted);
+      expect(await f.invoke("report", `${roundSixDay}T12:06:00Z`)).toMatchObject(accepted);
+      await f.invoke("wake", `${roundSixDay}T12:07:00Z`);
+      await f.invoke("wake", `${roundSixDay}T12:08:00Z`);
+      const initial = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(initial.reportWrites).toHaveLength(1);
+      expect(initial.comments).toEqual([]);
+      expect(initial.failures).toHaveLength(1);
+      expect(
+        (await f.ledger.readDays()).filter((row) => row.write_operation === "daily_report")
+      ).toContainEqual(expect.objectContaining({ failure_type: "write_refused" }));
+      if (move) {
+        const config = JSON.parse(await readFile(f.configPath, "utf8"));
+        await writeFile(
+          f.configPath,
+          JSON.stringify({ ...config, report_to: "dispatch://TEST-8" })
+        );
+        expect(await f.invoke("report", `${roundSixDay}T12:09:00Z`)).toMatchObject({
+          code: 0,
+          json: { state: "sent", link: "dispatch://TEST-8/comment/row-0" },
+        });
+        const final = JSON.parse(await readFile(f.statePath, "utf8"));
+        expect(final.reportWrites).toHaveLength(2);
+        expect(final.reportWrites[1].key).not.toBe(initial.reportWrites[0].key);
+        expect(final.failures).toHaveLength(1);
+      }
+    }, "12:00Z"),
+  30_000
+);
+
+test("a scheduled report passes an exhausted R13 notice budget", () =>
   withDailyFixture(async (f) => {
     await roundSixStart(f.ledger);
-    await writeFile(
-      f.statePath,
-      JSON.stringify({ asks: [], comments: [], refuseNextReport: true })
-    );
-    const first = await f.invoke("report", roundSixReviewTime);
-    const retry = await f.invoke("report", `${roundSixDay}T12:06:00Z`, {
-      publisher: "00000000-0000-0000-0000-000000000002",
+    expect(await f.invoke("report", roundSixReviewTime, { exhaustBudget: true })).toMatchObject({
+      code: 0,
+      json: { state: "sent", noticeCode: 78, noticeOmitted: true },
     });
-    const { comments, reportWrites } = JSON.parse(await readFile(f.statePath, "utf8"));
-    expect(reportWrites).toHaveLength(1);
-    expect(comments).toEqual([]);
-    expect(first).toMatchObject({ code: 1, json: { error: expect.stringContaining("FORBIDDEN") } });
-    expect(retry).toMatchObject({ code: 1, json: first.json });
+    const state = JSON.parse(await readFile(f.statePath, "utf8"));
+    expect(state.reportWrites).toHaveLength(1);
+    expect(state.failures ?? []).toHaveLength(0);
   }, "12:00Z"));
 
 test(
@@ -949,10 +1045,11 @@ test(
           asks: [],
           comments: [],
           hideReviewAskDay: roundSixDay,
+          lostAskResponse: true,
           reviewPublishedAt: publishedAt,
         })
       );
-      await f.invoke("review", roundSixReviewTime);
+      expect(await f.invoke("review", roundSixReviewTime)).toMatchObject({ code: 1 });
       const [checkpoint, ...otherRows] = (await readFile(f.reportsPath, "utf8"))
         .trim()
         .split("\n")
@@ -964,6 +1061,7 @@ test(
       );
       const state = JSON.parse(await readFile(f.statePath, "utf8"));
       delete state.hideReviewAskDay;
+      expect(state.askWrites).toHaveLength(1);
       state.reviewComments = [
         { id: "before-publication", created_at: `${roundSixDay}T12:00:30Z` },
         { id: "before-ledger", created_at: `${roundSixDay}T12:02:00Z` },
@@ -980,12 +1078,15 @@ test(
         expect.objectContaining({ entry_id: roundSixDay, arrived: roundSixBoundary })
       );
       expect(await f.invoke("review", roundSixNextWake)).toMatchObject({ code: 0 });
+      const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(recovered.askWrites).toHaveLength(1);
+      expect(recovered.askWrites).toEqual(state.askWrites);
       await f.invoke("wake", `${roundSixNextDay}T08:01:00Z`);
       const rows = await f.ledger.readDays();
       expect(rows.find((row) => row.type === "daily_review" && row.state === "sent")).toMatchObject(
         {
           day: roundSixDay,
-          expires_at: `${roundSixNextDay}T12:00:00.000Z`,
+          expires_at: `${roundSixNextDay}T12:03:00.000Z`,
         }
       );
       expect(rows.filter((row) => row.type === "review_comment")).toMatchObject([
@@ -1045,7 +1146,12 @@ test(
       await roundSixStart(f.ledger);
       await writeFile(
         f.statePath,
-        JSON.stringify({ asks: [], comments: [], loseReportDay: roundSixDay })
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          loseReportDay: roundSixDay,
+          hideLostReportOnce: true,
+        })
       );
       expect(await f.invoke("report", roundSixReviewTime)).toMatchObject({ code: 1 });
       const source = JSON.parse(await readFile(f.statePath, "utf8"));
@@ -1077,31 +1183,25 @@ test.each(["parent", "personal token"])(
       await roundSixVerdict(f.ledger);
       await writeFile(
         f.statePath,
-        JSON.stringify({ asks: [], comments: [], hideReviewAskDay: roundSixDay })
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          hideReviewAskDay: roundSixDay,
+          askImpostor: impostor,
+        })
       );
       const publisher = "00000000-0000-0000-0000-000000000002";
       await f.invoke("review", roundSixReviewTime, { publisher });
       const state = JSON.parse(await readFile(f.statePath, "utf8"));
-      expect(state.asks).toHaveLength(1);
-      state.asks.push({
-        ...state.asks[0],
-        id: "row-1",
-        author:
-          impostor === "parent"
-            ? { kind: "session", id: session }
-            : {
-                kind: "user",
-                id: owner.email,
-                act: { session: publisher, session_proven: true, token_id: "personal-token" },
-              },
-      });
-      await writeFile(f.statePath, JSON.stringify(state));
+      expect(state.asks).toHaveLength(2);
       const retry = () => f.invoke("review", `${roundSixDay}T12:04:00Z`);
-      expect(await retry()).toMatchObject({ code: 0, json: { state: "pending" } });
-      expect(await retry()).toMatchObject({ code: 0, json: { state: "pending" } });
+      expect(await retry()).toMatchObject({ code: 0, json: { state: "committed_unattributed" } });
+      expect(await retry()).toMatchObject({ code: 0, json: { state: "committed_unattributed" } });
       const rows = await f.ledger.readDays();
       expect(rows.filter((row) => row.type === "daily_review" && row.state === "sent")).toEqual([]);
-      const failures = rows.filter((row) => row.state === "committed_unattributed");
+      const failures = rows.filter(
+        (row) => row.type === "report" && row.state === "committed_unattributed"
+      );
       const failureKey = failures[0]?.failure_key;
       expect(typeof failureKey).toBe("string");
       expect(failures).toMatchObject([
@@ -1361,8 +1461,142 @@ test(
   30_000
 );
 
-test.each(["same key", "new key", "unknown"] as const)(
-  "round 8 recovers an unconfirmed report with the correct outcome (%s)",
+test.each([false, true])(
+  "scheduled report settles in the first readback after a lost response that can see it (hidden once: %p)",
+  (hiddenOnce) =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      await writeFile(
+        f.statePath,
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          loseReportDay: roundSixDay,
+          hideLostReportOnce: hiddenOnce,
+          reportWire: [],
+        })
+      );
+      const first = await f.invoke("report", roundSixReviewTime);
+      const initial = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(initial.reportWire).toEqual(["POST", "GET"]);
+      expect(initial.comments).toHaveLength(1);
+      const sent = { code: 0, json: { state: "sent", link: `${destination}/comment/row-0` } };
+      expect(first).toMatchObject(hiddenOnce ? { code: 1 } : sent);
+      const retry = await f.invoke("report", `${roundSixDay}T12:07:00Z`, {
+        publisher: "00000000-0000-0000-0000-000000000002",
+      });
+      expect(retry).toMatchObject(sent);
+      const recovered = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(recovered.reportWire).toEqual(hiddenOnce ? ["POST", "GET", "GET"] : ["POST", "GET"]);
+      expect(recovered.comments).toEqual(initial.comments);
+    }, "12:00Z"),
+  30_000
+);
+
+test(
+  "scheduled report settles unknown when Dispatch cannot read after an uncertain report",
+  () =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      await writeFile(
+        f.statePath,
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          loseReportDay: roundSixDay,
+          failReportRead: true,
+          reportWire: [],
+        })
+      );
+      expect(await f.invoke("report", roundSixReviewTime)).toMatchObject({
+        code: 0,
+        json: { state: "unknown" },
+      });
+      expect(await f.invoke("wake", `${roundSixDay}T12:07:00Z`)).toMatchObject({ code: 0 });
+      expect(await f.invoke("report", `${roundSixDay}T12:08:00Z`)).toMatchObject({
+        code: 0,
+        json: { state: "unknown" },
+      });
+      const state = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(state.reportWire).toEqual(["POST", "GET"]);
+      expect(state.comments).toHaveLength(1);
+      expect(ownerNotices(state, /delivery of the daily report.*unknown/i)).toHaveLength(1);
+    }, "12:00Z"),
+  30_000
+);
+
+test.each([false, true])(
+  "a matching report with an unreadable writer stays unknown after its key expires (edited: %p)",
+  (edited) =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      const marker = `<!-- owner-proxy:daily-report-${roundSixDay} -->`;
+      await writeFile(
+        f.statePath,
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          loseReportDay: roundSixDay,
+          hidePublicationWriter: marker,
+          editReadbackReport: edited,
+          reportWire: [],
+        })
+      );
+      const first = await f.invoke("report", roundSixReviewTime);
+      const stored = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(stored.comments).toHaveLength(1);
+      expect(stored.comments[0]).toMatchObject({ author: { kind: "session", id: session } });
+      expect(stored.reportWire).toEqual(["POST", "GET"]);
+      delete stored.reportReceipts;
+      await writeFile(f.statePath, JSON.stringify(stored));
+
+      expect((await f.invoke("report", `${roundSixNextDay}T12:17:00Z`)).code).toBe(0);
+      expect((await f.invoke("wake", `${roundSixNextDay}T12:18:00Z`)).code).toBe(0);
+      const final = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(
+        final.reportWrites.filter(({ body }: { body: string }) => body.includes(marker))
+      ).toHaveLength(1);
+      expect(final.comments.filter(({ body }: { body: string }) => body.includes(marker))).toEqual(
+        stored.comments
+      );
+      expect(first).toMatchObject({ code: 0, json: { day: roundSixDay, state: "unknown" } });
+      expect(ownerNotices(final, /delivery of the daily report.*unknown/i)).toHaveLength(1);
+    }, "12:00Z"),
+  30_000
+);
+
+test(
+  "a matching review ask with an unreadable writer sends one owner notice",
+  () =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      await roundSixVerdict(f.ledger);
+      await writeFile(
+        f.statePath,
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          lostAskResponse: true,
+          hidePublicationWriter: roundSixMarker,
+        })
+      );
+      const first = await f.invoke("review", roundSixReviewTime);
+      const stored = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(stored.asks).toMatchObject([{ author: { kind: "session", id: session } }]);
+      expect((await f.invoke("review", `${roundSixDay}T12:07:00Z`)).code).toBe(0);
+      expect((await f.invoke("wake", `${roundSixDay}T12:08:00Z`)).code).toBe(0);
+      expect((await f.invoke("wake", `${roundSixDay}T12:09:00Z`)).code).toBe(0);
+      const final = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(final.askWrites).toHaveLength(1);
+      expect(final.asks).toEqual(stored.asks);
+      expect(first).toMatchObject({ code: 0, json: { day: roundSixDay, state: "unknown" } });
+      expect(ownerNotices(final, /delivery of the review ask is unknown/i)).toHaveLength(1);
+    }, "12:00Z"),
+  30_000
+);
+
+test.each(["same key", "new key", "unknown while active", "unknown after expiry"] as const)(
+  "round 8 reads before retrying an unconfirmed report (%s)",
   (outcome) =>
     withDailyFixture(async (f) => {
       await roundSixStart(f.ledger);
@@ -1372,29 +1606,37 @@ test.each(["same key", "new key", "unknown"] as const)(
           asks: [],
           comments: [],
           failReportDay: roundSixDay,
+          reportWire: [],
         })
       );
+      const unknown = outcome.startsWith("unknown");
+      const sameDay = outcome === "same key" || outcome === "unknown while active";
       expect((await f.invoke("report", roundSixReviewTime)).code).toBe(1);
       const before = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(before.comments).toEqual([]);
       expect(before.reportWrites).toHaveLength(1);
-      if (outcome === "unknown") {
+      if (unknown) {
         await writeFile(f.statePath, JSON.stringify({ ...before, failReportRead: true }));
       }
-      const retryAt = `${outcome === "same key" ? roundSixDay : roundSixNextDay}T12:11:00Z`;
+      const dayOfRetry = sameDay ? roundSixDay : roundSixNextDay;
+      const retryAt = `${dayOfRetry}T12:11:00Z`;
       const recovered = await f.invoke("report", retryAt);
-      const firstKey = dailyReportKey(destination, owner.email, `daily-report-${roundSixDay}`);
-      expect(before.reportWrites[0].key).toBe(firstKey);
-      if (outcome === "unknown") {
+      const firstKey = before.reportWrites[0].key;
+      expect(firstKey).toBeTruthy();
+      const after = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(after.reportWire.slice(0, 4)).toEqual(
+        unknown && sameDay ? ["POST", "GET", "GET"] : ["POST", "GET", "GET", "POST"]
+      );
+      if (unknown) {
         expect(recovered.code).toBe(0);
-        expect(await f.invoke("wake", `${roundSixNextDay}T12:12:00Z`)).toMatchObject({ code: 0 });
-        expect(await f.invoke("report", `${roundSixNextDay}T12:13:00Z`)).toMatchObject({ code: 0 });
+        expect(await f.invoke("wake", `${dayOfRetry}T12:12:00Z`)).toMatchObject({ code: 0 });
+        expect(await f.invoke("report", `${dayOfRetry}T12:13:00Z`)).toMatchObject({ code: 0 });
       }
       const state = JSON.parse(await readFile(f.statePath, "utf8"));
       const dayPosts = state.reportWrites.filter(({ body }: { body: string }) =>
         body.includes(`<!-- owner-proxy:daily-report-${roundSixDay} -->`)
       );
-      if (outcome === "unknown") {
+      if (unknown) {
         expect(dayPosts).toHaveLength(1);
         expect(
           (await f.ledger.readDays()).filter(
@@ -1405,8 +1647,11 @@ test.each(["same key", "new key", "unknown"] as const)(
         expect(ownerNotices(state, /unknown/i)).toHaveLength(1);
       } else {
         expect(dayPosts).toHaveLength(2);
-        if (outcome === "same key") expect(dayPosts[1].key).toBe(firstKey);
-        else expect(dayPosts[1].key).not.toBe(firstKey);
+        if (outcome === "same key") {
+          expect(dayPosts.slice(1).map(({ key }: { key: string }) => key)).toEqual([firstKey]);
+        } else {
+          expect(dayPosts[1].key).not.toBe(firstKey);
+        }
         expect(
           state.comments.filter(({ body }: { body: string }) =>
             body.includes(`<!-- owner-proxy:daily-report-${roundSixDay} -->`)
@@ -1461,7 +1706,9 @@ test(
       expect(await f.invoke("report", roundSixReviewTime)).toMatchObject({
         json: { state: "sent" },
       });
-      expect(await f.invoke("review", at)).toMatchObject({ json: { state: "pending" } });
+      expect(await f.invoke("review", at)).toMatchObject({
+        json: { state: "committed_unattributed" },
+      });
       const before = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(ownerNotices(before, /accepted the review ask/i)).toEqual([]);
       expect(await f.invoke("wake", `${roundSixDay}T12:13:00Z`)).toMatchObject({ code: 0 });
@@ -1525,6 +1772,16 @@ test(
   () =>
     withDailyFixture(async (f) => {
       await roundSixStart(f.ledger);
+      await f.ledger.append(
+        newEntry({
+          type: "daily_report",
+          kind: "proxy",
+          day: roundSixDay,
+          state: "local",
+          session,
+          actor: `agent:${session}`,
+        })
+      );
       await roundSixVerdict(f.ledger);
       await writeFile(
         f.statePath,
@@ -1541,12 +1798,22 @@ test(
       delete before.askReceipts;
       await writeFile(f.statePath, JSON.stringify(before));
       expect((await f.invoke("review", "2026-11-07T08:00:00Z")).code).toBe(0);
-      expect(await f.invoke("wake", "2026-11-07T08:01:00Z")).toMatchObject({ code: 0 });
-      expect(await f.invoke("wake", "2026-11-07T08:02:00Z")).toMatchObject({ code: 0 });
+      for (const at of ["2026-11-07T08:01:00Z", "2026-11-07T08:02:00Z"]) {
+        const wake = await f.invoke("wake", at);
+        expect(wake.code).toBe(0);
+        expect(wake.json.work).not.toContainEqual(
+          expect.objectContaining({ reason: "review", entry_id: roundSixDay })
+        );
+      }
       const state = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(state.asks).toHaveLength(1);
       expect(state.askWrites).toHaveLength(1);
       expect(ownerNotices(state, /review ask.*unknown/i)).toHaveLength(1);
+      expect(
+        (await f.ledger.readDays()).filter(
+          (row) => row.type === "daily_review" && row.day === roundSixDay
+        )
+      ).toContainEqual(expect.objectContaining({ state: "unknown" }));
     }, "12:00Z"),
   30_000
 );
@@ -1561,6 +1828,10 @@ test(
       const state = JSON.parse(await readFile(f.statePath, "utf8"));
       expect(Object.keys(state.documents ?? {})).toEqual([`owner-proxy-review-${roundSixDay}-md`]);
       expect(state.asks).toMatchObject([{ question: expect.stringContaining(roundSixMarker) }]);
+      const published = (await f.ledger.readDays()).find(
+        (row) => row.type === "daily_review" && row.day === roundSixDay && row.state === "sent"
+      );
+      expect(published?.expires_at).toBe("2026-11-07T12:06:00.000Z");
     }, "12:00Z"),
   30_000
 );
@@ -1573,9 +1844,14 @@ test(
       await roundSixVerdict(f.ledger);
       await writeFile(
         f.statePath,
-        JSON.stringify({ asks: [], comments: [], hideReviewAskDay: roundSixDay })
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          hideReviewAskDay: roundSixDay,
+          lostAskResponse: true,
+        })
       );
-      expect((await f.invoke("review", roundSixReviewTime)).json.state).toBe("pending");
+      expect((await f.invoke("review", roundSixReviewTime)).code).toBe(1);
       const state = JSON.parse(await readFile(f.statePath, "utf8"));
       const [savedAsk] = state.asks;
       expect(state.asks).toHaveLength(1);
@@ -1587,8 +1863,17 @@ test(
         waiting_on: "human",
         created_at: `${roundSixDay}T12:01:00Z`,
       };
-      await writeFile(f.statePath, JSON.stringify({ ...state, asks: [actual] }));
-      await writeFile(`${f.statePath}.inbox`, JSON.stringify([actual]));
+      const lookalike = { ...actual, id: "row-1", author: { kind: "user", id: owner.email } };
+      await writeFile(f.statePath, JSON.stringify({ ...state, asks: [actual, lookalike] }));
+      await writeFile(`${f.statePath}.inbox`, JSON.stringify([actual, lookalike]));
+      await writeFile(
+        `${f.reportsPath}.ask-delivery.jsonl`,
+        `${await readFile(`${f.reportsPath}.ask-delivery.jsonl`, "utf8")}${JSON.stringify({
+          type: "daily_ask_attempt",
+          identity: "unreadable identity",
+          sender: session,
+        })}\n`
+      );
       const config = JSON.parse(await readFile(f.configPath, "utf8"));
       await writeFile(f.configPath, JSON.stringify({ ...config, report_to: "dispatch://TEST-8" }));
       const wake = await f.invoke("wake", `${roundSixDay}T12:07:00Z`);
@@ -1596,6 +1881,14 @@ test(
       expect(wake.json.work).not.toContainEqual(
         expect.objectContaining({ kind: "questions", item: `${destination}/ask/${actual.id}` })
       );
+      expect(wake.json.work).toContainEqual(
+        expect.objectContaining({ kind: "questions", item: `${destination}/ask/${lookalike.id}` })
+      );
+      expect(
+        (await f.ledger.readDays()).filter(
+          (row) => row.failure_type === "source_unreadable" && row.kind === "questions"
+        )
+      ).toHaveLength(0);
       const visible = JSON.parse(await readFile(f.statePath, "utf8"));
       delete visible.hideReviewAskDay;
       await writeFile(f.statePath, JSON.stringify(visible));
@@ -1604,6 +1897,99 @@ test(
         json: { state: "sent", ask: `${destination}/ask/${actual.id}` },
       });
       expect(JSON.parse(await readFile(f.statePath, "utf8")).askWrites).toHaveLength(1);
+    }, "12:00Z"),
+  30_000
+);
+
+test(
+  "an incomplete administrative Inbox ask stays with the owner without hiding a foreign lookalike",
+  () =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      await roundSixVerdict(f.ledger);
+      await writeFile(
+        f.statePath,
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          hideReviewAskDay: roundSixDay,
+          lostAskResponse: true,
+        })
+      );
+      expect((await f.invoke("review", roundSixReviewTime)).code).toBe(1);
+      const state = JSON.parse(await readFile(f.statePath, "utf8"));
+      const [savedAsk] = state.asks;
+      const pending = {
+        ...savedAsk,
+        author: undefined,
+        kind: "question",
+        state: "open",
+        waiting_on: "human",
+        created_at: `${roundSixDay}T12:01:00Z`,
+      };
+      const lookalike = { ...pending, id: "row-1", author: { kind: "user", id: owner.email } };
+      await writeFile(f.statePath, JSON.stringify({ ...state, asks: [pending, lookalike] }));
+      await writeFile(`${f.statePath}.inbox`, JSON.stringify([pending, lookalike]));
+      const wake = await f.invoke("wake", `${roundSixDay}T12:07:00Z`);
+      expect(wake.code).toBe(0);
+      expect(wake.json.work).toContainEqual(
+        expect.objectContaining({ item: `${destination}/ask/${lookalike.id}` })
+      );
+      expect(wake.json.work).not.toContainEqual(
+        expect.objectContaining({ item: `${destination}/ask/${pending.id}` })
+      );
+      expect((await f.invoke("wake", `${roundSixDay}T12:08:00Z`)).code).toBe(0);
+      const latest = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(latest.askWrites).toHaveLength(1);
+      expect(ownerNotices(latest, /Could not check pending owner proxy ask/)).toHaveLength(1);
+    }, "12:00Z"),
+  30_000
+);
+
+test(
+  "an unknown hold retries once with its original key after a complete absence read",
+  () =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      const hold = await f.ledger.append(
+        newEntry({
+          type: "mode_hold",
+          kind: "questions",
+          scope: "owner",
+          state: "shadow",
+          at: `${roundSixDay}T11:59:00Z`,
+          session,
+          actor: `agent:${session}`,
+        })
+      );
+      const marker = `<!-- owner-proxy:mode-hold-${hold.id} -->`;
+      await writeFile(
+        f.statePath,
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          holdFault: { marker, outcome: "lost_before_create" },
+        })
+      );
+      expect((await f.invoke("wake", roundSixReviewTime)).code).toBe(0);
+      expect((await f.invoke("wake", `${roundSixDay}T12:07:00Z`)).code).toBe(0);
+      const before = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(before.asks).toEqual([]);
+      expect(before.askWrites).toHaveLength(1);
+      expect(ownerNotices(before, /Delivery of the mode hold ask is unknown/)).toHaveLength(1);
+      await writeFile(f.statePath, JSON.stringify({ ...before, holdAskReadback: "absent" }));
+      const config = JSON.parse(await readFile(f.configPath, "utf8"));
+      await writeFile(f.configPath, JSON.stringify({ ...config, report_to: "dispatch://TEST-8" }));
+      expect((await f.invoke("wake", `${roundSixDay}T12:08:00Z`)).code).toBe(0);
+      expect((await f.invoke("wake", `${roundSixDay}T12:09:00Z`)).code).toBe(0);
+      const after = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(after.holdAskReads).toEqual(["TEST-7"]);
+      expect(after.askWrites).toEqual([before.askWrites[0], before.askWrites[0]]);
+      expect(after.asks).toMatchObject([
+        { issue_key: "TEST-7", question: expect.stringContaining(marker) },
+      ]);
+      expect(after.asks).toHaveLength(1);
+      expect(ownerNotices(after, /Delivery of the mode hold ask is unknown/)).toHaveLength(1);
     }, "12:00Z"),
   30_000
 );
@@ -1709,3 +2095,99 @@ test.each([false, true])(
     }, "12:00Z"),
   30_000
 );
+
+test.each(["refused", "committed"] as const)(
+  "a settled hold notice with an unsuccessful receipt sends one failure through the real route (%s)",
+  (outcome) =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      const hold = await f.ledger.append(
+        newEntry({
+          type: "mode_hold",
+          kind: "questions",
+          scope: "owner",
+          state: "shadow",
+          session,
+          at: `${roundSixDay}T11:59:00Z`,
+          actor: `agent:${session}`,
+        })
+      );
+      const marker = `<!-- owner-proxy:mode-hold-${hold.id} -->`;
+      await writeFile(
+        f.statePath,
+        JSON.stringify({
+          asks: [],
+          comments: [],
+          ...(outcome === "refused" ? { refuseNextReport: true } : { commitHoldNotice: marker }),
+        })
+      );
+      expect((await f.invoke("wake", roundSixReviewTime)).code).toBe(0);
+      expect((await f.invoke("wake", `${roundSixDay}T12:07:00Z`)).code).toBe(0);
+      const state = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(state.reportWrites).toHaveLength(1);
+      expect(state.comments).toHaveLength(outcome === "refused" ? 0 : 1);
+      expect(state.failures).toHaveLength(1);
+      const rows = await f.ledger.readDays();
+      expect(
+        rows.filter((row) => row.type === "report" && row.write_operation === "mode_hold_notice")
+      ).toMatchObject([
+        {
+          failure_type: outcome === "refused" ? "write_refused" : "dispatch_committed_unattributed",
+        },
+      ]);
+    }, "12:00Z"),
+  30_000
+);
+
+test(
+  "a scheduled review opens its ask after reading back canonical Markdown",
+  () =>
+    withDailyFixture(async (f) => {
+      await roundSixStart(f.ledger);
+      const verdict = await roundSixVerdict(f.ledger, "Use owner_proxy for PR #7.");
+      await writeFile(
+        f.statePath,
+        JSON.stringify({ asks: [], comments: [], canonicalizeReview: true })
+      );
+      const result = await f.invoke("review", roundSixReviewTime);
+      const state = JSON.parse(await readFile(f.statePath, "utf8"));
+      expect(state.uploadedReviewMarkdown).toContain("owner\\_proxy for PR \\#7");
+      expect(state.markdown).toContain("owner_proxy for PR #7");
+      expect(result).toMatchObject({ code: 0, json: { day: roundSixDay, state: "sent" } });
+      expect(state.reviewRoundTrips).toBe(1);
+      expect(state.asks).toHaveLength(1);
+      expect(await f.ledger.readDays()).toContainEqual(
+        expect.objectContaining({
+          type: "daily_review",
+          state: "sent",
+          sections: { "review-heading": verdict.id },
+        })
+      );
+    }, "12:00Z"),
+  30_000
+);
+
+test("a scheduled review refuses an existing document made by a different writer", () =>
+  withDailyFixture(async (f) => {
+    await roundSixStart(f.ledger);
+    const verdict = await roundSixVerdict(f.ledger);
+    const artifact = `owner-proxy-review-${roundSixDay}-md`;
+    await writeFile(
+      f.statePath,
+      JSON.stringify({
+        asks: [],
+        comments: [],
+        documents: { [artifact]: `## Review ${verdict.id}\n\nA document from another writer.` },
+        documentAuthors: { [artifact]: { kind: "user", id: "someone-else@example.test" } },
+        reviewPublishedAt: roundSixReviewTime,
+      })
+    );
+    expect((await f.invoke("review", roundSixReviewTime)).code).toBe(1);
+    const state = JSON.parse(await readFile(f.statePath, "utf8"));
+    expect(state.asks).toHaveLength(0);
+    expect(
+      (await f.ledger.readDays()).filter(
+        (row) => row.type === "daily_review" && row.state === "document_sent"
+      )
+    ).toHaveLength(0);
+  }, "12:00Z"));

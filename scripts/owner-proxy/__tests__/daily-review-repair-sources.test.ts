@@ -282,14 +282,17 @@ test("a question repair reads back only with its saved token", async () => {
     text: "The owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fix -->",
     act: { session: "repair", token_id: "repair-token" },
   };
-  expect(await repair.readBack("repair", "fix")).toBeUndefined();
-  expect(await repair.readBack("repair", "fix", "different-token")).toBeUndefined();
+  expect((await repair.readBack("repair", "fix")).state).not.toBe("confirmed");
+  expect((await repair.readBack("repair", "fix", "different-token")).state).not.toBe("confirmed");
   expect(await repair.readBack("repair", "fix", "repair-token")).toEqual({
-    id: "replacement-answer",
-    link: `${dispatchOrigin}/api/v1/issues/FIX-10/events?ids=91`,
-    at: repaired,
-    decision: "green",
-    source_event_id: 91,
+    state: "confirmed",
+    receipt: {
+      id: "replacement-answer",
+      link: `${dispatchOrigin}/api/v1/issues/FIX-10/events?ids=91`,
+      at: repaired,
+      decision: "green",
+      source_event_id: 91,
+    },
   });
 });
 
@@ -409,7 +412,7 @@ test("a closed approval repair binds the complete request and confirms every mem
       ],
       state: "changes_requested",
       reason:
-        "Add a rollback step.\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fix -->",
+        "Add a rollback step.\n\n<!-- owner-proxy-repair:fix -->\n\nWritten by the owner's proxy, an agent that acts for the owner.",
       actor: { kind: "session", id: "repair" },
     },
   });
@@ -433,22 +436,25 @@ test("a closed approval repair binds the complete request and confirms every mem
     actor: { ...originalActor, act: repairActor },
   };
   sourceReviews.set(id, { ...priorMain, ...replacementReview, id: "new-main-review" });
-  expect(await change.readBack("repair", "fix", "new-token")).toBeUndefined();
+  expect((await change.readBack("repair", "fix", "new-token")).state).not.toBe("confirmed");
   sourceReviews.set(sibling, {
     ...priorSibling,
     ...replacementReview,
     id: "new-sibling-review",
   });
-  expect(await change.readBack("repair", "wrong-key", "new-token")).toBeUndefined();
-  expect(await change.readBack("repair", "fix", "different-token")).toBeUndefined();
-  expect(await change.readBack("repair", "fix", "new-token")).toBeUndefined();
+  expect((await change.readBack("repair", "wrong-key", "new-token")).state).not.toBe("confirmed");
+  expect((await change.readBack("repair", "fix", "different-token")).state).not.toBe("confirmed");
+  expect((await change.readBack("repair", "fix", "new-token")).state).not.toBe("confirmed");
   hasAnswerEvent = true;
   expect(await change.readBack("repair", "fix", "new-token")).toEqual({
-    id: `${ask}:${repaired}`,
-    at: repaired,
-    link: `${dispatchOrigin}/api/v1/issues/FIX-10/events?ids=92`,
-    decision: "Request changes, Add a rollback step.",
-    source_event_id: 92,
+    state: "confirmed",
+    receipt: {
+      id: `${ask}:${repaired}`,
+      at: repaired,
+      link: `${dispatchOrigin}/api/v1/issues/FIX-10/events?ids=92`,
+      decision: "Request changes, Add a rollback step.",
+      source_event_id: 92,
+    },
   });
 });
 
@@ -548,9 +554,12 @@ test("repairs approval of a project document using its matched version and revie
   });
   corrected = true;
   expect(await change.readBack("repair", "fix", "repair-token")).toMatchObject({
-    link: `${dispatchOrigin}${root}/events?ids=94`,
-    source_event_id: 94,
-    decision: "Request changes, Add a rollback step.",
+    state: "confirmed",
+    receipt: {
+      link: `${dispatchOrigin}${root}/events?ids=94`,
+      source_event_id: 94,
+      decision: "Request changes, Add a rollback step.",
+    },
   });
 });
 
@@ -600,11 +609,56 @@ test("a merged pull request gets a named follow-up comment using the session ide
     created_at: repaired,
     user: { login: "example-owner" },
   });
-  expect(await change.readBack("repair", "fix")).toBeUndefined();
+  expect((await change.readBack("repair", "fix")).state).not.toBe("confirmed");
   const seededComment = rows[0];
   if (!seededComment) throw new Error("The fixture did not record the source comment");
   seededComment.user = { login: "automation[bot]" };
-  expect(await change.readBack("repair", "fix")).toEqual({ id: "271", link, at: repaired });
+  expect(await change.readBack("repair", "fix")).toEqual({
+    state: "confirmed",
+    receipt: { id: "271", link, at: repaired },
+  });
+});
+
+test("an owner dismissal has one final attribution line after its body and repair marker", async () => {
+  const item = "https://github.com/example-org/example-repo/pull/43";
+  const pull = "/repos/example-org/example-repo/pulls/43";
+  const head = "111aaa".padEnd(40, "0");
+  const review = {
+    id: 145,
+    state: "APPROVED",
+    commit_id: head,
+    submitted_at: acted,
+    user: { login: "example-owner" },
+  };
+  const ctx = context(item, { review }, head, async ({ path }) => {
+    if (path === pull)
+      return {
+        html_url: item,
+        merged: false,
+        state: "open",
+        head: { sha: head },
+        user: { login: "author" },
+      };
+    if (path === `${pull}/reviews/145`) return review;
+    if (path === "/repos/example-org/example-repo/issues/43/timeline?per_page=100") return [];
+    throw new Error(`Unexpected path ${path}`);
+  });
+  const attribution = "Written by the owner's proxy, an agent that acts for the owner.";
+  const change = await githubRepair(ctx, {
+    kind: "pull_request",
+    follow_up: `Add a rollback step.\n${attribution}\nThe owner's proxy wrote this.\nEND  \n`,
+  });
+  expect(change.current).toBe(true);
+  expect(change.operation.write?.("fix")).toMatchObject({
+    authority: "owner",
+    method: "PUT",
+    path: `${pull}/reviews/145/dismissals`,
+    body: {
+      message:
+        "Daily review correction dispatch://FIX/artifact/review-md/comment/repair-reason\n\n" +
+        `Add a rollback step.\nEND\n\n<!-- owner-proxy-repair:fix -->\n\n${attribution}`,
+    },
+  });
 });
 
 test("an approved and released deployment yields a notice naming the verified newer run", async () => {

@@ -3,15 +3,17 @@ import {
   type RepairContext,
   RepairRefused,
   type ReviewRepairDelivery,
+  type ReviewRepairRead,
   type ReviewRepairReceipt,
   type ReviewRepairRequest,
   sameLogin,
   text,
   time,
 } from "./daily-review-repair-contract.ts";
-import { replayRepairWrite } from "./daily-review-repair-journal.ts";
+import { recordRepairAbsence, replayRepairWrite } from "./daily-review-repair-journal.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field } from "./json.ts";
+import type { Ledger } from "./ledger.ts";
 
 export async function sendRepairNotice(
   { original, correction, delivery }: RepairContext,
@@ -19,7 +21,8 @@ export async function sendRepairNotice(
   repair: ReviewRepairReceipt,
   attempt: ProxyEntry | undefined,
   checkpoint: {
-    committed: boolean;
+    ledger: Ledger;
+    canReplay: boolean;
     claim: (request: (entry: ProxyEntry) => ReviewRepairRequest) => Promise<ProxyEntry>;
     beforeSend: () => Promise<void>;
   }
@@ -53,18 +56,21 @@ export async function sendRepairNotice(
   const read = () =>
     readNotice(delivery, target, started.session, noticeBody(started.id), marker(started.id));
   if (attempt) {
-    const receipt = await read();
-    if (receipt !== undefined) return receipt ?? undefined;
-    if (checkpoint.committed) return;
+    const result = await read();
+    if (result.state === "confirmed") return result.receipt;
+    if (!checkpoint.canReplay || result.state !== "absent") return;
   }
   const expected = request(started);
   const write = attempt ? replayRepairWrite(started, expected) : expected;
   if (!write) return;
   await checkpoint.beforeSend();
-  await delivery.request(write).catch((error: unknown) => {
+  const outcome = await delivery.request(write).catch((error: unknown) => {
     if (error instanceof RepairRefused) throw error;
   });
-  return (await read()) ?? undefined;
+  const result = await read();
+  if (result.state === "confirmed") return result.receipt;
+  if (result.state === "absent" && outcome !== null)
+    await recordRepairAbsence(checkpoint.ledger, started);
 }
 
 async function readNotice(
@@ -73,7 +79,7 @@ async function readNotice(
   session: string,
   body: string,
   marker: string
-): Promise<ReviewRepairReceipt | null | undefined> {
+): Promise<ReviewRepairRead> {
   const path =
     target.source === "github"
       ? `${target.path}?per_page=100&sort=created&direction=desc`
@@ -99,7 +105,7 @@ async function readNotice(
         (!target.artifactId ||
           (field(row, "issue_key") === null && field(row, "artifact_id") === target.artifactId))
       ) {
-        return { id, link: `${target.link}/comment/${id}`, at };
+        return { state: "confirmed", receipt: { id, link: `${target.link}/comment/${id}`, at } };
       }
     } else {
       const link = field(row, "html_url");
@@ -110,8 +116,8 @@ async function readNotice(
         text(author) &&
         !sameLogin(author, target.recipient)
       )
-        return { id: String(id), link, at };
+        return { state: "confirmed", receipt: { id: String(id), link, at } };
     }
   }
-  if (invalidProof) return null;
+  return { state: invalidProof ? "unknown" : "absent" };
 }

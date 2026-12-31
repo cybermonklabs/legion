@@ -1,3 +1,4 @@
+import { dispatchCreateKey } from "./commands.ts";
 import { KINDS, type ProxyConfig } from "./config.ts";
 import {
   type ModeHoldFailure,
@@ -5,7 +6,9 @@ import {
   type UnattributedAsk,
 } from "./daily-mode-hold-failures.ts";
 import { scopedOverturns } from "./daily-overturns.ts";
-import { newEntry } from "./entry.ts";
+import { DAILY_ISSUE_DESTINATION, dailyReportKey } from "./daily-publication.ts";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import type { Ledger } from "./ledger.ts";
 import { isolatedReportOrigin } from "./report-destination.ts";
@@ -25,6 +28,8 @@ interface ModeHoldDelivery {
     key: string;
     question: string;
     options: readonly string[];
+    readOnly?: boolean;
+    recoverUnknown?: boolean;
     onCommittedUnattributed?(requestKey: string): Promise<void>;
     onUnknown?(requestKey: string): Promise<void>;
   }): Promise<{ id: string; link: string } | undefined>;
@@ -38,6 +43,7 @@ export interface ModeHoldInput {
   now: Date;
   session: string;
   delivery: ModeHoldDelivery;
+  deliveryAt?(destination: string): ModeHoldDelivery;
   localOnly?: boolean;
   reportFailure?: (failure: ModeHoldFailure) => Promise<void>;
 }
@@ -45,23 +51,49 @@ export interface ModeHoldInput {
 const RESUME = "Resume decide";
 const KEEP_SHADOW = "Keep shadow";
 
+function savedDestination(row: ProxyEntry): unknown[] | undefined {
+  if (typeof row.ask_destination !== "string") return;
+  try {
+    const value: unknown = JSON.parse(row.ask_destination);
+    if (Array.isArray(value) && value.length === 3) return value;
+  } catch {
+    return;
+  }
+}
+
 export async function reconcileModeHolds({
   config,
   ledger,
   now,
   session,
   delivery,
+  deliveryAt,
   localOnly = false,
   reportFailure,
 }: ModeHoldInput) {
   const records = await ledger.readDays();
   const at = now.toISOString();
   if (stopIsCurrent(records)) return;
-  const askDestination = JSON.stringify([
-    isolatedReportOrigin(),
-    config.report_to,
-    config.owner.email.toLowerCase(),
-  ]);
+  const origin = isolatedReportOrigin() ?? null;
+  const owner = config.owner.email.toLowerCase();
+  const destinationIdentity = (destination: string | undefined) =>
+    JSON.stringify([origin, destination, owner]);
+  const pinnedDestination = (row: ProxyEntry): string | undefined | null => {
+    if (row.ask_destination === undefined) {
+      const link = typeof row.ask_link === "string" ? row.ask_link : "";
+      return /^(dispatch:\/\/[A-Z][A-Z0-9]*-\d+)\/ask\//.exec(link)?.[1] ?? config.report_to;
+    }
+    const [savedOrigin, destination, savedOwner] = savedDestination(row) ?? [];
+    if (savedOrigin !== origin || savedOwner !== owner) return null;
+    if (destination === null) return undefined;
+    return typeof destination === "string" && DAILY_ISSUE_DESTINATION.test(destination)
+      ? destination
+      : null;
+  };
+  const atDestination = (destination: string | undefined | null) => {
+    if (destination === null) return;
+    return destination && destination !== config.report_to ? deliveryAt?.(destination) : delivery;
+  };
   for (const kind of KINDS) {
     const overturns = scopedOverturns(records, kind, config.owner.email, now.getTime());
     const holds = records.filter(
@@ -78,8 +110,8 @@ export async function reconcileModeHolds({
         ledger.append(
           newEntry({ ...fields, kind, type, project, at, session, actor: `agent:${session}` })
         );
-      const failures = modeHoldFailures(append, reportFailure);
-      await failures.retryPending(history);
+      const failures = modeHoldFailures(append, history, reportFailure);
+      await failures.retryPending();
       const scope = project ? "project" : "owner";
       const location = project ? `in ${project}` : "across your projects";
       const used = new Set(
@@ -109,22 +141,53 @@ export async function reconcileModeHolds({
         });
       }
       const holdId = hold.id;
-      const key = `mode-hold-${holdId}`;
+      const firstKey = `mode-hold-${holdId}`;
       const checkpoints = history.filter(
-        (entry) => entry.hold_id === holdId && entry.state !== "failure_queued"
+        (entry) =>
+          entry.hold_id === holdId &&
+          entry.state !== "failure_pending" &&
+          entry.state !== "failure_queued"
       );
       const savedAsk = checkpoints.findLast((entry) => entry.type === "mode_hold_ask");
+      const savedNotice = checkpoints.findLast(
+        (entry) => entry.type === "mode_hold_notice" && entry.state !== "local"
+      );
+      const refusal = savedAsk?.state === "dispatch_refused" ? savedAsk : undefined;
+      const pinnedAsk = refusal ? undefined : savedAsk;
+      const key =
+        typeof pinnedAsk?.publication_key === "string"
+          ? pinnedAsk.publication_key
+          : refusal
+            ? `${firstKey}-${refusal.id}`
+            : firstKey;
+      const askTarget = pinnedAsk ? pinnedDestination(pinnedAsk) : config.report_to;
+      const askDelivery = atDestination(askTarget);
+      const askKey =
+        typeof pinnedAsk?.request_key === "string"
+          ? pinnedAsk.request_key
+          : dispatchCreateKey("daily-ask", askTarget ?? "", owner, key);
       const message = `The proxy moved ${kind} to shadow ${location} after you overturned two acts within seven days.`;
-      const failureContext = {
+      const publication = (
+        destination: string | undefined,
+        requestKey: string,
+        publicationKey = key
+      ) => ({
+        hold_id: holdId,
+        ask_destination: destinationIdentity(destination),
+        publication_key: publicationKey,
+        request_key: requestKey,
+      });
+      const askContext = {
         holdId,
-        key,
+        publicationKey: key,
+        requestKey: askKey,
         holdMessage: message,
-        askDestination,
-        item: config.report_to,
+        askDestination: destinationIdentity(askTarget ?? undefined),
+        item: askTarget ?? undefined,
       };
       let ask: { id: string; link: string } | undefined;
-      if (typeof savedAsk?.ask_id === "string" && typeof savedAsk.ask_link === "string") {
-        ask = { id: savedAsk.ask_id, link: savedAsk.ask_link };
+      if (typeof pinnedAsk?.ask_id === "string" && typeof pinnedAsk.ask_link === "string") {
+        ask = { id: pinnedAsk.ask_id, link: pinnedAsk.ask_link };
       }
       if (localOnly && !ask) {
         if (!savedAsk && !checkpoints.some((entry) => entry.type === "mode_hold_notice")) {
@@ -137,19 +200,25 @@ export async function reconcileModeHolds({
         }
         continue;
       }
+      if (!askDelivery || askTarget === null) continue;
       if (!ask) {
-        if (
-          savedAsk?.state === "dispatch_refused" ||
-          (savedAsk?.ask_destination !== undefined && savedAsk.ask_destination !== askDestination)
-        )
-          continue;
+        if (refusal) {
+          const refusedDestination = savedDestination(refusal)?.[1] ?? refusal.failure_item;
+          if (typeof refusedDestination !== "string" || refusedDestination === askTarget) continue;
+        }
         if (stopIsCurrent(await ledger.readDays())) return;
+        const checkpoint = publication(askTarget, askKey);
+        if (!pinnedAsk) await append("mode_hold_ask", { ...checkpoint, state: "attempting" });
+        const readOnly = pinnedAsk?.state === "committed_unattributed";
+        const recoveringUnknown = pinnedAsk?.state === "unknown";
         let unattributed: UnattributedAsk | undefined;
         try {
-          ask = await delivery.openAsk({
+          ask = await askDelivery.openAsk({
             key,
             question: `${message}\n\nShould the proxy resume decide for ${kind} ${location}?`,
             options: [RESUME, KEEP_SHADOW],
+            readOnly,
+            recoverUnknown: true,
             async onCommittedUnattributed(requestKey) {
               unattributed = { state: "committed_unattributed", requestKey };
             },
@@ -158,44 +227,78 @@ export async function reconcileModeHolds({
             },
           });
         } catch (error) {
-          await failures.recordError(failureContext, "mode_hold_ask", error);
-          continue;
-        }
-        if (!ask) {
-          if (unattributed && !savedAsk) {
-            await failures.record(failureContext, "mode_hold_ask", unattributed);
+          if (recoveringUnknown && error instanceof DispatchCreateRefused) {
+            await append("mode_hold_ask", {
+              ...checkpoint,
+              state: "dispatch_refused",
+              refusal_code: error.code,
+            });
+          } else if (!recoveringUnknown && !readOnly) {
+            await failures.recordError(askContext, "mode_hold_ask", error);
           }
           continue;
         }
-        await append("mode_hold_ask", { hold_id: hold.id, ask_id: ask.id, ask_link: ask.link });
-      }
-      if (
-        !localOnly &&
-        config.report_to &&
-        !checkpoints.some((entry) => entry.type === "mode_hold_notice" && entry.state !== "local")
-      ) {
-        if (stopIsCurrent(await ledger.readDays())) return;
-        let notice: { link: string } | undefined;
-        try {
-          notice = await delivery.postReport(
-            key,
-            `${message}\n\n[Answer the mode hold ask](${ask.link}).`
-          );
-        } catch (error) {
-          await failures.recordError(
-            { ...failureContext, item: ask.link },
-            "mode_hold_notice",
-            error
-          );
+        if (!ask) {
+          if (unattributed && !readOnly) {
+            if (!recoveringUnknown) {
+              await failures.recordOutcome(askContext, "mode_hold_ask", unattributed);
+            } else if (unattributed.state === "committed_unattributed") {
+              await append("mode_hold_ask", {
+                ...checkpoint,
+                state: unattributed.state,
+                request_key: unattributed.requestKey,
+              });
+            }
+          }
+          continue;
         }
-        if (notice) await append("mode_hold_notice", { hold_id: hold.id, link: notice.link });
+        await append("mode_hold_ask", { ...checkpoint, ask_id: ask.id, ask_link: ask.link });
+      }
+      const noticeTarget = savedNotice ? pinnedDestination(savedNotice) : askTarget;
+      if (!localOnly && noticeTarget && (!savedNotice || savedNotice.state === "attempting")) {
+        const noticeDelivery = atDestination(noticeTarget);
+        if (noticeDelivery) {
+          if (stopIsCurrent(await ledger.readDays())) return;
+          const noticePublicationKey =
+            typeof savedNotice?.publication_key === "string" ? savedNotice.publication_key : key;
+          const noticeKey = dailyReportKey(noticeTarget, owner, noticePublicationKey);
+          const checkpoint = publication(noticeTarget, noticeKey, noticePublicationKey);
+          if (!savedNotice)
+            await append("mode_hold_notice", { ...checkpoint, state: "attempting" });
+          let notice: { link: string } | undefined;
+          try {
+            notice = await noticeDelivery.postReport(
+              noticePublicationKey,
+              `${message}\n\n[Answer the mode hold ask](${ask.link}).`
+            );
+          } catch (error) {
+            await failures.recordError(
+              {
+                ...askContext,
+                publicationKey: noticePublicationKey,
+                requestKey: noticeKey,
+                askDestination: checkpoint.ask_destination,
+                item: ask.link,
+              },
+              "mode_hold_notice",
+              error
+            );
+          }
+          if (notice) await append("mode_hold_notice", { ...checkpoint, link: notice.link });
+        }
       }
       if (stopIsCurrent(await ledger.readDays())) return;
-      const answer = await delivery.readAsk(ask.id).catch(() => undefined);
+      let answer: ModeHoldAnswer | undefined;
+      try {
+        answer = await askDelivery.readAsk(ask.id);
+      } catch (error) {
+        await failures.recordAnswerReadError({ ...askContext, item: ask.link }, error);
+        continue;
+      }
       if (
         !answer ||
         answer.token !== undefined ||
-        answer.by.toLowerCase() !== config.owner.email.toLowerCase() ||
+        answer.by.toLowerCase() !== owner ||
         answer.selected.length !== 1 ||
         answer.selected[0] !== RESUME
       )

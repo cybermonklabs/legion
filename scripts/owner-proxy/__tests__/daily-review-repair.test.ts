@@ -76,7 +76,8 @@ async function fixture(
     ownerCorrection: ProxyEntry
   ) => Promise<void>,
   project = false,
-  displayOrigin = origin
+  displayOrigin = origin,
+  reviewState: "sent" | "document_sent" = "sent"
 ) {
   const dir = await mkdtemp(join(tmpdir(), "repair-review-"));
   const ledger = openLedger(join(dir, "ledger.md"));
@@ -110,7 +111,7 @@ async function fixture(
       kind: "proxy",
       session,
       actor: `agent:${session}`,
-      state: "sent",
+      state: reviewState,
       document,
       entry_ids: [original.id],
       sections: { "review-block": original.id },
@@ -210,7 +211,7 @@ function source(ledger: Ledger, project: boolean, hasDisplayOrigin: boolean) {
         expect(body.expected_answer_at).toBe(answeredAt);
         expect(body.expected_edited_at).toBe(editedAt);
         expect(String(body.text)).toBe(
-          `Choose green.\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:${key} -->`
+          `Choose green.\n\n<!-- owner-proxy-repair:${key} -->\n\nWritten by the owner's proxy, an agent that acts for the owner.`
         );
         const attempt = (await ledger.readDays()).find((row) => row.id === key);
         if (!attempt) throw new Error("The repair request was not recorded before the write");
@@ -293,6 +294,37 @@ test("reads the confirmed question, replaces it under both preconditions and tel
       "notice",
     ]);
   });
+});
+
+test("repairs a confirmed decide-mode act from a document-only review receipt", async () => {
+  await fixture(
+    async ({ delivery, operations }, ledger, config, act, ownerCorrection) => {
+      const result = await repairDailyReviewAct(config, act, ownerCorrection, ledger, delivery);
+      expect(result).toMatchObject({
+        state: "confirmed",
+        repair: { source_event_id: 89, decision: "Choose green." },
+        notice: { id: noticeID, link: `dispatch://FIX-10/comment/${noticeID}` },
+      });
+      expect(operations).toEqual(["read", "replace", "read", "read-event", "notice"]);
+    },
+    false,
+    origin,
+    "document_sent"
+  );
+});
+
+test("refuses a document-only repair when the owner comment targets a different block", async () => {
+  await fixture(
+    async ({ comment, delivery, operations }, ledger, config, act, ownerCorrection) => {
+      comment.block = "other-block";
+      const result = await repairDailyReviewAct(config, act, ownerCorrection, ledger, delivery);
+      expect(result).toMatchObject({ state: "refused" });
+      expect(operations).toEqual([]);
+    },
+    false,
+    origin,
+    "document_sent"
+  );
 });
 
 test("corrects a project-document question on its native ask, event and comment routes", async () => {
