@@ -314,8 +314,7 @@ func SessionClause(sessionExpr, viewerParam string) string {
 // It compares ids by their bytes (collate "C"). The database's own collation makes each comparison
 // slower, and a roster of thousands of ids makes several for each id and table. The indexes
 // session_projects_session_bytes, agent_sessions_id_bytes and session_reached_projects_session_bytes
-// answer it. Only an id with no other record is looked for in session_owners, so that lookup keeps
-// the collation of session_owners_pair, which it needs: by bytes it would read the table for each id.
+// answer it.
 var RosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
 		select id collate "C" as id from unnest($1::text[]) as roster(id)
@@ -377,7 +376,7 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			when viewer.open_viewer then octet_length(listed.id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
 				and not coalesce(known.unseen, false) and listener.id is null
 				and (coalesce(known.recorded, false) or exists (
-					select 1 from public.session_owners owner where owner.session_id = listed.id collate "default"
+					select 1 from public.session_owners owner where owner.session_id = listed.id
 					offset 0))
 			when known.seen then not viewer.has_private or not known.hidden
 			when known.id is null then listener.id is not null
