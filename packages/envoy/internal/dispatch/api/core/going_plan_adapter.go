@@ -47,7 +47,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+	err := goingrun.WithLeasedPlan(a.storeContext(ctx), a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
 			return 0, err
 		}

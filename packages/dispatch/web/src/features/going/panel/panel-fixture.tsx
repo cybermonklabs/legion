@@ -2,7 +2,7 @@ import { jest, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, StrictMode, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { tick } from "../../../__tests__/fake-clock";
@@ -38,6 +38,10 @@ export interface Shell {
   readonly restore: () => void;
   readonly runs: Map<string, ChangeRun>;
   readonly sent: Sent[];
+  /** While set, a start of a run answers only once this settles, and fails if it rejects. */
+  readonly startHold: { current: Promise<void> | undefined };
+  /** While set, a read of a run answers only once this settles, with the run as it is then. */
+  readonly readHold: { current: Promise<void> | undefined };
   readonly streams: readonly HeldStream[];
   readonly user: UserEvent;
 }
@@ -65,6 +69,9 @@ function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
         <Route element={<Page />} path="*" />
       </Routes>
       <Link to={OTHER_PAGE}>Another page</Link>
+      <button onClick={() => setBarOpen(true)} type="button">
+        Open the bar
+      </button>
       <SearchPalette
         onClose={() => {
           setBarOpen(false);
@@ -81,24 +88,32 @@ export function openShell({
   asks = true,
   canChange = true,
   path = PAGE,
+  strict = false,
 }: {
   readonly asks?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
+  /** Renders the page in React's StrictMode, which mounts each effect twice. */
+  readonly strict?: boolean;
 } = {}): Shell {
   const runs = new Map<string, ChangeRun>();
   const sent: Sent[] = [];
+  const startHold: { current: Promise<void> | undefined } = { current: undefined };
+  const readHold: { current: Promise<void> | undefined } = { current: undefined };
   const answer = (method: string, path: string, body: unknown): unknown => {
     if (method === "POST" && path === "/api/v2/going-runs") {
-      const id = `run-${runs.size + 1}`;
-      const made = changeRun({
-        id,
-        issues: ["DEMO-7", "DEMO-10"],
-        line: "ask",
-        words: wordsOf(body),
-      });
-      runs.set(id, made);
-      return made;
+      const make = () => {
+        const id = `run-${runs.size + 1}`;
+        const made = changeRun({
+          id,
+          issues: ["DEMO-7", "DEMO-10"],
+          line: "ask",
+          words: wordsOf(body),
+        });
+        runs.set(id, made);
+        return made;
+      };
+      return startHold.current === undefined ? make() : startHold.current.then(make);
     }
     const stopped = /^\/api\/v2\/going-runs\/([^/]+)\/state$/u.exec(path)?.[1];
     const run = stopped === undefined ? undefined : runs.get(stopped);
@@ -141,10 +156,13 @@ export function openShell({
       ...rest: unknown[]
     ) => {
       if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
-      const run = runs.get(params.id ?? "");
-      return run === undefined
-        ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
-        : Promise.resolve(structuredClone(run));
+      const read = () => {
+        const run = runs.get(params.id ?? "");
+        return run === undefined
+          ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+          : Promise.resolve(structuredClone(run));
+      };
+      return readHold.current === undefined ? read() : readHold.current.then(read);
     }) as typeof api.get),
   ];
   const held = holdStreams();
@@ -156,7 +174,7 @@ export function openShell({
     login: ASKER,
   });
   const onBarClose = jest.fn(() => {});
-  const view = render(
+  const page = (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
@@ -165,6 +183,7 @@ export function openShell({
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(strict ? <StrictMode>{page}</StrictMode> : page);
   return {
     onBarClose,
     restore: () => {
@@ -175,8 +194,10 @@ export function openShell({
       resetPanel();
       resetKeptRun();
     },
+    readHold,
     runs,
     sent,
+    startHold,
     streams: held.reads,
     user: userOnFakeClock(),
   };
@@ -219,6 +240,26 @@ export async function give(shell: Shell, run: string, name: string, data: unknow
   await act(async () =>
     stream.give(`id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`)
   );
+  await flush();
+}
+
+/** Gives frames in one read of the stream, as a server's flush can carry them. */
+export async function giveTogether(
+  shell: Shell,
+  run: string,
+  frames: readonly (readonly [string, unknown])[]
+): Promise<void> {
+  const stream = shell.streams
+    .filter((one) => one.path === `/api/v2/going-runs/${run}/events`)
+    .at(-1);
+  if (stream === undefined) throw new Error(`no stream reads ${run}`);
+  const text = frames
+    .map(([name, data]) => {
+      eventId += 1;
+      return `id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+    })
+    .join("");
+  await act(async () => stream.give(text));
   await flush();
 }
 

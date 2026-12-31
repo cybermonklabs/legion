@@ -1,0 +1,5 @@
+kind: Changed
+body: 'Command bar: the side panel and the bar show a run''s answer as Dispatch writes it, not only when the run ends. Words that Dispatch takes back leave the run, and the answer that replaces them says "Dispatch replaced the first answer."'
+time: 2026-12-30T09:42:50.000000Z
+custom:
+  Issue: INFRA-1588

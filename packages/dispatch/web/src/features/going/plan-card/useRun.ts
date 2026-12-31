@@ -42,10 +42,15 @@ export interface RunLocal {
   readonly approved: ChangePlan | undefined;
   readonly blocks: readonly GoingBlockData[];
   readonly busy: RunBusy | undefined;
+  /** When the page read the run's end event, after which no more words come. */
+  readonly endReadAt: number | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
+  readonly painted: boolean;
+  readonly replaced: boolean;
   readonly reply: string | undefined;
   readonly steps: readonly string[];
+  readonly streamed: string;
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
 }
@@ -56,10 +61,14 @@ function freshLocal(id: string | undefined): RunLocal {
     approved: undefined,
     blocks: [],
     busy: undefined,
+    endReadAt: undefined,
     id,
     note: undefined,
+    painted: false,
+    replaced: false,
     reply: undefined,
     steps: [],
+    streamed: "",
     stuck: undefined,
     undo: undefined,
   };
@@ -272,6 +281,8 @@ export interface Run extends Phase {
   readonly lost: string | undefined;
   readonly reading: boolean;
   readonly notKept: readonly NotKept[];
+  /** Says that words of the answer were painted, so that words taken back after it were seen. */
+  readonly notePainted: () => void;
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
@@ -375,16 +386,26 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
           case "call":
             update((current) => ({ steps: [...current.steps, event.label] }));
             return;
+          case "text":
+            update((current) => ({ streamed: current.streamed + event.text }));
+            return;
+          case "replace":
+            update((current) => ({
+              answer: undefined,
+              blocks: event.blocks ? [] : current.blocks,
+              replaced: current.replaced || current.painted,
+              reply: undefined,
+              streamed: "",
+            }));
+            return;
           case "reply":
             update(() => (event.beforePlan ? { answer: event.text } : { reply: event.text }));
             return;
           case "block":
             update((current) => ({ blocks: [...current.blocks, event.block] }));
             return;
-          case "replace":
-            if (event.blocks) update(() => ({ blocks: [] }));
-            return;
           case "end":
+            update(() => ({ endReadAt: performance.now() }));
             reread();
             return;
           default:
@@ -599,6 +620,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     local,
     lost,
     notKept: fits ? choices.notKept : NOTHING_LOST,
+    notePainted: () => {
+      if (id === undefined) return;
+      setLocal((current) =>
+        current.id !== id || current.painted ? current : { ...current, painted: true }
+      );
+    },
     patch: (change) => {
       if (id !== undefined) patchOf(id, change);
     },

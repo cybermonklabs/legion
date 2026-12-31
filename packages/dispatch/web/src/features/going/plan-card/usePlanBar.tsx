@@ -26,6 +26,7 @@ import {
   rowsAnew,
 } from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
+<<<<<<< HEAD
 import { type Asked, heardOf, NO_FACTS, runOf, type TurnFacts } from "./plan-turns";
 import {
   APPROVAL_KEPT,
@@ -35,6 +36,10 @@ import {
   resultWords,
   undoneWords,
 } from "./result-words";
+||||||| 0f082853bd38
+=======
+import { type PressTiming, passTiming, pressTiming, RunTiming, takeTiming } from "./RunTiming";
+>>>>>>> origin/INFRA-1588/speed
 import {
   type ChangePlan,
   type RunPlace,
@@ -153,8 +158,13 @@ interface Ticket {
   readonly continues: string | undefined;
   readonly key: string;
   readonly line: RunLine;
+<<<<<<< HEAD
   readonly said: readonly string[];
   stopLost?: boolean;
+||||||| 0f082853bd38
+=======
+  readonly press: PressTiming | undefined;
+>>>>>>> origin/INFRA-1588/speed
   readonly typed: string;
   readonly waits: Ticket | undefined;
   readonly words: string;
@@ -194,8 +204,15 @@ interface Start {
   readonly key?: string;
   readonly lostPlan?: boolean;
   readonly line: RunLine;
+<<<<<<< HEAD
   readonly place?: RunPlace;
   readonly said?: readonly string[];
+||||||| 0f082853bd38
+  readonly turns: readonly string[];
+=======
+  readonly press?: PressTiming;
+  readonly turns: readonly string[];
+>>>>>>> origin/INFRA-1588/speed
   readonly typed: string;
   readonly words: string;
 }
@@ -297,7 +314,13 @@ function statusOf(
     case "rejected":
       return "Nothing changed";
     case "question":
+<<<<<<< HEAD
       return reply ?? local.answer ?? "";
+||||||| 0f082853bd38
+      return local.reply ?? "";
+=======
+      return local.reply ?? local.answer ?? "";
+>>>>>>> origin/INFRA-1588/speed
     case "failure":
       return failure ?? "";
   }
@@ -576,11 +599,16 @@ export function restingModel(
     edit: live.edit,
     edits: live.edits,
     ended: live.ended,
+<<<<<<< HEAD
     enter: live.approve,
     enterApproves:
       live.readable &&
       local.busy === undefined &&
       approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
+||||||| 0f082853bd38
+=======
+    endReadAt: local.endReadAt,
+>>>>>>> origin/INFRA-1588/speed
     failure: undefined,
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
@@ -593,6 +621,7 @@ export function restingModel(
     reading: live.reading,
     reject: live.reject,
     answer: local.answer,
+<<<<<<< HEAD
     blocks: local.blocks,
     reply: live.reply,
     spoken:
@@ -600,7 +629,19 @@ export function restingModel(
         ? ""
         : statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
     status: statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
+||||||| 0f082853bd38
+    reply: local.reply,
+    spoken: local.undo === undefined ? "" : statusOf(live.phase, plan, local, undefined),
+    status: statusOf(live.phase, plan, local, undefined),
+=======
+    notePainted: live.notePainted,
+    replaced: local.replaced,
+    reply: local.reply,
+    spoken: local.undo === undefined ? "" : statusOf(live.phase, plan, local, undefined),
+    status: statusOf(live.phase, plan, local, undefined),
+>>>>>>> origin/INFRA-1588/speed
     steps: local.steps,
+    streamed: local.streamed,
     ticks: live.ticks,
     toBox,
     toggle: live.toggle,
@@ -684,6 +725,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const undoOpen = undoOpenOf(live);
   const settled = run !== undefined && runEnded(run.state);
   const toBox = () => input.inputRef.current?.focus();
+<<<<<<< HEAD
   const note = (card: Card, change: (now: TurnFacts) => TurnFacts) => {
     card.facts = change(card.facts);
     if (cardNow.current === card) setFacts(card.facts);
@@ -713,6 +755,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       }
     );
   };
+||||||| 0f082853bd38
+=======
+  // The press of a follow-up while the earlier run stops, which no view shows yet.
+  const waiting = useRef<PressTiming | undefined>(undefined);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      waiting.current?.end("abandoned");
+    };
+  }, []);
+>>>>>>> origin/INFRA-1588/speed
 
   useEffect(() => {
     mounted.current = true;
@@ -868,11 +923,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     key = newSendKey(),
     line,
     lostPlan = false,
+<<<<<<< HEAD
     place = input.place,
     said,
+||||||| 0f082853bd38
+    turns,
+=======
+    press = pressTiming(line, performance.now()),
+    turns,
+>>>>>>> origin/INFRA-1588/speed
     typed,
     words,
   }: Start) => {
+<<<<<<< HEAD
     const named = () => (from === undefined ? continues : sentBy(from));
     const direct = after === undefined ? named() : continues;
     const card = cardNow.current;
@@ -892,6 +955,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       waits: after === undefined ? undefined : from,
       words,
     };
+||||||| 0f082853bd38
+    const ticket: Ticket = { cancelled: false, continues, key, line, typed, words };
+    const nothingCarried = (held: string | undefined) => held === undefined && turns.length > 1;
+=======
+    const ticket: Ticket = { cancelled: false, continues, key, line, press, typed, words };
+    const nothingCarried = (held: string | undefined) => held === undefined && turns.length > 1;
+>>>>>>> origin/INFRA-1588/speed
     setShown({
       choices,
       earlier,
@@ -1007,8 +1077,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             earlier,
             line,
             lostPlan,
+<<<<<<< HEAD
             place,
             said: ticket.said,
+||||||| 0f082853bd38
+            turns: [words],
+=======
+            press,
+            turns: [words],
+>>>>>>> origin/INFRA-1588/speed
             typed,
             words,
           });
@@ -1037,6 +1114,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const ending = shown.id;
     const was = phase;
     const { earlier, ticket } = shown;
+<<<<<<< HEAD
     ticket.moved = true;
     ticket.waiting = request.back;
     void live.endBeforeNext().then((ended) => {
@@ -1045,6 +1123,21 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         if (!mounted.current || ticket.cancelled) return;
         ticket.held = false;
         ticket.moved = false;
+||||||| 0f082853bd38
+    void live.endBeforeNext().then((done: boolean) => {
+      if (!done) {
+=======
+    const press = request.press ?? pressTiming(request.line, performance.now());
+    waiting.current = press;
+    void live.endBeforeNext().then((done: boolean) => {
+      if (waiting.current === press) waiting.current = undefined;
+      if (ticket.cancelled || !mounted.current) {
+        press.end("abandoned");
+        return;
+      }
+      if (!done) {
+        press.end("failed");
+>>>>>>> origin/INFRA-1588/speed
         onRefused();
         return;
       }
@@ -1054,6 +1147,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ...request,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
         lostPlan: was === "review",
+        press,
         typed: ticket.typed,
       });
     });
@@ -1100,8 +1194,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const leave = (keep = false) => {
     if (shown === undefined) return;
+<<<<<<< HEAD
     const { ticket } = shown;
     ticket.cancelled = true;
+||||||| 0f082853bd38
+    shown.ticket.cancelled = true;
+=======
+    shown.ticket.cancelled = true;
+    waiting.current?.end("abandoned");
+>>>>>>> origin/INFRA-1588/speed
     if (shown.id !== undefined) {
       const line = keep ? undefined : keptRun(shown.id);
       if (line !== undefined) forgetRun(line.id);
@@ -1148,8 +1249,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         held: false,
         key: newSendKey(),
         line: "do",
+<<<<<<< HEAD
         moved: false,
         said: [],
+||||||| 0f082853bd38
+=======
+        press: takeTiming(kept.id),
+>>>>>>> origin/INFRA-1588/speed
         typed: kept.typed,
         waits: undefined,
         words: "",
@@ -1407,11 +1513,16 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     edit: live.edit,
     edits: live.edits,
     ended,
+<<<<<<< HEAD
     enter: enterOnPlan,
     enterApproves:
       !typedWords &&
       onPlan?.act === "approve" &&
       (focus === "box" || focus === "tick" || focus === "approve"),
+||||||| 0f082853bd38
+=======
+    endReadAt: local.endReadAt,
+>>>>>>> origin/INFRA-1588/speed
     failure: shownFailure,
     hint: waits
       ? phase === "landing"
@@ -1446,6 +1557,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     reading: live.reading,
     reject,
     answer: local.answer,
+<<<<<<< HEAD
     blocks: local.blocks,
     reply: live.reply,
     status: statusOf(shownPhase, plan, local, {
@@ -1456,7 +1568,17 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       undo: live.undo,
       waits: kept,
     }),
+||||||| 0f082853bd38
+    reply: local.reply,
+    status: statusOf(shownPhase, plan, local, shownFailure?.text, notKept, live.changed.size > 0),
+=======
+    notePainted: live.notePainted,
+    replaced: local.replaced,
+    reply: local.reply,
+    status: statusOf(shownPhase, plan, local, shownFailure?.text, notKept, live.changed.size > 0),
+>>>>>>> origin/INFRA-1588/speed
     steps: local.steps,
+    streamed: local.streamed,
     ticks: live.ticks,
     toBox,
     toggle: live.toggle,
@@ -1508,6 +1630,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               place: shown.place,
               typed: ticket.typed,
             };
+            if (ticket.press !== undefined) passTiming(id, ticket.press);
             setShown(undefined);
             setDraft("");
             return { ...given, draft, facts: cardNow.current.facts };
@@ -1517,8 +1640,32 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     lead: undefined,
     marked: false,
     onKeyDown,
+<<<<<<< HEAD
     place: shown.place,
     stop: working && startFailed === undefined ? stopWorking : undefined,
     view: { children: earlier.length === 0 ? undefined : earlier, model, viewRef },
+||||||| 0f082853bd38
+    stop:
+      working && startFailed === undefined
+        ? () => (id === undefined ? stopBeforeItStarts() : live.stop())
+        : undefined,
+    view: (
+      <RunView model={model} viewRef={viewRef}>
+        {earlier.length === 0 ? undefined : earlier}
+      </RunView>
+    ),
+=======
+    stop:
+      working && startFailed === undefined
+        ? () => (id === undefined ? stopBeforeItStarts() : live.stop())
+        : undefined,
+    view: (
+      <RunTiming model={model} press={ticket.press}>
+        <RunView model={model} viewRef={viewRef}>
+          {earlier.length === 0 ? undefined : earlier}
+        </RunView>
+      </RunTiming>
+    ),
+>>>>>>> origin/INFRA-1588/speed
   };
 }

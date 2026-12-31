@@ -26,6 +26,14 @@ import {
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { askOpenRun } from "../open-ask";
+import {
+  dropTiming,
+  type PressTiming,
+  passOf,
+  passTiming,
+  pressTiming,
+  type TimingPass,
+} from "../plan-card/RunTiming";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
@@ -128,14 +136,32 @@ function PanelBody({
     taken.current = taking.key;
     setFailed(undefined);
     setRetry(undefined);
+    const wanted = () => panelState().taking?.key === taking.key;
     if (taking.kind === "run") {
+      const { id } = taking.run;
+      const pass = passOf(id);
+      // Closing the panel, or another request in it, ends the press passed with a run it has not
+      // opened. A run it opened took that hand-over already, so the drop does nothing then.
+      const stop = subscribePanel(() => {
+        if (wanted()) return;
+        stop();
+        if (pass !== undefined) dropTiming(id, pass);
+      });
       keepRun(taking.run);
-      askOpenRun(taking.run.id);
+      askOpenRun(id);
       return;
     }
     if (login === undefined) return;
     setLevel?.(taking.level);
-    const ask = (key: string) => {
+    const ask = (key: string, press: PressTiming) => {
+      let passed: { readonly id: string; readonly pass: TimingPass } | undefined;
+      // Closing the panel, or another request in it, ends the press of a run it has not opened.
+      const stop = subscribePanel(() => {
+        if (wanted()) return;
+        stop();
+        if (passed === undefined) press.end("abandoned");
+        else dropTiming(passed.id, passed.pass);
+      });
       startChangeRun(
         {
           context: taking.place.context,
@@ -148,6 +174,7 @@ function PanelBody({
         login
       ).then(
         (made) => {
+          if (wanted()) passed = { id: made.id, pass: passTiming(made.id, press) };
           const kept: KeptRun = {
             draft: "",
             id: made.id,
@@ -159,16 +186,17 @@ function PanelBody({
           askOpenRun(made.id);
         },
         (error: unknown) => {
+          press.end("failed");
           setFailed(errorWords(error, START_FAILED));
           setRetry(() => () => {
             setFailed(undefined);
             setRetry(undefined);
-            ask(newSendKey());
+            ask(newSendKey(), pressTiming(taking.line, performance.now()));
           });
         }
       );
     };
-    ask(newSendKey());
+    ask(newSendKey(), pressTiming(taking.line, taking.pressedAt));
   }, [login, setLevel, taking]);
 
   const wide = state.width === "wide";
@@ -181,7 +209,13 @@ function PanelBody({
     const words = firstDraft.trim();
     if (words === "") return;
     setFirstDraft("");
-    askInPanel({ level: changeBar.controls?.level, line: "do", place: scope.place, words });
+    askInPanel({
+      level: changeBar.controls?.level,
+      line: "do",
+      place: scope.place,
+      pressedAt: performance.now(),
+      words,
+    });
   };
   const enterHint =
     box?.hint.enter === false ? (

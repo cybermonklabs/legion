@@ -71,6 +71,7 @@ export type RunEvent =
   | { readonly kind: "reply"; readonly text: string; readonly beforePlan: boolean }
   | { readonly kind: "block"; readonly block: GoingBlockData }
   | { readonly kind: "replace"; readonly blocks: boolean }
+  | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "plan" }
   | { readonly kind: "row" }
   | { readonly kind: "end"; readonly reason: string; readonly state: string };
@@ -244,6 +245,8 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
         blocks: typeof data === "object" && data !== null && Reflect.get(data, "blocks") === true,
         kind: "replace",
       };
+    case "text":
+      return { kind: "text", text: textOf(data, "text") };
     case "plan":
       return { kind: "plan" };
     case "row":

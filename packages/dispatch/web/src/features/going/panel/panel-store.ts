@@ -12,6 +12,7 @@ export interface PanelAsk {
   readonly level: RunLevel;
   readonly line: RunLine;
   readonly place: RunPlace;
+  readonly pressedAt: number;
   readonly words: string;
 }
 
@@ -58,17 +59,19 @@ export function askInPanel({
   level = "standard",
   line,
   place,
+  pressedAt,
   words,
 }: {
   readonly level?: RunLevel | undefined;
   readonly line: RunLine;
   readonly place: RunPlace;
+  readonly pressedAt: number;
   readonly words: string;
 }): void {
   told({
     ...state,
     open: true,
-    taking: { key: newSendKey(), kind: "ask", level, line, place, words },
+    taking: { key: newSendKey(), kind: "ask", level, line, place, pressedAt, words },
   });
 }
 

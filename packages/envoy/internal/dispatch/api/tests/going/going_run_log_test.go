@@ -40,3 +40,18 @@ func TestTheBarsOwnReadsAreLoggedAsThePersonTheyAreMadeFor(t *testing.T) {
 		t.Errorf("the search of the bar is recorded as %s (%v), want the answerer's for bob", got, err)
 	}
 }
+
+func TestAChangesFirstPlanLogsOneBarPlanRecord(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Logger: logger, BuildCommit: "3482759d"})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Dock timetable")
+	id, _ := w.ParkProposal(t, "Rename the dock timetable", apitest.E4Rename(t, issue, "Published timetable"))
+	got := apitest.AwaitRunRecord(t, logged, id)
+	if got["aid"] != "bar-plan" || got["outcome"] != "waiting" || got["build"] != "3482759d" {
+		t.Fatalf("the run's record is %v, want one bar-plan record, waiting, on build 3482759d", got)
+	}
+	if records := apitest.RunRecords(t, logged, "bar-plan"); len(records) != 1 {
+		t.Fatalf("the run logged %d bar-plan records, want 1: %v", len(records), records)
+	}
+}

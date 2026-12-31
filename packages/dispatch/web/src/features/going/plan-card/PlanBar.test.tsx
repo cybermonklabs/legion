@@ -4,7 +4,11 @@ import { screen, within } from "@testing-library/react";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
+import * as rum from "../../../lib/rum";
+import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { markdownWorkerThreshold } from "../../refs/markdown-worker-threshold";
+import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
 import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
 import {
@@ -17,6 +21,7 @@ import {
   flush,
   focusOn,
   give,
+  giveTogether,
   message,
   openBar,
   PAGE,
@@ -36,7 +41,7 @@ import {
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
-import type { PlanRow } from "./run-api";
+import type { ChangeRun, PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -693,6 +698,501 @@ test("a question shows its sentence under the words, and the answer continues th
     expect(runView().textContent).toContain("Working…");
   } finally {
     bar.restore();
+  }
+});
+
+test("an answer shows as it streams, while the run still works", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    expect(runView().querySelector("[data-plan-answer]")).toBeNull();
+    await give(bar, "run-1", "text", { text: "The parser waits " });
+    await give(bar, "run-1", "text", { text: "for the lexer." });
+    expect(runView().querySelector("[data-plan-answer]")?.textContent).toBe(
+      "The parser waits for the lexer."
+    );
+    expect(runView().querySelector("[data-plan-working]")).not.toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words the check takes back leave the run, and the answer that replaces them says so", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "The parser waits for the printer." });
+    await give(bar, "run-1", "replace", {});
+    expect(runView().querySelector("[data-plan-answer]")).toBeNull();
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    expect(runView().textContent).not.toContain("printer");
+    expect(runView().querySelector("[data-plan-answer]")?.textContent).toBe(
+      "The parser waits for the lexer."
+    );
+    expect(runView().querySelector("[data-plan-replaced]")?.textContent).toBe(
+      "Dispatch replaced the first answer."
+    );
+    await give(bar, "run-1", "reply", { text: "The parser waits for the lexer." });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().querySelector("[data-plan-working]")).toBeNull();
+    expect(runView().querySelectorAll("[data-plan-answer]")).toHaveLength(1);
+    expect(runView().querySelectorAll("[data-plan-replaced]")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words taken back in the read that brought them never showed, so the answer says nothing was replaced", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await giveTogether(bar, "run-1", [
+      ["text", { text: "The parser waits for the printer." }],
+      ["replace", {}],
+    ]);
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    expect(runView().querySelector("[data-plan-answer]")?.textContent).toBe(
+      "The parser waits for the lexer."
+    );
+    expect(runView().querySelector("[data-plan-replaced]")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("blank words taken back showed nothing, so the answer says nothing was replaced", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "\n\n" });
+    await give(bar, "run-1", "replace", {});
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    expect(runView().querySelector("[data-plan-answer]")?.textContent).toBe(
+      "The parser waits for the lexer."
+    );
+    expect(runView().querySelector("[data-plan-replaced]")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words shown as raw text while the parser works, then taken back, say Dispatch replaced them", async () => {
+  const worker = installFakeParseWorker();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const long = `The parser waits for the printer.\n\n${"- x\n".repeat(Math.ceil(markdownWorkerThreshold / 4) + 50)}`;
+    await give(bar, "run-1", "text", { text: long });
+    await worker.waitForRequests(1);
+    expect(runView().textContent).toContain("The parser waits for the printer.");
+    await give(bar, "run-1", "replace", {});
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    expect(runView().querySelector("[data-plan-replaced]")?.textContent).toBe(
+      "Dispatch replaced the first answer."
+    );
+  } finally {
+    bar.restore();
+    restoreParseWorker();
+  }
+});
+
+test("a replaced answer that the planner's question follows says once that Dispatch replaced it", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "The parser waits for the printer." });
+    await give(bar, "run-1", "replace", {});
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    await give(bar, "run-1", "reply", {
+      text: "The parser waits for the lexer.",
+      // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+      then: "plan",
+    });
+    await give(bar, "run-1", "reply", { text: "Which issue do you mean?" });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().querySelectorAll("[data-plan-answer]")).toHaveLength(2);
+    expect(runView().querySelectorAll("[data-plan-replaced]")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an answer whose source the person lost leaves the run, streamed or whole", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    await give(bar, "run-1", "reply", {
+      text: "The parser waits for the lexer.",
+      // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+      then: "plan",
+    });
+    expect(runView().textContent).toContain("lexer");
+    await give(bar, "run-1", "replace", { blocks: true });
+    await give(bar, "run-1", "reply", {
+      text: "You can no longer see something this answer was made from.",
+    });
+    expect(runView().textContent).not.toContain("lexer");
+    expect(runView().querySelector("[data-plan-answer]")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+function watchRunTiming() {
+  const clock = { now: 1_000 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  return {
+    clock,
+    marks: () =>
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context),
+    restore: () => {
+      now.mockRestore();
+      mark.mockRestore();
+    },
+  };
+}
+
+test("a change request sends one bar-plan action, timed from the press to its first plan row", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 1_900;
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    expect(planRowElement(0)).toBeTruthy();
+    expect(watch.marks()).toEqual([
+      { aid: "bar-plan", first_word_ms: 900, outcome: "shown", whole_ms: 900 },
+    ]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a plan with no rows is not a shown plan, so it sends no bar-plan time", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    watch.clock.now = 1_900;
+    await showPlan(bar, changePlan([]));
+    await tick(700, 100);
+    expect(watch.marks()).toEqual([]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request the bar answers with words sends one bar-plan action, answered, with no time", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "call", { label: "Read DEMO-15" });
+    await give(bar, "run-1", "text", { text: "DEMO-15 is P2 already." });
+    await give(bar, "run-1", "reply", { text: "DEMO-15 is P2 already." });
+    expect(watch.marks()).toEqual([]);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "answered" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request whose run cannot start sends one bar-plan action, failed", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  bar.answers.set("POST /api/v2/going-runs", () =>
+    Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the database is away" }))
+  );
+  try {
+    await startRun(bar);
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "failed" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request left before its run starts sends one bar-plan action, abandoned", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  const make = bar.answers.get("POST /api/v2/going-runs");
+  let release = () => {};
+  bar.answers.set(
+    "POST /api/v2/going-runs",
+    (body) =>
+      new Promise((resolve) => {
+        release = () => resolve(make?.(body));
+      })
+  );
+  try {
+    await startRun(bar);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    release();
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "abandoned" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a follow-up is timed from its press, through the earlier change's end and a new start of the conversation", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  const make = bar.answers.get("POST /api/v2/going-runs");
+  let first = true;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    const continues =
+      typeof body === "object" && body !== null ? Reflect.get(body, "continues") : undefined;
+    if (continues !== undefined && !first) {
+      throw new ApiError(409, {
+        code: "GOING_RUN_NOT_LATEST",
+        error: "continue the conversation from its newest run",
+      });
+    }
+    first = false;
+    return make?.(body);
+  });
+  let release = () => {};
+  bar.answers.set(
+    "PUT /api/v2/going-runs/run-1/state",
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve({ ...runOf(bar, "run-1"), state: "stopped" });
+      })
+  );
+  try {
+    await startRun(bar);
+    watch.clock.now = 1_900;
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    watch.clock.now = 5_000;
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    watch.clock.now = 5_600;
+    release();
+    await flush();
+    watch.clock.now = 6_500;
+    await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
+    expect(watch.marks()).toEqual([
+      { aid: "bar-plan", first_word_ms: 900, outcome: "shown", whole_ms: 900 },
+      { aid: "bar-plan", first_word_ms: 1_500, outcome: "shown", whole_ms: 1_500 },
+    ]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a follow-up refused because the earlier change would not end sends one bar-plan action, failed", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/state", () =>
+    Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the database is away" }))
+  );
+  try {
+    await startRun(bar);
+    watch.clock.now = 1_900;
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(watch.marks()).toEqual([
+      { aid: "bar-plan", first_word_ms: 900, outcome: "shown", whole_ms: 900 },
+      { aid: "bar-plan", outcome: "failed" },
+    ]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+function holdEarlierStop(bar: ReturnType<typeof openBar>) {
+  const held = Promise.withResolvers<ChangeRun>();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/state", () => held.promise);
+  return {
+    refuse: () =>
+      held.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the database is away" })),
+    release: () => {
+      const run = bar.runs.get("run-1");
+      if (run !== undefined) held.resolve({ ...run, state: "stopped" });
+    },
+  };
+}
+
+async function followUpWhileHeld(
+  bar: ReturnType<typeof openBar>,
+  watch: ReturnType<typeof watchRunTiming>
+) {
+  await startRun(bar);
+  watch.clock.now = 1_900;
+  await showPlan(bar, changePlan(threeRows));
+  await tick(700, 100);
+  await typeWords(bar, "and DEMO-16 too");
+  await bar.user.keyboard("{Enter}");
+  await flush();
+}
+
+const FIRST_PLAN_SHOWN = {
+  aid: "bar-plan",
+  first_word_ms: 900,
+  outcome: "shown",
+  whole_ms: 900,
+} as const;
+
+test("a follow-up whose bar closes while the earlier change stops ends abandoned, and the stop's end starts nothing", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  const stop = holdEarlierStop(bar);
+  try {
+    await followUpWhileHeld(bar, watch);
+    expect(watch.marks()).toEqual([FIRST_PLAN_SHOWN]);
+    bar.reopen();
+    await flush();
+    const marks = [FIRST_PLAN_SHOWN, { aid: "bar-plan", outcome: "abandoned" } as const];
+    expect(watch.marks()).toEqual(marks);
+    stop.release();
+    await flush();
+    expect(watch.marks()).toEqual(marks);
+    expect(runsStarted(bar)).toHaveLength(1);
+  } finally {
+    stop.release();
+    bar.restore();
+    watch.restore();
+  }
+});
+
+for (const [ending, after] of [
+  ["release", "a stop that ends after it starts nothing"],
+  ["refuse", "a stop that fails after it marks nothing"],
+] as const) {
+  test(`a follow-up left with Escape while the earlier change stops ends abandoned, and ${after}`, async () => {
+    const watch = watchRunTiming();
+    const bar = openBar();
+    const stop = holdEarlierStop(bar);
+    try {
+      await startRun(bar);
+      await typeWords(bar, "and DEMO-16 too");
+      await bar.user.keyboard("{Enter}");
+      await flush();
+      await bar.user.keyboard("{Escape}");
+      await flush();
+      const left = { aid: "bar-plan", outcome: "abandoned" } as const;
+      expect(watch.marks()).toEqual([left, left]);
+      stop[ending]();
+      await flush();
+      expect(watch.marks()).toEqual([left, left]);
+      expect(runsStarted(bar)).toHaveLength(1);
+    } finally {
+      stop.release();
+      bar.restore();
+      watch.restore();
+    }
+  });
+}
+
+test("a change request stopped with its Stop before the server names the run sends one bar-plan action, stopped", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    return starts(body);
+  });
+  try {
+    await startRun(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "stopped" }]);
+    held.resolve();
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "stopped" }]);
+  } finally {
+    held.resolve();
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request answered with words before a plan that never comes sends one bar-plan action, answered, when its run ends", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", {
+      text: "Two are open.",
+      // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+      then: "plan",
+    });
+    expect(runView().textContent).toContain("Two are open.");
+    expect(watch.marks()).toEqual([]);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "answered" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request that fails before its plan sends one bar-plan action, failed, with no time", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "failed", stop_reason: "CALL_FAILED" });
+    await give(bar, "run-1", "end", { offers: [], reason: "CALL_FAILED", state: "failed" });
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "failed" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request the person stopped sends one bar-plan action, stopped, with no time", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "stopped", stop_reason: "STOPPED" });
+    await give(bar, "run-1", "end", { offers: [], reason: "STOPPED", state: "stopped" });
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "stopped" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request left with Escape before its plan sends one bar-plan action, abandoned", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "abandoned" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
   }
 });
 

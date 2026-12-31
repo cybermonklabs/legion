@@ -434,6 +434,64 @@ func TestAParkedPlanCountsWhatItsTurnSpent(t *testing.T) {
 	}
 }
 
+func TestARunsFirstPlanLogsOneBarPlanRecord(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	for _, tc := range []struct {
+		name    string
+		earlier string
+		refused error
+		want    bool
+	}{
+		{"first plan", "", nil, true},
+		{"a later plan", "($1, 1, 'rejected', 1, 's', 'v', '{}')", nil, false},
+		{"a first plan whose grant fails its recheck", "", errors.New("the grant is gone"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records bytes.Buffer
+			ctx := WithRecordLogger(t.Context(), slog.New(slog.NewJSONHandler(&records, nil)), "3482759d")
+			name := strings.ReplaceAll(tc.name, " ", "-")
+			run := createTestRun(t, pool, name)
+			claimed := claimTestRun(t, pool, "planner-"+name, run.ID)
+			if tc.earlier != "" {
+				execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values `+tc.earlier, run.ID)
+			}
+			execTest(t, pool, `update going_runs set created_at = now() - interval '5 seconds' where id = $1`, run.ID)
+			keep := func(tx pgx.Tx) (int, error) {
+				var plan int
+				err := tx.QueryRow(ctx, `insert into going_plans (run_id, plan, state, step, summary, version, proposal)
+					select $1::uuid, coalesce(max(plan), 0) + 1, 'waiting', 2, 's', 'v', '{}' from going_plans where run_id = $1::uuid
+					returning plan`, run.ID).Scan(&plan)
+				return plan, err
+			}
+			confirm := func(pgx.Tx) error { return tc.refused }
+			if err := WithLeasedPlan(ctx, pool, run.ID, claimed.LeaseToken, keep, confirm); !errors.Is(err, tc.refused) {
+				t.Fatalf("WithLeasedPlan returned %v, want %v", err, tc.refused)
+			}
+			if !tc.want {
+				if records.Len() != 0 {
+					t.Fatalf("%s logged a record: %s", tc.name, &records)
+				}
+				return
+			}
+			lines := strings.Split(strings.TrimSpace(records.String()), "\n")
+			var fields map[string]any
+			if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &fields) != nil {
+				t.Fatalf("want one structured record, got %s", &records)
+			}
+			for key, want := range map[string]any{"aid": "bar-plan", "run": run.ID, "build": "3482759d", "outcome": "waiting"} {
+				if got := fields[key]; got != want {
+					t.Errorf("%s = %v, want %v", key, got, want)
+				}
+			}
+			first, _ := fields["first_text_ms"].(float64)
+			if first < 5000 || first > 60000 || fields["whole_ms"] != first {
+				t.Errorf("first_text_ms = %v and whole_ms = %v, want both the time from the run's start, 5 s ago, to its plan frame", first, fields["whole_ms"])
+			}
+		})
+	}
+}
+
 func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
