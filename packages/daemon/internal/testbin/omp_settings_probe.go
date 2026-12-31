@@ -17,10 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The value of retry.maxRetries in each of the probe's settings files.
+// The value of retry.maxRetries in each of the probe's settings files, and that of async.maxJobs,
+// which only the operator's file sets.
 const (
 	OperatorMaxRetries = 11
 	RoleMaxRetries     = 12
+	operatorMaxJobs    = 7
 )
 
 // OMPSettingsProbe runs a real worker shim against a test daemon connection.
@@ -54,13 +56,19 @@ func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...st
 		Legion: legion, Addr: "unix://" + socket, Dir: dir, listener: listener,
 		Script: filepath.Join(dir, "probe"), Operator: filepath.Join(dir, "operator.yml"), Role: filepath.Join(dir, "role.yml"),
 	}
-	for file, retries := range map[string]int{p.Operator: OperatorMaxRetries, p.Role: RoleMaxRetries} {
-		if err := os.WriteFile(file, fmt.Appendf(nil, "retry:\n  maxRetries: %d\n", retries), 0o600); err != nil {
+	for file, content := range map[string]string{
+		p.Operator: fmt.Sprintf("retry:\n  maxRetries: %d\nasync:\n  maxJobs: %d\n", OperatorMaxRetries, operatorMaxJobs),
+		p.Role:     fmt.Sprintf("retry:\n  maxRetries: %d\n", RoleMaxRetries),
+	} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.WriteFile(p.Script, []byte(`#!/bin/sh
-exec "$LEGION_PROBE_OMP" config get retry.maxRetries --json > "$LEGION_PROBE_OUTPUT"
+set -eu
+for name in retry.maxRetries async.maxJobs; do
+  "$LEGION_PROBE_OMP" config get "$name" --json > "$LEGION_PROBE_OUTPUT/$name"
+done
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +115,7 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantRetries i
 			return err
 		}()
 	}()
-	output := filepath.Join(t.TempDir(), "setting.json")
+	output := t.TempDir()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = p.Dir
 	cmd.Env = slices.Concat(p.env, env, p.dirs, []string{"LEGION_PROBE_OUTPUT=" + output})
@@ -117,12 +125,14 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantRetries i
 	if err := testwait.Receive(t, "the worker shim to use the daemon connection", acked); err != nil {
 		t.Fatalf("worker shim connection: %v", err)
 	}
-	raw, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var setting struct{ Value int }
-	if err := json.Unmarshal(raw, &setting); err != nil || setting.Value != wantRetries {
-		t.Errorf("wrapped Oh My Pi: retry.maxRetries = %s, want %d (%v)", raw, wantRetries, err)
+	for name, want := range map[string]int{"retry.maxRetries": wantRetries, "async.maxJobs": operatorMaxJobs} {
+		raw, err := os.ReadFile(filepath.Join(output, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var setting struct{ Value int }
+		if err := json.Unmarshal(raw, &setting); err != nil || setting.Value != want {
+			t.Errorf("wrapped Oh My Pi: %s = %s, want %d (%v)", name, raw, want, err)
+		}
 	}
 }

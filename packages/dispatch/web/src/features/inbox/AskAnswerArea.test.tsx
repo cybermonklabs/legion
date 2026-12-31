@@ -413,7 +413,10 @@ test("an ask reply carries the copy control for its own reference", async () => 
     const copy = within(replies).getByRole("button", {
       name: "Copy reference dispatch://CORE-1/comment/comment-1",
     });
-    expect(copy.closest("[data-copy-ref]")).not.toBeNull();
+    expect(copy.closest("[data-copy-ref]")).toHaveAttribute(
+      "data-copy-ref",
+      "dispatch://CORE-1/comment/comment-1"
+    );
   } finally {
     view.unmount();
   }
