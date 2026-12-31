@@ -112,7 +112,6 @@ func aFreshSessionAnsweredLowerTheSecondTime(t *testing.T) {
 func anOwedRecordAfterAHigherEpoch(t *testing.T) {
 	t.Parallel()
 	for _, sender := range []struct{ name, later string }{
-		{"a controller's notice", ""},
 		{"a merge-conflict notice", "ses_other"},
 	} {
 		for _, question := range []uint64{7, 6} {
@@ -156,7 +155,8 @@ func anOwedRecordAfterAHigherEpoch(t *testing.T) {
 
 func anEpochThatIsNotKept(t *testing.T) {
 	t.Parallel()
-	r := rowNamed(t, "a controller's notice").served(t, serviceDelivers("ses_controller", 7))
+	r := rowNamed(t, "a merge-conflict notice").served(t, serviceSilent)
+	r.service.answers(serviceDelivers(r.target, 7))
 	r.service.holds(r.role, r.target, 7)
 	closed, logs := isolatedOutboxPool(t), &syncBuffer{}
 	closed.Close()
