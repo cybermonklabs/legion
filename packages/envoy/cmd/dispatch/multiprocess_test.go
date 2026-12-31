@@ -2095,7 +2095,7 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	}
 	scene.waitDelivered(t)
 
-	stopped := publisher.signal(t, syscall.SIGSTOP)
+	stopped, unfinished := scene.stopInsideAWrite(t, publisher, scene.issues[0])
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
@@ -2105,6 +2105,9 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	resumed := publisher.signal(t, syscall.SIGCONT)
 	lost := publisher.waitForOutboxLine(t, lostHold, resumed)
 	t.Logf("the resumed process logged that it lost the hold %v after it resumed", lost.at.Sub(resumed).Round(time.Millisecond))
+	if write := testwait.Receive(t, "the write that was open when the process stopped to answer", unfinished); write.err == nil {
+		t.Errorf("the write that was open when the process stopped stored comment %s after the resume, though the take-over ended its session", write.commentID)
+	}
 	testwait.Until(t, "the resumed process to try for the publisher hold again", func() (int, bool) {
 		made := tries(lost.instance)
 		return made, made > 0
@@ -2116,6 +2119,12 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
 		}
 	}
+	// The resumed process still writes, on database sessions of its own that it opened after the take-over.
+	last := migrateRead[int64](t, pair.database, `select max(id) from events`)
+	if err := scene.write(publisher, scene.issues[0], "After the resume."); err != nil {
+		t.Fatalf("write a comment through the resumed process: %v", err)
+	}
+	scene.waitDelivered(t)
 	publisher.Terminate(t)
 	publisher.WaitExit(t, "its SIGTERM")
 	testwait.UntilPolling(t, 100*time.Millisecond, "NATS to finish the resumed process's outbox connection, which leaves one open, the standby's", func() (int, bool) {
@@ -2133,6 +2142,9 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 
 	for session, frames := range scene.framesSince(resumed) {
 		for _, frame := range frames {
+			if frame.eventRow(t) > last {
+				continue
+			}
 			t.Errorf("session %s received %s's event %s (%s) %v after the stopped publisher resumed, with nothing left to send but what the resumed process sent",
 				session.id, frame.owner, frame.event, frame.kind, frame.at.Sub(resumed).Round(time.Millisecond))
 		}
@@ -2146,6 +2158,47 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.requireOnceAndInOrder(t)
+}
+
+func (s *outboxScene) stopInsideAWrite(t *testing.T, p *dispatchProcess, issue string) (stopped time.Time, unfinished <-chan commentWrite) {
+	t.Helper()
+	ctx, database, process := context.Background(), s.pair.database, roleProcessID(t, p)
+	row, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's row: %v", err)
+	}
+	defer func() { _ = row.Rollback(ctx) }()
+	if _, err := row.Exec(ctx, `select from issues where key = $1 for update`, issue); err != nil {
+		t.Fatalf("hold the row of %s: %v", issue, err)
+	}
+	answered := make(chan commentWrite, 1)
+	go func() { answered <- s.rig.postComment(p, issue, "Open when the process stops.") }()
+
+	awaitWriter := func(what, state string, arg int32) int32 {
+		t.Helper()
+		return testwait.Until(t, what, func() (int32, bool) {
+			var pid int32
+			if err := database.Pool.QueryRow(ctx, `
+				select coalesce(min(a.pid), 0) from pg_stat_activity a join pg_locks l on l.pid = a.pid
+				where a.datname = current_database() and right(a.application_name, 36) = $1
+				  and l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock'
+				  and l.classid::bigint = $2 and l.objid = (hashtext($3)::bigint & 4294967295)::oid
+				  and `+state, process, store.OwnerLockNamespace, store.IssueOwner(issue).LockKey(), arg).Scan(&pid); err != nil {
+				t.Fatalf("read the process's session that holds the lock of %s: %v", issue, err)
+			}
+			return pid, pid != 0
+		})
+	}
+	writer := awaitWriter("the process's write to hold the issue's lock and wait for its row",
+		`$4::integer = any(pg_blocking_pids(a.pid))`, int32(row.Conn().PgConn().PID()))
+	stopped = p.signal(t, syscall.SIGSTOP)
+	waitFrozen(t, p, 10*time.Second)
+	if err := row.Rollback(ctx); err != nil {
+		t.Fatalf("let the row of %s go: %v", issue, err)
+	}
+	awaitWriter("the stopped process's transaction to sit open with the issue's lock",
+		`a.pid = $4::integer and a.state = 'idle in transaction'`, writer)
+	return stopped, answered
 }
 
 func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T) {

@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
@@ -94,6 +95,11 @@ func roleProcessID(t *testing.T, p *dispatchProcess) string {
 	return id
 }
 
+func sessionName(t *testing.T, p *dispatchProcess, name string) string {
+	t.Helper()
+	return store.SessionName(name, uuid.MustParse(roleProcessID(t, p)))
+}
+
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 	settings := []struct {
@@ -156,11 +162,14 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 		id := roleProcessID(t, p)
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
-			allowed[name] = true
+			allowed[sessionName(t, p, name)] = true
 		}
-		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
+		needed := []string{tags[i], tags[i] + "/dispatch-health", tags[i] + "/dispatch-registry", docs.ListenerApplicationPrefix + id}
 		if setting.set&workerRole != 0 {
-			required = append(required, tags[i]+"/dispatch-relay")
+			needed = append(needed, tags[i]+"/dispatch-relay")
+		}
+		for _, name := range needed {
+			required = append(required, sessionName(t, p, name))
 		}
 		delete(fields, "process")
 		switch setting.value {
@@ -405,7 +414,7 @@ func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
 					requireRepairBootIssues(t, database, repairBootLoaded())
 				}
 				if setting != "worker" {
-					if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+					if count := roleConnectionCounts(t, database)[sessionName(t, p, tag+"/dispatch-leases")]; count != 0 {
 						t.Errorf("process %s opened %d lease connections", roleProcessID(t, p), count)
 					}
 				}
@@ -688,7 +697,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		if fields := roleLogFields(t, p, roleBootLog); fields["leases"] != "0" || fields["lease_callers"] != "0" || fields["connections"] != strconv.Itoa(demand) {
 			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 logged %v, want leases=0 lease_callers=0 connections=%d", fields, demand)
 		}
-		if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+		if count := roleConnectionCounts(t, database)[sessionName(t, p, tag+"/dispatch-leases")]; count != 0 {
 			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 opened %d lease connections", count)
 		}
 	})
@@ -822,7 +831,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		var held []string
 		rows, err := database.Pool.Query(ctx, `
 			select application_name || ' ' || coalesce(state, '') || ' ' || left(query, 80)
-			from pg_stat_activity where datname = current_database() and application_name like 'role-all-floors%'`)
+			from pg_stat_activity where datname = current_database() and right(application_name, 36) = $1`, id)
 		if err == nil {
 			held, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}
@@ -1302,7 +1311,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.pull != "":
 				rig.pulls[row.pull] = rig.awaitPullHold(c, row.pull)
 			case row.fill != "":
-				rig.waitForFillLock(row, takeoverWorkerC)
+				rig.waitForFillLock(row, c, takeoverWorkerC)
 			case row.durable != "":
 				reading := testwait.ReadingContext(t)
 				rig.bindings[row.durable] = testwait.Until(t, "C to bind "+row.durable, func() (durableBinding, bool) {
@@ -1344,7 +1353,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
-	rig.cancelStagedWaiters(testwait.Context(t), seed, takeoverWorkerC)
+	rig.cancelStagedWaiters(testwait.Context(t), seed, c, takeoverWorkerC)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
@@ -1359,7 +1368,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	for _, row := range workerTakeovers {
 		switch {
 		case row.fill != "":
-			if !rig.fillHeld(row, takeoverWorkerC) || !rig.fillPending(row) {
+			if !rig.fillHeld(row, c, takeoverWorkerC) || !rig.fillPending(row) {
 				t.Fatalf("%s: C no longer holds the lock over an unfinished fill", row.name)
 			}
 		case row.durable != "":
@@ -1409,7 +1418,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	rig.appendClose()
 	for _, row := range workerTakeovers {
 		if row.fill != "" {
-			rig.waitForFillLock(row, takeoverWorkerD)
+			rig.waitForFillLock(row, d, takeoverWorkerD)
 		}
 	}
 	if err := gate.Rollback(testwait.Context(t)); err != nil {
@@ -1551,22 +1560,22 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 	return r.sqlBool("select not done from " + row.fill)
 }
 
-func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
+func (r *workerTakeoverRig) fillHeld(row workerTakeover, p *dispatchProcess, tag string) bool {
 	return r.sqlBool(`select exists (
 		select from pg_locks l join pg_stat_activity a using (pid)
-		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
+		where a.application_name = $1 and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
-	)`, tag, row.name, duty.LeaseNamespace)
+	)`, sessionName(r.t, p, tag+"/dispatch-leases"), row.name, duty.LeaseNamespace)
 }
 
-func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, tag string) {
+func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, p *dispatchProcess, tag string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, tag+" to hold "+row.name+" with its fill still owed", func() bool {
 		if !r.fillPending(row) {
 			r.t.Fatalf("%s finished before %s was observed holding its lock", row.name, tag)
 		}
-		return r.fillHeld(row, tag)
+		return r.fillHeld(row, p, tag)
 	})
 }
 
@@ -1811,12 +1820,13 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	return tx
 }
 
-func (r *workerTakeoverRig) cancelStagedWaiters(ctx context.Context, seed pgx.Tx, tag string) {
+func (r *workerTakeoverRig) cancelStagedWaiters(ctx context.Context, seed pgx.Tx, p *dispatchProcess, tag string) {
 	r.t.Helper()
 	var blocker int32
 	if err := seed.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
 		r.t.Fatalf("read the staged transaction's backend PID: %v", err)
 	}
+	process := roleProcessID(r.t, p)
 	var quietSince time.Time
 	testwait.Until(r.t, "no statement of "+tag+" that the staged transaction blocks or that still runs",
 		func() ([]string, bool) {
@@ -1829,14 +1839,14 @@ func (r *workerTakeoverRig) cancelStagedWaiters(ctx context.Context, seed pgx.Tx
 					select pid, application_name, query, state,
 					       pg_blocking_pids(pid) as blockers
 					from pg_stat_activity
-					where datname = current_database() and starts_with(application_name, $1)
+					where datname = current_database() and right(application_name, 36) = $1
 				)
 				select array_agg(format('%s (pid %s, %s): %s', application_name, pid,
 				                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
 				                              else 'still running' end, query))
 				from activity
 				where $2 = any(blockers) or (state = 'active' and cardinality(blockers) = 0)
-			`, tag, blocker).Scan(&pending); err != nil {
+			`, process, blocker).Scan(&pending); err != nil {
 				r.t.Fatalf("read %s's statements before releasing the staged work: %v", tag, err)
 			}
 			if len(pending) > 0 {
@@ -4365,7 +4375,7 @@ func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Sto
 	var tag string
 	var periodRead time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		select a.application_name, a.query_start from pg_locks l join pg_stat_activity a using (pid)
+		select split_part(a.application_name, ' ', 1), a.query_start from pg_locks l join pg_stat_activity a using (pid)
 		where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $2::int::oid and l.objid = hashtext($1)::oid
 	`, lease, duty.LeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -4563,8 +4573,8 @@ func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Sto
 			case <-tick.C:
 			}
 			rows, err := database.Pool.Query(ctx, `
-				select pid, application_name, query, query_start from pg_stat_activity
-				where datname = current_database() and application_name = any($1) and query_start is not null
+				select pid, split_part(application_name, ' ', 1), query, query_start from pg_stat_activity
+				where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and query_start is not null
 			`, applications)
 			if err == nil {
 				var pid int32
@@ -4643,7 +4653,7 @@ func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, 
 	}
 	var connections int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-		where datname = current_database() and application_name = $1`, tag+"/dispatch-leases").Scan(&connections); err != nil {
+		where datname = current_database() and application_name = $1`, sessionName(t, p, tag+"/dispatch-leases")).Scan(&connections); err != nil {
 		t.Fatal(err)
 	}
 	if connections != 0 {
@@ -4777,7 +4787,7 @@ func awaitBM25BatchBehind(t *testing.T, database *store.Store, blocker int32, ta
 		if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
 				exists (select from search_items_bm25_terms where kind = 'comment' and id = $3),
 				exists (select from pg_stat_activity where datname = current_database()
-					and application_name = $2 and query like '%for share of s%' and $1 = any(pg_blocking_pids(pid)))
+					and split_part(application_name, ' ', 1) = $2 and query like '%for share of s%' and $1 = any(pg_blocking_pids(pid)))
 				from search_items_bm25_terms_fill f`, blocker, tag, first).Scan(&id, &done, &counted, &waiting); err != nil {
 			t.Fatal(err)
 		}
@@ -4893,7 +4903,7 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 	pid := testwait.UntilBeforeAnswer(t, "the answers backend to queue on message_deliveries", "answers read", answer, func() (int32, bool) {
 		var pid int32
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce((select pid from pg_stat_activity
-			where datname = current_database() and application_name = 'fill-slow-answers'
+			where datname = current_database() and split_part(application_name, ' ', 1) = 'fill-slow-answers'
 			  and query like '%reached_by_destination%'
 			  and $1 = any(pg_blocking_pids(pid))), 0)`, blocker).Scan(&pid); err != nil {
 			t.Fatal(err)
@@ -4986,26 +4996,26 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		}
 		lease := workerTakeover{name: api.BM25CountsFillLease}
 		rig := workerTakeoverRig{t: t, database: database}
-		if !rig.fillHeld(lease, "fill-take-c") {
+		if !rig.fillHeld(lease, c, "fill-take-c") {
 			t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
 		}
 		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
 		d.waitHealthy(t)
 		d.waitForLoggedLine(t, 30*time.Second, logLine(leaseSkipped, "lease", api.BM25CountsFillLease))
-		if !rig.fillHeld(lease, "fill-take-c") {
+		if !rig.fillHeld(lease, c, "fill-take-c") {
 			t.Fatal("C lost the search-items-fill lease before its SIGKILL, so D's takeover would not follow from the kill")
 		}
 		takeover, cancel := context.WithDeadline(testwait.Context(t), c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin))
 		defer cancel()
-		rig.cancelStagedWaiters(takeover, gate, "fill-take-c")
+		rig.cancelStagedWaiters(takeover, gate, c, "fill-take-c")
 		deadline, _ := takeover.Deadline()
 		within := time.Until(deadline)
 		if within <= 0 {
 			t.Fatalf("no time remains for D to resume the BM25 counts fill: %v", within)
 		}
 		if !testwait.Holds(within, 10*time.Millisecond, func() bool {
-			return rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
-				where datname = current_database() and application_name = 'fill-take-d'
+			return rig.fillHeld(lease, d, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
+				where datname = current_database() and split_part(application_name, ' ', 1) = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
 		}) || !time.Now().Before(deadline) {
 			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, where C left (comment, bm25-take-01)",
