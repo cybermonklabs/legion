@@ -32,7 +32,6 @@ export interface GoingAnswer {
   readonly text: string;
   readonly items: readonly GoingItemEvent["data"][];
   readonly cut?: number | undefined;
-  readonly changed?: number | undefined;
   readonly none: boolean;
   readonly replaced: boolean;
   readonly end?: GoingEndEvent["data"] | undefined;
@@ -70,13 +69,12 @@ export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAns
     case GOING_EVENT_CUT:
       return { ...answer, cut: frame.data.words };
     case GOING_EVENT_CHANGED:
-      return { ...answer, changed: frame.data.dropped };
+      return answer;
     case GOING_EVENT_NONE:
       return { ...answer, none: true, waitingUntil: undefined };
     case GOING_EVENT_REPLACE:
       return {
         ...answer,
-        changed: undefined,
         cut: undefined,
         items: [],
         none: false,
