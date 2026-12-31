@@ -638,19 +638,16 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 			}
 			fake.mu.Lock()
 			fake.omitDirect = nil
-			asked8 := fake.initialReads[8]
+			asked8, queries := fake.initialReads[8], fake.directReads
 			fake.mu.Unlock()
 			if err := r.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			fake.mu.Lock()
-			askedAgain := fake.initialReads[8] - asked8
+			askedAgain, queriedAgain := fake.initialReads[8]-asked8, fake.directReads-queries
 			fake.mu.Unlock()
-			if waited8, _ := readPair(8); askedAgain != 0 || !waited8.Equal(oldRead) {
-				t.Fatalf("the refresh right after the omitted alias asked for #8 %d times and stamped %v; want no read for 30 s and the old read %v", askedAgain, waited8, oldRead)
-			}
-			if lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh")); len(lines) != 1 {
-				t.Fatalf("the refresh right after the omitted alias asked GitHub for nothing, so it must log no summary: %s", logs.String())
+			if waited8, _ := readPair(8); askedAgain != 0 || queriedAgain != 0 || !waited8.Equal(oldRead) {
+				t.Fatalf("the refresh right after the omitted alias asked for #8 %d times in %d mergeability queries and stamped %v; want no query for 30 s and the old read %v", askedAgain, queriedAgain, waited8, oldRead)
 			}
 			backdateMergeableAttempt(t, r, 8, 30*time.Second)
 			if err := r.Refresh(t.Context()); err != nil {
@@ -663,7 +660,7 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 				t.Fatalf("the refresh 30 s later did not select only the unanswered alias: #7=%v #8=%v/%v #9=%v", after7, after8, restored8, after9)
 			}
 			lines = logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh"))
-			if len(lines) != 2 || lines[1]["missing_pull_aliases"] != float64(0) {
+			if len(lines) < 2 || lines[len(lines)-1]["missing_pull_aliases"] != float64(0) {
 				t.Fatalf("the refresh 30 s later must log a summary with no missing aliases: %s", logs.String())
 			}
 		})
@@ -672,15 +669,13 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 
 func backdateMergeableAttempt(t *testing.T, r *WindowReconcile, number int, by time.Duration) {
 	t.Helper()
-	if _, err := r.pool.Exec(t.Context(), `update merge_window_mergeable_attempts set attempted_at = attempted_at - make_interval(secs => $2)
-		where repo = 'acme/widgets' and number = $1`, number, by.Seconds()); err != nil {
-		t.Fatal(err)
-	}
+	ageMergeableAttempts(t, r, by, number)
 }
 
 // An alias that GitHub fails stays unread, and the refresh asks for it again 30 s after the
-// attempt, then 60 s, doubling with each such attempt in a row up to 10 min. A new head is asked
-// for at once.
+// attempt, then 60 s, doubling with each such attempt in a row up to 10 min. An attempt the release
+// before made, which leaves the count as it was, is waited for as a first one: 30 s. A new head is
+// asked for at once.
 func TestAFailedMergeabilityAliasWaitsLongerAfterEachAttempt(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -722,6 +717,15 @@ func TestAFailedMergeabilityAliasWaitsLongerAfterEachAttempt(t *testing.T) {
 	requireAsked("5 s before the 10 min cap", false)
 	backdateMergeableAttempt(t, r, 8, 5*time.Second)
 	requireAsked("10 min after the last attempt", true)
+	if _, err := r.pool.Exec(ctx, `insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
+		values ('acme/widgets', 8, 'head-8', clock_timestamp())
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, attempted_at = excluded.attempted_at`); err != nil {
+		t.Fatal(err)
+	}
+	backdateMergeableAttempt(t, r, 8, 25*time.Second)
+	requireAsked("25 s after an attempt of the release before", false)
+	backdateMergeableAttempt(t, r, 8, 5*time.Second)
+	requireAsked("30 s after an attempt of the release before", true)
 	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set head_sha = 'head-8b' where repo = 'acme/widgets' and number = 8;
 		update pull_request_heads set head_sha = 'head-8b' where repo = 'acme/widgets' and number = 8`); err != nil {
 		t.Fatal(err)

@@ -175,8 +175,8 @@ func (e *Evaluator) removeOwnLabels(ctx context.Context, lease *pgxpool.Conn, bu
 		gated[i] = strings.ToLower(repo)
 	}
 	log := e.log()
-	rows, err := lease.Query(ctx, `select w.repo, w.number, w.head from pull_request_heads h
-		cross join lateral (select repo, number, head, action from merge_window_label_writes w
+	rows, err := lease.Query(ctx, `select w.repo, w.number, h.head_sha from pull_request_heads h
+		cross join lateral (select repo, number, action from merge_window_label_writes w
 			where w.repo = lower(h.repo) and w.number = h.number and `+countedLabelWrite("w")+` order by w.id desc limit 1) w
 		where h.state = 'open' and w.action = 'add' and not (w.repo = any($1::text[])) order by w.repo, w.number`, gated)
 	if err != nil {

@@ -370,6 +370,37 @@ func TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff
 	}
 }
 
+// TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelAtOnceAfterAPush: once a repository
+// leaves the CI gate, a removal GitHub refused waits only at the head it was refused at: after a
+// push the next pass sends it again, and journals it at the new head.
+func TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelAtOnceAfterAPush(t *testing.T) {
+	t.Parallel()
+	r, labels := gatedRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "s.txt")
+	r.open(2, "ACME-2", true, "s.txt")
+	r.pass(true)
+	requireWrites(t, "the gated pass", labels, "add "+mergewindowtest.Repo+" #2")
+	r.h.Evaluator.CIGate = nil
+	labels.refuse(true)
+	r.pass(true)
+	requireWrites(t, "the refused pass with the gate off", labels, "remove "+mergewindowtest.Repo+" #2")
+	requireJournalledLabelWrite(t, r, 2, "remove", "failed")
+	pushed := strings.Repeat("f", 40)
+	r.h.Exec(`update pull_request_heads set head_sha = $1 where lower(repo) = lower($2) and number = 2`, pushed, mergewindowtest.Repo)
+	r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Head = pushed })
+	labels.refuse(false)
+	r.pass(false)
+	requireWrites(t, "the pass after a push", labels, "remove "+mergewindowtest.Repo+" #2")
+	requireJournalledLabelWrite(t, r, 2, "remove", "written")
+	var head string
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select head from merge_window_label_writes
+		where repo = $1 and number = 2 order by id desc limit 1`, mergewindowtest.Repo).Scan(&head); err != nil || head != pushed {
+		t.Fatalf("the removal after the push is journalled at %q (%v); want the new head %q", head, err, pushed)
+	}
+}
+
 func takenSorted(l *heldLabels) []string {
 	taken := l.taken()
 	slices.Sort(taken)

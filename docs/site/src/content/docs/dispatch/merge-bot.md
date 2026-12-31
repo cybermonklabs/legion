@@ -346,10 +346,15 @@ stalest by the later of their last dedicated read and their last repair attempt,
 and a slow repository cannot keep other heads from their turn. C stable stale candidates receive a fresh read within
 `ceil(C / 20)` successful lease passes on the five-minute cadence. A pass has a four-minute deadline.
 The two-second wake gap can finish pending batches sooner. This bound assumes GitHub and database
-availability, a pass whose repository reads leave it time, and no event that fences out the read. Fenced and omitted aliases, and failed ones but
-for `NOT_FOUND`, stay unstamped for another pass. Such a head is tried again only 30 seconds after
-the attempt, and each further attempt in a row at that head doubles the wait, up to 10 minutes
-(`merge_window_mergeable_attempts.failures`); a new head is tried at once.
+availability, a pass whose repository reads leave it time, no event that fences out the read, and
+no candidate in a wait after an unanswered attempt. Fenced and omitted aliases, and failed ones but
+for `NOT_FOUND`, stay unstamped for another pass, as does a read that failed before GitHub answered,
+for want of an installation token, say. Such a head waits 30 seconds after the attempt, and each
+further unanswered attempt in a row at that head doubles the wait, up to 10 minutes
+(`merge_window_mergeable_attempts.failures`; a count whose `counted_at` is not the row's
+`attempted_at`, left by an older release, counts as none). Once its wait ends it takes its turn as
+above; before that it is read only in a spare place of a query its repository makes anyway, behind
+every head out of its wait. A new head is tried at once.
 
 Without an enabled bot repository, boot reads no barrier clock, and the process publishes no
 barrier. Its reconcile still runs the targeted stale read, which selects heads only while a live
