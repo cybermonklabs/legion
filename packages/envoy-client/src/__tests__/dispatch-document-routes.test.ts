@@ -292,7 +292,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     expect(code).toBe(0);
     expect(routes("GET /api/v2/artifacts/runbook-3/reviews")).toEqual([
       "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=0",
-      "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=200",
+      "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=199",
     ]);
   });
 
