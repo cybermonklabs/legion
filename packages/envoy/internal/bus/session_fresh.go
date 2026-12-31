@@ -331,7 +331,6 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 			*judged = judgedEnd{seq: first, read: bound}
 			return consumernames.Start{Seq: first}, nil
 		}
-		first, err = s.startAtOwed(ctx, sessionID, bound, first)
 		return consumernames.Start{Seq: first}, err
 	}
 }
