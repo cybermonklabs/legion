@@ -1108,6 +1108,7 @@ func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 }
 
 func (l *Ledger) publish() {
+	l.proveVersions()
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; !write.finished {
 			l.service.publishLiveWrite(write)

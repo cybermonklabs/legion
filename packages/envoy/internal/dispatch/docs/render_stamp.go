@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"log/slog"
 
 	"github.com/reearth/ygo/crdt"
@@ -15,6 +16,7 @@ import (
 type RenderStamp struct {
 	Token    *string
 	Renderer *int
+	schema   pmdoc.Schema
 }
 
 const RenderStampHead = `with head as (select ` + headVersion + ` as version)`
@@ -36,7 +38,31 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 		return RenderStamp{}
 	}
 	renderer := pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer}
+	return RenderStamp{Token: &token, Renderer: &renderer, schema: pmdoc.ServedSchema()}
+}
+
+// provedVersion is a stored version whose text and token are the document's rendering under schema.
+type provedVersion struct {
+	number int
+	schema pmdoc.Schema
+	sum    uint64
+}
+
+var provedSumSeed = maphash.MakeSeed()
+
+func provedVersionOf(number int, schema pmdoc.Schema, markdown, token string) *provedVersion {
+	return &provedVersion{number: number, schema: schema, sum: maphash.Comparable(provedSumSeed, [2]string{markdown, token})}
+}
+
+func (l *Ledger) proveVersions() {
+	for artifactID, written := range l.latest {
+		if written.proved == nil {
+			continue
+		}
+		if rendering := l.service.renderingOf(l.service.srv.GetDoc(artifactID)); rendering != nil {
+			rendering.proved.Store(written.proved)
+		}
+	}
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
@@ -47,25 +73,36 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 }
 
 var storedVersionSQL = `
-		select v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
+		select v.number, v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
 			coalesce(v.declared, 0), s.version, s.row_xmin
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
-			select ` + versions.TextOf("latest") + ` as text, latest.document_token, latest.head_version,
+			select latest.number, ` + versions.TextOf("latest") + ` as text, latest.document_token, latest.head_version,
 				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared
 			from artifact_versions latest where latest.artifact_id = $1 order by latest.number desc limit 1
 		) v on true`
 
-// The row of a version does not say which schema its text was made under, so the room's own
-// rendering, which its load made, proves it. A room that this build cannot read has none to compare,
-// so its stored text stands.
-func (r *roomRendering) standsBeside(ctx context.Context, live *crdt.Doc, markdown, token string) bool {
+// The row of a version does not say which schema its text was made under. The write that stored it
+// proves it to its own process, and the room's rendering proves it to any other, once for each
+// schema served. A room that this build cannot read has none to compare, so its stored text stands.
+func (r *roomRendering) standsBeside(ctx context.Context, live *crdt.Doc, number int, markdown, token string) bool {
+	stored := provedVersionOf(number, pmdoc.ServedSchema(), markdown, token)
+	if proved := r.proved.Load(); proved != nil && *proved == *stored {
+		return true
+	}
 	read, _, err := r.residentRead(ctx, live, false)
 	if unread := documentSchemaError(err); unread != nil {
-		return errors.Is(unread, ErrDocOutsideSchema) || errors.Is(unread, ErrDocNewerContent)
+		if !errors.Is(unread, ErrDocOutsideSchema) && !errors.Is(unread, ErrDocNewerContent) {
+			return false
+		}
+	} else if read != nil && (read.markdown != markdown || read.token != token) {
+		return false
 	}
-	return read == nil || read.markdown == markdown && read.token == token
+	if pmdoc.ServedSchema() == stored.schema {
+		r.proved.Store(stored)
+	}
+	return true
 }
 
 func (s *Service) storedText(ctx context.Context, artifactID string) (versions.Stored, string, bool, error) {
@@ -81,11 +118,11 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	}
 	var markdown, token, row *string
 	var head *int64
-	var renderer *int
+	var number, renderer *int
 	var declared int
 	var stamp DocumentStamp
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
-		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row,
+		&number, &markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row,
 	); err != nil {
 		return versions.Stored{}, "", false, fmt.Errorf("read the document's stored version: %w", err)
 	}
@@ -106,7 +143,7 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
 		return versions.Stored{}, "", false, nil
 	}
-	if declared <= pmdoc.SchemaVersion() && !rendering.standsBeside(ctx, live, *markdown, *token) {
+	if declared <= pmdoc.SchemaVersion() && !rendering.standsBeside(ctx, live, *number, *markdown, *token) {
 		return versions.Stored{}, "", false, nil
 	}
 	return versions.Stored{Text: *markdown, RendererVersion: renderer, SchemaVersion: declared}, *token, true, nil
