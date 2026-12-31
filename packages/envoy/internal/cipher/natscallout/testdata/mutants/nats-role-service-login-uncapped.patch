@@ -1,0 +1,10 @@
+# nats-role-service-login-uncapped: the role service's login lasts as long as every other service's, so the wait after a project turns private ends before the last old connection does.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_role-service
+# must fail: TestOnlyTheRoleServicesUserAndAccountGetItsGrant
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -253,2 +253,2 @@
+-	case config.NATSRoleService:
++	case config.NATSServiceKind(""):
+ 		return natsgrant.MailLoginLife
