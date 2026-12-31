@@ -347,6 +347,21 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}), ['programs', 'api', 'other'])
         self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), ['tools', 'other'])
 
+    def test_listener_and_vets_run_apart_from_the_request_layers_of_dispatch(self):
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_roll_test'
+        accesslog = '//packages/envoy/internal/dispatch/accesslog:accesslog_test'
+        auth = '//packages/envoy/internal/dispatch/auth:auth_test'
+        subjects = '//packages/envoy/checks/subject-order:subject_order_test'
+        control = '//packages/envoy/cmd/listener:control_lost_take'
+        self.assert_parts(programs=[listener], vets=['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                          other=[subjects, accesslog, auth])
+        self.assertEqual([control], ROUTER['divide']([control, listener], ['programs', 'vets', 'controls', 'other'])['controls'])
+        packages = {label[2:].partition(':')[0] for label in (listener, accesslog, auth)}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
     def test_web_with_both_plugins_client_and_root_checks(self):
         self.assert_parts(layout=LAYOUT, web=[WEB],
                           plugins=['//packages/claude-envoy:unit', '//packages/envoy-client:unit',
