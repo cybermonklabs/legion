@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -232,7 +233,7 @@ func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, 
 	run := func(ctx context.Context, argv, env []string) error {
 		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: settings.Directory})
 	}
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, dir, run)
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
 	if route.File != "" {
 		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
 	}
@@ -579,7 +580,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients))
+		kept = append(kept, onRealRoot(m.cfg.RolesDir, filepath.Dir(clients)))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
