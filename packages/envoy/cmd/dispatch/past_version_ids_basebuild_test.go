@@ -44,7 +44,7 @@ type pastVersionAnswer struct {
 func blockIDsOf(tree *pastVersionNode) (ids, paths []string) {
 	var walk func(node *pastVersionNode, path string, root bool)
 	walk = func(node *pastVersionNode, path string, root bool) {
-		if !root && !slices.Contains(inlineNodeTypes, node.Type) {
+		if !root && takesBlockID(node.Type) {
 			id, _ := node.Attrs["blockId"].(string)
 			ids = append(ids, id)
 			paths = append(paths, node.Type+" at "+path)

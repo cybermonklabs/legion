@@ -26,11 +26,11 @@ const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n"
 const answeredBeforeTheCatchUpSpec = "# An answered ask\n\nThe service ships behind a flag.\n\n" +
 	":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip the service?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
-var eightAskAttributes = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="`)
+var eightAskAttributes = regexp.MustCompile(` (` + strings.Join(pmdoc.ServerAttributes("ask"), "|") + `)="`)
 
 var (
 	previousCLIAskOpener    = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
-	previousCLIAskAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
+	previousCLIAskAttribute = regexp.MustCompile(` (` + strings.Join(pmdoc.ServerAttributes("ask"), "|") + `)="[^"]*"`)
 )
 
 func withoutTheEightAskAttributes(markdown string) string {

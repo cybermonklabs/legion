@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,13 +29,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var askOpener = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
 
-var askServerAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
+var askServerAttribute = regexp.MustCompile(` (` + strings.Join(pmdoc.ServerAttributes("ask"), "|") + `)="[^"]*"`)
 
 func withoutAskServerAttributes(markdown string) string {
 	return askOpener.ReplaceAllStringFunc(markdown, func(line string) string {
@@ -416,7 +418,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 				document.name, number, rendering)
 		}
 		t.Logf("%s's version %d: %d blocks of resolved asks hold the form R5 keeps", document.name, number, resolved)
-		requireNoAnswerWords(t, document.name+"'s version "+strconv.Itoa(number), rendering)
+		requireEveryAskBlockKept(t, document.name+"'s version "+strconv.Itoa(number), rendering, keptBlocks[document.id])
 		approval := approvalOf(t, current, document.id)
 		carried := newestReviewOf(t, current, document.id)
 		prefix := fmt.Sprintf("Carried forward from the approval of version %d:", document.version)
@@ -570,8 +572,6 @@ type keptBlock struct {
 	block, ask, copied string
 }
 
-var serverOwnedAskAttributes = []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"}
-
 func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what, markdown string, kept keptBlock) string {
 	t.Helper()
 	held := askNodeHolds(t, ctx, database, kept.ask)
@@ -592,7 +592,7 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 	}
 	block := storedAskBlock(t, markdown, kept.block)
 	differs := false
-	for _, name := range serverOwnedAskAttributes {
+	for _, name := range pmdoc.ServerAttributes("ask") {
 		wanted, isWanted := want[name]
 		got, isHeld := block.Attrs.Block[name]
 		value, _ := got.(string)
@@ -633,13 +633,13 @@ func sameInstant(a, b string) bool {
 	return errA == nil && errB == nil && at.Equal(bt)
 }
 
-var answerWords = regexp.MustCompile(` (selected|answer|invalid)="`)
-
-func requireNoAnswerWords(t *testing.T, what, markdown string) {
+func requireEveryAskBlockKept(t *testing.T, what, markdown string, kept []keptBlock) {
 	t.Helper()
 	for _, opener := range askOpener.FindAllString(markdown, -1) {
-		if answerWords.MatchString(opener) {
-			t.Errorf("%s: an ask block holds an answer's words once the fleet is one build: %s", what, opener)
+		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(opener, "> \t-"))
+		id, _ := attrs[pmdoc.BlockIDAttr].(string)
+		if !opens || !slices.ContainsFunc(kept, func(block keptBlock) bool { return block.block == id }) {
+			t.Errorf("%s: the ask block %q is none whose form R5 keeps this test reads, so its server-owned attributes go unread once the fleet is one build: %s", what, id, opener)
 		}
 	}
 }

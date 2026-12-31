@@ -219,3 +219,6 @@ func UseStagedBlockForTest(name string, creatable bool) (restore func(), err err
 	}
 	return UseManifestForTest(encoded)
 }
+
+// HeldPlanFieldsForTest answers the plan_task attributes that CreateHeldPlanFields opens.
+func HeldPlanFieldsForTest() []string { return slices.Clone(heldPlanFields) }

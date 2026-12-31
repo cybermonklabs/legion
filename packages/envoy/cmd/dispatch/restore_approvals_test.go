@@ -245,7 +245,7 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 		states[block] = ""
 		var held []string
 		for name, value := range storedAskBlock(t, markdown, block).Attrs.Block {
-			if slices.Contains(serverOwnedAskAttributes, name) {
+			if slices.Contains(pmdoc.ServerAttributes("ask"), name) {
 				held = append(held, name+"="+mustJSON(t, value))
 			}
 		}

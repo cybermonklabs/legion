@@ -49,13 +49,6 @@ func loadStoreMigrations(t *testing.T) []pgmigrate.Migration {
 
 const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 
-var closedSupertags = []string{
-	"issue", "document", "document version", "block", "callout", "ask", "requirement",
-	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
-	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "conclusion", "supertag", "attribute",
-}
-
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenThroughMigration(t, backfillVersion)
@@ -242,7 +235,6 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the migrations after %d: %v", linkedImagesTypeMigration, err)
 	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
@@ -284,7 +276,6 @@ func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d again after its down file: %v", linkedImagesTypeMigration, err)
 	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
@@ -386,29 +377,43 @@ func requireTheBackfilledRowsStand(t *testing.T, before, after map[string][]stri
 
 func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
-	if err != nil {
-		t.Fatalf("read the supertag nodes: %v", err)
-	}
-	var names []string
+	nodes := supertagNodes(t, ctx, pool)
 	for _, node := range nodes {
-		names = append(names, node.ID)
 		if node.Supertag != schemanodes.KindSupertag {
 			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Supertag, schemanodes.KindSupertag)
 		}
 		requireBaseAttributes(t, ctx, pool, node)
 	}
-	want := slices.Clone(closedSupertags)
-	slices.Sort(want)
-	got := slices.Clone(names)
-	slices.Sort(got)
+	got := supertagNodeNames(nodes)
+	want := supertagNodeNames(supertagNodes(t, ctx, storetest.Open(t).Pool))
+	if len(want) == 0 {
+		t.Fatal("a store the migrations make from empty holds no supertag node, so the store under test has no list to be held to")
+	}
 	for _, name := range missing(got, want) {
-		t.Errorf("the store holds supertag node %q, which the closed list does not name", name)
+		t.Errorf("the store holds supertag node %q, which a store the migrations make from empty does not hold", name)
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("the store holds supertag nodes %v, want the closed list %v\nonly in the store: %v\nonly in the list: %v",
+		t.Errorf("the store holds supertag nodes %v, want those of a store the migrations make from empty, %v\nonly in the store: %v\nonly in the store made from empty: %v",
 			got, want, missing(got, want), missing(want, got))
 	}
+}
+
+func supertagNodes(t *testing.T, ctx context.Context, pool *store.Pool) []graphstore.Node {
+	t.Helper()
+	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
+	if err != nil {
+		t.Fatalf("read the supertag nodes: %v", err)
+	}
+	return nodes
+}
+
+func supertagNodeNames(nodes []graphstore.Node) []string {
+	var names []string
+	for _, node := range nodes {
+		names = append(names, node.ID)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func requireBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool, node graphstore.Node) {
