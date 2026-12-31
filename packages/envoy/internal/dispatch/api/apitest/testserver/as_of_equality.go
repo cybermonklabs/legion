@@ -425,12 +425,12 @@ func NewAsOfRig(t *testing.T) *AsOfRig {
 func NewTracedAsOfRig(t *testing.T, serving TestServerOptions) *AsOfRig {
 	t.Helper()
 	statements := &MarkedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
+	rig := NewAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
 	rig.Statements = statements
 	return rig
 }
 
-func newAsOfRigOn(t *testing.T, database *store.Store, serving TestServerOptions) *AsOfRig {
+func NewAsOfRigOn(t *testing.T, database *store.Store, serving TestServerOptions) *AsOfRig {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	serving.Store = database
@@ -484,6 +484,15 @@ func (r *AsOfRig) UntiedCaller(t *testing.T) apitest.AsOfReader {
 	answer := ciphertokentest.NarrowedAnswers(t, r.key.Jkt, apitest.AsOfUntiedSession, time.Now().Add(time.Hour).Unix())["machine-login"]
 	answer.Person = apitest.BrokerTestPerson
 	caller := apitest.AsOfReader{Name: "a read-only token of a session no request has tied", Token: "asof-untied", Person: true, Login: apitest.BrokerTestPerson}
+	r.Broker.Says(caller.Token, answer)
+	return caller
+}
+
+func (r *AsOfRig) CallerNaming(t *testing.T, person, session string, projects ...string) apitest.AsOfReader {
+	t.Helper()
+	answer := ciphertokentest.NarrowedAnswers(t, r.key.Jkt, session, time.Now().Add(time.Hour).Unix())["machine-login"]
+	answer.Person, answer.Projects = person, projects
+	caller := apitest.AsOfReader{Name: "a read-only token of " + person + " that names " + strings.Join(projects, " and "), Token: "asof-naming-" + person, Person: true, Login: person}
 	r.Broker.Says(caller.Token, answer)
 	return caller
 }
