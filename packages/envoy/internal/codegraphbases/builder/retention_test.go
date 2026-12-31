@@ -456,8 +456,13 @@ func TestInstallParentValidatesEachCandidate(t *testing.T) {
 				Predecessor: parent.Generation,
 			}
 			scratch, engineStore := t.TempDir(), t.TempDir()
-			got, _, downloaded, err := installParent(t.Context(), store, req, scratch, engineStore)
+			got, reasons, downloaded, err := installParent(t.Context(), store, req, scratch, engineStore)
 			db := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", parent.Generation, "codegraph.db")
+			indexName, nameErr := codegraphbases.IndexObjectName(req.Repo, req.RepositoryID, req.Engine.Hash)
+			if nameErr != nil {
+				t.Fatal(nameErr)
+			}
+			partial := "index-partial: gs://" + req.Buckets["us-west1"] + "/" + indexName
 			if tc.wantParent {
 				if err != nil || got == nil || got.Generation != parent.Generation || got.Bucket != "us-west1" || downloaded != parent.Database.Size {
 					t.Errorf("installParent = (%+v, %d, %v), want downloaded west predecessor %s", got, downloaded, err, parent.Generation)
@@ -465,10 +470,21 @@ func TestInstallParentValidatesEachCandidate(t *testing.T) {
 				if installed, readErr := os.ReadFile(db); readErr != nil || string(installed) != database {
 					t.Errorf("installed database = %q, %v, want %q", installed, readErr, database)
 				}
+				if tc.misCased && !slices.Equal(reasons, []string{partial}) {
+					t.Errorf("reasons after the install = %q, want the line %q", reasons, partial)
+				}
 			} else {
 				var failure *stageFailure
-				if got != nil || downloaded != 0 || err == nil || errors.As(err, &failure) {
-					t.Errorf("installParent = (%+v, %d, %v), want a retryable refusal", got, downloaded, err)
+				isFailure := errors.As(err, &failure)
+				if got != nil || downloaded != 0 || err == nil {
+					t.Errorf("installParent = (%+v, %d, %v), want no parent", got, downloaded, err)
+				}
+				if tc.misCased {
+					if !isFailure || failure.outcome != "parent-missing" || !slices.Contains(strings.Split(err.Error(), "\n"), partial) {
+						t.Errorf("installParent error %v, want the parent-missing stage failure with the line %q", err, partial)
+					}
+				} else if isFailure {
+					t.Errorf("installParent error %v is the %s stage failure, want a retryable refusal", err, failure.outcome)
 				}
 				if !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
 					t.Errorf("invalid predecessor error = %v, want object integrity failure", err)
