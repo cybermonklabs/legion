@@ -190,7 +190,11 @@ sh_test(
     name = "required_cases_check_test",
     size = "small",
     srcs = ["required-cases-check.test.sh"],
-    data = ["required-cases-check.sh"],
+    args = ["$(rootpath //bazel/go/internal/requiredcases)"],
+    data = [
+        "required-cases-check.sh",
+        "//bazel/go/internal/requiredcases",
+    ],
 )
 
 sh_test(
