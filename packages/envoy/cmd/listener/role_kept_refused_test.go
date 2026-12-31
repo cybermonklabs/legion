@@ -347,15 +347,25 @@ func keepAsItIs(t *testing.T, client *bus.Client, role string, item contracts.En
 
 func TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs(t *testing.T) {
 	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t)
+	eachMessageArrivesOncePastEachChain(t, false)
+}
+
+func TestEachMessageUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, true)
 }
 
 func TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey(t *testing.T) {
 	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+	eachMessageArrivesOncePastEachChain(t, false, bus.WithEnvironment(keyedProofEnvironment(t)))
 }
 
-func eachMessageArrivesOncePastEachChain(t *testing.T, options ...bus.ConnectOption) {
+func TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, true, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func eachMessageArrivesOncePastEachChain(t *testing.T, forgets bool, options ...bus.ConnectOption) {
 	t.Helper()
 	for _, row := range []struct {
 		name, key, from, other string
@@ -370,150 +380,148 @@ func eachMessageArrivesOncePastEachChain(t *testing.T, options ...bus.ConnectOpt
 		if row.minted {
 			chains = slices.DeleteFunc(chains, endsAMintedKeyBeforeItsLast)
 		}
-		for _, forgets := range []bool{false, true} {
-			for part := range slices.Chunk(chains, chainsOnOneRig) {
-				t.Run(fmt.Sprintf("%s, records forgotten %t", row.name, forgets), func(t *testing.T) {
-					t.Parallel()
-					rig := newSizedRig(t, options...)
-					for n, chain := range part {
-						t.Run(strings.Join(append([]string{"behind"}, chain...), ", "), func(t *testing.T) {
-							t.Parallel()
-							cfg, client := rig.cfg, rig.harness.client
-							name := fmt.Sprintf("chain-%d", n)
-							role, second, holder := name+"-first", name+"-second", "ses_"+name
-							for _, held := range []string{role, second} {
-								claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, held, nil)
+		for part := range slices.Chunk(chains, chainsOnOneRig) {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newSizedRig(t, options...)
+				for n, chain := range part {
+					t.Run(strings.Join(append([]string{"behind"}, chain...), ", "), func(t *testing.T) {
+						t.Parallel()
+						cfg, client := rig.cfg, rig.harness.client
+						name := fmt.Sprintf("chain-%d", n)
+						role, second, holder := name+"-first", name+"-second", "ses_"+name
+						for _, held := range []string{role, second} {
+							claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, held, nil)
+						}
+						from, other := row.from, row.other
+						if row.keep.Receipts == false {
+							from, other = from+name, other+name
+						}
+						key, agent := row.key+id.New(), contracts.LegacyAgentSubject(holder)
+						message := func(role, sender, words string) contracts.Envelope {
+							item := listenerCopy(role, sender, words)
+							item.DedupeKey, item.Payload = key, `{"text":"`+words+` in full"}`
+							return item
+						}
+						planted := func(words string) contracts.Envelope {
+							frame := roleForward{item: message(role, from, words), sessionID: holder}.forwarded()
+							frame.DedupeKey = callersForwardKey(contracts.Envelope{DedupeKey: key})
+							return frame
+						}
+						first := bus.KeyedMsgID(planted("a"), agent)
+						msgID, last := first, uint64(0)
+						arrives, conflict, settled := true, false, false
+						for _, kind := range chain {
+							frame, subject := planted("words of a planted copy"), agent
+							var data []byte
+							switch kind {
+							case chainUndecodable:
+								data = undecodableCopy(t, frame)
+							case chainElsewhere:
+								subject, data = contracts.LegacyAgentSubject(holder+"_elsewhere"), marshalListenerEnvelope(t, frame)
+							case chainOtherKey:
+								frame.DedupeKey += "-other"
+								data = marshalListenerEnvelope(t, frame)
+							case chainOwn, chainGone:
+								data = marshalListenerEnvelope(t, planted("the first message"))
+							case chainWithdrawn:
+								last = plantWithdrawn(t, rig.writer, role, holder, planted("the first message"), msgID, owedReceipt(role, msgID, key, message(role, from, "the first message"), row.keep))
+								msgID = withdrawnForwardMsgID(msgID, last)
+								continue
 							}
-							from, other := row.from, row.other
-							if row.keep.Receipts == false {
-								from, other = from+name, other+name
+							stored, err := client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {plantedID(t, client, msgID)}}}, natsgo.Context(testwait.Context(t)))
+							if err != nil || stored.Duplicate {
+								t.Fatalf("UNKNOWN: plant %s: %+v, %v; want it stored", kind, stored, err)
 							}
-							key, agent := row.key+id.New(), contracts.LegacyAgentSubject(holder)
-							message := func(role, sender, words string) contracts.Envelope {
-								item := listenerCopy(role, sender, words)
-								item.DedupeKey, item.Payload = key, `{"text":"`+words+` in full"}`
-								return item
-							}
-							planted := func(words string) contracts.Envelope {
-								frame := roleForward{item: message(role, from, words), sessionID: holder}.forwarded()
-								frame.DedupeKey = callersForwardKey(contracts.Envelope{DedupeKey: key})
-								return frame
-							}
-							first := bus.KeyedMsgID(planted("a"), agent)
-							msgID, last := first, uint64(0)
-							arrives, conflict, settled := true, false, false
-							for _, kind := range chain {
-								frame, subject := planted("words of a planted copy"), agent
-								var data []byte
-								switch kind {
-								case chainUndecodable:
-									data = undecodableCopy(t, frame)
-								case chainElsewhere:
-									subject, data = contracts.LegacyAgentSubject(holder+"_elsewhere"), marshalListenerEnvelope(t, frame)
-								case chainOtherKey:
-									frame.DedupeKey += "-other"
-									data = marshalListenerEnvelope(t, frame)
-								case chainOwn, chainGone:
-									data = marshalListenerEnvelope(t, planted("the first message"))
-								case chainWithdrawn:
-									last = plantWithdrawn(t, rig.writer, role, holder, planted("the first message"), msgID, owedReceipt(role, msgID, key, message(role, from, "the first message"), row.keep))
-									msgID = withdrawnForwardMsgID(msgID, last)
-									continue
-								}
-								stored, err := client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {plantedID(t, client, msgID)}}}, natsgo.Context(testwait.Context(t)))
-								if err != nil || stored.Duplicate {
-									t.Fatalf("UNKNOWN: plant %s: %+v, %v; want it stored", kind, stored, err)
-								}
-								if kind == chainGone {
-									if err := client.JS().DeleteMsg(bus.Stream, stored.Sequence, natsgo.Context(testwait.Context(t))); err != nil {
-										t.Fatalf("UNKNOWN: delete %s: %v", kind, err)
-									}
-								}
-								last = stored.Sequence
-								msgID = pastOtherMsgID(first, last)
-								if !settled && kind != chainOtherKey {
-									conflict = row.minted && kind != chainOwn
-									arrives, settled = kind != chainOwn && !conflict, kind == chainOwn || conflict
+							if kind == chainGone {
+								if err := client.JS().DeleteMsg(bus.Stream, stored.Sequence, natsgo.Context(testwait.Context(t))); err != nil {
+									t.Fatalf("UNKNOWN: delete %s: %v", kind, err)
 								}
 							}
-							hand := func(role string, item contracts.Envelope) contracts.Envelope {
-								if forgets {
-									cfg.dedupeCache = dedupe.New[bus.MsgKey](time.Minute)
-									t.Cleanup(cfg.dedupeCache.Stop)
-								}
-								keepUnderCallersKey(t, rig.writer, role, item, row.keep)
-								if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
-									t.Fatalf("drain the lane of %q: %v", item.PayloadSummary, err)
-								}
-								return item
+							last = stored.Sequence
+							msgID = pastOtherMsgID(first, last)
+							if !settled && kind != chainOtherKey {
+								conflict = row.minted && kind != chainOwn
+								arrives, settled = kind != chainOwn && !conflict, kind == chainOwn || conflict
 							}
-							sent := []contracts.Envelope{
-								hand(role, message(role, from, "the first message")),
-								hand(second, message(second, from, "the second message")),
-								hand(role, message(role, other, "the second message")),
-								hand(role, message(role, from, "the first message")),
-								hand(second, message(second, from, "the second message")),
+						}
+						hand := func(role string, item contracts.Envelope) contracts.Envelope {
+							if forgets {
+								cfg.dedupeCache = dedupe.New[bus.MsgKey](time.Minute)
+								t.Cleanup(cfg.dedupeCache.Stop)
 							}
-							for _, role := range []string{role, second} {
-								following := message(role, from, "the message behind them for "+role)
-								following.DedupeKey = "following-" + id.New()
-								hand(role, following)
+							keepUnderCallersKey(t, rig.writer, role, item, row.keep)
+							if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+								t.Fatalf("drain the lane of %q: %v", item.PayloadSummary, err)
 							}
-							stored, err := readStoredFrom(testwait.Context(t), client, agent, last+1)
-							if err != nil {
+							return item
+						}
+						sent := []contracts.Envelope{
+							hand(role, message(role, from, "the first message")),
+							hand(second, message(second, from, "the second message")),
+							hand(role, message(role, other, "the second message")),
+							hand(role, message(role, from, "the first message")),
+							hand(second, message(second, from, "the second message")),
+						}
+						for _, role := range []string{role, second} {
+							following := message(role, from, "the message behind them for "+role)
+							following.DedupeKey = "following-" + id.New()
+							hand(role, following)
+						}
+						stored, err := readStoredFrom(testwait.Context(t), client, agent, last+1)
+						if err != nil {
+							t.Fatal(err)
+						}
+						got, receipts := map[string]int{}, map[string]string{}
+						for _, one := range stored {
+							var item contracts.Envelope
+							if err := json.Unmarshal(one.Data, &item); err != nil {
 								t.Fatal(err)
 							}
-							got, receipts := map[string]int{}, map[string]string{}
-							for _, one := range stored {
-								var item contracts.Envelope
-								if err := json.Unmarshal(one.Data, &item); err != nil {
-									t.Fatal(err)
-								}
-								if item.Payload != `{"text":"`+item.PayloadSummary+` in full"}` {
-									t.Errorf("the holder got %q with the payload %s, want it whole", item.PayloadSummary, item.Payload)
-								}
-								got[item.PayloadSummary+" from "+item.SourceSession]++
-								if receipt := one.Keep.Receipt.ID; row.keep.Receipts && (receipt == "" || receipts[receipt] != "") {
-									t.Errorf("%q asks for the receipt %q, which %q asks for too", item.PayloadSummary, receipt, receipts[receipt])
-								} else {
-									receipts[receipt] = item.PayloadSummary
-								}
+							if item.Payload != `{"text":"`+item.PayloadSummary+` in full"}` {
+								t.Errorf("the holder got %q with the payload %s, want it whole", item.PayloadSummary, item.Payload)
 							}
-							want := map[string]int{"the message behind them for " + role + " from " + from: 1, "the message behind them for " + second + " from " + from: 1}
-							if arrives {
-								want["the first message from "+from] = 1
+							got[item.PayloadSummary+" from "+item.SourceSession]++
+							if receipt := one.Keep.Receipt.ID; row.keep.Receipts && (receipt == "" || receipts[receipt] != "") {
+								t.Errorf("%q asks for the receipt %q, which %q asks for too", item.PayloadSummary, receipt, receipts[receipt])
+							} else {
+								receipts[receipt] = item.PayloadSummary
 							}
-							if !row.minted {
-								want["the second message from "+from], want["the second message from "+other] = 1, 1
+						}
+						want := map[string]int{"the message behind them for " + role + " from " + from: 1, "the message behind them for " + second + " from " + from: 1}
+						if arrives {
+							want["the first message from "+from] = 1
+						}
+						if !row.minted {
+							want["the second message from "+from], want["the second message from "+other] = 1, 1
+						}
+						if !maps.Equal(got, want) {
+							t.Errorf("the holder got %v, want %v", got, want)
+						}
+						if row.keep.Receipts {
+							return
+						}
+						for at, item := range sent {
+							letters, wantLetters := 0, 0
+							if row.minted && (item.PayloadSummary != "the first message" || conflict) {
+								wantLetters = 1
 							}
-							if !maps.Equal(got, want) {
-								t.Errorf("the holder got %v, want %v", got, want)
-							}
-							if row.keep.Receipts {
-								return
-							}
-							for at, item := range sent {
-								letters, wantLetters := 0, 0
-								if row.minted && (item.PayloadSummary != "the first message" || conflict) {
-									wantLetters = 1
+							for _, letter := range sentTo(t, client, item.SourceSession) {
+								if letter.Source != "envoy" || letter.SourceEventID != item.EventID {
+									continue
 								}
-								for _, letter := range sentTo(t, client, item.SourceSession) {
-									if letter.Source != "envoy" || letter.SourceEventID != item.EventID {
-										continue
-									}
-									letters++
-									if !strings.Contains(letter.PayloadSummary, "its key is already in use") {
-										t.Errorf("message %d, %q, ended with the letter %q, want one of a key in use", at+1, item.PayloadSummary, letter.PayloadSummary)
-									}
-								}
-								if letters != wantLetters {
-									t.Errorf("message %d, %q, has %d letters, want %d", at+1, item.PayloadSummary, letters, wantLetters)
+								letters++
+								if !strings.Contains(letter.PayloadSummary, "its key is already in use") {
+									t.Errorf("message %d, %q, ended with the letter %q, want one of a key in use", at+1, item.PayloadSummary, letter.PayloadSummary)
 								}
 							}
-						})
-					}
-				})
-			}
+							if letters != wantLetters {
+								t.Errorf("message %d, %q, has %d letters, want %d", at+1, item.PayloadSummary, letters, wantLetters)
+							}
+						}
+					})
+				}
+			})
 		}
 	}
 }
