@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -181,6 +184,93 @@ func publishControllers(t *testing.T, database *store.Store, projects ...string)
 	}
 }
 
+func checkBulkFixtureControllerFeeds(t *testing.T) {
+	template := storetest.Filled{Key: "controller feed bulk fixture", Fill: func(ctx context.Context, database *store.Store) error {
+		if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('BCUT', 'Bulk fixture', 'alice')`); err != nil {
+			return err
+		}
+		_, err := database.Pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at, last_seq)
+			select 'BCUT-' || n, 'BCUT', n, 'Fixture issue ' || n, '{"kind":"user","id":"alice"}'::jsonb,
+			       lpad(n::text, 12, '0'), '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00', 1
+			from generate_series(1, 3) n`)
+		return err
+	}}
+	write := apitest.CutBulkStatement{Text: `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'BCUT-' || n, 1, 'issue.created', '{"kind":"session","id":"cut-bulk-fixture"}'::jsonb,
+		       jsonb_build_object('key', 'BCUT-' || n, 'project', 'BCUT', 'title', 'Fixture issue ' || n),
+		       false, '2026-01-01 00:00:00+00'::timestamptz
+		from generate_series(1, 3) n`}
+	requirePaused := apitest.CutBulkStatement{Text: `
+		do $probe$ begin
+			if (select count(*) from pg_catalog.pg_trigger where tgrelid = 'public.events'::regclass
+			    and tgname in ('events_controller_feed_lock', 'events_controller_feed') and tgenabled = 'D') <> 2 then
+				raise exception 'fixture did not pause both controller-feed triggers';
+			end if;
+		end $probe$`}
+	t.Run("without a published controller", func(t *testing.T) {
+		ordinary := storetest.OpenFilled(t, template)
+		batched := storetest.OpenFilled(t, template)
+		apitest.RunCutBulkWithControllerFeeds(t, ordinary, "write through the controller-feed triggers", []apitest.CutBulkStatement{write})
+		apitest.RunCutBulk(t, batched, "write without controller-feed triggers", []apitest.CutBulkStatement{requirePaused, write})
+		if count := apitest.CountRows(t, ordinary, `select count(*) from events where issue_key like 'BCUT-%' and type = 'issue.created'`); count != 3 {
+			t.Fatalf("the reference fixture wrote %d issue-created events, want 3", count)
+		}
+		want, got := bulkFixtureDigestsAndTriggers(t, ordinary), bulkFixtureDigestsAndTriggers(t, batched)
+		if len(got) != len(want) {
+			t.Fatalf("bulk fixture inventories have %d and %d entries", len(got), len(want))
+		}
+		for i, digest := range want {
+			if got[i] != digest {
+				t.Errorf("bulk fixture digest or trigger differs: got %q, want %q", got[i], digest)
+			}
+		}
+	})
+	t.Run("with a published controller", func(t *testing.T) {
+		database := storetest.OpenFilled(t, template)
+		publishControllers(t, database, "BCUT")
+		since := newestEventID(t, database)
+		apitest.RunCutBulk(t, database, "write issues for a published controller", []apitest.CutBulkStatement{write})
+		var created []string
+		for _, feed := range feedsSince(t, database, since)["BCUT"] {
+			created = append(created, feedIssues(feed, "created")...)
+		}
+		slices.Sort(created)
+		if want := []string{"BCUT-1", "BCUT-2", "BCUT-3"}; !slices.Equal(created, want) {
+			t.Errorf("published controller's feeds name %v, want %v", created, want)
+		}
+		if seq := apitest.CountRows(t, database, `select last_seq from projects where key = 'BCUT'`); seq != 3 {
+			t.Errorf("published project's sequence is %d, want 3", seq)
+		}
+	})
+}
+
+func bulkFixtureDigestsAndTriggers(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	lines := func(statement string) []string {
+		rows, err := database.Pool.Query(t.Context(), statement)
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		result, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return result
+	}
+	statements := lines(`select format(
+		'select %L || '' '' || encode(sha256(convert_to(coalesce(string_agg(to_jsonb(r)::text, chr(10) order by to_jsonb(r)::text collate "C"), ''''), ''UTF8'')), ''hex'') from public.%I r',
+		relname, relname)
+		from pg_catalog.pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') order by relname`)
+	if len(statements) == 0 {
+		t.Fatal("bulk fixture has no public tables to compare")
+	}
+	statements = append(statements, `select format('trigger %s %s %s', tgrelid::regclass, tgname, tgenabled)
+		from pg_catalog.pg_trigger where not tgisinternal`)
+	return lines(strings.Join(statements, " union all ") + " order by 1")
+}
+
 // TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAndPriorityChange: an
 // issue created or closed, a change of an issue's own priority that issues below it in two
 // projects take, a move under another parent that changes an issue's inherited priority, a change
@@ -197,6 +287,7 @@ func publishControllers(t *testing.T, database *store.Store, projects ...string)
 // fails on two feeds for OTHER; without the published-controller filter, QUIET's create gets one.
 func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAndPriorityChange(t *testing.T) {
 	t.Parallel()
+	t.Run("bulk fixture", checkBulkFixtureControllerFeeds)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "ACME", "OTHER", "UNRELATED", "SERVES", "QUIET")
 	publishControllers(t, database, "ACME", "OTHER", "UNRELATED", "SERVES")

@@ -51,7 +51,23 @@ type CutBulkStatement struct {
 	Arguments []any
 }
 
+// RunCutBulk writes one fixture batch per transaction. It omits controller feeds when no
+// controller is published. The publication_revision predicate in events_controller_feed()
+// (20261231044551_controller_feeds.up.sql) then leaves its feed and project sequence writes
+// with no rows to process.
 func RunCutBulk(t *testing.T, database *store.Store, what string, statements []CutBulkStatement) {
+	t.Helper()
+	runCutBulk(t, database, what, statements, true)
+}
+
+// RunCutBulkWithControllerFeeds writes the reference fixture through the normal triggers for
+// comparison with RunCutBulk.
+func RunCutBulkWithControllerFeeds(t *testing.T, database *store.Store, what string, statements []CutBulkStatement) {
+	t.Helper()
+	runCutBulk(t, database, what, statements, false)
+}
+
+func runCutBulk(t *testing.T, database *store.Store, what string, statements []CutBulkStatement, canSkipFeeds bool) {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
@@ -62,10 +78,65 @@ func RunCutBulk(t *testing.T, database *store.Store, what string, statements []C
 	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
 		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
 	}
+	const publishedController = `exists (
+		select 1 from public.project_controllers where publication_revision is not null
+	)`
+	const feedTriggersEnabled = `(
+		select count(*) = 2 from pg_catalog.pg_trigger
+		where tgrelid = 'public.events'::regclass
+		  and tgname in ('events_controller_feed_lock', 'events_controller_feed')
+		  and tgenabled = 'O'
+	)`
+	var enabled bool
+	if err := tx.QueryRow(ctx, `select `+feedTriggersEnabled).Scan(&enabled); err != nil {
+		t.Fatalf("read the controller-feed triggers before %s: %v", what, err)
+	}
+	if !enabled {
+		t.Fatalf("controller-feed triggers must be enabled before %s", what)
+	}
+	skipFeeds := false
+	if canSkipFeeds {
+		if _, err := tx.Exec(ctx, `lock table public.project_controllers in share mode`); err != nil {
+			t.Fatalf("lock controller publications for %s: %v", what, err)
+		}
+		var published bool
+		if err := tx.QueryRow(ctx, `select `+publishedController).Scan(&published); err != nil {
+			t.Fatalf("check for published controllers before %s: %v", what, err)
+		}
+		skipFeeds = !published
+	}
+	if skipFeeds {
+		if _, err := tx.Exec(ctx, `alter table public.events
+			disable trigger events_controller_feed_lock, disable trigger events_controller_feed`); err != nil {
+			t.Fatalf("pause controller-feed triggers for %s: %v", what, err)
+		}
+	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.Text, statement.Arguments...); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, statement.Text)
 		}
+	}
+	if skipFeeds {
+		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+			t.Fatalf("flush deferred triggers for %s: %v", what, err)
+		}
+		var published bool
+		if err := tx.QueryRow(ctx, `select `+publishedController).Scan(&published); err != nil {
+			t.Fatalf("check for published controllers after %s: %v", what, err)
+		}
+		if published {
+			t.Fatalf("controller published while controller-feed triggers were paused for %s", what)
+		}
+		if _, err := tx.Exec(ctx, `alter table public.events
+			enable trigger events_controller_feed_lock, enable trigger events_controller_feed`); err != nil {
+			t.Fatalf("restore controller-feed triggers after %s: %v", what, err)
+		}
+	}
+	if err := tx.QueryRow(ctx, `select `+feedTriggersEnabled).Scan(&enabled); err != nil {
+		t.Fatalf("read the controller-feed triggers after %s: %v", what, err)
+	}
+	if !enabled {
+		t.Fatalf("controller-feed triggers must be enabled after %s", what)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s: %v", what, err)
