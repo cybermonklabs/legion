@@ -32,6 +32,7 @@ import (
 // skips without the variables that name them:
 //
 //	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
+//	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks OpenAI's responses API under /v1
 //	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
 //	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model, openai when it is empty
@@ -155,7 +156,7 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
 	seconds, then := "30", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
-		seconds, then = "6", "Now call no further tool, and end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
+		seconds, then = "6", "After that one call, call no other tool: end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
 	}
 	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	over := func() bool { return len(r.daemon.ends()) > before }
@@ -320,7 +321,12 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("the run's directory: %s", dir)
+	program := cmp.Or(os.Getenv("LEGION_TEST_CODEX"), filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"))
+	version, err := exec.Command(program, "--version").Output()
+	if err != nil {
+		t.Fatalf("ask %s for its version: %v", program, err)
+	}
+	t.Logf("the run's directory: %s, and the program: %s", dir, strings.TrimSpace(string(version)))
 	for _, name := range []string{"work", "home", "codex"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
@@ -360,7 +366,7 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	}}}
 	r.codex = codex.Settings{
 		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
-		Codex:       filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"),
+		Codex:       program,
 		Environment: environment,
 		Directory:   r.settings.Directory,
 		Home:        filepath.Join(dir, "codex"),
