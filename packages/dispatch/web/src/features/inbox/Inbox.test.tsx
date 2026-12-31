@@ -11363,6 +11363,8 @@ test("a pending bulk Snooze does not advance the reading view when another devic
       await act(async () => {
         const beforeHeldRead = getInbox.mock.calls.length;
         const read = queryClient.refetchQueries({ queryKey: ["inbox"] });
+        await jump(0);
+        expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
         await jump(SEND_DEADLINE_MS);
         expect(getInbox.mock.calls.length, "the held Inbox read starts when the send deadline passes")
           .toBeGreaterThan(beforeHeldRead);

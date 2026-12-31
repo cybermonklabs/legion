@@ -1370,6 +1370,8 @@ async function livePressThenTakenElsewhere(
         const beforeHeldRead = getInbox.mock.calls.length;
         const read = queryClient.invalidateQueries({ queryKey: ["inbox"] });
         if (waitsForSnoozeHold) {
+          await jump(0);
+          expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
           await jump(SEND_DEADLINE_MS);
           expect(getInbox.mock.calls.length, "the held Inbox read starts when the send deadline passes")
             .toBeGreaterThan(beforeHeldRead);
