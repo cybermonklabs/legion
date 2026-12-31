@@ -79,7 +79,8 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, ok := s.ActingPerson(w, r); !ok {
+	asker, ok := s.ActingPersonWithCredential(w, r)
+	if !ok {
 		return
 	}
 	var input goingRunInput
@@ -135,7 +136,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.GoingInput, "line must be ask, do, file or empty")
 		return
 	}
-	run := goingrun.NewRun{ID: uuid.NewString(), Login: grant.Login, Words: words, Context: chip,
+	run := goingrun.NewRun{ID: uuid.NewString(), Asker: asker, Words: words, Context: chip,
 		Kind: input.Kind, Level: level, Mode: mode, Line: input.Line, Origin: searchorigin.ForAnswerRun(r)}
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
 		id, err := uuid.Parse(continues)
@@ -227,7 +228,7 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson); err != nil {
+	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -260,9 +261,9 @@ func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _
 	return false
 }
 
-func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) bool {
+func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) bool {
 	stop := core.AuthTimeOf(r.Context()).Span()
-	_, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, login)
+	_, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, caller)
 	stop()
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -278,11 +279,10 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	login := model.CanonicalLogin(caller.ID)
-	if !s.requireOwnGoingRun(w, r, id, login) {
+	if !s.requireOwnGoingRun(w, r, id, caller) {
 		return
 	}
-	release, refusal := s.GoingReaders.Admit(id, login)
+	release, refusal := s.GoingReaders.Admit(id, model.CanonicalLogin(caller.ID))
 	if refusal != "" {
 		core.WriteError(w, r, apicode.GoingRunReadersFull, refusal)
 		return
@@ -309,7 +309,7 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, login, after)
+		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
 		if err != nil {
 			return false
 		}
