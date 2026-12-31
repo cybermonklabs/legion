@@ -153,24 +153,44 @@ func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string,
 }
 
 func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select `+core.HandoffColumns+`
-		from handoffs
-		where issue_key = $1
-		order by created_at desc, phase, version desc
-	`, r.PathValue("key"))
+	key := r.PathValue("key")
+	handoffs, err := s.readHandoffSummaries(r.Context(), key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
-		return core.ScanHandoff(row)
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, handoffs)
+}
+
+func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.HandoffSummary, error) {
+	var handoffs []model.HandoffSummary
+	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			select `+core.HandoffColumns+`
+			from handoffs
+			where issue_key = $1
+			order by created_at desc, phase, version desc
+		`, key)
+		if err != nil {
+			return err
+		}
+		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
+			return core.ScanHandoff(row)
+		})
+		if err != nil {
+			return err
+		}
+		summaries := make([]*model.HandoffSummary, len(handoffs))
+		for i := range handoffs {
+			summaries[i] = &handoffs[i]
+		}
+		return core.ProjectHandoffIdentities(ctx, tx, key, summaries)
+	})
+	return handoffs, err
 }
 
 func (s *Server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
