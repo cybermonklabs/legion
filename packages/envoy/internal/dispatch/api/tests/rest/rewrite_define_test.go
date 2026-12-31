@@ -219,7 +219,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	press := func() (askroutes.AskRewriteAnswer, *model.WriteRecipients) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 		}
@@ -887,7 +887,7 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 	}
 	press := func(trees bool) *httptest.ResponseRecorder {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
 		if trees {
 			request.Header.Set(texttrees.Header, "1")
 		}
@@ -1430,13 +1430,12 @@ func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 // decision block that cannot hold the rewrite says so, and any other error the edit route would
 // answer below 500 is refused with that route's words, a document's refusal as much as the
 // handler's own. One a later write could clear is among them, since no later write takes a
-// person's Rewrite up again: a full queue of conditional edits, a document a newer build wrote
+// person's Rewrite up again: a document a newer build wrote
 // and a history that does not load each give the person that refusal's own message. A server
 // fault, the handler's own 500 among them, is no refusal.
 // If this test fails because it is brittle, delete it.
 func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	t.Parallel()
-	busy := fmt.Errorf("edit the block: %w", docs.ErrPreconditionBusy)
 	newer := fmt.Errorf("edit the block: %w", docs.ErrDocNewerContent)
 	unloadable := fmt.Errorf("edit the block: %w", docs.ErrDocumentUnloadable)
 	tooLarge := fmt.Errorf("set the block's text: %w: this change would make the document's markdown 1048600 bytes", docs.ErrDocumentTooLarge)
@@ -1455,7 +1454,6 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a block gone":                 {anchorGone, "", anchorGone.Error()},
 		"a block that cannot hold it":  {unrepresentable, "", "the decision block cannot hold the rewrite: it drops the picture"},
 		"a block the edit cannot read": {invalid, "", "the decision block cannot hold the rewrite: the block holds no question"},
-		"a full queue of edits":        {busy, apicode.EditQueueFull.V1Name(), docs.ErrPreconditionBusy.Error()},
 		"a newer build's document":     {newer, apicode.DocNewerContent.V1Name(), docs.ErrDocNewerContent.Error()},
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},
 		"the handler's own 500":        {core.ErrorfForTest(apicode.InternalError, "internal server error"), "", ""},
@@ -1504,7 +1502,7 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
 	id := rig.Ask(apitest.RewriteQuestion)
-	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", map[string]any{}, "agent-token"); response.Code != http.StatusForbidden {
+	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", map[string]any{}, "agent-token"); response.Code != http.StatusForbidden {
 		t.Fatalf("an agent's Rewrite: %d %s, want 403", response.Code, response.Body.String())
 	}
 	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
@@ -1512,7 +1510,7 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice's answer: %d %s", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice"); response.Code != http.StatusConflict ||
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice"); response.Code != http.StatusConflict ||
 		!strings.Contains(response.Body.String(), "ASK_NOT_OPEN") {
 		t.Fatalf("a Rewrite of an answered ask: %d %s, want 409 ASK_NOT_OPEN", response.Code, response.Body.String())
 	}
@@ -1533,7 +1531,7 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 		requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
 		before := apitest.CountRows(t, rig.Database, requested)
 		apitest.RequireDeletedAnswer(t, "a Rewrite of "+subject.Name+", deleted",
-			apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+subject.Ask+"/rewrites", nil, "alice"))
+			apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+subject.Ask+"/rewrites", nil, "alice"))
 		if after := apitest.CountRows(t, rig.Database, requested); after != before+1 {
 			t.Errorf("the refused Rewrite of %s moved the rewrite_requested rows from %d to %d, want one more", subject.Name, before, after)
 		}
@@ -1543,42 +1541,34 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 	}
 }
 
-// A Rewrite of an issue ask anchored to a document a database holds marked deleted is refused at
-// both API versions. It names who deleted the document and when, records the request, and starts
-// no run or model call. The control: once the mark is gone (unmarkDeleted), the same Rewrite runs.
+// A Rewrite of an issue ask anchored to a document a database holds marked deleted is refused. It
+// names who deleted the document and when, records the request, and starts no run or model call.
+// The control: once the mark is gone (unmarkDeleted), the same Rewrite runs.
 func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewRewriteRig(t, []string{"steer"})
-			notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
-			ask := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
-				"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
-			})
-			apitest.MarkDeleted(t, rig.Database, notes.ID, 1)
-			requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
-			before, calls := apitest.CountRows(t, rig.Database, requested), len(rig.Stand.Requests())
-			path := "/api/" + version + "/asks/" + ask + "/rewrites"
-			apitest.RequireDeletedAnswer(t, "a Rewrite of an ask anchored to a deleted document at "+version,
-				apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, nil, "alice"))
-			if after := apitest.CountRows(t, rig.Database, requested); after != before+1 {
-				t.Errorf("the refused Rewrite moved the rewrite_requested rows from %d to %d, want one more", before, after)
-			}
-			if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, ask); runs != 0 {
-				t.Errorf("the refused Rewrite started %d runs, want none", runs)
-			}
-			if after := len(rig.Stand.Requests()); after != calls {
-				t.Errorf("the refused Rewrite made %d model calls, want none", after-calls)
-			}
-			apitest.UnmarkDeleted(t, rig.Database, notes.ID)
-			accepted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, nil, "alice")
-			if accepted.Code != http.StatusAccepted {
-				t.Fatalf("the Rewrite after restore: %d %s, want 202", accepted.Code, accepted.Body.String())
-			}
-			rig.WaitRewrite(ask, model.RewriteRewritten)
-		})
+	rig := testserver.NewRewriteRig(t, []string{"steer"})
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	ask := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	apitest.MarkDeleted(t, rig.Database, notes.ID, 1)
+	requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
+	before, calls := apitest.CountRows(t, rig.Database, requested), len(rig.Stand.Requests())
+	apitest.RequireDeletedAnswer(t, "a Rewrite of an ask anchored to a deleted document", rig.RewriteWithout(ask))
+	if after := apitest.CountRows(t, rig.Database, requested); after != before+1 {
+		t.Errorf("the refused Rewrite moved the rewrite_requested rows from %d to %d, want one more", before, after)
 	}
+	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, ask); runs != 0 {
+		t.Errorf("the refused Rewrite started %d runs, want none", runs)
+	}
+	if after := len(rig.Stand.Requests()); after != calls {
+		t.Errorf("the refused Rewrite made %d model calls, want none", after-calls)
+	}
+	apitest.UnmarkDeleted(t, rig.Database, notes.ID)
+	if accepted := rig.RewriteWithout(ask); accepted.Code != http.StatusAccepted {
+		t.Fatalf("the Rewrite after restore: %d %s, want 202", accepted.Code, accepted.Body.String())
+	}
+	rig.WaitRewrite(ask, model.RewriteRewritten)
 }
 
 // A Rewrite whose document a database comes to hold marked deleted while its model call runs fails
@@ -1681,7 +1671,7 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
 	}()
 	if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the Rewrite", answered); answeredEarly {
 		t.Fatalf("the Rewrite answered %d %s while this test held the issue's owner lock", early.Code, early.Body.String())

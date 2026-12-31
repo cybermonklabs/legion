@@ -124,6 +124,7 @@ type VersionedStore interface {
 	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
+	RebuildSource(ctx context.Context, room string) (RebuildSource, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
@@ -262,7 +263,6 @@ type Service struct {
 	suppressMu                  sync.Mutex
 	suppressed                  map[string][]*suppressSlot
 	serviceOrigins              sync.Map
-	editGates                   sync.Map
 	rebuilding                  sync.Map
 	preloads                    sync.Map
 	schemaAdmissions            schemaAdmissions
@@ -307,8 +307,6 @@ type Service struct {
 	readsBehind                 chan struct{}
 	beforeRowsBehindRead        func(room string)
 	beforeRowsBehindDecode      func(room string)
-
-	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -769,6 +767,7 @@ func New(deps Deps) *Service {
 	srv.Authorize = service.authorize
 	srv.OnTokenAuthContext = service.authorizeSchemaVersion
 	srv.OnInject = service.allowInject
+	srv.OnStateAnswer = service.refuseReplacedHistory
 	srv.OnPeerUpdate = service.onPeerUpdate
 	srv.OnPeerSend = service.onPeerSend
 	srv.OnPeerJoin = service.joinDelivery

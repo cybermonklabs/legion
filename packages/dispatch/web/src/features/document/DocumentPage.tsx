@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { ApiError, api, isArtifactDeleted } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -90,34 +90,29 @@ export function DocumentPage(): ReactNode {
     return null;
   }
   if (artifact.isPending || artifact.isError) {
-    const notFoundLinkText = `Back to ${documentRoute.project} documents`;
-    const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
-    const keptEdits = (
-      <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
+    const missing = (
+      <ArtifactNotFound
+        label="Document not found"
+        linkText={`Back to ${documentRoute.project} documents`}
+        to={buildProjectPath({ kind: "documents", project: documentRoute.project })}
+      >
+        <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
+      </ArtifactNotFound>
     );
+    if (isArtifactDeleted(artifact.error)) {
+      return (
+        <DeletedDocumentRoute
+          missing={missing}
+          owner={{ project: documentRoute.project }}
+          slug={documentRoute.slug}
+        />
+      );
+    }
+    if (artifact.error instanceof ApiError && artifact.error.status === 404) return missing;
     return (
       <ArtifactQueryStates
-        deleted={
-          <DeletedDocumentRoute
-            missing={
-              <ArtifactNotFound
-                label="Document not found"
-                linkText={notFoundLinkText}
-                to={notFoundTo}
-              >
-                {keptEdits}
-              </ArtifactNotFound>
-            }
-            owner={{ project: documentRoute.project }}
-            slug={documentRoute.slug}
-          />
-        }
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
-        notFoundBeside={keptEdits}
-        notFoundLabel="Document not found"
-        notFoundLinkText={notFoundLinkText}
-        notFoundTo={notFoundTo}
         query={artifact}
       />
     );
