@@ -798,6 +798,49 @@ func TestAnOpeningBetweenASendAndItsEndReachesTheArchitect(t *testing.T) {
 	}
 }
 
+func TestTheSameNewsInTwoMessagesHasOneKey(t *testing.T) {
+	t.Parallel()
+	r := newCommandArchitect(t)
+	r.boardShows(answeredWait(r.root.Key))
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.changeTheDesign()
+	moves := func(ways ...bool) {
+		r.inTx(func(ctx context.Context, tx pgx.Tx) (err error) {
+			for _, opens := range ways {
+				err = errors.Join(err, r.records.SettleOpening(ctx, tx, r.root.Key, record.AudienceArchitect, "", opens))
+			}
+			return errors.Join(err, record.QueueDesignNews(ctx, r.records, tx, r.root.Tree, r.runner.now().UTC()))
+		})
+	}
+	moves(true)
+	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	first := r.rowsOf(record.OutboxKindAgentMessage)
+	moves(false, true)
+	r.runner.failFinish = func(record.OutboxRow) error {
+		r.runner.failFinish = nil
+		return errors.New("the daemon ended after the send")
+	}
+	r.runAll(record.OutboxKindAgentMessage)
+	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	waiting := r.rowsOf(record.OutboxKindAgentMessage)
+	if len(first) != 1 || len(waiting) != 2 || waiting[0] != first[0] || len(r.sent) != 1 {
+		t.Fatalf("the messages %v wait after %d sends, first %v, want the one whose end was not recorded and a newer one", waiting, len(r.sent), first)
+	}
+	r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	var owed bool
+	if err := r.pool.QueryRow(r.ctx, "select opening_owed from design_news_told where issue = $1 and audience = $2", r.root.Key,
+		string(record.AudienceArchitect)).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if left := r.rowsOf(record.OutboxKindAgentMessage); owed || len(left) != 0 || len(r.sent) != 2 {
+		t.Fatalf("after %d sends the opening is still owed=%t and the messages %v wait, want it told and none left", len(r.sent), owed, left)
+	}
+	if r.sent[0].Text != r.sent[1].Text || r.sent[0].IdempotencyKey != r.sent[1].IdempotencyKey {
+		t.Fatalf("the same news went out as two messages for Envoy, so the agent gets it twice: %+v", r.sent)
+	}
+}
+
 func TestALaunchingArchitectHasOneMessageOfTheApprovedDesign(t *testing.T) {
 	t.Parallel()
 	r, _ := newLaunchingArchitect(t, record.SuperviseRequest{Task: "Start the tree."})
