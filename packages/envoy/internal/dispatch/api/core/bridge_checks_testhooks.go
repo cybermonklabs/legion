@@ -74,7 +74,7 @@ type CheckStatesHooksFieldsForTest struct {
 }
 
 func CheckStatesHooksWaitingForTest(v *CheckStatesHooks) *func(at time.Time, ok bool) {
-	return &v.Waiting
+	return &v.Woken.Waiting
 }
 
 func CheckStatesScheduleMinGapForTest(v *CheckStatesSchedule) time.Duration { return v.MinGap }
@@ -198,7 +198,7 @@ func ComparisonReaderHeadCIForTest(reader *ComparisonReader, check, repo, sha st
 }
 
 func ServerNamedBasisHeadsFaultForTest(s *Server) *func() error {
-	return &s.namedBasisHeadsFault
+	return &s.Hooks.NamedBasisHeadsFault
 }
 
 func CiRecordHeadsOfForTest(ctx context.Context, head delivery.NewestHead, scope string, check displaymodel.CheckBlock) (delivery.NewestHead, error) {
@@ -320,8 +320,6 @@ type SpecFormFieldsForTest struct {
 type SpecFormResultForTest = specFormResult
 
 var SpecFormResultRefusingForTest = specFormResult.refusing
-
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SubjectStateForTest = SubjectState
 

@@ -273,7 +273,7 @@ func TestTheMigrationRetainsOnlyEligibleMovesTheOlderBuildSettled(t *testing.T) 
 	storetest.WithTestDeadline(t, database)
 
 	const previous, migration = 20261229152106, 20261229152700
-	if err := database.MigrateThrough(ctx, previous); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, previous); err != nil {
 		t.Fatalf("migrate to before the retain trigger: %v", err)
 	}
 	const settled, stillOwed, ineligible = 51, 52, 53
@@ -285,7 +285,7 @@ func TestTheMigrationRetainsOnlyEligibleMovesTheOlderBuildSettled(t *testing.T) 
 		t.Fatalf("control: the older build settled %d moves (%v), want 1", tag.RowsAffected(), err)
 	}
 
-	if err := database.MigrateThrough(ctx, migration); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, migration); err != nil {
 		t.Fatalf("migrate through the retain trigger: %v", err)
 	}
 	rows, err := pool.Query(ctx, `select repo || '#' || number || '@' || revision from pull_request_moves_retained order by repo, number`)

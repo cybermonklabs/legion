@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch steps` asks Dispatch's `/api/v2` for the issue's steps, and reads every page of the
+  answer. If the tasks change while it reads, it starts again, and after three such readings it
+  fails and prints no steps. It prints what it printed before, except that for an issue that does
+  not exist it says `ISSUE_NOT_FOUND`.
+time: 2026-12-31T14:00:00Z
+custom:
+  Issue: INFRA-10468

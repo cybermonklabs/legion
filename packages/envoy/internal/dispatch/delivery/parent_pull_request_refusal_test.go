@@ -86,7 +86,7 @@ func TestReviewACompletionThatSeesAnotherRepositoryIdRemovesTheCredit(t *testing
 					"message": "Draw it", "author": map[string]any{"date": writerStoredAt}, "committer": map[string]any{"date": writerStoredAt}}}})
 			})
 			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
-			if err := reconcile.completePartialPullRequest(r.ctx, DeliveryPullRequest{Repo: p.repo, Number: p.number}); err != nil {
+			if err := reconcile.completePartialPullRequest(r.ctx, DeliveryPullRequest{Repo: p.repo, Number: p.number}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			var stale bool
@@ -193,7 +193,7 @@ func TestACompletionThatGitHubAnswersWithAnotherPullRequestLeavesTheHeadRow(t *t
 					"message": "Draw it", "author": map[string]any{"date": writerStoredAt}, "committer": map[string]any{"date": writerStoredAt}}}})
 			})
 			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
-			if err := reconcile.completePartialPullRequest(r.ctx, DeliveryPullRequest{Repo: p.repo, Number: p.number}); err != nil {
+			if err := reconcile.completePartialPullRequest(r.ctx, DeliveryPullRequest{Repo: p.repo, Number: p.number}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			var got state
