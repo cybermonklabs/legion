@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -646,6 +647,110 @@ func TestCandidateIndexWithholdsInvalidRawMetadata(t *testing.T) {
 				}
 			} else if !complete || len(index.Entries) != 1 {
 				t.Errorf("valid raw metadata rejected: complete=%t, rows=%d", complete, len(index.Entries))
+			}
+		})
+	}
+}
+
+func TestIndexRewriteKeepsRetiredPublicationIdentity(t *testing.T) {
+	const run = "d63667f7-34fb-4249-a705-23ca11d93397"
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	const legacyTail = `"leftAt": "2027-01-05T10:00:00Z"}]`
+	canonical := string(readObjectGolden(t, "index"))
+	identified := strings.Replace(canonical, legacyTail, fmt.Sprintf(`"leftAt": "2027-01-05T10:00:00Z", "run": %q, "commit": %q}]`, run, commit), 1)
+	if identified == canonical {
+		t.Fatal("fixture did not add a publication identity to the retired entry")
+	}
+	type wireRetirement struct {
+		Generation string  `json:"generation"`
+		Run        *string `json:"run"`
+		Commit     *string `json:"commit"`
+	}
+	for _, tc := range []struct {
+		name       string
+		body       string
+		identified bool
+	}{
+		{name: "identified", body: identified, identified: true},
+		{name: "legacy", body: canonical},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			name := objectTestIndexName()
+			fake.put(name, []byte(tc.body))
+			if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash); err != nil {
+				t.Fatalf("administrative read refused the retired entry: %v", err)
+			}
+			if _, err := store.ReadParentCandidates(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash); err != nil {
+				t.Fatalf("parent read refused the retired entry: %v", err)
+			}
+			const withdrawn = "00000000-0000-4000-8000-000000000009"
+			if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), withdrawn); err != nil {
+				t.Fatalf("administrative rewrite: %v", err)
+			}
+			fake.mu.Lock()
+			body := fake.objects[name][fake.live[name]]
+			fake.mu.Unlock()
+			var stored struct {
+				Withdrawn []string         `json:"withdrawn"`
+				Retired   []wireRetirement `json:"retired"`
+			}
+			if err := json.Unmarshal(body, &stored); err != nil {
+				t.Fatalf("decode rewritten index: %v", err)
+			}
+			if !slices.Contains(stored.Withdrawn, withdrawn) || len(stored.Retired) != 1 {
+				t.Fatalf("fixture did not rewrite the index with its one retired entry: %s", body)
+			}
+			got := stored.Retired[0]
+			if tc.identified && (got.Run == nil || *got.Run != run || got.Commit == nil || *got.Commit != commit) {
+				t.Fatalf("rewrite dropped the retired publication identity: %s", body)
+			}
+			if !tc.identified && (got.Run != nil || got.Commit != nil) {
+				t.Fatalf("rewrite added members to a legacy retired entry: %s", body)
+			}
+		})
+	}
+	for member, value := range map[string]string{"run": run, "commit": commit} {
+		alias := strings.ToUpper(member[:1]) + member[1:]
+		t.Run("alias_"+alias, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			body := strings.Replace(identified, fmt.Sprintf("%q: %q", member, value), fmt.Sprintf("%q: %q", alias, value), 1)
+			if body == identified {
+				t.Fatal("fixture did not alter the retired member")
+			}
+			fake.put(objectTestIndexName(), []byte(body))
+			if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash); !errors.Is(err, ErrObjectIntegrity) {
+				t.Fatalf("administrative read accepted retired %q spelled %q: %v", member, alias, err)
+			}
+		})
+	}
+}
+
+func TestReadParentCandidatesReportsSkippedEntries(t *testing.T) {
+	canonical := string(readObjectGolden(t, "index"))
+	damaged := strings.Replace(canonical, `"raw": {"size": 1048576000,`, `"raw": {"size": 0,`, 1)
+	if damaged == canonical {
+		t.Fatal("fixture did not damage the listed entry")
+	}
+	for _, tc := range []struct {
+		name      string
+		body      string
+		want      []string
+		integrity bool
+	}{
+		{name: "complete", body: canonical, want: []string{objectTestGeneration, objectTestOtherGeneration}},
+		{name: "skipped_entry", body: damaged, want: []string{objectTestGeneration}, integrity: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			fake.put(objectTestIndexName(), []byte(tc.body))
+			index, err := store.ReadParentCandidates(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+			var got []string
+			for _, entry := range index.Entries {
+				got = append(got, entry.Generation)
+			}
+			if !slices.Equal(got, tc.want) || errors.Is(err, ErrObjectIntegrity) != tc.integrity || (!tc.integrity && err != nil) {
+				t.Fatalf("ReadParentCandidates = %v, %v; want %v and an integrity error %t", got, err, tc.want, tc.integrity)
 			}
 		})
 	}
