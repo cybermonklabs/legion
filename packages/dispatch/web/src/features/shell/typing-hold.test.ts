@@ -1,19 +1,30 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
+import { beginRead, endRead, FIRST_LOAD_CAP_MS, READS_QUIET_MS } from "../../lib/read-observation";
 import { appKeymap } from "./keymap";
 import {
   DOCUMENT_PLACE,
   HELD_KEYS_LINE,
   heldKeysNow,
   holdKeysOfALostText,
+  keepHoldOverReload,
+  type LeftCursor,
   leaveCursor,
+  leftCursor,
   onHeldKeys,
+  onLeaving,
 } from "./typing-hold";
 
 async function settled(): Promise<void> {
   await Promise.resolve();
   jest.runOnlyPendingTimers();
 }
+
+const HERE: LeftCursor = {
+  at: undefined,
+  inView: true,
+  place: { ask: "b-1", direction: "none", end: 2, start: 2 },
+};
 
 let stop: () => void;
 let heard: string[];
@@ -41,6 +52,7 @@ afterEach(() => {
   stop();
   jest.useRealTimers();
   document.body.replaceChildren();
+  window.sessionStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 
@@ -448,6 +460,21 @@ for (const [name, init] of [
   });
 }
 
+test("an Enter with an address that the link box refuses is no send", async () => {
+  const root = editor();
+  root.focus();
+  const { address, box } = linkBox();
+  address.focus();
+  write(address, "x");
+  press("Enter");
+  address.setCustomValidity("Enter a valid link address.");
+  address.reportValidity();
+  await settled();
+  box.remove();
+  lose(root);
+  expect(press("s")).toEqual(held);
+});
+
 test("an Enter that breaks the line in an answer box is no send", async () => {
   const root = editor();
   const box = field("textarea", root);
@@ -812,7 +839,7 @@ test("the first held key shows the line, a shortcut of the browser does not, and
     const root = editor("<ul><li><p>Item</p></li></ul>");
     root.focus();
     placeCaret(root.querySelector("li p")?.firstChild);
-    leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
+    leaveCursor(root, () => ({ ...HERE, at: { left: 3, top: 4 } }));
     lose(root);
     press("r", { ctrlKey: true });
     press("Shift");
@@ -855,7 +882,7 @@ test("an answer box that went before its document did leaves no place for the li
   box.focus();
   write(box, "a");
   box.remove();
-  leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
+  leaveCursor(root, () => ({ ...HERE, at: { left: 3, top: 4 } }));
   lose(root);
   press("a");
   expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1", question: undefined });
@@ -872,4 +899,207 @@ test("a press on the line's own button ends nothing, so that the line is there w
   pointAt(field("button", line));
   expect(heldKeysNow()).toBeDefined();
   expect(press("a")).toEqual(held);
+});
+
+test("the cursor that was left in a document waits while the hold stands, and for the copy of the document that can be seen", () => {
+  const read = () => HERE;
+  const hidden = editor();
+  hidden.closest("section")?.style.setProperty("display", "none");
+  const other = editor("<p>Another text.</p>");
+  other.closest("section")?.setAttribute(DOCUMENT_PLACE, "artifact-2");
+  const place = documentPlace();
+  const root = editor("<p>Some text.</p>", place);
+  leaveCursor(root, read);
+  root.focus();
+  for (const text of [hidden, other, root]) leaveCursor(text, read);
+  expect(leftCursor(root), "while the cursor stands in the text").toBeUndefined();
+  lose(root);
+  expect(leftCursor(editor("<p>Some text.</p>", place)), "built again in its place").toEqual(
+    read()
+  );
+  place.remove();
+  const next = editor();
+  expect(leftCursor(other), "another document").toBeUndefined();
+  expect(leftCursor(hidden), "a hidden copy").toBeUndefined();
+  expect(leftCursor(next), "a document that stands again").toEqual(read());
+
+  press("m", { ctrlKey: true });
+  press("Tab");
+  expect(leftCursor(next)).toBeUndefined();
+});
+
+function loadAgain(address = "/"): void {
+  window.dispatchEvent(new Event("pagehide"));
+  stop();
+  document.body.replaceChildren();
+  window.history.replaceState(null, "", address);
+  stop = holdKeysOfALostText();
+}
+
+test("a reload of the page's own keeps the hold and the cursor's place, and the load after it does not", () => {
+  const root = editor();
+  root.focus();
+  const unhear = onLeaving(() => leaveCursor(root, () => HERE));
+  keepHoldOverReload();
+  loadAgain();
+  unhear();
+  expect(press("a").prevented).toBe(true);
+  pointAt(document.body);
+  expect(
+    press("a").prevented,
+    "after a press on the ground of a page that has no document yet"
+  ).toBe(true);
+  expect(leftCursor(editor())).toEqual(HERE);
+  loadAgain();
+  expect(press("a")).toEqual(free);
+});
+
+test("what a person types until the page goes for its reload keeps the hold, with the cursor's last place", () => {
+  const root = editor();
+  root.focus();
+  let place = HERE.place;
+  const unhear = onLeaving(() => leaveCursor(root, () => ({ ...HERE, place })));
+  keepHoldOverReload();
+  press("a");
+  place = { ask: "b-1", direction: "forward", end: 6, start: 3 };
+  loadAgain();
+  unhear();
+  expect(press("a").prevented).toBe(true);
+  expect(leftCursor(editor())).toEqual({ ...HERE, place });
+});
+
+test("a reload keeps the question whose answer box had the cursor", () => {
+  const root = editor('<section data-dispatch-ask-block="b-1"></section>');
+  field("textarea", root.querySelector("section") ?? root).focus();
+  keepHoldOverReload();
+  loadAgain();
+  press("a");
+  expect(heldKeysNow()?.question).toBe("b-1");
+});
+
+test("a reload keeps no hold for a person who had no cursor in a document, went on, or opened another page", () => {
+  editor();
+  field("input").focus();
+  keepHoldOverReload();
+  loadAgain();
+  expect(press("a"), "no cursor in a document").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  jest.advanceTimersByTime(30_001);
+  loadAgain();
+  expect(press("a"), "long after a reload that did not come").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  pointAt(field("button"));
+  loadAgain();
+  expect(press("a"), "a press elsewhere before the page went").toEqual(free);
+
+  linkBox().address.focus();
+  keepHoldOverReload();
+  loadAgain();
+  expect(press("a"), "a field that belongs to no document").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain("/other");
+  expect(press("a"), "another page").toEqual(free);
+});
+
+test("a shortcut of the browser before the page goes for its reload drops no hold", () => {
+  editor().focus();
+  keepHoldOverReload();
+  press("c", { ctrlKey: true });
+  loadAgain();
+  expect(press("a").prevented).toBe(true);
+});
+
+test("a press on the ground of a page that has drawn itself without the document ends the hold after a reload", () => {
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain();
+  endRead(beginRead("/api/v1/whoami"), 1);
+  jest.advanceTimersByTime(READS_QUIET_MS - 1);
+  pointAt(document.body);
+  expect(press("a").prevented, "while the page may still draw it").toBe(true);
+  const read = beginRead("/api/v1/issues/CORE-1");
+  jest.advanceTimersByTime(READS_QUIET_MS);
+  pointAt(document.body);
+  expect(press("a").prevented, "while a read is out").toBe(true);
+  endRead(read, 1);
+  jest.advanceTimersByTime(READS_QUIET_MS + 500);
+  pointAt(document.body);
+  expect(press("a")).toEqual(free);
+});
+
+test("a page whose route is still a placeholder may still draw the text after a reload", () => {
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain();
+  const placeholder = document.body.appendChild(document.createElement("div"));
+  placeholder.setAttribute("aria-busy", "true");
+  endRead(beginRead("/api/v1/whoami"), 1);
+  jest.advanceTimersByTime(READS_QUIET_MS + 500);
+  pointAt(document.body);
+  expect(press("a").prevented).toBe(true);
+  placeholder.remove();
+  jest.advanceTimersByTime(500);
+  pointAt(document.body);
+  expect(press("a")).toEqual(free);
+});
+
+test("a page that reads nothing after a reload, or never stops, counts as drawn in the end", () => {
+  for (const reads of [() => {}, () => void beginRead("/api/v1/issues/CORE-1")]) {
+    editor().focus();
+    keepHoldOverReload();
+    loadAgain();
+    reads();
+    jest.advanceTimersByTime(FIRST_LOAD_CAP_MS - 500);
+    pointAt(document.body);
+    expect(press("a").prevented, "before the longest time").toBe(true);
+    jest.advanceTimersByTime(1_000);
+    pointAt(document.body);
+    expect(press("a"), "after it").toEqual(free);
+  }
+});
+
+test("the page goes for its reload in the task in which Escape led out of the text, and keeps nothing", () => {
+  const root = editor();
+  root.focus();
+  press("Escape");
+  root.blur();
+  keepHoldOverReload();
+  window.dispatchEvent(new Event("pagehide"));
+  expect(window.sessionStorage.length).toBe(0);
+});
+
+for (const [name, kept] of [
+  ["no JSON", "{"],
+  ["another build's cursor", { address: "/", cursor: { kept: 1 }, document: "artifact-1" }],
+  ["no document", { address: "/" }],
+] as const) {
+  test(`a kept hold that is ${name} counts as none`, () => {
+    const value = typeof kept === "string" ? kept : JSON.stringify(kept);
+    window.sessionStorage.setItem("dispatch.typing-hold", value);
+    loadAgain();
+    expect(press("a")).toEqual(free);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+}
+
+test("a person who scrolls away while the text is gone stays at what they read when the cursor comes back", () => {
+  const root = editor();
+  root.focus();
+  leaveCursor(root, () => HERE);
+  window.dispatchEvent(new Event("wheel"));
+  expect(leftCursor(root), "while the cursor stands in the text").toBeUndefined();
+  lose(root);
+  window.dispatchEvent(new Event("wheel"));
+  expect(
+    leftCursor(editor("<p>Some text.</p>", document.querySelector("section") ?? undefined))
+  ).toEqual({
+    ...HERE,
+    inView: false,
+  });
 });
