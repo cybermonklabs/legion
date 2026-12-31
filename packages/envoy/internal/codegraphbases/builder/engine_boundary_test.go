@@ -177,6 +177,9 @@ func TestEngineOutputFailuresHoldNoEngineBytes(t *testing.T) {
 					t.Fatalf("the Job succeeded with planted engine output %q", planted)
 				}
 				run.refuteBytes(t, planted)
+				if !strings.HasPrefix(tc.name, "phase") && !errors.Is(run.err, ErrEngineOutputMalformed) {
+					t.Errorf("error %v, want the typed cause ErrEngineOutputMalformed", run.err)
+				}
 				reasons[i] = run.result.Reason
 			}
 			if reasons[0] == "" || reasons[0] != reasons[1] {

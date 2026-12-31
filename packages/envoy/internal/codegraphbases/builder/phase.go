@@ -87,7 +87,11 @@ func (r *phaseRecorder) emit(ctx context.Context, receipt phaseReceipt, bytes in
 	counts["failedPhases"] = r.failed
 	receipt.Counts = counts
 	if err := r.write(ctx, receipt); err != nil {
-		r.err = fmt.Errorf("write phase %d (%s %s): %w", receipt.Sequence, receipt.Event, receipt.Phase, err)
+		name := receipt.Phase
+		if receipt.engine {
+			name = "engine phase" // the engine's own phase name stays out of errors (ruling 145)
+		}
+		r.err = fmt.Errorf("write phase %d (%s %s): %w", receipt.Sequence, receipt.Event, name, err)
 	}
 	return r.err
 }
