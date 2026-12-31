@@ -58,7 +58,7 @@ func TestTheWorkOfALongWriteGrowsWithItsListsNotTheirProduct(t *testing.T) {
 							longWriteLinks, handled, longWriteWork, statement, explaintest.Outline(t, plan))
 						continue
 					}
-					t.Logf("%.0f rows: %s", handled, strings.Join(strings.Fields(statement)[:6], " "))
+					t.Logf("HANDLED %.0f rows: %s\n%s", handled, strings.Join(strings.Fields(statement)[:6], " "), explaintest.Outline(t, plan))
 				}
 				if lists < write.lists {
 					t.Errorf("the write sends %d statements that take a list, want at least %d", lists, write.lists)
