@@ -1336,6 +1336,10 @@ export function quiesceDocuments(options: ApiOptions = {}) {
   return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
 }
 
+export function forgetDatabase(options: ApiOptions = {}) {
+  return postHook("/api/v1/database/_test/forget", {}, { as: "agent", ...options });
+}
+
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
   return postHook("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
 }
