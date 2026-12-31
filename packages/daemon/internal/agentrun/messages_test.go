@@ -915,6 +915,16 @@ func TestMessagesThatClaudeCodeReadsTogetherGetNoTurnOfTheirOwn(t *testing.T) {
 	})
 }
 
+func (v *viewer) wantReason(asked, want string) {
+	v.r.t.Helper()
+	synctest.Wait()
+	refusal := v.refused[asked]
+	var data struct{ Reason string }
+	if refusal == nil || refusal.Code != -32600 || json.Unmarshal(refusal.Data, &data) != nil || data.Reason != want {
+		v.r.t.Fatalf("the request got %q or the error %+v, want the reason %s", v.answers[asked], refusal, want)
+	}
+}
+
 func TestAMessageThatIsAWithheldCommandNeverGoesIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -932,11 +942,7 @@ func TestAMessageThatIsAWithheldCommandNeverGoesIn(t *testing.T) {
 				id := fmt.Sprintf("m-%d", i)
 				v.asked++
 				v.send(map[string]any{"id": v.asked, "method": method, "params": written(v, id, text, nil)})
-				refusal := v.refused[fmt.Sprint(v.asked)]
-				var data struct{ Reason string }
-				if refusal == nil || refusal.Code != -32600 || json.Unmarshal(refusal.Data, &data) != nil || data.Reason != "plan_mode" {
-					t.Fatalf("%s with %q got the error %+v, want plan_mode", method, text, refusal)
-				}
+				v.wantReason(fmt.Sprint(v.asked), "plan_mode")
 				seen = append(seen, id+" is refused")
 			}
 		}
@@ -1078,6 +1084,10 @@ func TestTheMessageOfATurnIsSavedWhenASteeredOneIsShownFirst(t *testing.T) {
 				v.ended(asked, `{"stopReason":"end_turn"}`)
 				v.saw("m-81: "+first+", by "+ana, "m-82: Read the log., by "+ana, "m-82 is saved", "m-81 is saved")
 				v.steer("m-81", first, legionacp.OutcomeInjected)
+				r.dies()
+				if got := strings.Join(r.view("watch").messages(), "\n"); first != "/compact" && !strings.Contains(got, fmt.Sprintf("%q: %s by %q", "m-81", first, ana)) {
+					t.Fatalf("after a restart the messages are\n%s\nwant m-81 by %s", got, ana)
+				}
 			})
 		})
 	}

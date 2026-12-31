@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -21,6 +22,8 @@ type sent struct {
 	named        bool
 	inside       bool
 	note         bool
+	unsure       bool
+	prompt       *turn
 	sought       []Sought
 	places       []Place
 }
@@ -32,12 +35,12 @@ func (s *sent) before(other *sent) int {
 	case other.named && !s.named:
 		return 1
 	}
-	return cmp.Or(other.began.Compare(s.began), cmp.Compare(len(other.sought[0].Blocks), len(s.sought[0].Blocks)), s.went.Compare(other.went))
+	return cmp.Or(other.began.Compare(s.began), cmp.Compare(len(other.sought[0].Blocks), len(s.sought[0].Blocks)), s.went.Compare(other.went), strings.Compare(s.id, other.id))
 }
 
 func (r *runner) promptOf(t *turn) *sent {
 	message := r.journal.Message(t.message)
-	s := &sent{id: t.message, turn: t.id, conversation: t.conversation, began: t.started, went: message.Went, named: len(t.took) > 0}
+	s := &sent{id: t.message, turn: t.id, conversation: t.conversation, began: t.started, went: message.Went, named: len(t.took) > 0, prompt: t}
 	for _, id := range t.took {
 		s.sought = append(s.sought, Sought{ID: id, Blocks: t.blocks})
 	}
@@ -125,7 +128,7 @@ func (r *runner) placeOf(s *sent, others []*sent) (place Place, sure, found bool
 		}
 	}
 	m := r.messages[s.id]
-	sure = m == nil || !m.unsure
+	sure = !s.unsure && (m == nil || !m.unsure)
 	for _, other := range others {
 		if s.named || !slices.ContainsFunc(other.places, func(theirs Place) bool { return r.unclaimed(other.id, theirs) && theirs.touches(place) }) {
 			continue
@@ -145,7 +148,7 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	before := r.journal.Message(s.id)
 	line := written{Place: place, Delivery: s.id, Actor: r.writer(s.id), Unsure: !sure, At: cmp.Or(before.Went, s.went)}
 	first := before.State != journal.MessageStarted
-	if first {
+	if first || s.prompt != nil && !s.prompt.shown {
 		if err := r.claim(line); err != nil {
 			r.log.Error("the place of a message in the conversation is not saved", "message", s.id, "error", err)
 			return false
@@ -162,31 +165,46 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 			t.shown = true
 		}
 	}
+	if s.prompt != nil {
+		s.prompt.shown = true
+	}
 	delete(r.messages, s.id)
 	delete(r.unshown, s.id)
+	if place.Row != "" && place.Message == "" {
+		r.watchers.Go(func() { r.nameRow(s.conversation, line) })
+	}
 	if first {
 		r.hub.MessageState(s.id, legionacp.MessageSaved)
-		if s.inside {
-			r.watchers.Go(func() { r.untilRead(s, place) })
-		}
-		if place.Row != "" && place.Message == "" {
-			r.watchers.Go(func() { r.nameRow(s.conversation, line) })
+		if r.journal.Message(s.id).Unread {
+			r.watchers.Go(func() { r.untilRead(s.id, s.turn, s.conversation, place) })
 		}
 	}
 	r.notify()
 	return true
 }
 
-func (r *runner) untilRead(s *sent, place Place) {
-	read := s.sought[0]
-	read.Seen = true
+func (r *runner) isRead(conversation string, place Place) (bool, error) {
+	for _, id := range []string{place.Row, place.Message} {
+		if places, err := r.program.Shows(conversation, Sought{ID: id, Seen: true}); err != nil || len(places) > 0 {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+func (r *runner) untilRead(id, turn, conversation string, place Place) {
 	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
-		_, over := r.journal.End(s.turn)
-		seen := &sent{id: s.id, conversation: s.conversation, sought: []Sought{read}}
-		switch known := r.locate(seen); {
-		case slices.ContainsFunc(seen.places, place.touches):
+		_, over := r.journal.End(turn)
+		read, err := r.isRead(conversation, place)
+		switch {
+		case err != nil:
+			r.log.Error("look whether the model read a message", "message", id, "error", err)
+		case read:
+			if err := r.failure(r.journal.Seen(id)); err != nil {
+				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
+			}
 			return
-		case known && over:
+		case over:
 			late++
 		}
 		if backoff.Sleep(r.life, wait) != nil {
@@ -195,10 +213,25 @@ func (r *runner) untilRead(s *sent, place Place) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if end, _ := r.journal.LastEnd(); end.Turn != s.turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() {
+	if end, _ := r.journal.LastEnd(); end.Turn != turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() {
 		return
 	}
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
-		r.log.Error("the turn for a message that the model did not read did not start", "message", s.id, "turn", s.turn, "error", err)
+		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "turn", turn, "error", err)
+	}
+}
+
+func (r *runner) watchUnread() {
+	for _, id := range r.journal.Unread() {
+		var place Place
+		for _, lines := range r.claims {
+			for _, line := range lines {
+				if line.Delivery == id {
+					place = line.Place
+				}
+			}
+		}
+		turn, conversation := r.journal.Message(id).Turn, r.conversation
+		r.watchers.Go(func() { r.untilRead(id, turn, conversation, place) })
 	}
 }

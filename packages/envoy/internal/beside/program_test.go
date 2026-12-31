@@ -391,8 +391,9 @@ func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 	}{
 		{"plan_mode", "it begins with /plan", false},
 		{"program_died", "the agent's program ended three times", true},
+		{"program_died", "the agent's program ended three times", false},
 	} {
-		t.Run(row.reason, func(t *testing.T) {
+		t.Run(fmt.Sprint(row.reason, " began=", row.began), func(t *testing.T) {
 			p := startPod(t, http.NotFoundHandler())
 			js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
 			require.NoError(t, err)

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -190,9 +191,9 @@ func (l *link) register(ctx context.Context) error {
 // refusedText says to the sender why a message never goes in.
 func refusedText(reason string) string {
 	switch reason {
-	case "plan_mode":
+	case legionacp.ReasonPlanMode:
 		return "it begins with /plan, and an agent of Legion does not go into plan mode. It does not go in when you send it again"
-	case "program_died":
+	case legionacp.ReasonProgramDied:
 		return "the agent's program ended three times while it began to work on it, so it is not tried again. If you send it again, it counts as a new message"
 	}
 	return reason

@@ -27,6 +27,10 @@ func (r *runner) refuses(m acphub.Message) *acp.RequestError {
 	if reason == "" {
 		return nil
 	}
+	return r.refuse(m, reason)
+}
+
+func (r *runner) refuse(m acphub.Message, reason string) *acp.RequestError {
 	r.hub.Refused(m, reason)
 	return acp.NewInvalidRequest(map[string]string{"reason": reason})
 }

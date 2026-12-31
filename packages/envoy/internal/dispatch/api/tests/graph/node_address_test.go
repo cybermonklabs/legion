@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -86,7 +87,7 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 		{"the private risk to its author", "risk/" + privateRisk, author, graphstore.KindRisk, privateRisk, graphstore.VisibilityAuthor},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			node, err := api.FindNodeUnderIssue(ctx, pool, test.who, fixture.Issue, test.id)
+			node, err := issues.FindNodeUnderIssue(ctx, pool, test.who, fixture.Issue, test.id)
 			if err != nil {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) as %s: %v", fixture.Issue, test.id, test.who.ID, err)
 			}
@@ -133,7 +134,7 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 		{"the private comment to another reader", fixture.Issue, "comment/" + fixture.PrivateComment, reader},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			node, err := api.FindNodeUnderIssue(ctx, pool, test.who, test.key, test.id)
+			node, err := issues.FindNodeUnderIssue(ctx, pool, test.who, test.key, test.id)
 			var refused *apicode.Refused
 			if !errors.As(err, &refused) {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) = %s %s, %v; want a 404", test.key, test.id, node.Kind, node.ID, err)
@@ -149,7 +150,7 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 		})
 	}
 
-	if node, err := api.FindNodeUnderIssue(ctx, pool, reader, other.Key, "lens/"+otherLens); err != nil || node.ID != otherLens {
+	if node, err := issues.FindNodeUnderIssue(ctx, pool, reader, other.Key, "lens/"+otherLens); err != nil || node.ID != otherLens {
 		t.Errorf("FindNodeUnderIssue(%q, the lens on it) = %s %s, %v; want that lens", other.Key, node.Kind, node.ID, err)
 	}
 	for _, test := range []struct{ id, text, parentKind, parentID string }{
@@ -157,7 +158,7 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 		{finding, "A finding of the pre-mortem.", graphstore.KindLens, lens},
 		{"risk/" + risk, "A risk everyone reads.", graphstore.KindLens, lens},
 	} {
-		node, err := api.FindNodeUnderIssue(ctx, pool, reader, fixture.Issue, test.id)
+		node, err := issues.FindNodeUnderIssue(ctx, pool, reader, fixture.Issue, test.id)
 		if err != nil {
 			t.Fatalf("FindNodeUnderIssue(%q, %q): %v", fixture.Issue, test.id, err)
 		}

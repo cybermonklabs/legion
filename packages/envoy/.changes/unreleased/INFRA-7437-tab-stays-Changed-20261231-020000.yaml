@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Tab and Shift+Tab no longer leave the text of a document in Dispatch while it can be edited: on a
+  document's page, in a row of an issue's page and in a priority's description. After the last cell
+  of a table or in a paragraph, Tab moved the focus to the page, and the next digits and letters set
+  the issue's priority or pressed Approve. Tab still moves a list item and goes from cell to cell.
+  Where it can do neither, nothing changes, and a line says how to leave the text: press Control+M,
+  then Tab. The boxes for comments and answers, and documents that can only be read, stay as they
+  were.
+time: 2026-12-31T02:00:00Z
+custom:
+  Issue: INFRA-7437

@@ -67,7 +67,9 @@ const (
 // message of that prompt is there twice.
 //
 // The agent's socket listens before the program starts, and answers not-open until the conversation is
-// open. The socket of the clients also listens then, and answers when the conversation is open.
+// open. The socket of the clients also listens then, and answers when the conversation is open. Both
+// files stay after Run: the caller removes the agent's with the directory of the start, and the next Run
+// replaces the clients'.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
 		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -77,6 +79,7 @@ func Run(ctx context.Context, settings Settings, program Program, host Host, dae
 		if err != nil {
 			return nil, fmt.Errorf("listen for the agent and its clients: %w", err)
 		}
+		listener.(*net.UnixListener).SetUnlinkOnClose(false)
 		return listener, nil
 	}, time.Now)
 }
@@ -106,11 +109,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		}
 	}
 	defer func() { _ = clients.Close() }()
-	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("make the directory of the saved requests: %w", err)
-	}
-	if err := syncDirectory(filepath.Dir(settings.Saved)); err != nil {
-		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	if err := makeSaved(settings.Saved); err != nil {
+		return err
 	}
 	r := &runner{
 		settings: settings,
@@ -393,7 +393,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	if !r.owes() || !r.free() {
 		r.announce()
 	}
-	return r.goOn()
+	err = r.goOn()
+	r.watchUnread()
+	return err
 }
 
 func (r *runner) goOn() error {
