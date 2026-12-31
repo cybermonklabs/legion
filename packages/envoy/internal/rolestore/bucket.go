@@ -127,7 +127,12 @@ func (b *Bucket) listed(ctx context.Context, key string) (bus.SubjectRead, error
 }
 
 func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
-	return atLeader(ctx, func(ctx context.Context) ([]string, error) { return b.kv.StoredKeys(ctx, filter, 0) })
+	return atLeader(ctx, func(ctx context.Context) ([]string, error) {
+		if filter == ">" {
+			return b.kv.AllStoredKeys(ctx)
+		}
+		return b.kv.StoredKeys(ctx, filter, 0)
+	})
 }
 
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {

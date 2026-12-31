@@ -75,6 +75,9 @@ func TestACrossedAnswerForAnotherKeyIsNoAnswer(t *testing.T) {
 		want any
 		read func(ctx context.Context, kv KeyValue) (any, error)
 	}{
+		"every key": {info, []string{"asked.a", "other.a"}, func(ctx context.Context, kv KeyValue) (any, error) {
+			return kv.AllStoredKeys(ctx)
+		}},
 		"the newest message of a key": {get, asked, func(ctx context.Context, kv KeyValue) (any, error) {
 			return revision(kv.NewestFromLeader(ctx, "asked.a"))
 		}},
@@ -104,11 +107,13 @@ func TestACrossedAnswerForAnotherKeyIsNoAnswer(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
 				left := others
 				relay := testnats.StartPublishRewriteRelayOn(t, uri, jsAPI(row.api, "KV_"+bucket), func(request []byte) ([]byte, error) {
-					if left == 0 || !bytes.Contains(request, []byte("asked.")) {
+					ofAnother := bytes.Replace(request, []byte("asked."), []byte("other."), 1)
+					ofAnother = bytes.Replace(ofAnother, []byte(bucket+`.\u003e`), []byte(bucket+".other.a"), 1)
+					if left == 0 || bytes.Equal(ofAnother, request) {
 						return request, nil
 					}
 					left--
-					return bytes.Replace(request, []byte("asked."), []byte("other."), 1), nil
+					return ofAnother, nil
 				})
 				got, err := row.read(testwait.Context(t), openThrough(t, relay.URL(), bucket))
 				if !errors.Is(err, fails) || errors.Is(err, nats.ErrKeyNotFound) || err == nil && !reflect.DeepEqual(got, row.want) {
