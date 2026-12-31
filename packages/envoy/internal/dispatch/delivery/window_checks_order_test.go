@@ -156,7 +156,7 @@ func resetWindowChecksOrder(t *testing.T, pool *store.Pool, before string) (*Win
 		t.Fatalf("restore the healthy check-order fixture: %v", err)
 	}
 	ci := &windowTestCI{err: errors.New("the CI record could not be read")}
-	r := &WindowReconcile{pool: pool, ci: ci, clock: clocktest.New(windowTestStart)}
+	r := &WindowReconcile{pool: pool, ci: ci, clock: clocktest.New(windowTestStart), attributor: NewAttributor()}
 	setWindowChecksBefore(t, r, before)
 	return r, ci
 }
@@ -464,7 +464,7 @@ func parkWindowChecksReason(t *testing.T, pool *store.Pool) (unpark func(), pid 
 
 func testWindowChecksOrder(t *testing.T, r *WindowReconcile, ci *windowTestCI, w windowChecksWriter, a windowChecksAnswer, o windowChecksOrder) {
 	readerPool, readPID := windowChecksConnection(t, r.pool, nil)
-	reader := &WindowReconcile{pool: readerPool, ci: ci, clock: r.clock}
+	reader := &WindowReconcile{pool: readerPool, ci: ci, clock: r.clock, attributor: r.attributor}
 	delayWrite := !w.preceding && o.end == windowAfterRead &&
 		(o.begin == windowBeforeCapture || o.begin == windowDuringCIRead) && (a.before != "" || w.ask)
 	view := windowViewOf(a.record)

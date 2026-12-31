@@ -251,6 +251,9 @@ func checkCause(record *causeRecord, o options) result {
 		}
 		out.summary = append(out.summary, fmt.Sprintf("%s (%s): %s", target.Label, target.Status, members))
 	}
+	for _, job := range cause.NoResult {
+		out.summary = append(out.summary, fmt.Sprintf("failed job %s has no result: its Bazel ended for a fault of the build service", job))
+	}
 	if cause.Unknown != "" {
 		out.unread("%s", cause.Unknown)
 	}
