@@ -124,7 +124,7 @@ export function nativeInbound(
 ): Extract<EnvoyInbound, { readonly natsUrls: readonly string[] }> | undefined {
   if (inbound === undefined || !("natsUrls" in inbound)) return undefined;
   const { natsCredential } = inbound;
-  return natsCredential.kind === "broker" && natsCredential.broker.file === undefined
+  return natsCredential.kind === "broker"
     ? inbound
     : undefined;
 }

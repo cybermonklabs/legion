@@ -836,7 +836,7 @@ export function createClaudeRecordRuntime(
     async savesSettled() {
       const saves = (): readonly Promise<unknown>[] => {
         const deliveries = new Set<Promise<unknown>>(recording.values())
-        return [...calls, ...[...pending].filter((work) => !deliveries.has(work))]
+        return [...pending].filter((work) => !deliveries.has(work))
       }
       while (saves().length > 0) await Promise.allSettled(saves())
     },

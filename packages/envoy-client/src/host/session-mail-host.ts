@@ -1359,7 +1359,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const body = JSON.stringify(envelope);
     const render = (reader: string) =>
       renderInbound(body, reader, subject, undefined, {
-        skipNothing: harness.showsEveryEvent?.() === true,
         namesRoleProject: true,
       });
     const rendered = render(recipient);

@@ -52,8 +52,7 @@ export function nativeStreamConnection(
       answers.delete(to)
       answer?.(data)
     },
-    subscribe(asked) {
-      if (asked !== subject) return NO_CONNECTION.subscribe(asked)
+    subscribe() {
       const waiting: ChannelBrokerMessage[] = []
       let woken = Promise.withResolvers<void>()
       let isOver = false

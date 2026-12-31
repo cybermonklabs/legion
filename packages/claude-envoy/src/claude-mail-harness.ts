@@ -119,7 +119,6 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
       const notification = {
         content,
         identity,
-        cameFor: identity.sessionId,
         ...(eventId === undefined ? {} : { eventId }),
         ...(messageId === undefined ? {} : { messageId, dispatchMessageId: messageId }),
         ...(mayWrite === undefined ? {} : { mayWrite }),
