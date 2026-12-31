@@ -370,8 +370,8 @@ func TestACountOfSomeOfTheIssuesReadGivesTheWholeItIsPartOf(t *testing.T) {
 		others int
 		says   string
 	}{
-		{"some of them", 1, "Number of issues assigned to ben@example.com: 2. That is 2 of all 3 "},
-		{"the other named", 1, "The other is OPS-1 (todo): name it too."},
+		{"some of them", 1, "Number of issues assigned to ben@example.com: 2. Of all 3 "},
+		{"the other named", 1, ", the other is OPS-1 (todo): give both numbers, and name it."},
 		{"all of them", 0, "Number of issues assigned to ben@example.com: 3. That is every one of the 3 "},
 	} {
 		run := assignedRun(3)

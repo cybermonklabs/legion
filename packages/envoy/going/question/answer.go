@@ -25,6 +25,7 @@ const (
 	searchLimit          = 10
 	hitsKept             = 6
 	targetsKept          = 3
+	namedIssuesRead      = 10
 	subjectsOffered      = 8
 	listPage             = 200
 	listPages            = 4
@@ -141,6 +142,7 @@ type answer struct {
 	pageDocument *artifactRead
 	projects     []projectRead
 	projectsRead paged[projectRead]
+	namedFile    bool
 	hits         []hit
 	look         firstLook
 	issues       map[string]issueRead
@@ -151,6 +153,8 @@ type answer struct {
 	shaped       bool
 	lists        map[string]listed
 	roster       []rosterRow
+	rosterRead   *paged[rosterRow]
+	others       []string
 	listed       bool
 	missed       bool
 	missedReads  []string
@@ -282,10 +286,14 @@ func (a *answer) gather(ctx context.Context) error {
 		return err
 	}
 	targets := a.targets()
-	for _, key := range targets {
-		if err := a.readIssue(ctx, key, len(targets) == 1); err != nil {
+	for at, key := range targets {
+		if err := a.readIssue(ctx, key, len(targets) == 1, at < targetsKept); err != nil {
 			return err
 		}
+	}
+	if len(targets) > targetsKept {
+		a.facts = append(a.facts, fmt.Sprintf("Of %s, Dispatch read the record alone, with its status, owner and claim, and none of its comments, asks, messages or documents.",
+			strings.Join(targets[targetsKept:], ", ")))
 	}
 	if len(targets) > 0 || !a.wantsListing(targets) {
 		if err := a.readHits(ctx, targets); err != nil {
@@ -435,8 +443,45 @@ func rosterList() pageList[rosterRow] {
 		key: func(row rosterRow) string { return row.SessionID }}
 }
 
-func (a *answer) readRoster(ctx context.Context) error {
+// rosterPages reads the agent roster once, for the sessions an answer names and for their titles.
+func (a *answer) rosterPages(ctx context.Context) (paged[rosterRow], error) {
+	if a.rosterRead != nil {
+		return *a.rosterRead, nil
+	}
 	read, err := readPages(ctx, a, rosterList(), paged[rosterRow]{})
+	if err != nil {
+		return read, err
+	}
+	a.rosterRead, a.roster = &read, read.rows
+	return read, nil
+}
+
+// routeWords says where an issue's route sends its updates, by the title of the session when the
+// roster gives it.
+func (a *answer) routeWords(issue issueRead) string {
+	if issue.Route == nil || *issue.Route == "" {
+		return "none, so updates go to no agent session"
+	}
+	return "updates go to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
+}
+
+// readRouteTitles reads the roster when a route of the issues names a session whose title the
+// answer does not know yet.
+func (a *answer) readRouteTitles(ctx context.Context, issues ...issueRead) error {
+	for _, issue := range issues {
+		if issue.Route == nil || *issue.Route == "" || a.rosterRead != nil {
+			continue
+		}
+		if session := strings.TrimPrefix(*issue.Route, sessionRoute); a.sessionTitle(session) == "the agent session "+session {
+			_, err := a.rosterPages(ctx)
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *answer) readRoster(ctx context.Context) error {
+	read, err := a.rosterPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -669,11 +714,11 @@ func (a *answer) targets() []string {
 	if a.look.listing && len(a.named()) == 0 && !a.look.children && !a.look.blockers {
 		return nil
 	}
-	if len(targets) > targetsKept {
-		a.facts = append(a.facts, fmt.Sprintf("The question names %d issues, and Dispatch read %s. It did not read %s: say so.",
-			len(targets), strings.Join(targets[:targetsKept], ", "), strings.Join(targets[targetsKept:], ", ")))
+	if len(targets) > namedIssuesRead {
+		a.facts = append(a.facts, fmt.Sprintf("The question names %d issues. Dispatch looked at %s, and it did not look at %s: say that it did not look at them, and never that they could not be read.",
+			len(targets), strings.Join(targets[:namedIssuesRead], ", "), strings.Join(targets[namedIssuesRead:], ", ")))
 	}
-	return targets[:min(len(targets), targetsKept)]
+	return targets[:min(len(targets), namedIssuesRead)]
 }
 
 func (a *answer) issue(ctx context.Context, key string) (issueRead, bool, error) {
@@ -688,12 +733,18 @@ func (a *answer) issue(ctx context.Context, key string) (issueRead, bool, error)
 	return issue, found, err
 }
 
-func (a *answer) readIssue(ctx context.Context, key string, deep bool) error {
+func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) error {
 	issue, found, err := a.issue(ctx, key)
 	if err != nil || !found {
 		return err
 	}
-	a.citeIssue(issue, issue.whole(a.request.Now))
+	if err := a.readRouteTitles(ctx, issue); err != nil {
+		return err
+	}
+	a.citeIssue(issue, issue.whole(a.request.Now, a.routeWords(issue)))
+	if !whole {
+		return nil
+	}
 	path := "/api/v2/issues/" + escapedPath(key)
 	look := a.look
 	general := !look.children && !look.discussion && !look.document && !look.asks && !look.history && !look.blockers && !look.work
@@ -853,7 +904,9 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 	if len(artifacts.Items) == 0 && artifacts.Total == 0 {
 		a.citeIssue(issue, issue.Key+" holds no spec and no file.")
 	}
+	asked := contentWords(a.request.Words)
 	for _, artifact := range artifacts.Items {
+		a.namedFile = a.namedFile || heldCount(asked, contentWords(artifact.Name)) > 0
 		if err := a.readArtifact(ctx, artifact); err != nil {
 			return err
 		}
@@ -864,7 +917,7 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 
 func (a *answer) readProjectDocuments(ctx context.Context) error {
 	project := cmp.Or(a.scope(), a.pageProject())
-	if !a.look.document || project == "" || a.pageDocument != nil {
+	if !a.look.document || project == "" || a.pageDocument != nil || a.namedFile {
 		return nil
 	}
 	var artifacts list[artifactRead]
@@ -1114,7 +1167,10 @@ func (a *answer) readWork(ctx context.Context) error {
 		if _, held := a.issues[issue.Key]; !held {
 			a.issues[issue.Key] = issue
 		}
-		a.citeIssue(issue, issue.whole(a.request.Now))
+		if err := a.readRouteTitles(ctx, issue); err != nil {
+			return err
+		}
+		a.citeIssue(issue, issue.whole(a.request.Now, a.routeWords(issue)))
 		if work[issue.Key] = true; len(work) <= workIssuesKept {
 			if err := a.readMessages(ctx, issue, "/api/v2/issues/"+escapedPath(issue.Key)); err != nil {
 				return err

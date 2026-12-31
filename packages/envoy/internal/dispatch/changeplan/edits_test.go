@@ -229,6 +229,32 @@ func TestASuggestionInAProjectDocumentIsACommentOfThatDocument(t *testing.T) {
 	}
 }
 
+func TestTheDocumentOfThePageIsTheOneTheWordsChange(t *testing.T) {
+	t.Parallel()
+	guide := `{"id":"a-guide","slug":"board-style-guide","name":"Board style guide","kind":"doc"}`
+	rules := `{"id":"a-rules","slug":"api-guidelines","name":"API guidelines","kind":"doc"}`
+	want := `POST artifacts/a-guide/comments {"anchor":{"artifact":"a-guide","quote":"Column headers use grey-600 on white."},` +
+		`"body":"Uses grey-700 for column headers.","suggestion":{"replace_with":"Column headers use grey-700 on white."}}`
+	for _, words := range []string{
+		"suggest grey-700 for column headers instead of grey-600, for contrast",
+		"in the board style guide suggest grey-700 for column headers instead of grey-600, for contrast",
+	} {
+		source := hearing(scripted{
+			choices: map[string]string{"route": documentText, "edit:block": "block:1", "edit:how": "change", "edit:where": none},
+			titles:  `{"blocks":{"2":"Column headers use grey-700 on white."},"summary":"Uses grey-700 for column headers."}`,
+			reads: map[string]string{
+				"/api/v2/projects/DEMO/artifacts": `{"items":[` + rules + `,` + guide + `]}`,
+				"/api/v2/artifacts/a-guide": `{"id":"a-guide","slug":"board-style-guide","name":"Board style guide","kind":"doc","markdown":` +
+					quotedJSON("# Board style\n\nColumn headers use grey-600 on white.\n") + `}`,
+			},
+			notes: &[]string{},
+		}, "")
+		if _, got := plannedListed(t, source, Request{Words: words, Project: "DEMO", Path: "/projects/DEMO/documents/board-style-guide"}); !slices.Equal(got, []string{want}) {
+			t.Errorf("%q: plan = %s, want %s", words, got, want)
+		}
+	}
+}
+
 func TestACommentWriteWhoseWordsGiveNewWordingIsASuggestionInTheDocument(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

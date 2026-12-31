@@ -106,6 +106,16 @@ func issueKeys(words string) []string {
 	return keys
 }
 
+func knownKeys(keys, projects []string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
+		project, _, _ := strings.Cut(key, "-")
+		return !slices.ContainsFunc(projects, func(known string) bool {
+			held, _, _ := strings.Cut(known, " ")
+			return strings.EqualFold(held, project)
+		})
+	})
+}
+
 func quoted(words string) []string {
 	var spans []string
 	for _, found := range quotePattern.FindAllStringSubmatch(words, -1) {

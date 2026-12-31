@@ -1116,7 +1116,7 @@ func TestAListingKeepsToTheIssuesOfTheAgentSessionTheWordsName(t *testing.T) {
 	a.cites, a.cited = nil, map[string]int{}
 	a.citeRows(rows, false)
 	routed := slices.ContainsFunc(a.cites, func(cited citation) bool {
-		return cited.ID == "OPS-2" && strings.Contains(cited.text, `events route to the agent session "On-call agent of OPS" (session-oncall-01)`)
+		return cited.ID == "OPS-2" && strings.Contains(cited.text, `updates go to the agent session "On-call agent of OPS" (session-oncall-01)`)
 	})
 	if !routed {
 		t.Errorf("the item of OPS-2 does not say where its events route: %+v", a.cites)

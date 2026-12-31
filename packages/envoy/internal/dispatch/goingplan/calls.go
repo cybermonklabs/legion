@@ -461,9 +461,11 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 // CallEffect is what a call row's landing records: the record it made where it made one, the
 // members it wrote with their values before and after, and the call that takes it back where the
 // route's declaration states one: the one it names for a member the row's body holds, or else its
-// own. Undo writes the earlier values back only into a record that still holds what the row wrote,
-// and takes back a record the row made only while the record's own read still answers what the
-// row's answer held of the members that Undo compares.
+// own. A record the row made is named, in that call and in the read Undo checks, by the id or key
+// its answer gives, over a member of the row's own path that shares the name. Undo writes the
+// earlier values back only into a record that still holds what the row wrote, and takes back a
+// record the row made only while the record's own read still answers what the row's answer held
+// of the members that Undo compares.
 func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*Effect, error) {
 	call, err := parseCall(row.Arguments)
 	if err != nil {
@@ -483,6 +485,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 			effect.Before[field] = value
 		}
 	}
+	record := maps.Clone(values)
 	if call.Method == http.MethodPost && status == http.StatusCreated {
 		var made struct {
 			Key string `json:"key"`
@@ -490,7 +493,11 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		}
 		_ = json.Unmarshal(answer, &made)
 		for member, value := range map[string]string{"key": made.Key, "id": made.ID} {
-			if _, named := values[member]; !named && value != "" {
+			if value == "" {
+				continue
+			}
+			record[member] = value
+			if _, named := values[member]; !named {
 				values[member] = value
 			}
 		}
@@ -502,7 +509,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		return effect, nil
 	}
 	declared := operation.Undo.Of(call.Body)
-	undo, err := undoCall(declared, operation.Name, values, before, answer)
+	undo, err := undoCall(declared, operation.Name, record, before, answer)
 	if err != nil {
 		return nil, err
 	}
@@ -516,14 +523,14 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 			}
 		}
 	} else if effect.Kind == "made" {
-		effect.Read, err = madeRecordRead(lookups.Catalogue, operation, declared, values, answer, effect)
+		effect.Read, err = madeRecordRead(lookups.Catalogue, operation, declared, values, record, answer, effect)
 	} else if read, found := nearestRead(lookups.Catalogue, operation.Pattern); found {
 		effect.Read, err = goingapi.Path(read.Pattern, values)
 	}
 	return effect, err
 }
 
-func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, declared goingapi.Undo, values map[string]string, answer json.RawMessage, effect *Effect) (string, error) {
+func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, declared goingapi.Undo, values, record map[string]string, answer json.RawMessage, effect *Effect) (string, error) {
 	read, found := nearestRead(catalogue, declared.Pattern)
 	if !found {
 		if read, found = nearestRead(catalogue, operation.Pattern); !found {
@@ -539,7 +546,7 @@ func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation,
 			effect.After[member] = value
 		}
 	}
-	return goingapi.Path(read.Pattern, values)
+	return goingapi.Path(read.Pattern, record)
 }
 
 // UndoStands reads, as the person, the record a call row's landing changed, and says whether the
