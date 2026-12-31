@@ -484,7 +484,7 @@ func (r *EventStreamRelay) firstRelayCursor(ctx context.Context, read func()) (i
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	newest, gaps, err := eventLogGapsAbove(ctx, pool, floor)
+	newest, gaps, err := eventLogGapsAbove(ctx, pool, floor-floor)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
