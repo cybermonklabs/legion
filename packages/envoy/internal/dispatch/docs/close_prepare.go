@@ -255,7 +255,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if owner.IssueKey == nil {
 		return fmt.Errorf("prepare document %s before issue close: the document has no issue owner", room)
 	}
-	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}
+	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, settles: true, logger: s.logger}
 	defer op.abandon()
 	restamp := false
 	stamp, err := underDocumentSchema(ctx, room, func() (closeStamp, error) {
