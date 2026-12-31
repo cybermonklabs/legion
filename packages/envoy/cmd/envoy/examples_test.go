@@ -59,6 +59,8 @@ func exampleWords(command string) ([]string, error) {
 		switch {
 		case quote != 0 && r == quote:
 			quote = 0
+		case quote == '"' && strings.ContainsRune("$`\\!", r):
+			return nil, fmt.Errorf("it holds the shell character %q inside double quotes", r)
 		case quote != 0:
 			word.WriteRune(r)
 		case r == '\'' || r == '"':
@@ -68,6 +70,8 @@ func exampleWords(command string) ([]string, error) {
 				words, started = append(words, word.String()), false
 				word.Reset()
 			}
+		case strings.ContainsRune("<>|&;$`\\*?()[]{}!#~", r):
+			return nil, fmt.Errorf("it holds the shell character %q outside quotes", r)
 		default:
 			word.WriteRune(r)
 			started = true
@@ -208,6 +212,7 @@ func TestHelpExampleRunnerControls(t *testing.T) {
 		{"a dry-run that connects", example{Command: "envoy session broadcast --dry-run --all-machines", Class: "dry-run"}, "want no connection"},
 		{"a syntax example whose reason is on no allowlist", example{Command: "envoy topic list --help", Class: "syntax", Reason: "Shows the topics."}, "on no allowlist"},
 		{"an unclosed quote", example{Command: "envoy topic follow 'notifications.team.example", Class: "fake"}, "unclosed quote"},
+		{"an unquoted >", example{Command: "envoy topic follow notifications.team.example.>", Class: "fake"}, "outside quotes"},
 		{"another program", example{Command: "legion topic list", Class: "fake"}, "does not call envoy"},
 		{"control: a fake example that runs", example{Command: "envoy topic follow 'notifications.team.example.>'", Class: "fake"}, ""},
 		{"control: a syntax example on the allowlist", example{Command: "envoy topic --help", Class: "syntax", Reason: syntaxReasons[0]}, ""},
