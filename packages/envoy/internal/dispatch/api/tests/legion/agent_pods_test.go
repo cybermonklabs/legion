@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -346,6 +348,12 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 	reader := &slowPodReader{clock: clocktest.New(time.Now())}
 	reader.BindingsField = map[string]podview.Binding{own: {Pod: "fresh-pod", Owner: apitest.SightControl}}
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	daemon := testserver.NewBrokerCaller(t)
+	daemonToken := "steps-daemon-" + daemon.Jkt
+	f.Rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, apitest.SightSeen))
+	apitest.WantStatus(t, "record a run of "+own, f.Rig.Serve(daemon.Presenting(t, http.MethodPut, "/api/v1/issues/"+f.Seen.Issue+"/steps/"+uuid.NewString(), daemonToken,
+		apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.SightSeen)), map[string]any{"session": own, "started_at": apitest.StepStart}))), http.StatusOK)
+	apitest.SeedExec(t, f.Rig.Database, "leave the session no project evidence", `delete from session_projects where session_id = $1`, own)
 	for _, row := range []struct {
 		target string
 		waits  int
@@ -353,6 +361,7 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 		{"/api/v2/agents", 1},
 		{"/api/v2/agents/states?id=" + own, 1},
 		{"/api/v2/issues/" + f.Seen.Issue + "/subscribers", 1},
+		{"/api/v1/issues/" + f.Seen.Issue + "/steps", 1},
 		{"/api/v2/agents/pods?id=" + own, 2},
 	} {
 		reader.waits = 0
