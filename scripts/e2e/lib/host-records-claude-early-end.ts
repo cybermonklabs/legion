@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inConversation } from "./host-records-claude-cut-off";
 import { handled, restart, tag } from "./host-records-claude-handled";
@@ -3828,6 +3828,7 @@ const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ p
 
 type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch" | "a-clear-without-a-server" | "a-resume-without-a-server" | "a-resume-into-a-turn";
 const SWITCHES = "session-switches.jsonl";
+const SLOW_HOOK_ENDS = "slow-hook-ends.txt";
 const PARTS_MEET_LATER_MS = 1_500;
 
 /** The person asks Claude Code for its MCP servers again, unless it has started the plugin's by itself. */
@@ -3895,10 +3896,12 @@ async function sessionNamedAtTheClear(dir: string): Promise<string> {
 }
 
 /** Claude Code's own word on each start and each end of a session goes into a file of `dir`. */
-function reportsItsSessions(host: Host, dir: string): void {
+function reportsItsSessions(host: Host, dir: string, slowSeconds = 0): void {
   const report = `input=$(cat); printf '%s\\n' "$input" >> '${join(dir, SWITCHES)}'`;
   const hooks = [{ hooks: [{ type: "command", command: "sh", args: ["-c", report], timeout: 20 }] }];
-  host.files["cwd/.claude/settings.json"] = JSON.stringify({ hooks: { SessionStart: hooks, SessionEnd: hooks } });
+  const slow = `sleep ${slowSeconds}; date +%s%3N >> '${join(dir, SLOW_HOOK_ENDS)}'`;
+  const starts = slowSeconds === 0 ? hooks : [...hooks, { hooks: [{ type: "command", command: "sh", args: ["-c", slow], timeout: slowSeconds + 20 }] }];
+  host.files["cwd/.claude/settings.json"] = JSON.stringify({ hooks: { SessionStart: starts, SessionEnd: hooks } });
 }
 
 /** A terminal whose session is another one than that in which its process began. `writes` has the person write to the session that comes. */
@@ -4771,6 +4774,38 @@ async function pluginAt(socket: string): Promise<string | null> {
 /** The second server needs up to half a minute for its socket, and the listener sends a message again after a minute. */
 const SHOWS_WITHIN_MS = 180_000;
 
+/** Dispatch refuses a person's message, or marks it as failed, while the session has no plugin. The person sends it once more then. Gives when it was taken. */
+async function sentByAPerson(
+  relay: Scenarios["relay"],
+  { to, body, end }: { to: string; body: string; end: number },
+  isRead: () => boolean | Promise<boolean>,
+  { refused, taken }: { refused: (reason: string) => void; taken: (id: string) => void }
+): Promise<number | null> {
+  let takenAt: number | null = null;
+  for (; Date.now() < end; await Bun.sleep(1_000)) {
+    const at = Date.now();
+    const id = await relay
+      .post(relay.rig.dispatch, `/api/v1/agents/${to}/messages`, { body, delivery: "steer" }, true)
+      .then((answer) => answer.id as string)
+      .catch((error: unknown) => {
+        refused(String(error).slice(0, 200));
+        return undefined;
+      });
+    if (id === undefined) continue;
+    takenAt = at;
+    taken(id);
+    for (; Date.now() < end; await Bun.sleep(500)) {
+      if (await isRead()) return takenAt;
+      const { message } = await relay.messageThread(id);
+      const deliveries = message.deliveries as Json[];
+      if (deliveries.length === 0 || deliveries.some(({ state }) => state !== "failed")) continue;
+      refused(String(deliveries.at(-1)!.error).slice(0, 200));
+      break;
+    }
+  }
+  return takenAt;
+}
+
 /**
  * One session is open in two terminals, and the first one's server dies and stays away for longer than its plugin's first search. From then on both
  * plugins look every five seconds for a server on that session, and either can win the one that comes. The row lets `winner` win: it stops the other
@@ -4801,32 +4836,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
   const isTheSecond = winner !== "the-first-plugin";
   const refusals: string[] = [];
   let lastMessage = null as string | null;
-  /** Dispatch refuses a person's message, or marks it as failed, while the session has no plugin. The person sends it once more then. Gives when it was taken. */
-  const sendsAsAPerson = async (to: string, body: string, isRead: () => boolean | Promise<boolean>, end: number): Promise<number | null> => {
-    let takenAt: number | null = null;
-    for (; Date.now() < end; await Bun.sleep(1_000)) {
-      const at = Date.now();
-      const id = await relay
-        .post(relay.rig.dispatch, `/api/v1/agents/${to}/messages`, { body, delivery: "steer" }, true)
-        .then((answer) => answer.id as string)
-        .catch((error: unknown) => {
-          refusals.push(String(error).slice(0, 200));
-          return undefined;
-        });
-      if (id === undefined) continue;
-      takenAt = at;
-      lastMessage = id;
-      for (; Date.now() < end; await Bun.sleep(500)) {
-        if (await isRead()) return takenAt;
-        const { message } = await relay.messageThread(id);
-        const deliveries = message.deliveries as Json[];
-        if (deliveries.length === 0 || deliveries.some(({ state }) => state !== "failed")) continue;
-        refusals.push(String(deliveries.at(-1)!.error).slice(0, 200));
-        break;
-      }
-    }
-    return takenAt;
-  };
+  const sendsAsAPerson = (to: string, body: string, isRead: () => boolean | Promise<boolean>, end: number): Promise<number | null> =>
+    sentByAPerson(relay, { to, body, end }, isRead, { refused: (reason) => refusals.push(reason), taken: (id) => (lastMessage = id) });
   const isSettled = (each: string): boolean =>
     relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done"));
   const stopped = new Set<number>();
@@ -5092,6 +5103,111 @@ export async function claudeTwoTerminalsAfterALostServer(scenarios: Scenarios, d
     winners.map((winner) => () => twoTerminalsAfterALostServer(scenarios, dir, winner)),
     1
   );
+}
+
+const SLOW_SECONDS = 8;
+
+/**
+ * A hook of the person runs for eight seconds at each start of a session, and the person changes the session in one terminal three times: by `/clear`,
+ * `/resume` and `/branch`. The plugin may hear of its new session only after the hook, while its server knows it at once. A message that comes at
+ * once and one that comes well after the hook show once, each in the session that the terminal has then.
+ */
+async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const own = join(dir, "the-session");
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  reportsItsSessions(host, own, SLOW_SECONDS);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const switches = (): Json[] => jsonl(readFileSync(join(own, SWITCHES), "utf8"));
+  const hookEnds = (): number[] => (existsSync(join(own, SLOW_HOOK_ENDS)) ? readFileSync(join(own, SLOW_HOOK_ENDS), "utf8").split("\n").filter(Boolean).map(Number) : []);
+  const changes: Json[] = [];
+  for (const [name, command] of [
+    ["a-clear", "/clear"],
+    ["a-resume", `/resume ${host.id}`],
+    ["a-branch", `/branch host-records-${randomUUID().slice(0, 8)}`],
+  ] as const) {
+    const asked = model.requests.length;
+    const before = switches().length;
+    const endsBefore = hookEnds().length;
+    const typedAt = Date.now();
+    await host.prompt(command);
+    const start = (): Json | undefined =>
+      switches()
+        .slice(before)
+        .find(({ hook_event_name }) => hook_event_name === "SessionStart");
+    await orRefuse(`Claude Code named no session after ${command}`, () => start() !== undefined);
+    const namedAt = Date.now();
+    const session = start()!.session_id as string;
+    const sockets: { afterMs: number; listens: string[] }[] = [];
+    let isOver = false;
+    const watching = (async (): Promise<void> => {
+      for (; !isOver; await Bun.sleep(200)) {
+        const listens = serverStandings(host).flatMap((each) => each.listens).sort();
+        if (JSON.stringify(listens) !== JSON.stringify(sockets.at(-1)?.listens)) sockets.push({ afterMs: Date.now() - namedAt, listens });
+      }
+    })();
+    void watching.catch(() => undefined);
+    const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
+    const refusals: string[] = [];
+    const sent: { name: string; words: string; at: number }[] = [];
+    const sends = async (when: string): Promise<void> => {
+      const agent = { name: `${when}-of-an-agent`, words: tag(`${when}-of-an-agent-after-${name}`), at: Date.now() };
+      const person = { name: `${when}-of-a-person`, words: tag(`${when}-of-a-person-after-${name}`), at: Date.now() };
+      sent.push(agent, person);
+      await relay.publish(session, agent.words);
+      await sentByAPerson(relay, { to: session, body: person.words, end: Date.now() + COMES_AGAIN_MS }, () => readBy(person.words).length > 0, {
+        refused: (reason) => refusals.push(reason),
+        taken: () => undefined,
+      });
+      await soon(() => readBy(agent.words).length > 0, Math.max(0, agent.at + COMES_AGAIN_MS - Date.now()));
+    };
+    await sends("at-once");
+    await Bun.sleep(Math.max(0, namedAt + (SLOW_SECONDS + 15) * 1_000 - Date.now()));
+    await sends("later");
+    await Bun.sleep(QUIET_MS);
+    isOver = true;
+    await watching;
+    await host.capture(`after-${name}`);
+    const of = session === host.id ? host : scenarios.host(join(own, `after-${name}`), true, session, undefined, host.root);
+    of.pluginData = host.pluginData;
+    const transcript = await of.stored("transcript").catch(() => "");
+    changes.push({
+      name,
+      session,
+      source: start()!.source,
+      namedAfterMs: namedAt - typedAt,
+      hookEndedAfterMs: hookEnds()
+        .slice(endsBefore)
+        .map((at) => at - namedAt),
+      sockets,
+      refusals: [...new Set(refusals)],
+      messages: sent.map(({ name: which, words, at }) => ({
+        which,
+        sentAfterMs: at - namedAt,
+        readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
+        rows: transcript === "" ? 0 : matching(transcript, session, words).length,
+        most: whatTheAgentHad(scenarios, words, asked),
+        isDone: relay.deliveries.filter(({ data }) => String(data).includes(words)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
+      })),
+    });
+  }
+  record(join(dir, "slow-start-hook.jsonl"), { at: Date.now(), before: host.id, changes });
+  for (const change of changes) {
+    const said = JSON.stringify(change);
+    if (!(change.hookEndedAfterMs as number[]).some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
+    for (const { which, readAfterMs, rows, most, isDone } of change.messages as Json[]) {
+      assert(readAfterMs !== null && rows > 0, `${which} never shows after ${change.name}: ${said}`);
+      assert(most.itself <= 1 && most.quotes <= 1, `The agent has ${which} twice after ${change.name}: ${said}`);
+      assert(isDone, `${which} shows after ${change.name} and is never settled: ${said}`);
+    }
+  }
+}
+
+export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await changesWithASlowStartHook(scenarios, dir);
 }
 
 export async function claudeStoppedInTheHandOver(
