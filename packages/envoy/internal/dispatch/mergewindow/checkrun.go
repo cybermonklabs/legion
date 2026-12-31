@@ -458,6 +458,22 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+func notJudgedUnreadText(v PullRequestVerdict, prefix string) string {
+	var sentences, other []string
+	for _, fact := range v.Unread {
+		if number, ok := strings.CutPrefix(fact, unreadCodeOwnersPrefix); ok {
+			sentences = append(sentences, "Dispatch could not read the changed files or CODEOWNERS data it needs to determine the code owners for #"+number+".")
+		} else {
+			other = append(other, fact)
+		}
+	}
+	if len(sentences) == 0 || len(other) > 0 {
+		v.Unread = other
+		sentences = append(sentences, prefix+unreadText(v)+".")
+	}
+	return strings.Join(sentences, " ")
+}
+
 type lineNames struct {
 	numbers []int
 	copied  bool
@@ -510,9 +526,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames)
 	case NotJudged:
 		names.copied = true
 		if len(v.confirmed) > 0 {
-			return fmt.Sprintf("%s: %s%s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), unreadText(v), notes)
+			return fmt.Sprintf("%s: %s%s %s%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), notJudgedUnreadText(v, "Not read yet: "), notes)
 		}
-		return fmt.Sprintf("%s is not judged%s. Not read: %s.%s", name, askedText(v), unreadText(v), notes)
+		return fmt.Sprintf("%s is not judged%s. %s%s", name, askedText(v), notJudgedUnreadText(v, "Not read: "), notes)
 	case GivesWay:
 		names.copied = true
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
