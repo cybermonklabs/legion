@@ -113,20 +113,18 @@ type Seen struct {
 	Answered  bool
 }
 
-// Decide says which side serves a session. told is nil where no request of the session's program is at
-// hand: for a repair, for a restart and for the relays.
+// Decide says which side serves a session, and what is missing where that is NotKnown. told is nil where
+// no request of the session's program is at hand: for a repair, for a restart and for the relays.
 //
 // The record comes before the stored path, which names the old side from the first step of a way back
 // on, while the new side still delivers. "Not the old side" stays until another answer is known, since
 // an outage of the store would else start what the listener has stopped.
-func Decide(read Read, told *Told, seen Seen) Side {
-	if side := decide(read, told, seen); side != NotKnown {
-		return side
+func Decide(read Read, told *Told, seen Seen) (Side, Lack) {
+	side, lack := decide(read, told, seen)
+	if side == NotKnown && seen.Last == NotOld {
+		side = NotOld
 	}
-	if seen.Last == NotOld {
-		return NotOld
-	}
-	return NotKnown
+	return side, lack
 }
 
 func (r Read) after(seen Seen) Read {
@@ -136,53 +134,42 @@ func (r Read) after(seen Seen) Read {
 	return r
 }
 
-func decide(read Read, told *Told, seen Seen) Side {
+func decide(read Read, told *Told, seen Seen) (side Side, lack Lack) {
 	read = read.after(seen)
 	switch {
 	case read.Found == SaysUnknown:
-		return NotKnown
+		return NotKnown, LacksSide
 	case read.noChange():
 		return withoutAChange(told, seen)
 	case read.Found != Recorded:
 		if neverMoved(told, seen) {
-			return Old
+			return Old, lack
 		}
-		return NotKnown
+		return NotKnown, LacksRead
 	case !read.Open && read.Change == native.SideLegacy:
-		return Old
+		return Old, lack
 	}
-	return NotOld
+	return NotOld, lack
 }
 
-func withoutAChange(told *Told, seen Seen) Side {
+func withoutAChange(told *Told, seen Seen) (side Side, lack Lack) {
 	switch {
 	case told == nil && seen.Elsewhere:
-		return NotOld
+		return NotOld, lack
 	case told == nil:
-		return Old
+		return Old, lack
 	case told.Path == pathNative, told.Path == pathEnded:
-		return NotOld
+		return NotOld, lack
 	case told.Path == pathUnknown && told.OldOnly:
-		return Old
-	case told.TryAgain, told.Moved != nil && *told.Moved != 0:
-		return NotKnown
+		return Old, lack
+	case told.TryAgain, told.Path == pathUnknown:
+		return NotKnown, LacksPath
+	case told.Moved != nil && *told.Moved != 0:
+		return NotKnown, LacksMove
 	case told.Path == pathLegacy, told.Path == pathNone, told.Path == "":
-		return Old
+		return Old, lack
 	}
-	return NotKnown
-}
-
-func lack(read Read, told *Told, seen Seen) Lack {
-	read = read.after(seen)
-	switch {
-	case read.Found == SaysUnknown:
-		return LacksSide
-	case !read.noChange():
-		return LacksRead
-	case told != nil && !told.TryAgain && told.Path != pathUnknown && told.Moved != nil && *told.Moved != 0:
-		return LacksMove
-	}
-	return LacksPath
+	return NotKnown, LacksPath
 }
 
 func neverMoved(told *Told, seen Seen) bool {

@@ -2,6 +2,7 @@ package sessionpath_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +156,27 @@ func TestARecordThatIsNotReturnedHidesNoOther(t *testing.T) {
 	h.complete(true)
 }
 
+func TestAListedRecordCountsAsSeenThoughItsReadGetsNoAnswer(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.run()
+	h.complete(true)
+	h.damage(h.putRecord("ses_listed"))
+	infos := 0
+	h.fails(func(ctx context.Context, subject string) error {
+		if strings.Contains(subject, "STREAM.INFO") {
+			infos++
+		} else if listed := infos > 1; listed {
+			return down(ctx, subject)
+		}
+		return nil
+	})
+	h.look()
+	h.fails(down)
+	require.Equal(t, sessionpath.NotKnown, h.Ask(h.ctx, "ses_listed", path("none")).Side)
+	require.Equal(t, sessionpath.Old, h.Ask(h.ctx, "ses_never_listed", path("none")).Side)
+}
+
 func TestALastNumberThatNoRecordExplainsIsNoCompleteLook(t *testing.T) {
 	h := newHub(t)
 	h.makeBucket("one")
@@ -290,8 +312,10 @@ func TestTheMeasurementsOfMoves(t *testing.T) {
 	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0)
 
 	h.putRecord("ses_opened_first", closed, kept)
+	h.putRecord("ses_back")
 	h.look()
-	require.WithinDuration(t, morning.Add(time.Hour), h.Measure().Oldest, 0)
+	require.WithinDuration(t, morning, h.Measure().Oldest, 0)
+	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0, "the way back of a session that moves again")
 }
 
 func TestAListenerForgetsWhatAProgramNamedADayAgo(t *testing.T) {

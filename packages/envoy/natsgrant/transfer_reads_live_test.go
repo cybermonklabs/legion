@@ -111,7 +111,7 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	}
 }
 
-// TestEachListenerReadsTheRecordsOfMoves: control: remove the records' stream from listenerGrant's reads.
+// TestEachListenerReadsTheRecordsOfMoves: control: remove TransferReads from Listener.
 func TestEachListenerReadsTheRecordsOfMoves(t *testing.T) {
 	t.Parallel()
 	const (

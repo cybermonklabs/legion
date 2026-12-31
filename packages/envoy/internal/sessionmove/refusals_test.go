@@ -114,6 +114,11 @@ func TestARefusalWritesNothing(t *testing.T) {
 			bare(w)
 			w.damage(`{"v": 1, "State" : "paused", "session": "ses_moved"}`)
 		}, rewrite, unread(noSide)},
+		{"the damaged record is cut inside its state, to be written anew", func(w *world) { bare(w); w.damage(`{"v": 1, "state":"unkno`) }, rewrite, unread(noSide)},
+		{"the damaged record's state is no text, to be written anew", func(w *world) {
+			bare(w)
+			w.damage(`{"v": 1, "state": 7, "session": "ses_moved"}`)
+		}, rewrite, unread(noSide)},
 		{"a later version wrote a change of another form, to be written anew", func(w *world) {
 			bare(w)
 			w.damage(fmt.Sprintf(`{"v": %d, "change": [4], "state": 7}`, native.TransferVersion+1))

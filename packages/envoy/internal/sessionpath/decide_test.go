@@ -65,7 +65,8 @@ func decided(t *testing.T, read sessionpath.Read, seen sessionpath.Seen, want ma
 		if !listed {
 			side = otherwise
 		}
-		require.Equal(t, sideNames[side], sideNames[sessionpath.Decide(read, request.told, seen)], "%s, %+v, %+v", request.name, read, seen)
+		got, _ := sessionpath.Decide(read, request.told, seen)
+		require.Equal(t, sideNames[side], sideNames[got], "%s, %+v, %+v", request.name, read, seen)
 	}
 	for name := range want {
 		require.True(t, named[name], "no request is named %q", name)
@@ -123,8 +124,10 @@ func TestWithoutARecordedChangeTheStoredPathDecides(t *testing.T) {
 	t.Run("the session's program named another path since", func(t *testing.T) {
 		elsewhere := answered
 		elsewhere.Elsewhere = true
-		require.Equal(t, sessionpath.NotOld, sessionpath.Decide(sessionpath.Read{Found: sessionpath.NoRecord}, nil, elsewhere))
-		require.Equal(t, sessionpath.Old, sessionpath.Decide(sessionpath.Read{Found: sessionpath.NoRecord}, moved("legacy", 0), elsewhere))
+		side, _ := sessionpath.Decide(sessionpath.Read{Found: sessionpath.NoRecord}, nil, elsewhere)
+		require.Equal(t, sessionpath.NotOld, side)
+		side, _ = sessionpath.Decide(sessionpath.Read{Found: sessionpath.NoRecord}, moved("legacy", 0), elsewhere)
+		require.Equal(t, sessionpath.Old, side)
 	})
 }
 
@@ -173,7 +176,8 @@ func TestNotTheOldSideStaysWhileNothingElseIsKnown(t *testing.T) {
 		decided(t, read, served, nil, sessionpath.NotKnown)
 	}
 	gaveUp := sessionpath.Read{Found: sessionpath.Recorded, Kept: true}
-	require.Equal(t, sessionpath.Old, sessionpath.Decide(gaveUp, nil, sessionpath.Seen{Last: sessionpath.NotOld, Record: true}))
+	side, _ := sessionpath.Decide(gaveUp, nil, sessionpath.Seen{Last: sessionpath.NotOld, Record: true})
+	require.Equal(t, sessionpath.Old, side)
 }
 
 func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
