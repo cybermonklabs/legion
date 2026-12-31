@@ -63,6 +63,9 @@ func plantDocumentQuestion(t *testing.T, f *testserver.SightFixture, document st
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "ask a question on a document", `insert into asks (id, artifact_id, author, question)
 		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Which one?')`, id, document)
+	apitest.SeedExec(t, f.Rig.Database, "the question's opening event", `insert into events (artifact_id, seq, type, actor, payload, notify)
+		values ($1::uuid, (select coalesce(max(seq), 0) + 1 from events where artifact_id = $1::uuid), 'ask.opened', '{"kind":"user","id":"alice"}',
+			jsonb_build_object('id', $2::text), false)`, document, id)
 	return id
 }
 
