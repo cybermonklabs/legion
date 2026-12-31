@@ -63,6 +63,12 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 }
 
 func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
+	r.deliverOnStream(t, event)
+	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+func (r *issueReconcileRig) deliverOnStream(t *testing.T, event intake.DispatchIssue) {
 	t.Helper()
 	subject, envelope, eventID := r.envelopeOf(t, event)
 	spec := intake.ConsumerSpec{Project: "CAPTURE", AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
@@ -98,8 +104,53 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	if err := testwait.Receive(t, "the Dispatch consumer to stop", done); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("the Dispatch consumer: %v", err)
 	}
-	settleOwedPasses(t, r.w.pool, r.w.handlers...)
-	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+func TestALaterNativeDeliverySettlesAnOlderTodoGiveUp(t *testing.T) {
+	t.Parallel()
+	rig := newNativeIssueReconcileRig(t)
+	rig.consume(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) {
+		summary.Status = "backlog"
+	}))
+	stopped := readIssue(t, rig.w.pool, reconcileRunning)
+	if stopped == nil || stopped.StoppedBy != reconcileRunning {
+		t.Fatalf("premise: the delivered backlog left %+v, want a root stopped by itself", stopped)
+	}
+	todo := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) {
+		summary.Status = "todo"
+	})
+	given := rig.giveUp(t, todo, 11)
+	readGiveUp := func() record.IntakeFailure {
+		t.Helper()
+		rows, err := store.ReadOnly(t.Context(), rig.w.pool, "read the Todo give-up", rig.w.records.IntakeRecords)
+		if err != nil {
+			t.Fatalf("read the Todo give-up: %v", err)
+		}
+		for _, row := range rows {
+			if row.ID == given.ID {
+				return row
+			}
+		}
+		t.Fatalf("give-up %d is absent", given.ID)
+		return record.IntakeFailure{}
+	}
+	if before := readGiveUp(); before.EventID != deliveredID(todo) || !before.ClosedAt.IsZero() {
+		t.Fatalf("premise: the Todo give-up has event %s and outcome %q, want open for %s", before.EventID, before.ClosedHow, deliveredID(todo))
+	}
+
+	renamed := rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) {
+		summary.Title = "Retitled after the Todo was lost"
+	})
+	rig.deliverOnStream(t, renamed)
+	got := readIssue(t, rig.w.pool, reconcileRunning)
+	if got == nil || got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+		t.Fatalf("the live rename at %d left %+v, want generation %d resumed by its earlier Todo; log: %s",
+			renamed.Seq, got, stopped.Generation+1, rig.logs.String())
+	}
+	if after := readGiveUp(); after.ClosedHow != record.IntakeApplied {
+		t.Fatalf("the live rename at %d left Todo give-up %d with outcome %q, want %q; log: %s",
+			renamed.Seq, given.ID, after.ClosedHow, record.IntakeApplied, rig.logs.String())
+	}
 }
 
 func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailure, held bool) (intake.ReplayAnswer, error) {
