@@ -77,6 +77,8 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/cipher-client/ARCHITECTURE.md`: the TypeScript client of the secrets broker's token exchange.
 
+- `packages/legion-cli/ARCHITECTURE.md`: the release of Legion's native Go commands, the launcher that the Envoy plugins carry, and how the worker image installs the commands.
+
 - `packages/pi-envoy/ARCHITECTURE.md`: the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
 - `plugins/pi-dispatch/ARCHITECTURE.md`: Dispatch for Oh My Pi, the `dispatch` command on `PATH` and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
