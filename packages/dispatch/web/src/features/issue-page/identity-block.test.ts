@@ -1,7 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 
-import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
+import {
+  bringOnScreen,
+  CLEARANCE,
+  FOOT_HEIGHT_PROPERTY,
+  HEADER_SCROLLS_QUERY,
+  IDENTITY_HEIGHT_PROPERTY,
+  useIdentityBlock,
+} from "./identity-block";
 
 function scrolledTo(y: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
@@ -95,5 +102,44 @@ test("the header draws no shadow where it scrolls away", () => {
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("an item brought up from below stands whole between the band and the foot, whatever room it leaves", () => {
+  const published = document.documentElement.style;
+  const [band, foot] = [50, 60];
+  const room = window.innerHeight - band - foot;
+  const item = document.createElement("div");
+  let top = 0;
+  let height = 0;
+  const box = spyOn(item, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, top, 300, height)
+  );
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_across: number, by: number) => {
+    top -= by;
+  }) as typeof window.scrollBy);
+  published.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
+  published.setProperty(FOOT_HEIGHT_PROPERTY, `${foot}px`);
+  try {
+    for (const [spare, under] of [
+      [100, CLEARANCE],
+      [2 * CLEARANCE, CLEARANCE],
+      [CLEARANCE, CLEARANCE / 2],
+      [2, 1],
+      [0, 0],
+    ] as const) {
+      height = room - spare;
+      top = window.innerHeight + 400;
+      bringOnScreen(item);
+      expect(
+        [top - band, window.innerHeight - foot - (top + height)],
+        `the room over and under an item that leaves ${spare} px`
+      ).toEqual([spare - under, under]);
+    }
+  } finally {
+    published.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+    published.removeProperty(FOOT_HEIGHT_PROPERTY);
+    scrolled.mockRestore();
+    box.mockRestore();
   }
 });
