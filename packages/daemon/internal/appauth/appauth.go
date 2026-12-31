@@ -459,6 +459,9 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		m.forgetInstallation(request.role, request.owner)
 		return Lease{}, fmt.Errorf("%w: %s's installation %s on %s answers %w", ErrNotInstalled, request.role, installation, request.owner, err)
 	}
+	if errors.Is(err, errInstallationSuspended) {
+		m.dropInstallation(request.role, request.owner)
+	}
 	if err != nil {
 		return Lease{}, err
 	}
@@ -532,6 +535,12 @@ func (m *Manager) forgetInstallation(role AppRole, owner string) {
 	defer m.mu.Unlock()
 	delete(m.installations[m.entryRole(role)], strings.ToLower(owner))
 	m.staleListing(role, now)
+}
+
+func (m *Manager) dropInstallation(role AppRole, owner string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.installations[m.entryRole(role)], strings.ToLower(owner))
 }
 
 func (m *Manager) staleListing(role AppRole, at time.Time) {
