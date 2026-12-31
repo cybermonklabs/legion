@@ -21,6 +21,7 @@ go_test(
     deps = [
         ":agentsocket",
         "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
         "//packages/envoy/agentsocket/agentsockettest",
     ],
 )

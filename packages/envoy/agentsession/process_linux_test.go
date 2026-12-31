@@ -37,7 +37,7 @@ type report struct {
 	UnknownIdentity bool
 	Harness         agentsession.Harness
 	HarnessPID      int
-	NSpid           string
+	NSpid           []string
 }
 
 func TestMain(m *testing.M) {
@@ -107,8 +107,8 @@ func writeReport(under int) int {
 	r.Agent, r.Session, r.UnknownIdentity, r.Harness, r.HarnessPID = d.Agent, d.Session, d.UnknownIdentity, d.Harness, d.HarnessPID
 	if status, err := os.ReadFile("/proc/self/status"); err == nil {
 		for line := range strings.Lines(string(status)) {
-			if strings.HasPrefix(line, "NSpid:") {
-				r.NSpid = strings.TrimSpace(line)
+			if ids, ok := strings.CutPrefix(line, "NSpid:"); ok {
+				r.NSpid = strings.Fields(ids)
 			}
 		}
 	}
@@ -244,15 +244,15 @@ func TestAChildOfCodexsEarlyNativeBinaryIsInItsSession(t *testing.T) {
 func TestAChildInAPIDNamespaceOfItsOwnIsInItsHarnesssSession(t *testing.T) {
 	t.Parallel()
 	r, harnessPID := runUnder(t, "codex", "parent-of-a-namespace", "CODEX_THREAD_ID="+agentsessiontest.SessionB)
-	t.Logf("the child's parent in its own PID namespace is %d, its %q; its ancestry as read: %+v (error %q)", r.PPID, r.NSpid, r.Processes, r.Err)
+	t.Logf("the child's parent in its own PID namespace is %d, its NSpid %q; its ancestry as read: %+v (error %q)", r.PPID, r.NSpid, r.Processes, r.Err)
 	if r.PPID == harnessPID {
 		t.Fatalf("the child names its parent %d, the harness's process id here: it runs in no PID namespace of its own", r.PPID)
 	}
 	if len(r.Processes) == 0 || r.Processes[0].PID != harnessPID {
 		t.Fatalf("the child's ancestry %+v (error %q) does not start at the process %d that ran it", r.Processes, r.Err, harnessPID)
 	}
-	if r.NSpid != "" && !strings.Contains(r.Err, agentsession.ErrNestedPIDNamespace.Error()) {
-		t.Errorf("the child's ancestry error %q does not say it runs in a nested PID namespace (%s)", r.Err, r.NSpid)
+	if len(r.NSpid) > 1 && !strings.Contains(r.Err, agentsession.ErrNestedPIDNamespace.Error()) {
+		t.Errorf("the child's ancestry error %q does not say it runs in a nested PID namespace (NSpid %q)", r.Err, r.NSpid)
 	}
 	if !r.Agent || r.Session != agentsessiontest.SessionB || r.UnknownIdentity || r.Harness != agentsession.Codex || r.HarnessPID != harnessPID {
 		t.Fatalf("the child decided agent %t, session %q, unknown identity %t, harness %q (pid %d); want an agent in session %s under codex (pid %d)",
@@ -263,7 +263,7 @@ func TestAChildInAPIDNamespaceOfItsOwnIsInItsHarnesssSession(t *testing.T) {
 func TestAChildInANestedPIDNamespaceWithNoHarnessHasAnUnknownIdentity(t *testing.T) {
 	t.Parallel()
 	r, parentPID := runUnder(t, "unshare", "parent-of-a-namespace", "OMP_SESSION_ID="+agentsessiontest.SessionA)
-	t.Logf("the child's parent in its own PID namespace is %d, its %q; its ancestry as read: %+v (error %q)", r.PPID, r.NSpid, r.Processes, r.Err)
+	t.Logf("the child's parent in its own PID namespace is %d, its NSpid %q; its ancestry as read: %+v (error %q)", r.PPID, r.NSpid, r.Processes, r.Err)
 	if r.PPID == parentPID {
 		t.Fatalf("the child names its parent %d, the parent's process id here: it runs in no PID namespace of its own", r.PPID)
 	}
@@ -272,11 +272,11 @@ func TestAChildInANestedPIDNamespaceWithNoHarnessHasAnUnknownIdentity(t *testing
 			t.Skipf("the child's ancestry holds the harness %s (pid %d), which decides its session", p.Comm, p.PID)
 		}
 	}
-	if r.NSpid == "" {
-		t.Skip("this system's /proc/self/status has no NSpid line, so no process can see that it runs in a nested PID namespace")
+	if len(r.NSpid) < 2 {
+		t.Skipf("the child's /proc/self/status gives NSpid %q, not two ids, so this system shows no process that it runs in a nested PID namespace", r.NSpid)
 	}
-	if !strings.Contains(r.Err, agentsession.ErrNestedPIDNamespace.Error()) || !strings.Contains(r.Err, strings.Join(strings.Fields(strings.TrimPrefix(r.NSpid, "NSpid:")), " ")) {
-		t.Errorf("the child's ancestry error %q does not say it runs in a nested PID namespace (%s)", r.Err, r.NSpid)
+	if !strings.Contains(r.Err, agentsession.ErrNestedPIDNamespace.Error()) || !strings.Contains(r.Err, "NSpid "+strings.Join(r.NSpid, " ")) {
+		t.Errorf("the child's ancestry error %q does not say it runs in a nested PID namespace (NSpid %q)", r.Err, r.NSpid)
 	}
 	if !r.Agent || !r.UnknownIdentity || r.Session != "" || r.Harness != "" {
 		t.Fatalf("the child decided agent %t, session %q, unknown identity %t, harness %q; want an agent session of unknown identity: OMP_SESSION_ID is set and the walk from a nested PID namespace found no harness",

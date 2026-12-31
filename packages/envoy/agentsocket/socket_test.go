@@ -3,10 +3,13 @@ package agentsocket_test
 import (
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 	"github.com/sjawhar/envoy/agentsocket"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 )
@@ -18,6 +21,30 @@ func code(t *testing.T, err error, want string) *agentsocket.Error {
 		t.Fatalf("error = %v; want %s", err, want)
 	}
 	return e
+}
+
+func localWrite(t *testing.T, c *agentsocket.Client, route string) error {
+	t.Helper()
+	var err error
+	switch route {
+	case "/subscribe":
+		_, err = c.Subscribe(t.Context(), []string{"notifications.team.test"})
+	case "/unsubscribe":
+		_, err = c.Unsubscribe(t.Context(), nil)
+	case "/role":
+		_, err = c.Role(t.Context(), "reviewer")
+	default:
+		t.Fatalf("no local write %s", route)
+	}
+	return err
+}
+
+func paths(requests []agentsockettest.Request) []string {
+	var out []string
+	for _, r := range requests {
+		out = append(out, r.Path)
+	}
+	return out
 }
 
 func TestSocketStartupAndReconnect(t *testing.T) {
@@ -109,18 +136,9 @@ func TestLocalWriteLostAnswerIsNotReplayed(t *testing.T) {
 	for _, route := range agentsockettest.LocalWrites {
 		t.Run(route, func(t *testing.T) {
 			fixture := agentsockettest.NewLostWriteCase(t, route)
-			c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
-			var err error
-			switch route {
-			case "/subscribe":
-				_, err = c.Subscribe(t.Context(), []string{"notifications.team.test"})
-			case "/unsubscribe":
-				_, err = c.Unsubscribe(t.Context(), nil)
-			case "/role":
-				_, err = c.Role(t.Context(), "reviewer")
-			}
-			if e := code(t, err, "OUTCOME_UNKNOWN"); e.Applied != "unknown" {
-				t.Fatalf("applied = %q", e.Applied)
+			err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), route)
+			if e := code(t, err, "OUTCOME_UNKNOWN"); e.Applied != "unknown" || e.Retryable {
+				t.Fatalf("applied = %q, retryable %t; want unknown, and no second try", e.Applied, e.Retryable)
 			}
 			requests := fixture.Requests()
 			if len(requests) != 2 || requests[1].Path != route {
@@ -128,6 +146,89 @@ func TestLocalWriteLostAnswerIsNotReplayed(t *testing.T) {
 			}
 			if route == "/unsubscribe" && string(requests[1].Body) != "{}" {
 				t.Fatalf("unsubscribe-all body = %s", requests[1].Body)
+			}
+		})
+	}
+}
+
+func TestALocalWriteLostBeforeItsBytesIsTriedOnceMore(t *testing.T) {
+	t.Parallel()
+	for _, route := range agentsockettest.LocalWrites {
+		t.Run(route+"/one lost connection", func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.NewLostBeforeWriteCase(t, route, 1)
+			err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), route)
+			if got, want := paths(fixture.Requests()), []string{"/session", "/session", route}; err != nil || !slices.Equal(got, want) {
+				t.Fatalf("the write = %v with requests %q; want it written once, on the second connection: %q", err, got, want)
+			}
+		})
+		t.Run(route+"/two lost connections", func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.NewLostBeforeWriteCase(t, route, 2)
+			err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), route)
+			if got, want := paths(fixture.Requests()), []string{"/session", "/session"}; !slices.Equal(got, want) {
+				t.Fatalf("the write = %v with requests %q; want two tries and no write: %q", err, got, want)
+			}
+			if e := code(t, err, "not_connected"); e.Applied != "no" || !e.Retryable {
+				t.Fatalf("applied %q, retryable %t; want no, and a second try that can help", e.Applied, e.Retryable)
+			}
+		})
+	}
+}
+
+func TestDraft11SessionRefusalsBindNothingAndLetNothingBeSent(t *testing.T) {
+	t.Parallel()
+	for _, r := range agentsockettest.SessionRefusals() {
+		t.Run(r.Name, func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.New(t)
+			fixture.Script(http.MethodGet, "/session", r.Answer, agentsockettest.Session(agentsessiontest.SessionA, ""), agentsockettest.Session(agentsessiontest.SessionB, ""))
+			fixture.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{}`})
+			c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
+			_, err := c.Subscribe(t.Context(), []string{"notifications.team.test"})
+			e := code(t, err, r.Code)
+			if e.Status != r.Status || e.Detail != r.Detail || e.Applied != "no" || e.Retryable != r.Retryable {
+				t.Fatalf("error %+v; want status %d, Envoy's text %q, nothing applied and retryable %t", e, r.Status, r.Detail, r.Retryable)
+			}
+			says := map[bool]string{true: "a second try can help", false: "a second try does not help"}[r.Retryable]
+			if !strings.Contains(err.Error(), says) {
+				t.Errorf("error text %q does not say %q", err, says)
+			}
+			if got := paths(fixture.Requests()); !slices.Equal(got, []string{"/session"}) {
+				t.Fatalf("requests %q; want the one GET /session and no write", got)
+			}
+			if s, err := c.Session(t.Context()); err != nil || s.Session != agentsessiontest.SessionA {
+				t.Fatalf("the next session = %+v, %v; want %s, which the refusal left free to bind", s, err, agentsessiontest.SessionA)
+			}
+			code(t, func() error { _, err := c.Session(t.Context()); return err }(), "SESSION_CHANGED")
+		})
+	}
+}
+
+func TestASocketThatDoesNotAnswerCanBeTriedAgain(t *testing.T) {
+	t.Parallel()
+	fixture := agentsockettest.New(t)
+	fixture.Stop()
+	_, err := agentsocket.New(agentsocket.Options{Path: fixture.Path, Timeout: 100 * time.Millisecond}).Session(t.Context())
+	if e := code(t, err, "not_connected"); !e.Retryable || e.Applied != "no" || !strings.Contains(err.Error(), "a second try can help") {
+		t.Fatalf("error %+v (%q); want retryable, nothing applied, and a text that says a second try can help", e, err)
+	}
+}
+
+func TestAnInvalidSubscriptionIsADefiniteRefusal(t *testing.T) {
+	t.Parallel()
+	for _, s := range agentsockettest.InvalidSubscriptions() {
+		t.Run(s.Name, func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.NewInvalidSubscriptionCase(t, s)
+			_, err := agentsocket.New(agentsocket.Options{Path: fixture.Path}).Subscribe(t.Context(), []string{s.Topic})
+			e := code(t, err, "invalid")
+			if e.Status != http.StatusBadRequest || e.Detail != s.Detail || e.Applied != "no" || e.Retryable {
+				t.Fatalf("error %+v; want 400, Envoy's text %q, nothing applied, and no second try", e, s.Detail)
+			}
+			requests := fixture.Requests()
+			if got := paths(requests); !slices.Equal(got, []string{"/session", "/subscribe"}) || string(requests[1].Body) != `{"topics":["`+s.Topic+`"]}` {
+				t.Fatalf("requests %q (write %s); want one GET /session and one write naming %s", got, requests[len(requests)-1].Body, s.Topic)
 			}
 		})
 	}

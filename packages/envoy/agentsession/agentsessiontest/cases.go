@@ -568,6 +568,13 @@ func Cases() []Case {
 			WantReason:  []string{"nested", "no variable names a session"},
 		},
 		{
+			Name:        "a nested PID namespace with no harness in the walk and a fixed service name: no session",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": "image-check"},
+			Processes:   InNestedNamespace,
+			AncestryErr: ErrNestedNamespace,
+			WantReason:  []string{"nested", "DISPATCH_SESSION_ID not a session id", "no variable names a session"},
+		},
+		{
 			Name:        "a nested PID namespace whose walk reaches the harness: the harness decides",
 			Env:         map[string]string{"CODEX_THREAD_ID": SessionB, "OMP_SESSION_ID": SessionC},
 			Processes:   UnderCodexSandbox,
