@@ -1,22 +1,22 @@
 {
-  "baseline": "20261229092756_baseline.up.sql",
-  "commit": "e181c02f8485638b7cf293cc81142330b3358c65",
-  "job": "https://github.com/cybermonklabs/legion/actions/runs/52758400758/job/163292624544",
+  "baseline": "20261231075204_baseline.up.sql",
+  "commit": "21b784ccdf83012e6a1220a136987d1df6daca7a",
+  "job": "https://github.com/cybermonklabs/legion/actions/runs/52927955709/job/163863503452",
   "runner": "ubuntu-24.04",
   "race": true,
   "set": {
-    "files": 236,
-    "time_ns": 5770369143,
-    "blocks": 1117564
+    "files": 128,
+    "time_ns": 3955319425,
+    "blocks": 917459
   },
   "replay": {
-    "files": 1117,
-    "time_ns": 17741145890,
-    "blocks": 1271727
+    "files": 1200,
+    "time_ns": 17154167686,
+    "blocks": 1210133
   },
   "newest": {
     "files": 300,
-    "time_ns": 6183378634,
-    "blocks": 556278
+    "time_ns": 5477954143,
+    "blocks": 306266
   }
 }
