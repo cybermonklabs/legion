@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `PUT /api/v2/issues/{key}/workflow/import` with a `person_wait` stored the event `workflow.wait.declared` and did not announce it: the server's own subscribers were not told of it, and `envoy_dispatch_events_committed_total` did not count it. The event is now announced once, after the import is stored, as `PUT /api/v2/issues/{key}/workflow/waits/{id}` does for the same event.
+  Two writes stored events that the server did not announce to its own subscribers or count in `envoy_dispatch_events_committed_total`. `PUT /api/v2/issues/{key}/workflow/import` with a `person_wait` left out `workflow.wait.declared`. `PUT /api/v2/issues/{key}/plans/{id}` with a task that binds a pull request left out `issue.pull_request_attribution_changed`, and, for a pull request that is no longer open, `pull_request.finalized` with its notices. Each of these events is now announced and counted once, after the write is stored, and `write_recipients` in the answer names it.
 time: 2026-12-30T00:05:00Z
 custom:
   Issue: INFRA-7297
