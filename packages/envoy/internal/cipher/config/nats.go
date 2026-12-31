@@ -132,11 +132,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
 	}
 	if settings.URLs == nil {
-		needsTheHub := slices.DeleteFunc([]string{
-			"BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE",
-			"BROKER_NATS_K8S_AUDIENCE", "BROKER_NATS_GOOGLE_AUDIENCE", NATSAccountVariable, NATSClickHouseIssuerVariable,
-		}, func(name string) bool { return strings.TrimSpace(getenv(name)) == "" })
-		return NATSCallout{}, fmt.Errorf("BROKER_NATS_URLS is not set, and these settings need the hub that it names: %s", strings.Join(needsTheHub, ", "))
+		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
 	}
 	list := func(raw string) []string {
 		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })

@@ -22,7 +22,6 @@ import (
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
-	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -53,8 +52,8 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 		overdue: registry.NewCounter("broker_nats_cut_overdue_total",
 			"Ended rights whose connections at the hub were not known to be gone 8 seconds after a look first found the end, each counted once by each auth "+
 				"process, by reason: server_silent (a server of BROKER_NATS_SERVER_NAMES gave no whole list of its connections in time), "+
-				"server_unnamed (an unconfigured server answered), connection_stays (a connection was still listed), "+
-				"kind_unknown (a newer release wrote an unknown end), and list_unread (current Dispatch authority could not be read)."),
+				"server_unnamed (a server answered that the setting does not name), connection_stays (a connection was still listed) and "+
+				"kind_unknown (a newer release wrote the end, and this one does not know what it ends)."),
 		late: registry.NewCounter("broker_nats_cut_looks_late_total",
 			"Looks for the connections of ended rights that began more than 4 seconds after any auth process was last done with one, by part: hub (the ends are read, and the hub's servers are asked)."),
 		unlabelled: registry.NewCounter("broker_nats_cut_unlabelled_total",
@@ -64,7 +63,6 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 		m.overdue.Declare([2]string{"reason", string(reason)})
 	}
 	m.overdue.Declare([2]string{"reason", kindUnknown})
-	m.overdue.Declare([2]string{"reason", listUnread})
 	part := [2]string{"part", hubPart}
 	m.late.Declare(part)
 	m.unlabelled.Declare()
@@ -79,7 +77,6 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 type cutLooks struct {
 	ends         ends.Store
 	lists        sessionlist.Store
-	losses       *dispatchLosses
 	servers      []string
 	label        func(kind, id string) string
 	ask          func(ctx context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error)
@@ -89,8 +86,6 @@ type cutLooks struct {
 	unknown      map[int64]bool
 	unheld       string
 	listsFailing bool
-	begins       chan chan struct{}
-	unbegun      []chan struct{}
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -108,21 +103,10 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	readAt := l.clock.Now()
-	for _, begun := range l.unbegun {
-		close(begun)
-	}
-	l.unbegun = nil
-	var resolved people.Resolution
-	if l.losses != nil {
-		var lossesErr error
-		resolved, lossesErr = l.losses.resolve(ctx, open, l.label)
-		l.logLosses(open, lossesErr)
-	}
 	open = l.withoutUnknown(open)
 	looks, listsErr := l.lists.OpenLooks(ctx)
-	if len(open)+len(resolved.Rows)+len(looks) > 0 {
-		report, err := l.askAbout(ctx, open, resolved, readAt, l.inquiries(looks))
+	if len(open)+len(looks) > 0 {
+		report, err := l.askAbout(ctx, open, l.inquiries(looks))
 		if err != nil {
 			return err
 		}
@@ -143,7 +127,6 @@ func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
 			known = append(known, row)
 		case l.unknown[row.Number]:
 			counted[row.Number] = true
-		case l.losses != nil && people.IsCutKind(row.Kind):
 		case row.Age >= rowOverdue:
 			counted[row.Number] = true
 			late = append(late, row)
@@ -210,13 +193,10 @@ func (l *cutLooks) logLists(err error) {
 	l.listsFailing = err != nil
 }
 
-func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, resolved people.Resolution, readAt time.Time, inquiries []closer.Inquiry) (closer.Report, error) {
-	rows := make([]closer.Row, 0, len(open)+len(resolved.Rows))
-	for _, row := range open {
-		rows = append(rows, closer.Row{Number: row.Number, Label: l.label(row.Kind, row.Record), Cause: row.Cause, Age: row.Age, ReadAt: readAt})
-	}
-	for _, row := range resolved.Rows {
-		rows = append(rows, closer.Row{Number: row.Row.Number, Cause: row.Row.Cause, Age: row.Row.Age, ReadAt: readAt, Holds: l.losses.holds(row.Row.Number)})
+func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []closer.Inquiry) (closer.Report, error) {
+	rows := make([]closer.Row, len(open))
+	for i, row := range open {
+		rows[i] = closer.Row{Number: row.Number, Label: l.label(row.Kind, row.Record), Cause: row.Cause, Age: row.Age}
 	}
 	asked := l.clock.Now()
 	report, err := l.ask(ctx, rows, inquiries...)
@@ -224,13 +204,11 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, resolved peopl
 		return closer.Report{}, err
 	}
 	took := l.clock.Now().Sub(asked)
-	var finished, lossesFinished []int64
+	var finished []int64
 	counted, first := map[int64]bool{}, map[closer.State][]int64{}
 	for i, row := range rows {
 		state := report.States[i]
 		switch {
-		case state == closer.Finished && row.Holds != nil:
-			lossesFinished = append(lossesFinished, row.Number)
 		case state == closer.Finished:
 			finished = append(finished, row.Number)
 		case l.overdue[row.Number]:
@@ -243,15 +221,10 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, resolved peopl
 	}
 	l.overdue = counted
 	l.log(report, first)
-	if len(finished) > 0 {
-		if err := l.ends.Finish(ctx, finished); err != nil {
-			return report, err
-		}
+	if len(finished) == 0 {
+		return report, nil
 	}
-	if len(lossesFinished) > 0 {
-		return report, l.losses.store.FinishCuts(ctx, resolved, lossesFinished)
-	}
-	return report, nil
+	return report, l.ends.Finish(ctx, finished)
 }
 
 func (l *cutLooks) log(report closer.Report, overdue map[closer.State][]int64) {
@@ -330,15 +303,11 @@ func (c *connectionCut) run(ctx context.Context) {
 		return
 	}
 	c.looks.label, _ = c.login.connectionLabel()
-	c.looks.run(ctx)
-}
-
-func (l *cutLooks) run(ctx context.Context) {
-	failing := false
+	on, failing := c.looks.clock, false
 	for {
-		next := l.clock.Now().Add(lookEvery)
-		looking, cancel := l.clock.WithTimeout(ctx, lookLate)
-		err := l.look(looking)
+		next := on.Now().Add(lookEvery)
+		looking, cancel := on.WithTimeout(ctx, lookLate)
+		err := c.looks.look(looking)
 		cancel()
 		switch {
 		case ctx.Err() != nil:
@@ -349,23 +318,10 @@ func (l *cutLooks) run(ctx context.Context) {
 			slog.Info("broker: the NATS connections of ended rights are cut again")
 		}
 		failing = err != nil
-		if !l.awaitNext(ctx, next) {
+		if on.Sleep(ctx, next.Sub(on.Now())) != nil {
 			return
 		}
 	}
-}
-
-func (l *cutLooks) awaitNext(ctx context.Context, next time.Time) bool {
-	timer := l.clock.NewTimer(next.Sub(l.clock.Now()))
-	defer timer.Stop()
-	select {
-	case begun := <-l.begins:
-		l.unbegun = append(l.unbegun, begun)
-	case <-timer.C():
-	case <-ctx.Done():
-		return false
-	}
-	return true
 }
 
 func endRoutes(cfg config.NATSCallout, login *loginDatabase) api.NATSEnds {

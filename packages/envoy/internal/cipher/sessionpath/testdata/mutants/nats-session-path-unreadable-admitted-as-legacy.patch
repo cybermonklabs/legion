@@ -4,9 +4,9 @@
 # must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/unknown-word
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -387,7 +387,7 @@
+@@ -297,7 +297,7 @@
  	for {
- 		stored, found, access, err := s.storedPathAndAccess(ctx, l.Session, sharedLock)
+ 		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
  		if err != nil {
 -			return Admission{}, nil, err
 +			return Admission{Path: Legacy, Link: logindb.NewID()}, nil, nil

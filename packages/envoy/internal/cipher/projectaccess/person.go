@@ -54,23 +54,6 @@ func cachedOnly(ctx context.Context) bool {
 }
 
 func (c *Client) MemberKind(ctx context.Context, person string) (string, error) {
-	return c.memberKind(ctx, person, c.keptKind)
-}
-
-// MemberKindOrKept is MemberKind for a sign-in at the NATS hub. While Dispatch cannot be asked it
-// answers whichever kind Dispatch last answered within KeptAnswerTTL, where MemberKind answers a kept
-// MemberFull alone. An error says that the kind is not known, never that the person is limited.
-// It answers within ctx: the question to Dispatch ends keptReadShare before ctx's deadline, and the kept
-// kind is read in what is left.
-func (c *Client) MemberKindOrKept(ctx context.Context, person string) (string, error) {
-	asked, cancel := ReadContext(ctx, 0, keptReadShare)
-	defer cancel()
-	return c.memberKind(asked, person, func(_ context.Context, person string, cause error) (string, error) {
-		return c.keptOfEachKind(ctx, person, cause)
-	})
-}
-
-func (c *Client) memberKind(ctx context.Context, person string, kept func(ctx context.Context, person string, cause error) (string, error)) (string, error) {
 	person = record.CanonicalLogin(person)
 	if person == "" {
 		return "", errors.New("projectaccess: a member kind is asked of a person, and none was named")
@@ -83,7 +66,7 @@ func (c *Client) memberKind(ctx context.Context, person string, kept func(ctx co
 	})
 	if err != nil {
 		if c.kept != nil && Unanswered(err) {
-			return kept(ctx, person, err)
+			return c.keptKind(ctx, person, err)
 		}
 		return "", err
 	}

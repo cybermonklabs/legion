@@ -792,32 +792,42 @@ func TestTheChangedSessionsComeInPagesWithTheirNewestChange(t *testing.T) {
 	want[3].Path = StoredNone
 	exec(t, s, `update session_paths set path = 'example-later' where session = 'example-b'`)
 	want[1].Path = StoredUnknown
-	for limit, pages := range map[int]int{1: 5, 2: 3, 4: 2, 5: 1, 9: 1} {
-		var got []SessionChange
-		after, turns := "", 0
-		for {
-			page, next, err := s.ChangedSince(t.Context(), since, after, limit)
-			if err != nil {
-				t.Fatal(err)
+	inPages := func(when string) {
+		t.Helper()
+		for limit, pages := range map[int]int{1: 5, 2: 3, 4: 2, 5: 1, 9: 1} {
+			var got []SessionChange
+			after, turns := "", 0
+			for {
+				page, next, err := s.ChangedSince(t.Context(), since, after, limit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, page...)
+				turns++
+				if len(page) > limit || next != "" && next != page[len(page)-1].Session {
+					t.Fatalf("%s a page of %d has %d sessions and goes on after %q", when, limit, len(page), next)
+				}
+				if next == "" {
+					break
+				}
+				after = next
 			}
-			got = append(got, page...)
-			turns++
-			if len(page) > limit || next != "" && next != page[len(page)-1].Session {
-				t.Fatalf("a page of %d has %d sessions and goes on after %q", limit, len(page), next)
+			if turns != pages || !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s %d pages of %d = %+v; want %d pages of %+v", when, turns, limit, got, pages, want)
 			}
-			if next == "" {
-				break
-			}
-			after = next
-		}
-		if turns != pages || !reflect.DeepEqual(got, want) {
-			t.Fatalf("%d pages of %d = %+v; want %d pages of %+v", turns, limit, got, pages, want)
 		}
 	}
+	inPages("each change at its own time:")
 	page, next, err := s.ChangedSince(t.Context(), want[4].Change.At, "", 9)
 	if err != nil || next != "" || len(page) != 1 || page[0].Session != "example-e" {
 		t.Fatalf("since the last change's own time = %+v, %q, %v; want that session", page, next, err)
 	}
+
+	exec(t, s, `update session_path_changes set at = $1 where at >= $1`, since)
+	for _, changed := range want {
+		changed.Change.At = since
+	}
+	inPages("all changes at one time:")
 }
 
 func TestChangedSessionsThatCannotBeReadAreAnError(t *testing.T) {

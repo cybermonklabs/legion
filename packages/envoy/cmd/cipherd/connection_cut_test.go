@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/closer"
@@ -111,8 +110,8 @@ func (r *looksRig) requireSeries(t *testing.T, when string, want map[string]stri
 func cutSeries(more map[string]string) map[string]string {
 	series := map[string]string{
 		`overdue_total{reason="server_silent"}`: "0", `overdue_total{reason="server_unnamed"}`: "0", `overdue_total{reason="connection_stays"}`: "0",
-		`overdue_total{reason="kind_unknown"}`: "0", `overdue_total{reason="list_unread"}`: "0",
-		`looks_late_total{part="hub"}`: "0", "unlabelled_total": "0",
+		`overdue_total{reason="kind_unknown"}`: "0",
+		`looks_late_total{part="hub"}`:         "0", "unlabelled_total": "0",
 	}
 	maps.Copy(series, more)
 	return series
@@ -132,7 +131,7 @@ func TestALookAsksAboutTheOpenRowsAndFinishesThoseThatHoldNoConnection(t *testin
 		t.Fatalf("two looks asked about %v, want the three open rows first", r.asked)
 	}
 	first := r.asked[0][0]
-	if want := (closer.Row{Number: gone, Label: "label-of-path-gone", Cause: "a test", Age: first.Age, ReadAt: first.ReadAt}); !reflect.DeepEqual(first, want) || first.Age < 6*time.Second || first.Age > time.Minute {
+	if want := (closer.Row{Number: gone, Label: "label-of-path-gone", Cause: "a test", Age: first.Age}); !reflect.DeepEqual(first, want) || first.Age < 6*time.Second || first.Age > time.Minute {
 		t.Errorf("the first row is asked about as %+v, want %+v with an age from 6 seconds on", first, want)
 	}
 	var again []int64
@@ -143,43 +142,6 @@ func TestALookAsksAboutTheOpenRowsAndFinishesThoseThatHoldNoConnection(t *testin
 		t.Errorf("the second look asked about the rows %v, want %v", again, []int64{stays, waits})
 	}
 	r.requireSeries(t, "within 8 seconds of the find", cutSeries(nil))
-}
-
-type farDatabase struct{ trip time.Duration }
-
-func (f farDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	testwait.Pause(f.trip / 2)
-	return ctx
-}
-
-func (f farDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
-	testwait.Pause(f.trip / 2)
-}
-
-func TestARowIsNeverAskedAboutAsOlderThanItIs(t *testing.T) {
-	t.Parallel()
-	const beforeTheFind = 30 * time.Millisecond
-	r := newLooksRig(t)
-	number, near := r.write(t, "new", 0, closer.Waiting), r.ends.Pool
-	r.exec(t, `update nats_cuts set found_at = null`)
-	config := near.Config()
-	config.ConnConfig.Tracer = farDatabase{trip: 50 * time.Millisecond}
-	far, err := pgxpool.NewWithConfig(t.Context(), config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(far.Close)
-	r.ends.Pool = far
-	var counted, connection time.Duration
-	r.ask = func(ctx context.Context, rows []closer.Row, _ ...closer.Inquiry) (closer.Report, error) {
-		counted = rows[0].Age + r.clock.Now().Sub(rows[0].ReadAt)
-		err := near.QueryRow(ctx, `select clock_timestamp() - found_at + $2::interval from nats_cuts where number = $1`, number, beforeTheFind).Scan(&connection)
-		return closer.Report{States: []closer.State{closer.Waiting}}, err
-	}
-	r.looks(t, 1)
-	if counted == 0 || connection <= counted {
-		t.Errorf("the row counts as %s old as the hub is asked, and a connection from %s before its find is %s old, so nothing ends it", counted, beforeTheFind, connection)
-	}
 }
 
 var (

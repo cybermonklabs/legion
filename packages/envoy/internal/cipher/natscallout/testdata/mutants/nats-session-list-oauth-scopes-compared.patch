@@ -3,11 +3,14 @@
 # must fail: TestARenewedCredentialKeepsItsSessionsList/a_token_that_gained_the_scope_approve
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -126,6 +126,7 @@
+@@ -74,7 +74,9 @@
+ 	}
  	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
  	defer cancel()
- 	list := sessionlist.Of(answer)
+-	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
++	list := sessionlist.Of(answer)
 +	list.Access += " " + answer.Scope
- 	for {
- 		list.Member = memberBy(valid.right, state)
- 		if state != nil {
++	id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(deps.now()))
+ 	switch {
+ 	case err != nil:
+ 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

@@ -114,7 +114,6 @@ func TestTheSessionPathsStandInForNoSettingOfTheHub(t *testing.T) {
 			for _, beside := range []map[string]string{nil, fourSessionPathSettings()} {
 				_, err := load(beside, map[string]string{variable: value})
 				require.ErrorContains(t, err, "BROKER_NATS_URLS", "beside %v", beside)
-				require.ErrorContains(t, err, variable, "beside %v", beside)
 			}
 		})
 	}

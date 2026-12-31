@@ -4,12 +4,12 @@
 # must fail: TestAnUnknownWordOfAChangeReadsAsUnknown/lapsed
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -53,7 +53,7 @@
- 	case newestTo == "" || newestTo == Legacy:
+@@ -88,7 +88,7 @@
+ 	case newest == nil || newest.To == Legacy:
  		return "", "", nil
- 	case !newestTo.Known():
--		return newestTo, "", ErrUnknownPath
+ 	case !newest.To.Known():
+-		return newest.To, "", ErrUnknownPath
 +		return "", "", nil
- 	default:
- 		return newestTo, newestLink, nil
  	}
+ 	return newest.To, newest.Link, nil
+ }

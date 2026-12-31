@@ -25,7 +25,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -265,9 +264,8 @@ type Config struct {
 	// how many seconds a sign-in lasts (an absolute expiry nothing extends, at most 86400, 24
 	// hours, the default). The first four are required unless BROKER_SIGNIN is off: a broker that
 	// signs people in and is missing any of them refuses to start, naming the ones missing, since
-	// nobody could approve a secret request on a page nobody can sign in to. A domain that is no
-	// domain name refuses the start too; one word, capitals and a final dot are taken. With
-	// BROKER_SIGNIN off every one of the five is refused, and SignIn is empty.
+	// nobody could approve a secret request on a page nobody can sign in to. With BROKER_SIGNIN
+	// off every one of the five is refused, and SignIn is empty.
 	SignIn approval.SignIn
 	// BROKER_SIGNIN_WORKSPACE_DOMAINS: the other domains the Google Workspace owns beside
 	// BROKER_SIGNIN_DOMAIN, separated by commas, each a lowercase domain name; an
@@ -275,9 +273,7 @@ type Config struct {
 	// The broker's edge (BROKER_EDGE_LISTEN_ADDR) refuses a machine login naming an address on any
 	// of them or on a subdomain of one, as it refuses one on BROKER_SIGNIN_DOMAIN, and serves no
 	// token of a machine login whose person is on one, so nobody on the internet can name or use a
-	// person of the Workspace there. With BROKER_NATS_ACCESS_LIST_KEYS set, the broker reads it too to
-	// tell who is a full member: somebody of whom Dispatch answers the member kind none is one only
-	// with an address on one of the Workspace's domains itself. Unset, the Workspace is
+	// person of the Workspace there; nothing else reads it. Unset, the Workspace is
 	// BROKER_SIGNIN_DOMAIN alone. An empty entry, or one that is no lowercase domain name, refuses
 	// the start naming its position, and BROKER_SIGNIN=off refuses it, since that broker names no
 	// Workspace.
@@ -1142,7 +1138,7 @@ type Config struct {
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
 	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
-	// BROKER_NATS_NATIVE_INSTALL, BROKER_NATS_ACCESS_LIST_KEYS: the NATS
+	// BROKER_NATS_NATIVE_INSTALL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1350,15 +1346,6 @@ type Config struct {
 	// a value that is wrong on its own is refused. A broker without BROKER_NATS_URLS takes the four
 	// too, for the tokens that it gives out: each copy that gives out tokens needs the same four
 	// values, since a new session's token names a path before the hub has stored one.
-	// BROKER_NATS_ACCESS_LIST_KEYS lists Dispatch's P-256 public keys, each the standard base64 of
-	// its PKIX DER bytes, parted by commas or whitespace. During rotation list both public keys. A
-	// value that names no key is refused.
-	// It needs BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE. Unset, no Dispatch
-	// access list is configured. Set, admission requires the applied signed list in the login
-	// database. A failed source read never disables that requirement. A broker without
-	// BROKER_NATS_URLS takes the keys too, and needs them where a listener asks it: it judges the
-	// listener's question by the list that the brokers at the hub apply, and never asks Dispatch
-	// for one. Without the keys it lets the listener serve somebody whom that list refuses.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1594,7 +1581,6 @@ type NATSCallout struct {
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
-	AccessKeys                             *accesswire.Keys
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -3522,9 +3508,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
-	if err := loadDispatchAccess(getenv, &cfg); err != nil {
-		return Config{}, err
-	}
 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {
 		return Config{}, err
 	}
@@ -3771,9 +3754,6 @@ func parseSignIn(getenv func(string) string, sessionLifetime time.Duration) (app
 	}
 	if !signInIssuerOK(signIn.Issuer) {
 		return approval.SignIn{}, fmt.Errorf("%s must be an absolute https URL, or http to a loopback host", signInIssuerSetting)
-	}
-	if !signInDomainOK(signIn.Domain) {
-		return approval.SignIn{}, oidc.DomainNameRefusal(signInDomainSetting, signIn.Domain)
 	}
 	var err error
 	if signIn.ClientSecret, err = secretFile(signInClientSecretSetting, secretPath); err != nil {

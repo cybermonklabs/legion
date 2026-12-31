@@ -386,11 +386,6 @@ const ValidForSkew = time.Second
 // The JSON names are RFC 7662's where it has one and the broker's own where it does not; the
 // route serialises this struct and adds no field of its own. Both ends read this one declaration,
 // so a field added here reaches each of them and the compiler holds them together.
-//
-// Path, Records and HoldPerson stay in the broker's own process, for its NATS auth service, and are in
-// no answer over HTTP. HoldPerson is the person by whose Dispatch hold the token is judged: Person, or,
-// for a token that names none, the operator of its machine login or the person whose enrolled key its
-// machine traded with (Claims.Operator, Claims.HeldFor). A hold is all that they bring to the token.
 type Introspection struct {
 	// Active is whether the token is live: one of the broker's access tokens, not revoked, not
 	// expired. Everything else is set only when it is.
@@ -566,8 +561,7 @@ type Introspection struct {
 	Path SessionPath `json:"-"`
 	// Records are the records whose end ends the token's right, which the NATS auth service labels
 	// the session's connection with. They are in no answer over HTTP.
-	Records    TokenRecords `json:"-"`
-	HoldPerson string       `json:"-"`
+	Records TokenRecords `json:"-"`
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for

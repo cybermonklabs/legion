@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -163,34 +162,5 @@ func TestTheEdgeReadsTheWorkspaceDomains(t *testing.T) {
 	off["BROKER_SIGNIN_WORKSPACE_DOMAINS"] = "second.example"
 	if _, err := Load(env(off)); err == nil || !strings.Contains(err.Error(), "BROKER_SIGNIN_WORKSPACE_DOMAINS") {
 		t.Fatalf("Load(BROKER_SIGNIN=off, BROKER_SIGNIN_WORKSPACE_DOMAINS) = %v, want a refusal naming it", err)
-	}
-}
-
-func TestTheOperatorsDomainIsConvertedAsItWasGiven(t *testing.T) {
-	for given, want := range map[string]string{
-		"Example.com":         "example.com",
-		"b\u00fccher.example": "xn--bcher-kva.example",
-		"ex\u0130t.example":   "xn--exit-swc.example",
-		"INTRANET":            "INTRANET",
-		"example.com.":        "example.com.",
-	} {
-		e := edgeEnv()
-		e["BROKER_SIGNIN_DOMAIN"], e["BROKER_SIGNIN_WORKSPACE_DOMAINS"] = given, "second.example"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Errorf("Load(BROKER_SIGNIN_DOMAIN=%+q) = %v, want it to load", given, err)
-			continue
-		}
-		if got := cfg.WorkspaceDomains(); !slices.Equal(got, []string{want, "second.example"}) {
-			t.Errorf("the Workspace domains with BROKER_SIGNIN_DOMAIN=%+q are %q, want %q and second.example", given, got, want)
-		}
-	}
-	for _, malformed := range []string{"xn--a.example", "xn--a", "example..com", "example.com,second.example"} {
-		e := edgeEnv()
-		e["BROKER_SIGNIN_DOMAIN"] = malformed
-		want := fmt.Sprintf("BROKER_SIGNIN_DOMAIN must be a lowercase domain name such as example.com; got a value of %d characters", len(malformed))
-		if _, err := Load(env(e)); err == nil || err.Error() != want {
-			t.Errorf("Load(BROKER_SIGNIN_DOMAIN=%q) = %v, want %q", malformed, err, want)
-		}
 	}
 }

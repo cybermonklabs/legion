@@ -460,9 +460,8 @@ func main() {
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
-	paths.withDispatch(cfg, projectClient)
+	paths.store.PoolReadsByKey = cfg.NATS.Enabled()
 	paths.log()
-	paths.startMarkingRestores(ctx, login)
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
@@ -637,7 +636,6 @@ func main() {
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
-		deps.Member, deps.EachMember = paths.memberKinds()
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
@@ -651,8 +649,6 @@ func main() {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
-		startDispatchFollower(ctx, newDispatchFollower(paths.store.Access, login, projectClient, cut, registry), login)
-		fatal(paths.checkJudges(&deps))
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
@@ -677,8 +673,6 @@ func main() {
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
-		fatal(paths.checkJudges(nil))
-		logListReadWithoutAHub(paths.store.Access)
 	}
 	closeCallout := func() {
 		if service := callout.Load(); service != nil {

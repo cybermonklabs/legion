@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -29,19 +28,9 @@ const measuredSession = "00000000-0000-7000-8000-000000000000"
 // A label is as long whatever its record's id is, so any id measures it.
 const measuredID = "measured"
 
-// longestSession is the records behind the labels of the longest login of a session: a person's, whose
-// kind has a label of its own, where the sign-in can ask for that, and else that of a service that is judged
-// by a person's hold.
-func longestSession(deps Deps) []record {
-	login := oauthwire.Introspection{Service: measuredID, HoldPerson: measuredID, Records: oauthwire.TokenRecords{
-		Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
-	}}
-	member := rights.MemberUnknown
-	if deps.Member != nil {
-		login.Person, login.Service, member = measuredID, "", rights.MemberFull
-	}
-	return sessionRecords(login, measuredID, member)
-}
+var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
+}}
 
 type answerSubject struct {
 	kind, user string
@@ -162,13 +151,13 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		longest, _ := deps.labelsWhereRead(records...)
 		return longest
 	}
-	session := labels(longestSession(deps)...)
+	session := labels(sessionRecords(measuredLogin, measuredID)...)
 	clients := []admittedClient{{answerSubject{kind: credentialSession}, session, func(layout natslayout.Layout) (Decision, bool, error) {
 		decision, err := sessionDecision(measuredSession, layout)
 		return decision, true, err
 	}}}
 	if deps.NativeGrant != nil {
-		native := labels(append(longestSession(deps), record{"list", measuredID})...)
+		native := labels(append(sessionRecords(measuredLogin, measuredID), record{"list", measuredID})...)
 		clients = append(clients, admittedClient{answerSubject{kind: credentialSession, path: sessionpath.Native}, native, func(layout natslayout.Layout) (Decision, bool, error) {
 			decision, err := sessionDecision(measuredSession, layout)
 			if err != nil {

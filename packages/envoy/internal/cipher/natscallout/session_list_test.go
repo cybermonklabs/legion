@@ -5,7 +5,6 @@ package natscallout
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/login/people"
 )
 
 type listsFunc = func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error)
@@ -93,18 +91,15 @@ func TestAListThatIsNotStoredRefusesTheLogin(t *testing.T) {
 	for name, row := range map[string]struct {
 		lists listsFunc
 		cause error
-		want  string
 	}{
-		"a write that fails":                    {listAnswer("", nil, unwritten), unwritten, labelPathTryAgain},
-		"no store":                              {nil, nil, labelPathTryAgain},
-		"a stored source that cannot be opened": {listAnswer("", nil, fmt.Errorf("%w: example", people.ErrSource)), people.ErrSource, labelAccessListUnread},
-		"a stored source whose row is gone":     {listAnswer("", nil, people.ErrNoState), people.ErrNoState, labelAccessListUnread},
+		"a write that fails": {listAnswer("", nil, unwritten), unwritten},
+		"no store":           {nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSession(t, "ses_a", 15*time.Minute)
 			_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant, Lists: row.lists},
 				nil, s.request(t, "nonce"))
-			refused := requirePathRefusal(t, err, "ses_a", row.want)
+			refused := requirePathRefusal(t, err, "ses_a", labelPathTryAgain)
 			if row.cause != nil {
 				require.ErrorIs(t, refused.Cause, row.cause)
 			}
@@ -115,31 +110,22 @@ func TestAListThatIsNotStoredRefusesTheLogin(t *testing.T) {
 func TestOnlyALoginWithTheRightsOfNativeHasAList(t *testing.T) {
 	t.Parallel()
 	label := newLabel(t, labelKey(0))
-	for name, row := range map[string]struct {
-		admission sessionpath.Admission
-		want      []string
-	}{
-		"a session on legacy": {sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil},
-		"a program that is too old for native": {sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_a"), TwoSubscribes: true},
-			[]string{label("list", people.NoList)}},
+	for name, admission := range map[string]sessionpath.Admission{
+		"a session on legacy":                  {Path: sessionpath.Legacy, Link: linkOf("ses_a")},
+		"a program that is too old for native": {Path: sessionpath.Native, Link: linkOf("ses_a"), TwoSubscribes: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSession(t, "ses_a", 15*time.Minute)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: pathAnswer(row.admission, nil, nil), NativeGrant: fixtureNativeGrant,
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: pathAnswer(admission, nil, nil), NativeGrant: fixtureNativeGrant,
 				Label: readLabel(label),
 				Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
 					t.Error("the login asked for a list")
 					return "", []string{"projects"}, nil
 				}}, nil, s.request(t, "nonce"))
 			require.NoError(t, err)
-			var lists []string
 			for _, carried := range decision.Labels {
-				if strings.HasPrefix(carried, "envoy-list:") {
-					lists = append(lists, carried)
-				}
+				require.NotContains(t, carried, "envoy-list:")
 			}
-			require.Equal(t, row.want, lists, "the labels that say which list the connection holds")
-			require.Contains(t, decision.Labels, label("path", linkOf("ses_a")))
 		})
 	}
 }

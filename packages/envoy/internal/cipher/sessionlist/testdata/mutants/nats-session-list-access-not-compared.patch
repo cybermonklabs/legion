@@ -3,10 +3,12 @@
 # must fail: TestWhileAListIsHeldOnlyTheSameOneIsTaken
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -81,5 +81,5 @@
- const requestedProjects = `(case when held.requested_stamp = held.stamp then held.requested_projects else held.projects end)`
- const effectiveMember = `(case when held.requested_stamp = held.stamp then held.member else '' end)`
--const sameRequest = `(held.access = excluded.access and ` + requestedProjects + ` = excluded.requested_projects and held.identity = excluded.identity)`
-+const sameRequest = `(` + requestedProjects + ` = excluded.requested_projects and held.identity = excluded.identity)`
- const same = `(` + sameRequest + ` and held.projects = excluded.projects and ` + effectiveMember + ` = excluded.member)`
+@@ -58,7 +58,7 @@
+ 	return slices.Compact(keys)
+ }
  
+-const same = `(held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity)`
++const same = `(held.projects = excluded.projects and held.identity = excluded.identity)`
+ 
+ func (s Store) holdStatement() string {
+ 	return `insert into ` + s.table() + ` as held (session, id, access, projects, identity, ends_at)

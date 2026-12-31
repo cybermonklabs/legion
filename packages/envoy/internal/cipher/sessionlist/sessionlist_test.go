@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
@@ -189,22 +187,6 @@ func TestEachAdmissionToAListAloneMovesItsStamp(t *testing.T) {
 			admit(t, s, other, 10*time.Minute)
 			if after := read(); after.stamp == before.stamp || after.stamp == inserted {
 				t.Errorf("the row after a sweep has the stamp %s, which an earlier row of the session had", after.stamp)
-			}
-		})
-	}
-}
-
-func TestAHeldListHasTheAuthorityOfTheSignIn(t *testing.T) {
-	t.Parallel()
-	for name, answer := range map[string]oauthwire.Introspection{
-		"a person":                     {Person: "ada@example.com", ProjectScope: "person", Projects: []string{"P", "Q"}},
-		"the own service of a machine": {Service: "example-fleet", ProjectScope: "named", Projects: []string{"P"}},
-		"a pod's account":              {Service: "system:serviceaccount:example-ns:example-job", ProjectScope: "public", Projects: []string{"P"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got, want := Of(answer).Subject(), sessionpath.RightOf(t.Context(), answer, nil).Subject; !reflect.DeepEqual(got, want) {
-				t.Errorf("the held list has the authority %+v, and the sign-in %+v", got, want)
 			}
 		})
 	}

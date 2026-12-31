@@ -2,12 +2,9 @@
 //
 // It knows no cause and no database. Its caller gives each look the open rows, each a record as the hub
 // shows it among a connection's labels and the time since the row was found, and learns what still stands
-// in the way of each. A connection is a row's only where it is older than the row. Its age comes from its
-// server's own clock, so no two clocks have to agree. An inquiry asks which servers hold a session and ends none.
-//
-// A server works its list out some time after the question. A row's age is taken no later than at the question,
-// so a connection from before the find is always older than its row, however late the list is. One from after the
-// find can be older too, where it began within that delay: it is ended without need, and comes back.
+// in the way of each. A connection is its row's where it began before the row was found, by the age that
+// its own server gives it, so no two clocks have to agree. A look can also ask which servers hold a
+// connection of a session, and it ends none for that.
 //
 // A sign-in that was judged just before the record ended shows no label until the hub has its answer,
 // which is within the hub's auth_timeout. So a list finishes a row only where it was asked for at least
