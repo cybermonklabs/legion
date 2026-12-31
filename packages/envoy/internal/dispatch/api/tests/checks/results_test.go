@@ -1654,25 +1654,75 @@ func TestAfterMergeResultIsUnknownWithNoDefaultBranchNamed(t *testing.T) {
 	}
 }
 
+// A deployment that holds no GitHub reader at all, neither an App key nor a broker-backed reader,
+// made no read of the repository, so its after-merge results are unknown for that reason, and not
+// as a repository a reader cannot see (TestAfterMergeResultIsUnknownWithNoDefaultBranchNamed). A
+// check of the live deploy answers the same, and not that nothing is deployed. Each check's
+// pass_stands stays unknown for read_failed, as it is for a repository a reader cannot see.
 func TestAfterMergeResultIsUnknownWithNoGitHubReader(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	if deps.GitHub != nil {
-		t.Fatalf("the fixture holds a GitHub client, want the deployment that holds no App key")
+	if deps.ResultsGitHubForAPI() != nil {
+		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
 	}
 	issue := testserver.IssueInRepository(t, handler, "RESD5", "acme/widgets", "Merged, no App key")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks+"\n"+testserver.LiveDeployCheck(""))
 	apitest.RecordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
 	writeBranchAnswer(t, database, "acme/widgets", "integration/x", apitest.StrayCommit, false)
 
 	merge := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.BaseMergeCommit, nil)))
 	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 	read := apitest.ReadResults(t, handler, issue.Key)
-	apitest.ComparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+	for _, check := range []string{"k2", "live"} {
+		apitest.ComparedNothing(t, read, check, model.ReasonNoGitHubReader, model.PassStandsUnknown)
+		if stood := apitest.CheckOf(t, read, check).PassStands; stood.Reason != model.PassStandsReasonReadFailed {
+			t.Errorf("check %s answers pass_stands %+v, want unknown for %s", check, stood, model.PassStandsReasonReadFailed)
+		}
+	}
 	for _, result := range []apitest.RecordedResult{merge, stray} {
 		unplaced := apitest.StandsAt(t, read, "k2", result.Result.ID, "no GitHub reader", model.CommitUnknown, false)
-		if unplaced.Reason != model.ReasonRepositoryUnreadable {
-			t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+		if unplaced.Reason != model.ReasonNoGitHubReader {
+			t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonNoGitHubReader)
+		}
+	}
+}
+
+// With no GitHub reader at all, a before_merge check of an issue that holds no pull request, and a
+// default_branch check, compare with nothing because Dispatch holds no reader, and each result's
+// commit is unknown for that reason, on the v1 results read and the v2 checks read alike. The
+// before_merge check's pass_stands is unknown with no reason, and the default_branch check's
+// unknown for read_failed, as each is for a repository a reader cannot see.
+func TestBeforeMergeAndDefaultBranchResultsAreUnknownWithNoGitHubReader(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	if deps.ResultsGitHubForAPI() != nil {
+		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
+	}
+	issue := testserver.IssueInRepository(t, handler, "RESD6", "acme/widgets", "No pull request, no GitHub reader")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks+"\n"+apitest.ParityDefaultBranchCheck)
+	before := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+	trunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("d1", "pass", apitest.MergeCommit, nil)))
+	for _, read := range []struct {
+		route   string
+		results apitest.IssueResults
+	}{
+		{"GET /api/v1/issues/{key}/results", apitest.ReadResults(t, handler, issue.Key)},
+		{"GET /api/v2/issues/{key}/checks", testserver.ReadChecksV2(t, handler, issue.Key)},
+	} {
+		for _, check := range []struct {
+			block      string
+			result     apitest.RecordedResult
+			passReason string
+		}{{"k1", before, ""}, {"d1", trunk, model.PassStandsReasonReadFailed}} {
+			apitest.ComparedNothing(t, read.results, check.block, model.ReasonNoGitHubReader, model.PassStandsUnknown)
+			if stood := apitest.CheckOf(t, read.results, check.block).PassStands; stood.Reason != check.passReason {
+				t.Errorf("%s: check %s answers pass_stands %+v, want unknown for %q", read.route, check.block, stood, check.passReason)
+			}
+			stands := apitest.StandsAt(t, read.results, check.block, check.result.Result.ID,
+				read.route+": a result with no GitHub reader", model.CommitUnknown, false)
+			if stands.Reason != model.ReasonNoGitHubReader {
+				t.Errorf("%s: the %s result is unknown for %q, want %q", read.route, check.block, stands.Reason, model.ReasonNoGitHubReader)
+			}
 		}
 	}
 }

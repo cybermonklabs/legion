@@ -21956,6 +21956,67 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("a turn's messages stream from the session's branch view without a copy of the branch, and a branch after a reset still replaces the conversation", async () => {
+      const at = (ms: number) => new Date(ms).toISOString();
+      const reply = (id: string, parentId: string | null, ms: number) => ({
+        id,
+        message: {
+          content: [{ text: `Reply ${id}.`, type: "text" }],
+          role: "assistant",
+          timestamp: ms,
+        },
+        parentId,
+        timestamp: at(ms),
+        type: "message",
+      });
+      const branch: unknown[] = [reply("r0", null, 10)];
+      const { context, fixture } = await bootDirectSession("turn-without-branch-copies", {
+        branch,
+        entries: branch,
+      });
+      let copies = 0;
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          copies += 1;
+          return [...branch];
+        },
+        getBranchView: () => branch,
+        getLeafId: () => transcriptEntryId(branch.at(-1)) ?? null,
+      });
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      const streamed = (from: number) =>
+        liveFrames()
+          .slice(from)
+          .flatMap((frame) =>
+            frame.kind === "message" || frame.kind === "conversation-cleared"
+              ? [frame.kind === "message" ? frame.message.id : frame.kind]
+              : []
+          );
+      await attachViewer();
+      const beforeTurn = liveFrames().length;
+      const copiesBeforeTurn = copies;
+      for (let index = 1; index <= 5; index += 1) {
+        const entry = reply(`r${index}`, `r${index - 1}`, 10 + index);
+        branch.push(entry);
+        await fixture.handlers.get("message_end")?.({ message: entry.message }, context);
+      }
+      expect(streamed(beforeTurn)).toEqual(["a11", "a12", "a13", "a14", "a15"]);
+      expect(copies - copiesBeforeTurn).toBe(0);
+
+      const beforeReset = liveFrames().length;
+      const after = reply("after", "reset", 30);
+      branch.push(
+        { id: "reset", parentId: "r5", timestamp: at(20), type: "reset_boundary" },
+        after
+      );
+      await fixture.handlers.get("message_end")?.({ message: after.message }, context);
+      expect(streamed(beforeReset)).toEqual(["conversation-cleared", "a30"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("each path that walks a long session reads an entry's name at most once per process, and bodies only for the rows it sends", async () => {
       const session = "ses_delivery";
       const reads: Reads = new Map();
@@ -22084,7 +22145,9 @@ describe("envoy OMP extension", () => {
           const now = performance.now();
           longest = Math.max(longest, now - last);
           last = now;
-          if (handling) setImmediate(tick);
+          if (!handling) return;
+          jest.advanceTimersByTime(1);
+          setImmediate(tick);
         };
         reading = true;
         setImmediate(tick);

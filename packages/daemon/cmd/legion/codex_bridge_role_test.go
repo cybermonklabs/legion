@@ -28,6 +28,13 @@ const lifecycleFixtureEvent = `{"event":"turn-started"}` + "\n"
 
 func codexLifecycleFixture(t *testing.T, script string, stderr io.Writer) (io.WriteCloser, string, error) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	t.Cleanup(cancel)
+	return codexLifecycleFixtureWithin(t, ctx, script, stderr)
+}
+
+func codexLifecycleFixtureWithin(t *testing.T, ctx context.Context, script string, stderr io.Writer) (io.WriteCloser, string, error) {
+	t.Helper()
 	dir := t.TempDir()
 	entry := filepath.Join(dir, "lifecycle.sh")
 	if err := os.WriteFile(entry, []byte(script), 0o600); err != nil {
@@ -42,8 +49,6 @@ exec /bin/sh "$@"
 		t.Fatal(err)
 	}
 	seen := filepath.Join(dir, "consumed")
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	t.Cleanup(cancel)
 	cfg, err := codexBridgeConfig([]string{seen, "app-server"}, []string{
 		"LEGION_CODEX_ROLE_ENTRY=" + entry, "LEGION_CODEX_BUN=" + bun,
 	}, stderr)
@@ -65,7 +70,9 @@ func TestCodexLifecycleRefusesStartupWithoutReadiness(t *testing.T) {
 }
 
 func TestCodexLifecycleRequiresAckForOneConsumedEvent(t *testing.T) {
-	input, seen, err := codexLifecycleFixture(t, `printf 'ready\n'
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	t.Cleanup(cancel)
+	input, seen, err := codexLifecycleFixtureWithin(t, ctx, `printf 'ready\n'
 IFS= read -r event || exit 1
 printf '%s\n' "$event" > "$2"
 while IFS= read -r event; do :; done
@@ -73,12 +80,70 @@ while IFS= read -r event; do :; done
 	if err != nil {
 		t.Fatal(err)
 	}
+	role, ok := input.(*codexRoleInput)
+	if !ok {
+		t.Fatalf("the lifecycle input is a %T, want the Codex role input", input)
+	}
+	want, _ := ctx.Deadline()
+	if got, set := role.ctx.Deadline(); !set || !got.Equal(want) {
+		t.Fatalf("the lifecycle gives its child a context that ends at %s (deadline set: %t), want the deadline of the context it was given, %s",
+			got.Format(time.RFC3339Nano), set, want.Format(time.RFC3339Nano))
+	}
+	pipe, output := &pipeCalls{deadlinePipe: role.pipe}, &receiptDeadlines{deadlinePipe: role.output}
+	role.pipe, role.output = pipe, output
+	start := time.Now()
 	if n, err := io.WriteString(input, lifecycleFixtureEvent); n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
+	}
+	if len(output.set) != 1 {
+		t.Fatalf("the lifecycle write set its receipt read deadline %d times (%v), want once", len(output.set), output.set)
+	}
+	began := pipe.writeDue.Add(-codexLifecycleWriteTimeout)
+	if began.Before(start) || began.After(pipe.first) {
+		t.Fatalf("the lifecycle write set its pipe write deadline %s after the test began the write and %s after Write first used the pipe, want %s after Write began",
+			pipe.writeDue.Sub(start), pipe.writeDue.Sub(pipe.first), codexLifecycleWriteTimeout)
+	}
+	if due := output.set[0]; !due.Equal(began.Add(30 * time.Second)) {
+		t.Fatalf("the lifecycle write set its receipt read deadline %s after Write began, want 30s", due.Sub(began))
 	}
 	if got, err := os.ReadFile(seen); string(got) != lifecycleFixtureEvent || err != nil {
 		t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", got, err)
 	}
+}
+
+type pipeCalls struct {
+	deadlinePipe
+	first    time.Time
+	writeDue time.Time
+}
+
+func (p *pipeCalls) called() {
+	if p.first.IsZero() {
+		p.first = time.Now()
+	}
+}
+
+func (p *pipeCalls) SetWriteDeadline(due time.Time) error {
+	p.called()
+	if p.writeDue.IsZero() {
+		p.writeDue = due
+	}
+	return p.deadlinePipe.SetWriteDeadline(due)
+}
+
+func (p *pipeCalls) Write(data []byte) (int, error) {
+	p.called()
+	return p.deadlinePipe.Write(data)
+}
+
+type receiptDeadlines struct {
+	deadlinePipe
+	set []time.Time
+}
+
+func (r *receiptDeadlines) SetReadDeadline(due time.Time) error {
+	r.set = append(r.set, due)
+	return r.deadlinePipe.SetReadDeadline(due)
 }
 
 func TestCodexLifecycleAcceptsAckAndObservesExit(t *testing.T) {

@@ -50,7 +50,7 @@ type retentionHold struct {
 
 var errRetentionDurableDiffers = errors.New("exists with filters or settings this build does not declare")
 
-func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamContext) error {
+func (c *Client) ensureRetentionDurable(ctx context.Context, js servedJetStream) error {
 	r, ok := js.(refusalReads)
 	if !ok {
 		r = c.readsOwnRefusals(c.Connection(), js)
@@ -141,7 +141,7 @@ func uncoveredSubjects(subjects, covering []string) []string {
 	})
 }
 
-func (c *Client) ensureRetentionDurableLogged(ctx context.Context, js nats.JetStreamContext, info *nats.StreamInfo) (bool, error) {
+func (c *Client) ensureRetentionDurableLogged(ctx context.Context, js servedJetStream, info *nats.StreamInfo) (bool, error) {
 	err := c.ensureRetentionDurable(ctx, js)
 	switch {
 	case err == nil:
@@ -190,7 +190,7 @@ func leavesStreamAsItIs(ctx context.Context, info *nats.StreamInfo) bool {
 	return newerBuild(info) || leftToTheRetentionDurable(ctx, info)
 }
 
-func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStreamContext) error {
+func (c *Client) createRetentionDurableFirst(ctx context.Context, js servedJetStream) error {
 	if !c.makesRetentionSteps() {
 		return nil
 	}
@@ -209,18 +209,17 @@ func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStr
 	return err
 }
 
-func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, retire bool) error {
+func (c *Client) switchRetention(ctx context.Context, js servedJetStream, retire bool) error {
 	if !c.makesRetentionSteps() {
 		return nil
 	}
 	logger := c.log()
-	read := func() (servedStream, error) { return readServedStream(js, Stream) }
-	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
+	read := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
+	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
 	eventline.APIError("Client.switchRetention", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
-	info := served.info
 	ofThisBuild := func(info *nats.StreamInfo) bool {
 		return MetadataGeneration(info.Config.Metadata, streamGenerationKey) == streamConfigGeneration
 	}
@@ -246,11 +245,10 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if !switching {
 		return nil
 	}
-	served, err = readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
+	info, err = readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
 	if err != nil {
 		return err
 	}
-	info = served.info
 	if !ofThisBuild(info) {
 		return nil
 	}
@@ -263,14 +261,16 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		return nil
 	}
 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if !ofThisBuild(current) || len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 || current.Config.Retention == nats.InterestPolicy {
+		if current.Config.Retention == nats.InterestPolicy ||
+			!ofThisBuild(current) ||
+			len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 {
 			return nats.StreamConfig{}, false
 		}
 		update := current.Config
 		update.Retention = nats.InterestPolicy
 		return update, true
 	}
-	update, err := updateStream(ctx, logger, js, info, served.settings, retained, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, retained, func(again *nats.StreamInfo) bool {
 		return again.Config.Retention == nats.InterestPolicy
 	})
 	switch {
@@ -292,7 +292,7 @@ func (c *Client) HoldRetention() {
 	c.retention.enabled.Store(true)
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	if err := c.ensureStreamReported(lookOnce(), ctx, c.Connection(), c.JS(), atStart); err != nil && !c.stopped() {
+	if err := c.ensureStreamReported(lookOnce(), ctx, c.Connection(), c.servedJS(), atStart); err != nil && !c.stopped() {
 		c.warnRetentionStep("envoy nats stream not ensured once its retention durable was taken on; the keeper and the next reconnect try again", err)
 	}
 }
