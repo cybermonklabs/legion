@@ -49,6 +49,8 @@ The child starts its next generation under its open parent, in the parent's tree
 For 2 seconds the row checks that the child's passed task asks no second close and that the declared consumer is not taken.
 Then the architect's next plan adds a `requested` task: the row checks that the daemon takes it once while it is ready, and that the child's second close comes after that take, once the task passes.
 In row 3 the stand-in records the daemon's close as verified, as Dispatch does, so the daemon reads the child as closed on its checks.
+The person's `todo` can reach the daemon before the daemon has applied that close.
+When the daemon takes such a `todo`, it first reads the child's history between the last event it applied and the `todo`, and applies the newest verified close under the same parent that it finds there, so the `todo` meets a child closed on its checks.
 After a restart the daemon relaunches the child's claim, so a restarted row counts the child's task takes, not its process starts.
 The parent with no child input starts its work, keeps its slot, and has its own close refused until a person closes its child.
 
@@ -145,4 +147,6 @@ A control must reach its named assertion and exit nonzero there.
 `packages/daemon/internal/daemon/boot_listing_write_test.go` covers selecting the author of a child's newest status change, reading history across an event page boundary, and retrying a listing after a server error.
 Its boot and retry edit cases also check that a newer title edit cannot replay a person's already-applied move.
 `packages/daemon/internal/workflow/linger_closed_member_test.go` covers a child whose own done close already closed its claims: the root's done close writes no second `issue_close` for them, also when a restart left them queued.
-`packages/daemon/internal/daemon/task_launch_placed_tree_test.go` covers a child's own task, whose worker the launch places in the tree the child's issue is placed in, so that no start for the child ends it as carried from another tree.
+`packages/daemon/internal/daemon/task_launch_placed_tree_test.go` covers a child's own task, whose worker the launch places in the tree the child's issue is placed in, whether the launch creates the worker's claim or takes up a queued claim an earlier run left in another tree, so that no start for the child ends it as carried from another tree.
+`packages/daemon/internal/daemon/task_launch_bind_tree_test.go` covers a launch that starts nothing until the child's tree is recorded, and a child whose issue moves to another root while its launch waits for Dispatch: the bind of the process refuses the tree the issue left, and the next launch starts the worker in the new tree.
+`packages/daemon/internal/admit/child_reopen_request_test.go` and `packages/daemon/internal/daemon/task_reconcile_close_test.go` cover a person's or the controller's `todo` on a child at its verified close, including a `todo` that follows a bare `in_progress`: the child starts one next change in its parent's tree with the request recorded, and its earlier passes ask no close while the request is open.
