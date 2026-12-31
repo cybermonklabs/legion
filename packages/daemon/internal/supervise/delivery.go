@@ -1334,7 +1334,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 }
 
 func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
-	m.rowState = state
+	m.rowWritten(state)
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}
