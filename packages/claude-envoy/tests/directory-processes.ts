@@ -13,7 +13,12 @@ function textOf(read: () => string): string {
   }
 }
 
-function processesOf(paths: readonly string[]): readonly string[] {
+interface RunningProcess {
+  readonly pid: number
+  readonly command: string
+}
+
+export function processesOf(paths: readonly string[]): readonly RunningProcess[] {
   return readdirSync("/proc").flatMap((pid) => {
     if (!/^\d+$/.test(pid) || pid === String(process.pid)) return []
     const command = textOf(() => readFileSync(`/proc/${pid}/cmdline`, "utf8"))
@@ -22,19 +27,20 @@ function processesOf(paths: readonly string[]): readonly string[] {
     const isOf = [command, environment, cwd].some((text) =>
       paths.some((path) => text.includes(path)),
     )
-    return isOf ? [`${pid} (${command.replaceAll("\0", " ").trimEnd()})`] : []
+    return isOf ? [{ pid: Number(pid), command: command.replaceAll("\0", " ").trimEnd() }] : []
   })
 }
 
 export async function untilProcessesEnded(directory: string): Promise<void> {
   const paths = [directory, realpathSync(directory)]
-  let left: readonly string[] = []
+  let left: readonly RunningProcess[] = []
   try {
     await until(`the end of every process of ${directory}`, () => {
       left = processesOf(paths)
       return left.length === 0
     })
   } catch (error) {
-    throw new Error(`${messageFor(error)}; still there: ${left.join(", ")}`, { cause: error })
+    const named = left.map(({ pid, command }) => `${pid} (${command})`).join(", ")
+    throw new Error(`${messageFor(error)}; still there: ${named}`, { cause: error })
   }
 }

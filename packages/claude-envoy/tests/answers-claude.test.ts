@@ -22,6 +22,7 @@ import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { readRecordedTakes } from "../src/recorded-takes"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
 import { printToExit } from "./claude-print"
+import { processesOf } from "./directory-processes"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { buildPlugin } from "./plugin-build"
 import {
@@ -410,6 +411,7 @@ function streamSession(
   readonly idle: () => Promise<void>
   readonly resultCount: () => number
   readonly completedAfter: (before: number) => Promise<void>
+  readonly control: (subtype: string, args: Readonly<Record<string, string>>) => Promise<void>
 } {
   const bridgeArgv: string[] = []
   if (bridge) {
@@ -448,6 +450,7 @@ function streamSession(
   })
   const lines: string[] = []
   const results: Record<string, unknown>[] = []
+  const controlled = new Map<string, Record<string, unknown>>()
   const waiting = new Set<() => void>()
   let bridgeBusy = false
   const reading = (async () => {
@@ -468,6 +471,10 @@ function streamSession(
         if (typeof parsed === "object" && parsed !== null && "type" in parsed) {
           if (parsed.type === "agent_start") bridgeBusy = true
           if (parsed.type === "agent_end") bridgeBusy = false
+          if (parsed.type === "control_response" && "response" in parsed) {
+            const response = parsed.response as Record<string, unknown>
+            controlled.set(String(response["request_id"]), response)
+          }
           if (parsed.type === (bridge ? "prompt_result" : "result")) {
             results.push(parsed as Record<string, unknown>)
             for (const check of waiting) check()
@@ -493,6 +500,16 @@ function streamSession(
       await until("Claude's result after the unsolicited Send turn", () =>
         results.length > before ? true : undefined,
       )
+    },
+    async control(subtype, args) {
+      const id = randomUUID()
+      const input = { type: "control_request", request_id: id, request: { subtype, ...args } }
+      run.stdin.write(`${JSON.stringify(input)}\n`)
+      run.stdin.flush()
+      const response = await until(`Claude's answer to ${subtype}`, () => controlled.get(id))
+      if (response["subtype"] !== "success") {
+        throw new Error(`Claude refused ${subtype}: ${JSON.stringify(response)}`)
+      }
     },
     async turn(text) {
       if (bridge) await idle()
@@ -1574,6 +1591,120 @@ describe("over NATS", () => {
         times: [1, 1],
       })
       await takesRecorded(setup, idle, during)
+      await host.end()
+    },
+  )
+
+  test.skipIf(skipped).each([
+    "once the turn has ended",
+    "while the model's next request is open",
+  ] as const)(
+    "a person's message whose line comes while the plugin's server is dead, and that comes again to a new server %s, stands in the conversation once",
+    async (when) => {
+      const setup = await realSetUp()
+      const send = personMessage("OVER-A-NEW-SERVER")
+      const running = "Work until the tool ends."
+      const isOpen = when === "while the model's next request is open"
+      const watcher = await otherPlugin(
+        setup,
+        "watcher",
+        `
+        const textOf = (message) =>
+          (message?.content ?? []).map((part) => part.text ?? "").join(" ")
+        const isOurs = (text) => text.includes(${JSON.stringify(send.body)})
+        export function register(on) {
+          on("prompt.submit", async ($, e, next) => {
+            if (isOurs(e.text)) await say($, { written: "prompt" })
+            return await next(e)
+          })
+          on("session.append", { door: "note" }, async ($, e, next) => {
+            if (isOurs(textOf(e.message))) await say($, { written: "note" })
+            return await next(e)
+          })
+          on("session.append", { door: "delivery" }, async ($, e, next) => {
+            if (!isOurs(textOf(e.message))) return await next(e)
+            await say($, { enters: true })
+            const stored = await next(e)
+            await say($, { stands: textOf(stored.message) })
+            return stored
+          })
+        }
+      `,
+      )
+      const { respond } = setup.routes
+      setup.standin.reference = {
+        ...setup.routes,
+        respond: async (request) => {
+          if (new URL(request.url).pathname !== `/api/v1/messages/${send.id}`) {
+            return await respond(request)
+          }
+          const accepted = { attempt: 1, session_id: setup.session, state: "sent" }
+          const deliveries = [{ ...accepted, accepted_at: new Date().toISOString() }]
+          return Response.json({ message: { id: send.id, body: send.body, deliveries } })
+        },
+      }
+      setup.routes.register(send)
+      const host = streamSession(setup, ["--session-id", setup.session], false, watcher.flags)
+      await host.turn("Establish the session.")
+      await modConnected(setup)
+
+      const toolEnds = join(setup.work, "the-tool-ends")
+      const answered = Promise.withResolvers<void>()
+      cleanup.push(async () => {
+        answered.resolve()
+        await writeFile(toolEnds, "").catch(() => undefined)
+      })
+      const hasTool = (request: Seen): boolean =>
+        carries(request, running) && JSON.stringify(request.body["messages"]).includes('"tool_use"')
+      setup.standin.respond = async (request) => {
+        if (carries(request, running) && !hasTool(request)) {
+          const command = `while [ ! -e ${JSON.stringify(toolEnds)} ]; do sleep 0.1; done`
+          return [{ type: "tool_use", name: "Bash", input: { command, description: "Work" } }]
+        }
+        if (isOpen && hasTool(request)) await answered.promise
+        return [{ type: "text", text: "Noted." }]
+      }
+      const turn = host.turn(running)
+      await until("the request of the running turn", () =>
+        setup.standin.messages.find((request) => carries(request, running)),
+      )
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const frame = relay.hold(send)
+      await frame.release()
+      await until("the message to wait for the turn", () => watcher.said("written").length === 1)
+
+      const servers = () =>
+        processesOf([setup.root]).filter(({ command }) => command.includes("envoy-channel.js"))
+      const old = servers()
+      expect(old).not.toEqual([])
+      for (const { pid } of old) process.kill(pid, "SIGKILL")
+      await until("the end of the plugin's server", () => servers().length === 0)
+      await writeFile(toolEnds, "")
+      await until("the message's line", () => watcher.said("enters").length > 0)
+      const registered = setup.routes.requests.length
+      await host.control("mcp_reconnect", { serverName: "plugin:claude-envoy:envoy" })
+      await modConnected(setup, registered)
+      await until("the end of the line's wait", () => watcher.said("stands").length > 0)
+      await until("the request after the tool", () => setup.standin.messages.find(hasTool))
+      if (!isOpen) await turn
+
+      await frame.release()
+      await until("the message to be written again", () => watcher.said("written").length > 1)
+      answered.resolve()
+      await turn
+      await until("a request with the message", () =>
+        setup.standin.messages.find((request) => carries(request, send.body)),
+      )
+      await host.turn("Go on with your own work.")
+
+      const last = setup.standin.messages.at(-1)
+      if (last === undefined) throw new Error("the last turn sent no request")
+      const stands = watcher.said("stands").map(String)
+      expect({
+        copies: providerTexts(last.body).join("\n").split(send.body).length - 1,
+        inTheLine: stands[0]?.includes(send.body),
+      }).toEqual({ copies: 1, inTheLine: false })
+      await takesRecorded(setup, send)
       await host.end()
     },
   )
