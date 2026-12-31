@@ -23,6 +23,9 @@ func collectBootDeploysFeatures(env settingValues, boot bootConfig, problems *se
 	return boot
 }
 
+// deployRecorderOrigin reads DISPATCH_DEPLOY_RECORDER_ORIGIN: the GitHub id of the one repository
+// whose runs produce the Apply receipts this deployment takes. Unset, it is zero and every receipt
+// is refused.
 func deployRecorderOrigin(value string) (int64, error) {
 	const setting = "DISPATCH_DEPLOY_RECORDER_ORIGIN"
 	if strings.TrimSpace(value) == "" {
