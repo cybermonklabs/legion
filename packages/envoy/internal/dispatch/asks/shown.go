@@ -432,18 +432,15 @@ func (s *statement) inState(state string) {
 }
 
 func (s *statement) openAtCut(filter Filter) {
-	if s.cut == nil {
+	scope := OpenScope{Session: filter.Session}
+	if len(filter.Projects) == 1 {
+		scope.Project = filter.Projects[0]
+	}
+	if s.cut == nil || len(filter.Projects) > 1 || (scope.Session == "") == (scope.Project == "") {
 		return
 	}
-	project := `coalesce(i.project_key, ar.project_key)`
-	scope := access.OwnedRowClause(project, `ar.session_id`, s.viewer)
-	if len(filter.Projects) > 0 {
-		scope += ` and ` + project + ` = any(` + s.arg(filter.Projects) + `::text[])`
-	}
-	if filter.Session != "" {
-		scope += ` and a.author->>'kind' = 'session' and a.author->>'id' = ` + s.arg(filter.Session)
-	}
-	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, scope) + `))`)
+	inScope := inOpenScope(s.viewer, s.arg(scope.Session), s.arg(scope.Project))
+	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, inScope) + `))`)
 }
 
 func (s *statement) from(columns []rows.Column) string {
@@ -489,12 +486,12 @@ var (
 	` + refs.AskScopeJoin(`a`, `sp`)
 )
 
-func (s *statement) list(reader Reader, c Case, atCut bool) string {
+func (s *statement) list(reader Reader, c Case) string {
 	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
 	if s.resolved {
 		priority = refs.IssuePriorityColumns
 	}
-	if reader.Snoozes != "" && !atCut {
+	if reader.Snoozes != "" && s.cut == nil {
 		snoozed = `sn.snoozed_until`
 		s.join(`left join ` + rows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = ` + s.arg(reader.Snoozes))
 	}
@@ -580,15 +577,14 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		return nil, ErrNone
 	}
 	var s statement
-	cut, atCut := asof.CutFrom(ctx)
-	if atCut {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
 		s.cut = new(cut.Time())
 	}
 	c.write(&s)
 	if c.page != nil {
 		s.count(b, answer)
 	}
-	statement := s.list(reader, c, atCut)
+	statement := s.list(reader, c)
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
@@ -608,7 +604,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 				}
 				answer.Viewer = &chosenBy
 			}
-			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
+			if s.open && shown.State != rows.StateOpen || s.cut != nil && c.waits && shown.WaitingOnPerson == "" {
 				continue
 			}
 			shown.ScopeDocument = holder

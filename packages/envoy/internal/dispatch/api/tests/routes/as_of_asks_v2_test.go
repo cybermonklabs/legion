@@ -25,10 +25,10 @@ import (
 
 type pastAsks struct {
 	*testserver.AsOfThreadWorld
-	cut                                                                          asof.Cut
-	issue, document                                                              string
-	issueThen, repliedThen                                                       map[string]any
-	answered, edited, replied, anchored, closedBefore, resolved, late, onProject string
+	cut                                                                                          asof.Cut
+	issue, document                                                                              string
+	issueThen, repliedThen                                                                       map[string]any
+	answered, edited, replied, anchored, closedBefore, resolvedBefore, resolved, late, onProject string
 }
 
 func newPastAsks(t *testing.T, project string) *pastAsks {
@@ -51,6 +51,7 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	w.replied = open(issue, map[string]any{"question": "Who reviews it?", "urgency": "blocking"})
 	w.anchored = open(issue, map[string]any{"question": "Is the intro right?", "anchor": map[string]any{"artifact": "spec", "quote": "Intro."}})
 	w.closedBefore = open(issue, map[string]any{"question": "Which day do we review?", "options": []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}}})
+	w.resolvedBefore = open(issue, map[string]any{"question": "Was this one needed?"})
 	w.resolved = open(issue, map[string]any{"question": "Is this one needed?"})
 	document := apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/"+project, "plan.md", "# Plan\n\nThe plan.\n")
 	w.document = document.ID
@@ -64,6 +65,7 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 		"created_at": reply(w.replied, "Written before the cut.").CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	w.answer(t, w.closedBefore, map[string]any{"selected": []string{"Monday"}})
+	w.resolve(t, w.resolvedBefore, "Settled before the cut.")
 	w.edit(t, w.edited, "Do we ship this month?")
 	w.edit(t, w.replied, "Who of us reviews it?")
 
@@ -73,7 +75,7 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	w.edit(t, w.edited, "Do we ship this year?")
 	reply(w.replied, "Written after the cut.")
 	reply(w.anchored, "Written after the cut.")
-	apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, "/api/v1/asks/"+w.resolved+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	w.resolve(t, w.resolved, "Settled elsewhere.")
 	w.answer(t, w.onProject, map[string]any{"text": "Yes."})
 	w.late = open(issue, map[string]any{"question": "Opened after the cut?"})
 	w.patchIssue(t, map[string]any{"assignee": "bob", "priority": 0, "title": "Renamed after the cut", "status": "in_progress"})
@@ -92,15 +94,14 @@ func (w *pastAsks) answer(t *testing.T, ask string, body map[string]any) {
 	apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", body, "alice")
 }
 
+func (w *pastAsks) resolve(t *testing.T, ask, reason string) {
+	t.Helper()
+	apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": "resolved", "reason": reason})
+}
+
 func (w *pastAsks) edit(t *testing.T, ask, question string) {
 	t.Helper()
 	apitest.AsOfSessionWrite(t, w.Handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{"question": question})
-}
-
-func (w *pastAsks) readAtCut(t *testing.T, target string, trees bool) (any, []string) {
-	t.Helper()
-	response := apitest.TreesRequest(t, w.Handler, testserver.WithAsOf(t, target, w.cut), trees)
-	return apitest.DecodeAsOfAnswer(t, target, response), apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
 func idsOf(asks []any) []string {
@@ -111,14 +112,14 @@ func idsOf(asks []any) []string {
 	return ids
 }
 
-func requireSameMembers(t *testing.T, what string, was, is map[string]any, gone, added []string) {
+func requireSameMembers(t *testing.T, what string, was, is map[string]any, added []string) {
 	t.Helper()
 	for member, value := range was {
 		now, held := is[member]
 		switch {
-		case !held && !slices.Contains(gone, member):
+		case !held:
 			t.Errorf("%s: the new answer has no %s, which the old one gives as %s", what, member, apitest.AbbreviateValue(value))
-		case held && !reflect.DeepEqual(value, now):
+		case !reflect.DeepEqual(value, now):
 			t.Errorf("%s: %s is %s, want %s as the old route answers", what, member, apitest.AbbreviateValue(now), apitest.AbbreviateValue(value))
 		}
 	}
@@ -182,22 +183,23 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 	w := newPastAsks(t, "ASVO")
 	for name, ask := range map[string]string{
 		"answered after the cut": w.answered, "edited after the cut": w.edited, "replied to after the cut": w.replied,
-		"anchored": w.anchored, "answered before the cut": w.closedBefore, "resolved after the cut": w.resolved, "on a project's document": w.onProject,
+		"anchored": w.anchored, "answered before the cut": w.closedBefore, "resolved before the cut": w.resolvedBefore,
+		"resolved after the cut": w.resolved, "on a project's document": w.onProject,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var read any
 			var left []string
 			for _, trees := range []bool{true, false} {
-				old, leftOld := w.readAtCut(t, "/api/v1/asks/"+ask, trees)
-				read, left = w.readAtCut(t, "/api/v2/asks/"+ask+"?include=thread", trees)
+				_, old, leftOld := answerAtCut(t, w.Handler, "/api/v1/asks/"+ask, w.cut, trees)
+				_, read, left = answerAtCut(t, w.Handler, "/api/v2/asks/"+ask+"?include=thread", w.cut, trees)
 				was, is := old.(map[string]any), read.(map[string]any)
 				row, _ := was["ask"].(map[string]any)
 				thread, _ := is["thread"].(map[string]any)
 				delete(was, "ask")
 				delete(is, "thread")
-				requireSameMembers(t, "the ask", row, is, nil, addedToAskRows)
+				requireSameMembers(t, "the ask", row, is, addedToAskRows)
 				w.requireOwnerThen(t, ask, is)
-				requireSameMembers(t, "its thread", was, thread, nil, nil)
+				requireSameMembers(t, "its thread", was, thread, nil)
 				requireSameLeftOut(t, "the ask", leftOld, left, func(pointer string) string {
 					if rest, ofAsk := strings.CutPrefix(pointer, "/ask/"); ofAsk {
 						return "/" + rest
@@ -228,8 +230,8 @@ func TestAnIssuesAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVI")
 	open := []string{w.answered, w.edited, w.replied, w.anchored, w.resolved}
-	all := []string{w.answered, w.edited, w.replied, w.anchored, w.closedBefore, w.resolved}
-	for state, want := range map[string][]string{"all": all, "open": open, "answered": {w.closedBefore}, "resolved": {}} {
+	all := []string{w.answered, w.edited, w.replied, w.anchored, w.closedBefore, w.resolvedBefore, w.resolved}
+	for state, want := range map[string][]string{"all": all, "open": open, "answered": {w.closedBefore}, "resolved": {w.resolvedBefore}} {
 		t.Run(state, func(t *testing.T) {
 			target := "/api/v2/issues/" + w.issue + "/asks?include=thread&state=" + state
 			read, _ := w.ReadAt(t, target, w.cut)
@@ -238,11 +240,16 @@ func TestAnIssuesAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 			if ids := idsOf(items); !slices.Equal(ids, want) || page["total"] != number(len(want)) {
 				t.Fatalf("the asks at the cut are %v of %v, want %v and their number", ids, page["total"], want)
 			}
-			if state != "resolved" {
-				for _, trees := range []bool{true, false} {
-					old, leftOld := w.readAtCut(t, "/api/v1/issues/"+w.issue+"/asks?thread=1&state="+state, trees)
-					read, left := w.readAtCut(t, target, trees)
-					requireSameRows(t, old.([]any), read.(map[string]any)["items"].([]any))
+			ofOldRoute := state
+			if state == "resolved" {
+				ofOldRoute = "all"
+			}
+			for _, trees := range []bool{true, false} {
+				_, old, leftOld := answerAtCut(t, w.Handler, "/api/v1/issues/"+w.issue+"/asks?thread=1&state="+ofOldRoute, w.cut, trees)
+				_, read, left := answerAtCut(t, w.Handler, target, w.cut, trees)
+				was := slices.DeleteFunc(old.([]any), func(ask any) bool { return !slices.Contains(want, ask.(map[string]any)["id"].(string)) })
+				requireSameRows(t, was, read.(map[string]any)["items"].([]any))
+				if state == ofOldRoute {
 					requireSameLeftOut(t, "the list", leftOld, left, func(pointer string) string { return "/items" + pointer })
 				}
 			}
@@ -271,7 +278,10 @@ func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 			if ids := idsOf(items); !slices.Equal(ids, want) {
 				t.Fatalf("the open asks at the cut are %v, want %v", ids, want)
 			}
-			counts := map[string]any{"total": number(6), "count": number(6), "waiting_on_human": number(5), "waiting_on_agent": number(1), "as_of": w.cut.String()}
+			if at, _ := list["as_of"].(string); !apitest.NamesInstant(at, w.cut.Time()) {
+				t.Errorf("as_of at the cut is %q, want %s", at, w.cut)
+			}
+			counts := map[string]any{"total": number(6), "count": number(6), "waiting_on_human": number(5), "waiting_on_agent": number(1)}
 			for member, value := range counts {
 				if list[member] != value {
 					t.Errorf("%s at the cut is %v, want %v", member, list[member], value)
@@ -284,12 +294,15 @@ func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 				x, y := a.(map[string]any), b.(map[string]any)
 				return cmp.Or(strings.Compare(x["created_at"].(string), y["created_at"].(string)), strings.Compare(x["id"].(string), y["id"].(string)))
 			})
+			if ids := idsOf(byAge); !slices.Equal(ids, want) {
+				t.Fatalf("the old route lists %v at the cut, want %v", ids, want)
+			}
 			for index, ask := range byAge {
 				was, is := ask.(map[string]any), items[index].(map[string]any)
 				owner, _ := was["owner"].(map[string]any)
 				for kind, held := range owner {
 					stands, _ := is[kind].(map[string]any)
-					requireSameMembers(t, "the "+kind+" of ask "+is["id"].(string), held.(map[string]any), stands, nil, []string{"status"})
+					requireSameMembers(t, "the "+kind+" of ask "+is["id"].(string), held.(map[string]any), stands, []string{"status"})
 				}
 				delete(was, "ref")
 				if reply, replied := was["last_reply"].(map[string]any); replied {
@@ -432,7 +445,7 @@ func requireSameRows(t *testing.T, was, is []any) {
 	}
 	for index := range was {
 		row, now := was[index].(map[string]any), is[index].(map[string]any)
-		requireSameMembers(t, "ask "+now["id"].(string), row, now, nil, slices.DeleteFunc(slices.Clone(addedToAskRows), func(member string) bool { return member == "last_reply" }))
+		requireSameMembers(t, "ask "+now["id"].(string), row, now, slices.DeleteFunc(slices.Clone(addedToAskRows), func(member string) bool { return member == "last_reply" }))
 	}
 }
 
@@ -468,22 +481,9 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 		{served + "&project=ASVG", "project, author_session"},
 		{served + "&author_session=" + apitest.SessionActor()["id"].(string), "project, author_session"},
 	} {
-		if now := rig.Read(t, reader, form.target, false); now.Status != http.StatusOK {
-			t.Errorf("GET %s now answers %d %s, want 200", form.target, now.Status, apitest.AbbreviateAnswer(now.Body))
-		}
-		for what, answer := range map[string]apitest.AsOfAnswer{
-			"with as_of":       rig.Read(t, reader, testserver.WithAsOf(t, form.target, cut), false),
-			"with a cut token": rig.Read(t, token, form.target, false),
-		} {
-			what = "GET " + form.target + " " + what
-			requireRefusedAtCut(t, what, answer, http.StatusBadRequest, contracts.DispatchAsOfNotServed)
-			var refusal apitest.RefusalAnswer
-			_ = json.Unmarshal(answer.Body, &refusal)
-			if !strings.HasPrefix(refusal.Error, form.named+": ") {
-				t.Errorf("%s is refused with %q, want a refusal that names %s", what, refusal.Error, form.named)
-			}
-			if form.named == "sort" && !strings.HasSuffix(refusal.Error, "send sort=created_at") {
-				t.Errorf("%s is refused with %q, want one that names the order it takes", what, refusal.Error)
+		for what, refusal := range refusalsAtCut(t, rig, reader, token, cut, form.target, form.named) {
+			if form.named == "sort" && !strings.HasSuffix(refusal, "send sort=created_at") {
+				t.Errorf("%s is refused with %q, want one that names the order it takes", what, refusal)
 			}
 		}
 	}
@@ -492,7 +492,7 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 		"with a cut token": rig.Read(t, token, served, false),
 	} {
 		var page askroutes.AskListV2
-		if err := json.Unmarshal(answer.Body, &page); err != nil || answer.Status != http.StatusOK || page.Total != 1 || page.AsOf != cut.String() {
+		if err := json.Unmarshal(answer.Body, &page); err != nil || answer.Status != http.StatusOK || page.Total != 1 || !apitest.NamesInstant(page.AsOf, cut.Time()) {
 			t.Errorf("GET %s %s answers %d %s, want the one ask as of %s", served, what, answer.Status, apitest.AbbreviateAnswer(answer.Body), cut)
 		}
 	}
