@@ -1008,7 +1008,7 @@ func (r *idleWakeRig) selectTaskPlans() {
 				continue
 			}
 			tasks = append(tasks, dispatch.WorkflowTask{ID: string(role), BlockID: string(role), Role: string(role), Agent: string(role),
-				Type: string(roles[string(role)].Type), Needs: slices.Clone(needs), Merges: new(role == r.options.MergingRole)})
+				Type: string(roles[string(role)].Type), Needs: []string{}, Merges: new(role == r.options.MergingRole)})
 		}
 		if len(tasks) > len(needs) {
 			r.board.selectTaskPlan(issue.key, tasks)
