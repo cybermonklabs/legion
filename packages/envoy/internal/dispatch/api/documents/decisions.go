@@ -14,6 +14,10 @@ type keepDecisionInput struct {
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
+		return
+	}
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
