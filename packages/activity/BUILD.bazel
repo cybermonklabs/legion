@@ -1,5 +1,6 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":bun_tests.bzl", "OUTPUTS", "activity_bun_tests", "bun_test_files")
 load(":preview.bzl", "activity_preview_targets")
 
 _POOL_TESTS = ["server/read-pool.test.ts"]
@@ -41,53 +42,8 @@ _FOLDER_LANES = {
     "web": "web/",
 }
 
-_OUTPUTS = [
-    "**/node_modules/**",
-    "preview/**",
-    ".preview-bundle/**",
-    "dist/**",
-    "web/dist/**",
-    ".codegraph/**",
-]
-
-# The files `bun test` runs: Bun 1.4.4 runs a name, in any case, that ends in one of these forms and
-# a JavaScript-like extension, outside hidden folders and node_modules. A target's `bun run test`
-# runs every such file in its runfiles unless the target names its files, each from ./ (Bun reads
-# a name without ./ as part of a path). So each file is in the srcs of one bun_test target, and of
-# the bun_test targets only those that name their files hold it in their data: bun_test_markers and
-# bun_test_source_names. shared/test-names.test.ts checks these lists against the names
-# web/test/dom-load.test.ts reads, this rule word for word, and each bun_test target's file names
-# and whole data.
-_BUN_TEST_FORMS = [
-    ".test",
-    "_test",
-    ".spec",
-    "_spec",
-]
-
-_BUN_TEST_EXTENSIONS = [
-    "js",
-    "jsx",
-    "mjs",
-    "cjs",
-    "ts",
-    "tsx",
-    "mts",
-    "cts",
-]
-
-_BUN_TESTS = [
-    path
-    for path in glob(
-        ["**/*"],
-        exclude = _OUTPUTS,
-    )
-    if path.lower().endswith(tuple([
-        form + "." + extension
-        for form in _BUN_TEST_FORMS
-        for extension in _BUN_TEST_EXTENSIONS
-    ])) and not any([folder.startswith(".") for folder in path.split("/")[:-1]])
-]
+# The files `bun test` runs (bun_tests.bzl), each of them in the srcs of one run below.
+_BUN_TESTS = bun_test_files()
 
 _SURFACE_FOLDERS = [
     "server/surfaces",
@@ -227,7 +183,7 @@ _PERF_SCRIPTS = glob(
 
 _OTHER_FILES = glob(
     ["**/*"],
-    exclude = _OUTPUTS + [
+    exclude = OUTPUTS + [
         "**/*.ts",
         "**/*.tsx",
         "**/*.js",
@@ -259,91 +215,80 @@ _UNLISTED_DATA = _TEST_DATA + _PERF_SCRIPTS + _OTHER_FILES + [
     "scripts/prepare-comparison-calibration.ts",
 ]
 
-bun_test(
-    name = "bun_test",
-    size = "small",
-    srcs = _TESTS if not _UNASSIGNED_SURFACE_TESTS else fail(
-        "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
-        ", ".join(_UNASSIGNED_SURFACE_TESTS),
-    ),
-    data = _UNLISTED_DATA if not _TWICE_LISTED_TESTS else fail(
-        "Each file that bun test runs needs one bun_test target. Lists above give these more than once: " +
-        ", ".join(_TWICE_LISTED_TESTS),
-    ),
+# One bun_test target for each run. activity_bun_tests (bun_tests.bzl) checks the runs as Bazel
+# gets them first: each file that bun test runs is in the srcs of exactly one run, and a run's data
+# holds none of them unless the run names its files, each from ./ (bun_test_markers and
+# bun_test_source_names), and holds only this package's files and reviewed labels.
+activity_bun_tests(
+    runs = [
+        {
+            "name": "bun_test",
+            "srcs": _TESTS if not _UNASSIGNED_SURFACE_TESTS else fail(
+                "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
+                ", ".join(_UNASSIGNED_SURFACE_TESTS),
+            ),
+            "data": _UNLISTED_DATA if not _TWICE_LISTED_TESTS else fail(
+                "Each file that bun test runs needs one bun_test target. Lists above give these more than once: " +
+                ", ".join(_TWICE_LISTED_TESTS),
+            ),
+        },
+        {
+            "name": "bun_test_pool",
+            "srcs": _POOL_TESTS,
+            "data": _TEST_DATA,
+        },
+        {
+            "name": "bun_test_store",
+            "srcs": _STORE_TESTS,
+            "data": _TEST_DATA,
+        },
+        {
+            "name": "bun_test_service",
+            "srcs": _SERVICE_TESTS,
+            "data": _TEST_DATA,
+        },
+        {
+            "name": "bun_test_warming",
+            "srcs": _WARMING_TESTS,
+            "data": _TEST_DATA,
+        },
+        {
+            "name": "bun_test_markers",
+            "srcs": _MARKER_TESTS,
+            "bun_args": ["./" + path for path in _MARKER_TESTS],
+            "data": glob(
+                ["**/*"],
+                exclude = OUTPUTS,
+            ) + [label for label in _CONFIG if label.startswith("//")],
+        },
+        {
+            "name": "bun_test_source_names",
+            "srcs": _SOURCE_NAMES_TESTS,
+            "bun_args": ["./" + path for path in _SOURCE_NAMES_TESTS],
+            "data": [path for path in _TYPECHECK_DATA if path not in _SOURCE_NAMES_TESTS],
+            "script": None,
+            "tools": ["node"],
+        },
+    ] + [
+        {
+            "name": "bun_test_" + lane,
+            "srcs": paths,
+            "data": _UNLISTED_DATA,
+        }
+        for lane, paths in _FOLDER_TESTS.items()
+        if paths
+    ] + [
+        {
+            "name": ("bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target) + ("_" + part if part else ""),
+            "srcs": paths,
+            "bun_args": ["--isolate"] if name == "timeline" else [],
+            "data": _TEST_DATA,
+        }
+        for name, target in _SURFACE_TEST_TARGETS.items()
+        for part, paths in _SURFACE_LANES[name].items()
+        if paths
+    ],
 )
-
-[
-    bun_test(
-        name = "bun_test_" + lane,
-        size = "small",
-        srcs = paths,
-        data = _UNLISTED_DATA,
-    )
-    for lane, paths in _FOLDER_TESTS.items()
-    if paths
-]
-
-bun_test(
-    name = "bun_test_pool",
-    size = "small",
-    srcs = _POOL_TESTS,
-    data = _TEST_DATA,
-)
-
-bun_test(
-    name = "bun_test_store",
-    size = "small",
-    srcs = _STORE_TESTS,
-    data = _TEST_DATA,
-)
-
-bun_test(
-    name = "bun_test_service",
-    size = "small",
-    srcs = _SERVICE_TESTS,
-    data = _TEST_DATA,
-)
-
-bun_test(
-    name = "bun_test_warming",
-    size = "small",
-    srcs = _WARMING_TESTS,
-    data = _TEST_DATA,
-)
-
-bun_test(
-    name = "bun_test_markers",
-    size = "small",
-    srcs = _MARKER_TESTS,
-    bun_args = ["./" + path for path in _MARKER_TESTS],
-    data = glob(
-        ["**/*"],
-        exclude = _OUTPUTS,
-    ) + [label for label in _CONFIG if label.startswith("//")],
-)
-
-bun_test(
-    name = "bun_test_source_names",
-    size = "small",
-    srcs = _SOURCE_NAMES_TESTS,
-    bun_args = ["./" + path for path in _SOURCE_NAMES_TESTS],
-    data = [path for path in _TYPECHECK_DATA if path not in _SOURCE_NAMES_TESTS],
-    script = None,
-    tools = ["node"],
-)
-
-[
-    bun_test(
-        name = ("bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target) + ("_" + part if part else ""),
-        size = "small",
-        srcs = paths,
-        bun_args = ["--isolate"] if name == "timeline" else [],
-        data = _TEST_DATA,
-    )
-    for name, target in _SURFACE_TEST_TARGETS.items()
-    for part, paths in _SURFACE_LANES[name].items()
-    if paths
-]
 
 bun_script_test(
     name = "typecheck",

@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 
 export const root = resolve(import.meta.dir, "..");
 // The names `bun test` runs, in any case, outside hidden folders and node_modules: Bun 1.4.4's
-// TEST_NAME_SUFFIXES and JavaScript-like loaders (src/runtime/cli/test/Scanner.rs). BUILD.bazel
+// TEST_NAME_SUFFIXES and JavaScript-like loaders (src/runtime/cli/test/Scanner.rs). bun_tests.bzl
 // lists the same forms and extensions to give each such file one target.
 export const bunTestForms = [".test", "_test", ".spec", "_spec"];
 export const bunTestExtensions = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];

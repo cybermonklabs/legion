@@ -1,23 +1,69 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { bunTestExtensions, bunTestForms, outputs, root, runByBun } from "./package-files.fixture";
+import { bunTestExtensions, bunTestForms, outputs, root } from "./package-files.fixture";
 
-// BUILD.bazel without its comment lines. Its strings hold no quote that the readers below would
-// take for the end of a string.
-const build = readFileSync(join(root, "BUILD.bazel"), "utf8").replace(/^[ \t]*#.*\n/gm, "");
+// A Starlark file of the package without its comments, each string in double quotes and each
+// docstring empty. A string that this cannot write so (one that holds a double quote, or a single
+// line string that does not end on its line) stops the test, so each `"` below starts or ends a
+// string.
+function source(name: string): string {
+  const text = readFileSync(join(root, name), "utf8");
+  let out = "";
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index] ?? "";
+    if (char === "#") {
+      const end = text.indexOf("\n", index);
+      index = (end < 0 ? text.length : end) - 1;
+    } else if (char === '"' || char === "'") {
+      const triple = text.startsWith(char.repeat(3), index);
+      const quote = triple ? char.repeat(3) : char;
+      let end = index + quote.length;
+      while (end < text.length && !text.startsWith(quote, end) && (triple || text[end] !== "\n"))
+        end += text[end] === "\\" ? 2 : 1;
+      const item = text.slice(index + quote.length, end);
+      if (!text.startsWith(quote, end) || (!triple && item.includes('"')))
+        throw new Error(
+          `${name} has a string this test cannot read: ${text.slice(index, index + 40)}`
+        );
+      out += triple ? '""' : `"${item}"`;
+      index = end + quote.length - 1;
+    } else out += char;
+  }
+  return out;
+}
 
-// A top-level assignment's value on one line: up to the next line that starts a statement.
-function definition(name: string): string {
-  const start = build.search(new RegExp(`^${name} = `, "m"));
-  if (start < 0) throw new Error(`BUILD.bazel defines no ${name}`);
-  const rest = build.slice(start + name.length + 3);
-  const end = rest.search(/\n(?=[^\s)\]}])/);
-  return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, " ").trim();
+const build = source("BUILD.bazel");
+const bzl = source("bun_tests.bzl");
+
+// The text of a file with the inside of each string blank, so a word found in it is code, at the
+// same place as in the text.
+const code = (text: string) =>
+  text.replace(/"[^"]*"/g, (item) => `"${" ".repeat(item.length - 2)}"`);
+
+// The place of the quote that ends the string which starts at `index`.
+function stringEnd(text: string, index: number): number {
+  const end = text.indexOf('"', index + 1);
+  if (end < 0) throw new Error(`a string has no end: ${text.slice(index, index + 40)}`);
+  return end;
 }
 
 function strings(text: string): string[] {
   return Array.from(text.matchAll(/"([^"]*)"/g), ([, item]) => item ?? "");
+}
+
+// The text of a top-level statement on one line, from `start`: up to the next line that starts a
+// statement.
+function statement(text: string, start: number): string {
+  const rest = text.slice(start);
+  const end = rest.search(/\n(?=[^\s)\]}])/);
+  return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, " ").trim();
+}
+
+function definition(text: string, name: string): string {
+  const start = text.search(new RegExp(`^${name} = `, "m"));
+  if (start < 0) throw new Error(`no ${name} = `);
+  return statement(text, start + name.length + 3);
 }
 
 // The parts of `text` between the separators that stand outside every bracket and string.
@@ -27,7 +73,7 @@ function split(text: string, separator: string): string[] {
   let start = 0;
   for (let index = 0; index < text.length; index++) {
     const char = text[index] ?? "";
-    if (char === '"') index = text.indexOf('"', index + 1);
+    if (char === '"') index = stringEnd(text, index);
     else if ("([{".includes(char)) depth++;
     else if (")]}".includes(char)) depth--;
     else if (depth === 0 && text.startsWith(separator, index)) {
@@ -37,103 +83,149 @@ function split(text: string, separator: string): string[] {
     }
   }
   parts.push(text.slice(start));
-  return parts.map((part) => part.trim());
+  return parts.map((part) => part.trim()).filter((part) => part !== "");
 }
 
-// The keyword arguments of a call, name to value text on one line.
-function keywords(args: string): Map<string, string> {
-  return new Map(
-    split(args, ",").flatMap((part) => {
-      const match = /^(\w+) = ([\s\S]*)$/.exec(part);
-      return match ? [[match[1] ?? "", (match[2] ?? "").replace(/\s+/g, " ")] as const] : [];
-    })
-  );
-}
-
-// The arguments of each call of `name` in `text`.
+// The arguments of each call of `name` in `text`, with any space before the bracket.
 function calls(text: string, name: string): string[] {
-  return Array.from(text.matchAll(new RegExp(`\\b${name}\\(`, "g")), (match) => {
+  return Array.from(code(text).matchAll(new RegExp(`\\b${name}\\s*\\(`, "g")), (match) => {
     let depth = 0;
-    for (let index = match.index + name.length; index < text.length; index++) {
+    for (let index = match.index + match[0].length - 1; index < text.length; index++) {
       const char = text[index] ?? "";
-      if (char === '"') index = text.indexOf('"', index + 1);
+      if (char === '"') index = stringEnd(text, index);
       else if ("([{".includes(char)) depth++;
       else if (")]}".includes(char) && --depth === 0)
-        return text.slice(match.index + name.length + 1, index);
+        return text
+          .slice(match.index + match[0].length, index)
+          .replace(/\s+/g, " ")
+          .trim();
     }
     throw new Error(`${name}( has no closing bracket`);
   });
 }
 
-// The values an expression can take: both branches of a conditional, less a fail() branch.
-function branches(expression: string): string[] {
-  const [value = "", condition] = split(expression, " if ");
-  if (condition === undefined) return [expression];
-  const otherwise = split(condition, " else ")[1] ?? "";
-  return otherwise.startsWith("fail(") ? [value] : [value, ...branches(otherwise)];
+// The keyword arguments of a call, name to value text, and its other arguments under "".
+function keywords(args: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const part of split(args, ",")) {
+    const match = /^(\w+) = ([\s\S]*)$/.exec(part);
+    if (match) found.set(match[1] ?? "", match[2] ?? "");
+    else found.set("", [found.get(""), part].filter(Boolean).join(", "));
+  }
+  return found;
 }
 
-// What in a data expression, and in each list it adds, holds files that bun test runs: a glob()
-// whose exclude does not add all of _BUN_TESTS, a string that names such a file or a target of this
-// package, or a list that holds one. Labels of other packages lie outside the folder Bun runs in.
-function testFilesIn(expression: string, where: string): string[] {
-  return branches(expression).flatMap((value) => {
-    const globs = calls(value, "glob");
-    let rest = value;
-    for (const args of globs) rest = rest.replace(`glob(${args})`, "");
-    const kept = globs
-      .filter((args) => !split(keywords(args).get("exclude") ?? "", " + ").includes("_BUN_TESTS"))
-      .map((args) => `${where}: glob(${args.replace(/\s+/g, " ").trim()}) keeps them`);
-    const named = strings(rest)
-      .filter((item) => runByBun(item) || /^(?::|\/\/packages\/activity(?:[:/]|$))/.test(item))
-      .map((item) => `${where}: names ${item}`);
-    const lists = new Set(rest.replace(/"[^"]*"/g, '""').match(/\b_[A-Z][A-Z_]*\b/g) ?? []);
-    return [
-      ...kept,
-      ...named,
-      ...Array.from(lists).flatMap((name) => testFilesIn(definition(name), name)),
-    ];
-  });
-}
-
-test("BUILD.bazel's test name forms and extensions are the ones web/test/dom-load.test.ts reads", () => {
-  expect(strings(definition("_BUN_TEST_FORMS"))).toEqual(bunTestForms);
-  expect(strings(definition("_BUN_TEST_EXTENSIONS"))).toEqual(bunTestExtensions);
+test("bun_tests.bzl's test name forms and extensions are the ones web/test/dom-load.test.ts reads", () => {
+  expect(strings(definition(bzl, "BUN_TEST_FORMS"))).toEqual(bunTestForms);
+  expect(strings(definition(bzl, "BUN_TEST_EXTENSIONS"))).toEqual(bunTestExtensions);
   expect(build).not.toMatch(/"\*\*\/\*\.test\.tsx?"/);
 });
 
-// Bun's rule, word for word as BUILD.bazel writes it: every form before a dot and every extension,
-// in any letter case, outside hidden folders and the build outputs. A rule in other words fails here
-// until this text says it too.
+// Bun's rule, word for word as bun_tests.bzl writes it: every form before a dot and every
+// extension, in any letter case, outside hidden folders and the build outputs. A rule in other words,
+// or laid out on other lines, fails here until this text says it too.
 const bunRule = [
-  '[ path for path in glob( ["**/*"], exclude = _OUTPUTS, )',
-  'if path.lower().endswith(tuple([ form + "." + extension for form in _BUN_TEST_FORMS for extension in _BUN_TEST_EXTENSIONS ]))',
+  'return [ path for path in native.glob( ["**/*"], exclude = OUTPUTS, )',
+  'if path.lower().endswith(tuple([ form + "." + extension for form in BUN_TEST_FORMS for extension in BUN_TEST_EXTENSIONS ]))',
   'and not any([folder.startswith(".") for folder in path.split("/")[:-1]]) ]',
 ].join(" ");
 
-test("BUILD.bazel's rule for those names is Bun's, as written above, and leaves out only the build outputs", () => {
-  expect(definition("_BUN_TESTS")).toBe(bunRule);
-  expect(strings(definition("_OUTPUTS")).sort()).toEqual(
+test("bun_tests.bzl's rule for those names is Bun's, as written above, and leaves out only the build outputs, and no statement there changes a list", () => {
+  const start = bzl.search(/^def bun_test_files\(\):\n/m);
+  expect(start).toBeGreaterThan(-1);
+  expect(statement(bzl, start)).toBe(`def bun_test_files(): "" ${bunRule}`);
+  expect(strings(definition(bzl, "OUTPUTS")).sort()).toEqual(
     ["**/node_modules/**", ...Array.from(outputs, (folder) => `${folder}/**`)].sort()
   );
+  // Each top-level statement is the docstring, a load, a def or the one binding of a name, so no
+  // statement changes a list that the rule or the checks read before Bazel freezes it.
+  const tops = bzl.split("\n").filter((line) => /^[^\s)\]}]/.test(line));
+  expect(tops.filter((line) => !/^(?:""|load\(|def \w+\(|[A-Z_][A-Z0-9_]* = )/.test(line))).toEqual(
+    []
+  );
+  const names = tops.flatMap((line) => /^([A-Z_][A-Z0-9_]*) = /.exec(line)?.[1] ?? []);
+  expect(names).toEqual([...new Set(names)]);
 });
 
-test("each bun_test target names its files from ./, or its data leaves out every file bun test runs", () => {
-  const named: string[] = [];
-  const whole: string[] = [];
-  const faults = calls(build, "bun_test").flatMap((args) => {
-    const target = keywords(args);
-    const name = target.get("name") ?? args.slice(0, 40);
-    const files = target.get("bun_args") ?? "[]";
-    if (/\b_[A-Z_]*TESTS\b/.test(files)) {
-      named.push(name);
-      const wanted = `["./" + path for path in ${target.get("srcs")}]`;
-      return files === wanted ? [] : [`${name}: bun_args = ${files}, not ${wanted}`];
+// The files the build loads, and the names each may give. A macro of another file could make a
+// bun_test target that activity_bun_tests never checks, so a load not here fails until this list,
+// after a read of that file, takes it.
+const loads: Record<string, Record<string, string[]>> = {
+  "BUILD.bazel": {
+    "//bazel/bun:defs.bzl": ["bun_script_test"],
+    "//bazel/go:defs.bzl": ["all_files"],
+    ":bun_tests.bzl": ["OUTPUTS", "activity_bun_tests", "bun_test_files"],
+    ":preview.bzl": ["activity_preview_targets"],
+  },
+  "bun_tests.bzl": { "//bazel/bun:defs.bzl": ["bun_test"] },
+  "preview.bzl": { "//bazel/bun:defs.bzl": ["bun_build", "bun_script_test"] },
+};
+
+// The checks and the targets, as activity_bun_tests ends: no target before every check has passed.
+const makeAfterChecks = [
+  'if faults: fail("Each file that bun test runs needs exactly one bun_test target. The runs give:\\n" + "\\n".join(faults))',
+  'for run in runs: bun_test(size = "small", **run)',
+].join(" ");
+
+test("the bun_test targets are made only by activity_bun_tests, after its checks of the runs as Bazel gets them, and no other target or setting runs the files bun test runs", () => {
+  const faults: string[] = [];
+  for (const [file, allowed] of Object.entries(loads)) {
+    const text = source(file);
+    for (const args of calls(text, "load")) {
+      const [from = "", ...names] = split(args, ",");
+      const loaded = strings(from)[0] ?? from;
+      const given = names.map((part) => strings(part).at(-1) ?? part);
+      const unread = given.filter((name) => !allowed[loaded]?.includes(name));
+      if (unread.length) faults.push(`${file} loads ${unread.join(", ")} from ${loaded}`);
     }
-    whole.push(name);
-    return testFilesIn(target.get("data") ?? "[]", "data").map((fault) => `${name} ${fault}`);
-  });
+    const uses = code(text).match(/\bbun_test\b/g)?.length ?? 0;
+    if (uses !== (file === "bun_tests.bzl" ? 1 : 0))
+      faults.push(`${file} names bun_test ${uses} times`);
+  }
+
+  const start = bzl.search(/^def activity_bun_tests\(runs\):\n/m);
+  if (!statement(bzl, start).endsWith(makeAfterChecks))
+    faults.push("activity_bun_tests does not end with its checks and then its targets");
+  const made = code(build).match(/\bactivity_bun_tests\b/g)?.length ?? 0;
+  if (made !== 1 || !/^activity_bun_tests\(\n {4}runs = \[/m.test(build))
+    faults.push(`BUILD.bazel calls activity_bun_tests ${made} times, not once with runs = [...]`);
+
+  // A step that runs `bun test`, itself or through a package script, would run every test file in
+  // its data.
+  const pack = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  for (const file of ["BUILD.bazel", "preview.bzl"]) {
+    for (const args of calls(source(file), "bun_script_test")) {
+      const given = keywords(args);
+      // The command's words (each string, or "?" for one that is not), or `bun run <script>`.
+      const words = given.has("command")
+        ? split((given.get("command") ?? "").replace(/^\[|\]$/g, ""), ",").map(
+            (word) => /^"[^"]*"$/.exec(word)?.[0].slice(1, -1) ?? "?"
+          )
+        : [
+            "bun",
+            "run",
+            /^"([^"]*)"$/.exec(given.get("script") ?? given.get("name") ?? "")?.[1] ?? "?",
+          ];
+      const script = words[0] === "bun" && words[1] === "run" ? (words[2] ?? "") : "";
+      const runsTests =
+        words[0] === "?" ||
+        (words[0] === "bun" && (words.includes("?") || words.includes("test"))) ||
+        /\bbun test\b/.test(pack.scripts?.[script] ?? "");
+      if (given.has("") || runsTests)
+        faults.push(`${file}: bun_script_test(${args.slice(0, 60)}) may run bun test`);
+    }
+  }
+
+  // The package's test script names no file and no folder, and bunfig.toml's [test] gives only the
+  // preload, so every run reaches each test file of its runfiles.
+  if (!/^bun test --timeout \d+$/.test(pack.scripts?.test ?? ""))
+    faults.push(`package.json's test script is ${pack.scripts?.test}`);
+  let section = "";
+  for (const line of readFileSync(join(root, "bunfig.toml"), "utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (/^\[.*\]$/.test(trimmed)) section = trimmed;
+    else if (section === "[test]" && /^[^#\s]/.test(trimmed) && !/^preload\s*=/.test(trimmed))
+      faults.push(`bunfig.toml's [test] gives ${trimmed}`);
+  }
   expect(faults).toEqual([]);
-  expect(named).toEqual(['"bun_test_markers"', '"bun_test_source_names"']);
-  expect(whole.length).toBeGreaterThan(5);
 });
