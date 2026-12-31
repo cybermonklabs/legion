@@ -97,6 +97,8 @@ func backgroundKind(kind string) string {
 		return "background job"
 	case "claude-background-task":
 		return "Claude Code background task"
+	case claim.DeclaredJob:
+		return "job that you declared a wait for"
 	}
 	return ""
 }
