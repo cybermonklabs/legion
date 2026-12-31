@@ -614,6 +614,12 @@ func (f *renewalFailures) get(key renewalFailureKey) (RenewalFailure, bool) {
 	return failure, ok
 }
 
+func (f *renewalFailures) keys() []renewalFailureKey {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.AppendSeq(slices.Collect(maps.Keys(f.entries)), maps.Keys(f.stated))
+}
+
 func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

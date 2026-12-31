@@ -274,3 +274,68 @@ func TestAPodWhoseGrantRefusesTheSharedRecordAnswersFromItsOwn(t *testing.T) {
 		return text, strings.Contains(text, "not shared with the machine's other pods")
 	})
 }
+
+func TestALateWriteOfAnOlderFailureLeavesTheNewerOneEveryPodReads(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(registryClockStart)
+	logs := &logtest.Buffer{}
+	a := openPod(t, clock, "m1", logs)
+	older := clock.Now()
+	a.RecordRenewalFailures(sharedHolder, errSharedRenewalCause, []string{sharedRole}, nil)
+	testwait.Until(t, "pod A to log that its write failed", func() (string, bool) {
+		text := logs.String()
+		return text, strings.Contains(text, "not shared with the machine's other pods")
+	})
+
+	createListenerState(t, a.roleKV.Conn())
+	b, c := openPod(t, clock, "m1", nil), openPod(t, clock, "m1", nil)
+	clock.Advance(10 * time.Second)
+	newer := clock.Now()
+	b.RecordRenewalFailures(sharedHolder, errSharedRenewalCause, []string{sharedRole}, nil)
+	testwait.Until(t, "pod C to read pod B's newer failure", func() (time.Time, bool) {
+		failure, failed := sharedFailure(t, c, sharedRole, sharedHolder)
+		return failure.At, failed && failure.At.Equal(newer)
+	})
+	testwait.Until(t, "pod A's write of its older failure to land after pod B's", func() (string, bool) {
+		text := logs.String()
+		return text, strings.Contains(text, "shared with the machine's other pods again")
+	})
+
+	clock.Set(older.Add(sharedWindow + time.Millisecond))
+	if failure, failed := sharedFailure(t, c, sharedRole, sharedHolder); !failed || !failure.At.Equal(newer) {
+		t.Fatalf("one window after pod A's older failure pod C reads %+v (%v), want pod B's newer failure at %s, which pod B still refuses on", failure, failed, newer)
+	}
+}
+
+func TestAFlushThatWritesNothingLogsNoRecovery(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	s := &sharedRenewalFailures{
+		recorded: func(renewalFailureKey) (RenewalFailure, bool) { return RenewalFailure{}, false },
+		log:      slog.New(slog.NewJSONHandler(logs, nil)),
+		pending:  map[renewalFailureKey]struct{}{{role: sharedRole, sessionID: sharedHolder}: {}},
+		unshared: true,
+	}
+	if !s.flush(t.Context()) {
+		t.Fatal("a flush of a key the pod no longer holds asks for a retry, want none")
+	}
+	if !s.unshared || strings.Contains(logs.String(), "again") {
+		t.Fatalf("a flush that wrote nothing cleared the unshared state (%v) or logged a recovery:\n%s", !s.unshared, logs.String())
+	}
+}
+
+func TestAPodWritesAgainAFailureItHoldsBeforeTheBucketRemovesIt(t *testing.T) {
+	sharedRenewalRefresh = 100 * time.Millisecond
+	t.Cleanup(func() { sharedRenewalRefresh = topology.ListenerStateMaxAge / 2 })
+	clock := clocktest.New(registryClockStart)
+	a := openPod(t, clock, "m1", nil)
+	kv := createListenerState(t, a.roleKV.Conn())
+	b := openPod(t, clock, "m1", nil)
+	a.RecordRenewalFailures(sharedHolder, errSharedRenewalCause, []string{sharedRole}, nil)
+	awaitSharedFailure(t, b, sharedRole, sharedHolder)
+
+	if err := kv.Delete(bus.ListenerRenewalFailurePrefix(bus.ListenerDurable("m1")) + RenewalFailureDigest(sharedRole, sharedHolder)); err != nil {
+		t.Fatalf("remove the record as the bucket's age would: %v", err)
+	}
+	awaitSharedFailure(t, b, sharedRole, sharedHolder)
+}
