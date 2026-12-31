@@ -68,22 +68,41 @@ func plantDocumentQuestion(t *testing.T, f *testserver.SightFixture, document st
 
 func plantMessage(t *testing.T, f *testserver.SightFixture, author, target string) string {
 	t.Helper()
+	return plantMessageBy(t, f, "", author, target)
+}
+
+func plantMessageBy(t *testing.T, f *testserver.SightFixture, session, author, target string) string {
+	t.Helper()
 	kind, id, _ := strings.Cut(author, ":")
 	if kind == "person" {
 		kind = "user"
 	}
-	message := apitest.SeedConversationMessage(t, f.Rig.Database, model.Actor{Kind: kind, ID: id}, "A note", target)
+	actor := model.Actor{Kind: kind, ID: id}
+	if session != "" {
+		actor.Act = &model.ActorAct{Session: session}
+	}
+	message := apitest.SeedConversationMessage(t, f.Rig.Database, actor, "A note", target)
 	apitest.SeedMessageParties(t, f.Rig.Database, message, author, target)
 	return message
 }
 
 func plantDirectComment(t *testing.T, f *testserver.SightFixture, parties ...string) string {
 	t.Helper()
+	return plantDirectCommentBy(t, f, "", nil, "", parties...)
+}
+
+func plantDirectCommentBy(t *testing.T, f *testserver.SightFixture, session string, answers *string, addressed string, parties ...string) string {
+	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "keep a direct post as a comment", `
+		with post as (
+			select jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', 'alice', 'act', case when $3 <> '' then jsonb_build_object('session', $3::text) end)) as author
+		), kept as (
+			insert into comments (id, direct_session_id, reply_to, author, body) select $1::uuid, $5::text, $4::uuid, author, 'A note' from post where $5 <> ''
+		)
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		values ('comment', $1, 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, $2::text[])
-	`, id, parties)
+		select 'comment', $1::text, 'comment', 'project', 'live', now(), author, 0, $2::text[] from post
+	`, id, parties, session, answers, addressed)
 	return id
 }
 
@@ -116,12 +135,22 @@ func tokenReader(t *testing.T, f *testserver.SightFixture, form func(jkt string)
 	return tokenReaderOf(t, f, apitest.SightControl, form, project)
 }
 
+func sessionReader(t *testing.T, f *testserver.SightFixture, session, project string) eventReader {
+	t.Helper()
+	return tokenReaderAs(t, f, session, apitest.SightOutsider, apitest.PersonScopedTokenAnswer, project)
+}
+
 func tokenReaderOf(t *testing.T, f *testserver.SightFixture, person string, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
+	t.Helper()
+	return tokenReaderAs(t, f, uuid.NewString(), person, form, project)
+}
+
+func tokenReaderAs(t *testing.T, f *testserver.SightFixture, session, person string, form func(jkt string) ciphertoken.Introspection, project string) eventReader {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	answer := form(caller.Jkt)
 	token := "an agent of " + person + " with a token of the form " + answer.ProjectScope + " on " + project
-	answer.Session, answer.Person, answer.Projects = uuid.NewString(), person, []string{project}
+	answer.Session, answer.Person, answer.Projects = session, person, []string{project}
 	f.Rig.Broker.Says(token, answer)
 	return eventReader{name: token, ownOnly: answer.ProjectScope == ciphertoken.ProjectScopeNamed, request: func(path string) *http.Request {
 		return caller.Presenting(t, http.MethodGet, path, token, nil)
@@ -432,6 +461,8 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 			[]string{title}, []string{"A note", `"session_id":"` + f.HiddenSession + `"`}, failed},
 		answer("an answer to a message to a hidden agent", "message.answered", hiddenMessage, []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a message to a hidden agent, edited", "message.edited", hiddenMessage, []string{words}, nil, `"reply_block":null`),
+		answer("an answer to a hidden agent, which wrote to a visible one for a person", "message.answered",
+			plantMessageBy(t, f, f.HiddenSession, "person:alice", "session:"+seen), []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a message to a visible agent", "message.answered", plantMessage(t, f, "person:alice", "session:"+seen), nil, []string{words}, ""),
 		{plantedEvent{name: "an actor whose event names no project", kind: "comment.edited", actor: agent}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of the hidden project", kind: "issue.updated", actor: placed}, nil, []string{f.HiddenSession}, ""},
@@ -599,10 +630,11 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 }
 
 // TestTheLogShowsADirectConversationToWhoMayReadItsMessage plants direct posts between persons and agents of a hidden and a visible
-// project, each kept as a message and as a comment, and for each the event of its creation and that of a delivery. Every reader gets
-// from the log the events of the posts whose message its own route gives them, and no other. Nobody gets the event of a post that has
-// no node, or whose node names nobody. Controls: an outsider and an agent on the visible project may read some of the
-// messages and not all, and a member on the hidden project's list and an agent of theirs on it may read all of them.
+// project, posts that such an agent writes for a person, and an answer to each of those, all of them kept as a message and as a comment,
+// and for each the event of its creation and that of a delivery. Every reader gets from the log the events of the posts whose message its
+// own route gives them, and no other. Nobody gets the event of a post that has no node, or whose node names nobody. Controls: an
+// outsider, an agent on the visible project and the agent that most posts are addressed to may read some of the messages and not all, and
+// a member on the hidden project's list and an agent of theirs on it may read all of them.
 func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	t.Parallel()
 	const seen, other = "session-in-seen-0001", "session-in-seen-0002"
@@ -613,23 +645,34 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	for session, person := range map[string]string{seen: apitest.SightOutsider, other: apitest.SightOutsider, f.HiddenSession: apitest.SightControl} {
 		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
 	}
-	type conversation struct{ author, target, id string }
+	type conversation struct {
+		author, target, by, id, comment string
+		answers                         int
+	}
 	conversations := []conversation{
 		{author: "person:alice", target: "session:" + f.HiddenSession}, {author: "person:" + apitest.SightOutsider, target: "session:" + f.HiddenSession},
 		{author: "person:alice", target: "session:" + seen}, {author: "person:" + apitest.SightOutsider, target: "session:" + seen},
 		{author: "session:" + other, target: "session:" + seen}, {author: "session:" + f.HiddenSession, target: "session:" + seen},
+		{author: "person:alice", target: "session:" + seen, by: f.HiddenSession}, {author: "person:alice", target: "session:" + seen, by: other},
+		{author: "person:alice", target: "session:" + seen, answers: 6}, {author: "person:alice", target: "session:" + seen, answers: 7},
 	}
 	after := apitest.EventHead(t, f.Rig.Database)
 	var planted []plantedEvent
 	for index := range conversations {
 		talk := &conversations[index]
-		talk.id = plantMessage(t, f, talk.author, talk.target)
-		comment, session := plantDirectComment(t, f, talk.author, talk.target), strings.TrimPrefix(talk.target, "session:")
+		talk.id = plantMessageBy(t, f, talk.by, talk.author, talk.target)
+		session := strings.TrimPrefix(talk.target, "session:")
+		var first *string
+		if talk.answers > 0 {
+			apitest.SeedExec(t, f.Rig.Database, "answer a message", `update messages set in_reply_to = $2::uuid where id = $1::uuid`, talk.id, conversations[talk.answers].id)
+			first = &conversations[talk.answers].comment
+		}
+		talk.comment = plantDirectCommentBy(t, f, talk.by, first, session, talk.author, talk.target)
 		planted = append(planted,
 			plantedEvent{kind: "message.created", payload: map[string]any{"id": talk.id, "target": talk.target, "body": "A note"}},
 			plantedEvent{kind: "message.delivery", payload: map[string]any{"message_id": talk.id, "target": talk.target}},
-			plantedEvent{kind: "comment.created", payload: map[string]any{"id": comment, "direct_session_id": session, "body": "A note"}},
-			plantedEvent{kind: "comment.delivery", payload: map[string]any{"comment_id": comment, "target": talk.target}})
+			plantedEvent{kind: "comment.created", payload: map[string]any{"id": talk.comment, "direct_session_id": session, "body": "A note"}},
+			plantedEvent{kind: "comment.delivery", payload: map[string]any{"comment_id": talk.comment, "target": talk.target}})
 	}
 	nobodys := len(planted)
 	for _, comment := range []string{uuid.NewString(), plantDirectComment(t, f)} {
@@ -637,7 +680,8 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	}
 	plantEvents(t, f, planted)
 	for index, reader := range []eventReader{
-		personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key), personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key),
+		personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key), sessionReader(t, f, seen, f.Seen.Key),
+		personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key),
 	} {
 		_, rows := eventRows(t, f, fmt.Sprintf("/api/v1/events/log?after=%d", after), reader)
 		readable := 0
@@ -661,7 +705,7 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 				t.Errorf("the log gives %s a post that names nobody: %s", reader.name, rows[event.id])
 			}
 		}
-		if all := index >= 2; readable == 0 || (readable == len(conversations)) != all {
+		if all := index >= 3; readable == 0 || (readable == len(conversations)) != all {
 			t.Errorf("%s reads %d of %d messages, so the comparison proves nothing", reader.name, readable, len(conversations))
 		}
 	}
