@@ -97,13 +97,8 @@ type DepsInput struct {
 	// personal token's live in one cache and every writer that ends a credential drops its entry
 	// there. Nil builds one on Clock, which only this server's personal tokens then use.
 	IdentityCache *identity.Cache
-	// IdentityCacheOff builds the server with no identity cache, whatever IdentityCache holds:
-	// each request on a personal token runs its lookup. Only a test sets it, to count the
-	// statements a cache saves (TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement's
-	// negative control); a deployment leaves it false.
-	IdentityCacheOff bool
-	AgentTokens      *auth.SharedAgentTokens
-	ServerURL        string
+	AgentTokens   *auth.SharedAgentTokens
+	ServerURL     string
 	// ServedOrigins are the other addresses the server serves beside ServerURL
 	// (DISPATCH_SERVED_ORIGINS), and FormerOrigins the addresses it served before
 	// (DISPATCH_FORMER_ORIGINS): Deps.Origins reads dashboard URLs of both, so a link written at a
@@ -184,9 +179,6 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// ListenerRosterUncached is for end-to-end test processes only; see
-	// Deps.ListenerRosterUncached.
-	ListenerRosterUncached bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
@@ -248,7 +240,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm),
+			envoy.WithCallDeadline(input.EnvoyCallDeadline)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -257,9 +250,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
-		}
-		if !input.EnvoyCallDeadline.IsZero() {
-			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
 		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
@@ -273,10 +263,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	identityPart := newIdentityDeps(input.IdentityDepsInput)
 	check := cmp.Or(input.CredentialCheck, apiaccess.DefaultCredentialCheck)
 	identityCache := input.IdentityCache
-	switch {
-	case input.IdentityCacheOff:
-		identityCache = nil
-	case identityCache == nil:
+	if identityCache == nil {
 		identityCache = identity.NewCache(input.Clock)
 	}
 	deps := core.Deps{
@@ -320,8 +307,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
 		Metrics:                  input.Metrics,
+		TreeLocks:                registerTreeLockSeries(input.Metrics),
 		Shares:                   input.Shares,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
@@ -629,7 +616,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
-	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
@@ -1033,7 +1019,7 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
-// credential's project (readsRoom), which is statements, runs on a timer of its own, once each
+// credential's project (readsRoom), which is a statement, runs on a timer of its own, once each
 // roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), so none waits
 // beside the upgrade's own read of the project, on the same tables, and refuses a sound upgrade at
 // its bound. It runs on a goroutine of its own and at most one at a time. The
@@ -1298,9 +1284,12 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
 // it still reads the project of the room's document (documentSocketStillReadsRoom), on a timer of
-// its own (whileCallerResolves). The project read is statements, so it keeps that pace beside the
-// checks, which judge the credential every CredentialCheck from memory.
-const roomReadInterval = 15 * time.Second
+// its own (whileCallerResolves). A read ends within defaultSocketCheckBound, so a change that hides
+// the project while the socket is open closes it within nine seconds, which leaves the close one
+// second to reach the page within the ten seconds that a reader who lost the project may still read.
+// The project read is a statement, so it keeps that pace beside the checks, which judge the
+// credential every CredentialCheck from memory.
+const roomReadInterval = 6 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
 	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
@@ -1415,6 +1404,19 @@ func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	return message + callerIntrospectionRefusalSuffix(routes)
 }
 
+func withoutAsOf(r *http.Request) *http.Request {
+	pairs := slices.DeleteFunc(strings.Split(r.URL.RawQuery, "&"), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(name)
+		return err == nil && key == core.AsOfParameter
+	})
+	target := *r.URL
+	target.RawQuery = strings.Join(pairs, "&")
+	r = r.WithContext(r.Context())
+	r.URL = &target
+	return r
+}
+
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
@@ -1435,6 +1437,9 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		}
 		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {
+				if queryDecoded {
+					r = withoutAsOf(r)
+				}
 				serveAtCut(w, r, name, absent, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return
 			}
@@ -1442,8 +1447,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
-		// the gate reads as_of only where the row answers it and its query declares it
-		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		// the gate reads as_of only where the row answers it.
 		if queryDecoded && !answers {
 			next(w, r)
 			return

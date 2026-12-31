@@ -139,7 +139,8 @@ A candidate needs GitHub's review decision, effective required checks, and confl
 its current head and target base. A queue entry alone does not satisfy this test. For a stacked
 layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
-picks for the changed packages, and with the build service the docs site's typecheck and build.
+picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
+every pull request.
 GitHub reports it on the head; it does not test the combined group.
 
 The bot takes only a pull request whose head branch is in the repository. A pull request from a
@@ -1018,7 +1019,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   details require access to the linked project.
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
-  heads. Missing membership, entry evidence or tests does not imply agreement.
+  heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
+  see every project reads no test name there: no record proves which pull requests a run tested.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details

@@ -11,8 +11,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// buildStagings is the bot's store in the build rig. Like the store's in-flight read, which gives
+// a staging with its pushes, IntendPush adds each push to the rig's staging (staging), so the bot's
+// count of runs that ended without a result (noResultRuns) sees the retries.
 type buildStagings struct {
 	StagingStore
+	staging              *Staging
 	ended                []StagingVerdict
 	unknown              []string
 	pushes               []StagingPush
@@ -61,11 +65,14 @@ func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID,
 func (s *buildStagings) IntendPush(_ context.Context, repo string, staging uuid.UUID, n int, run int64, push StagingPush) (bool, error) {
 	s.pushes = append(s.pushes, push)
 	s.pushParents = append(s.pushParents, buildPushParent{repo, staging, n, run})
+	if s.staging != nil {
+		s.staging.Pushes = append(s.staging.Pushes, push)
+	}
 	return true, nil
 }
 
 func (r *buildRig) bot() (*Bot, *buildStagings) {
-	stagings := &buildStagings{}
+	stagings := &buildStagings{staging: &r.s}
 	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}, stagings
 }
 

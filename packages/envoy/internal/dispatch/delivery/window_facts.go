@@ -180,39 +180,6 @@ func windowStoredCause(cause string) string {
 	return windowVolatile.ReplaceAllString(cause, "")
 }
 
-// RecordWindowEnvelope records ordinary facts and invalidates observations in one
-// transaction. A repository outside repos records nothing. It does not record a
-// delivery or its journal entry.
-func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
-	return RecordWindowEnvelopeAt(ctx, pool, repos, payload, time.Now())
-}
-
-func RecordWindowEnvelopeAt(ctx context.Context, pool *store.Pool, repos []string, payload string, now time.Time) (bool, error) {
-	if len(repos) == 0 {
-		return false, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
-		return false, err
-	}
-	p := flatPayload(fields)
-	repo, ok := windowRepoOf(repos, p["repo"])
-	if !ok {
-		return false, nil
-	}
-	ctx = withWindowReadAt(ctx, now)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	wrote, err := recordWindowEventFacts(ctx, tx, windowSource{repo: repo, p: p, fields: fields})
-	if err != nil {
-		return false, err
-	}
-	return wrote, tx.Commit(ctx)
-}
-
 type windowEnvelope struct {
 	repo   string
 	p      map[string]string

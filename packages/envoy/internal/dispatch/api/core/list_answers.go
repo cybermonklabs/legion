@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -37,7 +36,8 @@ type ListAnswerBytes []byte
 
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
-	writes atomic.Uint64
+
+	listAnswersTestHooks
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -49,7 +49,7 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 		return false
 	}
 	writeListAnswerBytes(w, key.gzip, kept)
-	c.writes.Add(1)
+	c.afterKeptAnswer()
 	return true
 }
 
@@ -65,13 +65,6 @@ func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
 	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.Etag)+len(key.Sight)) + listAnswerEntryBytes
 }
 
-func (c *ListAnswerCache) answered() uint64 {
-	if c == nil {
-		return 0
-	}
-	return c.writes.Load()
-}
-
 func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBytes) {
 	w.Header().Set("Content-Type", "application/json")
 	if gzipped {
@@ -81,6 +74,32 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBy
 	if _, err := w.Write(body); err != nil {
 		slog.Warn("dispatch: write list answer failed", "error", err)
 	}
+}
+
+// AnswerCommentListV2 answers a list of comments that etag names: with 304 to a request that holds it,
+// else with the answer kept for it, else with the list that read gives, which is kept where basis
+// allows it. route and owner are the kept answer's. read reads for the request's own viewer, whose
+// sight etag names: a list for a later one would be kept under a sight that is not its own.
+func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, route, owner, etag string, basis CommentListBasis, read func() (any, error)) {
+	if AnswerNotModified(w, r, etag) {
+		return
+	}
+	kept := ListAnswerKeyFor(r, route, owner, etag)
+	if s.ListAnswers.Answer(w, kept) {
+		return
+	}
+	list, err := read()
+	if err != nil {
+		w.Header().Del("ETag")
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	encoded, err := EncodeListAnswer(list)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
 }
 
 func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
