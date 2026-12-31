@@ -31,7 +31,7 @@ func TestATokenWritesALensInAPrivateProjectForAPersonWhoSeesIt(t *testing.T) {
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue the token writes on", nil)
 	rig.MakePrivate(t)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	body := map[string]any{
 		"on": "dispatch://" + issue, "kind": graphstore.LensKindPreMortem, "findings": []string{"The finding."},
 	}
