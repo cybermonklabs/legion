@@ -102,6 +102,10 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := s.beforeOutsideWrite(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	deadline := clock.Now().Add(stopAnswerWait)
 	press := s.readPressTime(ctx, deadline)
 	frame, err := s.waitForAgentStop(ctx, actor, sessionID, input.TurnID, started, deadline, press)
@@ -123,6 +127,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
+		outsideWriteMayStand(ctx)
 		writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
 		return
 	case err != nil:
@@ -133,6 +138,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	if !valid {
 		cause = "unreadable"
+		outsideWriteMayStand(ctx)
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
@@ -140,6 +146,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
+		outsideWriteMayStand(ctx)
 		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
@@ -155,8 +162,9 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	code, status := core.RefusalPair(r, apicode.AgentNoAnswer)
-	core.WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
+	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
+		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
+	})
 }
 
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {
@@ -359,7 +367,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, core.MessageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
+			changes = append(changes, core.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 			}))
 			changeIDs = append(changeIDs, message.ID)

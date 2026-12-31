@@ -17,7 +17,7 @@ type EditAskInput struct {
 	Question    *string            `json:"question"`
 	Options     *[]model.AskOption `json:"options"`
 	Multiple    *bool              `json:"multiple"`
-	Urgency     *string            `json:"urgency"`
+	Urgency     *string            `json:"urgency" closedset:"urgency"`
 	Actor       *model.Actor       `json:"actor"`
 	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }

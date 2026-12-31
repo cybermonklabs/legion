@@ -4,12 +4,12 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { KeymapProvider } from "./KeymapProvider";
-import { useKeymap } from "./keymap";
+import { DIALOG_SCOPE, type KeymapScope, useKeymap } from "./keymap";
 
 afterEach(cleanup);
 
-function ChordBound(): ReactNode {
-  useKeymap("global", [
+function ChordBound({ scope = "global" }: { scope?: KeymapScope }): ReactNode {
+  useKeymap(scope, [
     {
       effect: "moves the reader",
       id: "go-inbox",
@@ -48,7 +48,7 @@ test("the chord indicator keeps its page layer while no dialog of the design pac
 test("the chord indicator stands over an open dialog of the design package", () => {
   render(
     <KeymapProvider>
-      <ChordBound />
+      <ChordBound scope={DIALOG_SCOPE} />
       <Dialog open>
         <DialogPopup aria-label="Inbox">
           <p>The drawer</p>

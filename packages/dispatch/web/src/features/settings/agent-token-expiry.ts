@@ -74,11 +74,25 @@ function dateInputValue(at: Date): string {
   return `${at.getFullYear()}-${month}-${day}`;
 }
 
+function daysAfter(now: number, days: number): Date {
+  const at = new Date(now);
+  at.setDate(at.getDate() + days);
+  return at;
+}
+
+function lastDate(now: number): Date {
+  return new Date(Math.min(daysAfter(now, LONGEST_DAYS).getTime(), latestExpiry(now)));
+}
+
 export function expiryDateRange(now: number): { readonly max: string; readonly min: string } {
   return {
-    max: dateInputValue(new Date(now + LONGEST_DAYS * DAY_MS)),
-    min: dateInputValue(new Date(now + DAY_MS)),
+    max: dateInputValue(lastDate(now)),
+    min: dateInputValue(daysAfter(now, 1)),
   };
+}
+
+export function dateOutOfRange(now: number): string {
+  return `Choose a date from ${fullDate(daysAfter(now, 1))} to ${fullDate(lastDate(now))}.`;
 }
 
 export function expiryOf(choice: ExpiryChoice, date: string, now: number): Date | undefined {

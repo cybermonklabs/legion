@@ -127,6 +127,9 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+const SILENCE_TIMEOUT_MS = 30_000;
+const LONGEST_ANSWER_TIMEOUT_MS = 300_000;
+
 export function createDocumentConnection({
   artifactId,
   url,
@@ -140,11 +143,15 @@ export function createDocumentConnection({
   let provider: HocuspocusProvider;
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
   let readmitOnAnswer: WebSocket | undefined;
+  let answerTimeoutMs = SILENCE_TIMEOUT_MS;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
       this.addEventListener("open", () => {
-        websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
+        websocket.setConfiguration({
+          initialDelay: Math.floor(reconnectDelayMs(0)),
+          messageReconnectTimeout: answerTimeoutMs,
+        });
         sync?.socketOpened();
       });
       this.addEventListener("close", (event) => {
@@ -173,6 +180,7 @@ export function createDocumentConnection({
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
+    messageReconnectTimeout: SILENCE_TIMEOUT_MS,
     parameters: {
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
@@ -256,8 +264,22 @@ export function createDocumentConnection({
       }
       sync?.refusalSeen(seed);
     },
+    onDisconnect: () => {
+      const { lastMessageReceived } = websocket;
+      const silent = lastMessageReceived > 0 && Date.now() - lastMessageReceived > answerTimeoutMs;
+      if (silent && !provider.isSynced) {
+        answerTimeoutMs = Math.min(2 * answerTimeoutMs, LONGEST_ANSWER_TIMEOUT_MS);
+      }
+      provider.synced = false;
+    },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
-    onSynced: notifyAdmitted,
+    onSynced: ({ state }) => {
+      if (state) {
+        answerTimeoutMs = SILENCE_TIMEOUT_MS;
+        websocket.setConfiguration({ messageReconnectTimeout: SILENCE_TIMEOUT_MS });
+      }
+      notifyAdmitted();
+    },
     preserveConnection: false,
     token: String(callbacks.schemaVersion),
     websocketProvider: websocket,

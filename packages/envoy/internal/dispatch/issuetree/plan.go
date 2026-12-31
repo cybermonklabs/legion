@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -196,7 +197,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		}
 		n.Attributes = map[string]string{}
 		for key, value := range stored {
-			if key == "text" || key == "rank" {
+			if key == "text" || key == "rank" || key == graphstore.AttributePlace {
 				continue
 			}
 			var text string

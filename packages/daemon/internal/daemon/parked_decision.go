@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -151,15 +150,6 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 	return nil
 }
 
-func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return write(ctx, tx)
-	}); err != nil {
-		return err
-	}
-	return nil
-}
-
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.MarkKeptTold(ctx, tx, r.records, key)
@@ -221,15 +211,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	})
 }
 
-func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
-	stored, err := r.records.Issue(ctx, tx, issue)
-	if err != nil || stored == nil {
-		return issue, err
-	}
-	return stored.Tree, nil
-}
-
-func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key string) error {
+func (r *outbox) handOverUntold(ctx context.Context, root string, row int64, key string) error {
 	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || told {
@@ -240,35 +222,6 @@ func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key
 			return err
 		}
 		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
-	})
-}
-
-func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key string) error {
-	return r.writeSettlement(ctx, root, claims, func(ctx context.Context, tx pgx.Tx) error {
-		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-		if err != nil || told {
-			return err
-		}
-		if claims != 0 {
-			engine, err := r.workflowEngine()
-			if err != nil {
-				return err
-			}
-			return engine.HandOverKept(ctx, tx, claims, r.now().UTC())
-		}
-		tree, err := r.treeOfIssue(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		decisions, approval, err := r.records.UnclaimedKept(ctx, tx, tree)
-		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
-			return err
-		}
-		engine, err := r.workflowEngine()
-		if err != nil {
-			return err
-		}
-		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
 	})
 }
 

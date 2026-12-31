@@ -35,8 +35,6 @@ export function AskTurnLine({
   ask: Ask;
   handOn: AskHandOnWrite;
   marks?: TextMarks;
-  /** The outline frame: whose turn it is shows in the row's own by-line, so the card draws no line
-   *  that comes and goes with the turn and moves the rows below it. */
   quiet?: boolean;
   turnHolder: "you" | Actor | null;
   viewer: string | undefined;

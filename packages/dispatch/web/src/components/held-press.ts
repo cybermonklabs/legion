@@ -104,6 +104,12 @@ export function heldField(held: boolean): {
   };
 }
 
+export function closedField(
+  isClosed: boolean
+): ReturnType<typeof heldField> & { tabIndex: -1 | undefined } {
+  return { ...heldField(isClosed), tabIndex: isClosed ? -1 : undefined };
+}
+
 export function useHeldThroughAnswer(pending: boolean, press?: WritePress): boolean {
   const [answering, setAnswering] = useState(false);
   useEffect(() => {

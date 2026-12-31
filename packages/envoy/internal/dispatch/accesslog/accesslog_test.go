@@ -1425,6 +1425,15 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 				return abortingStream(fake, func(w http.ResponseWriter, r *http.Request, stream Stream) {
 					stream.Deadline(time.Now().Add(-time.Second))
 					cancel()
+					watcher := make(chan bool, 1)
+					go func() {
+						ended := ClientEnded(r.Context())
+						MarkClientEnded(r.Context())
+						watcher <- ended
+					}()
+					if <-watcher {
+						t.Error("the statement watcher took the stream deadline for a client close")
+					}
 					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) ||
 						ClosedByClient(w, fmt.Errorf("fetch the next block: %w", pgconn.ErrConnClosed)) || MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel after the stream's deadline was taken for its client's close")
@@ -1452,6 +1461,9 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
 					fake.Advance(5 * time.Millisecond)
 					cancel()
+					if !ClientEnded(r.Context()) {
+						t.Error("the statement watcher missed a client close before the stream deadline")
+					}
 					if !ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || !MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel before the stream's deadline was not taken for its client's close")
 					}
@@ -2219,4 +2231,8 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Handler(route string, next http.Handler, shares *Shares) http.Handler {
+	return HandlerOn(route, next, nil, nil, shares)
 }

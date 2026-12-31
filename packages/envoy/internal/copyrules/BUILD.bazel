@@ -1,0 +1,122 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "copyrules",
+    srcs = [
+        "cut.go",
+        "doc.go",
+        "finished_body.go",
+        "header_block.go",
+        "lane_rule.go",
+        "source.go",
+        "stored_frame.go",
+        "topic.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/copyrules",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "copyrules_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "cut_test.go",
+        "finished_body_test.go",
+        "lane_rule_test.go",
+        "no_nats_test.go",
+        "source_test.go",
+        "stored_frame_test.go",
+        "topic_test.go",
+    ],
+    data = [
+        "testdata/topic-comparison.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
+    ],
+    embed = [":copyrules"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_doubled_field_read",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestStoredFrameDoor/team_topic_in_another_case",
+    library = ":copyrules",
+    message = "stored-frame door refusal = \"\", want \"forged_topic\"",
+    patch = "faults/doubled_field_read.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_github_body_measured",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestGitHubsBodyCountsForNothingInTheFinishedBody",
+    library = ":copyrules",
+    message = "alone makes the finished body",
+    patch = "faults/github_body_measured.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_topic_word_for_word",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestTopicComparisonVectors",
+    library = ":copyrules",
+    message = "topic comparison: got \"forged_topic\", want \"\"",
+    patch = "faults/topic_word_for_word.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_unreadable_role_skips",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestStoredFrameDoor/same_team_unreadable_role",
+    library = ":copyrules",
+    message = "stored-frame door refusal = \"\", want \"forged_topic\"",
+    patch = "faults/unreadable_role_skips.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/copyrules/faults/"],
+    runs = [
+        ":control_doubled_field_read",
+        ":control_github_body_measured",
+        ":control_topic_word_for_word",
+        ":control_unreadable_role_skips",
+    ],
+)

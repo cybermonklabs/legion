@@ -113,7 +113,16 @@ func recordParserInput(t *testing.T, ctx context.Context, database *store.Store)
 		   %s
 		 end $$`, entry.name, strings.Join(params, ", "), returns, strict, strings.Join(records, "\n\t\t   "), answer))
 	}
-	statements = append(statements, `set search_path = parser_input, public, pg_catalog`)
+	statements = append(statements, `do $$
+		declare
+		  pinned regprocedure;
+		begin
+		  for pinned in select p.oid from pg_proc p
+		    where p.pronamespace = 'public'::regnamespace and p.prokind = 'f' and p.proowner = current_user::regrole
+		      and exists (select from unnest(p.proconfig) setting where setting like 'search_path=%') loop
+		    execute format('alter function %s set search_path = parser_input, public, pg_catalog', pinned);
+		  end loop;
+		end $$`, `set search_path = parser_input, public, pg_catalog`)
 	for _, statement := range statements {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("record the parser's input: %s: %v", statement, err)

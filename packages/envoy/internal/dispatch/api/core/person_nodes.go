@@ -93,11 +93,18 @@ var commentsStored, commentStoredColumns, commentSeen = refs.StoredComments("h.f
 	`array(select from_id from related where from_kind = '`+graphstore.KindComment+`')`, "$2")
 
 var (
-	personNodesQuery       = personNodesShowing("c.body")
-	personNodesHidingQuery = personNodesShowing(refs.StatusCommentBodySQL("c.body", "c.author", "$6"))
+	personNodesQuery       = personNodesShowing(false)
+	personNodesHidingQuery = personNodesShowing(true)
 )
 
-func personNodesShowing(body string) string {
+func personNodesShowing(hides bool) string {
+	body, commentSight, nodeSight, issueSight := "c.body", "", "", ""
+	if hides {
+		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
+		commentSight = " and " + access.ItemClause("c", "$6")
+		nodeSight = " and " + access.StoreNodeClause("n.project_key", "n.parties", "$6")
+		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
+	}
 	return personNodeTies + `, related as (
 		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
 		from (select * from authored union all select * from received) ties
@@ -112,7 +119,7 @@ func personNodesShowing(body string) string {
 			left join issues i on i.key = c.issue_key
 			left join artifacts a on a.id = c.artifact_id
 			where (i.key is not null or a.id is not null)
-			  and ` + commentSeen + `
+			  and ` + commentSeen + commentSight + `
 		) comment (kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key, project)
 		where comment.stored_state is distinct from '` + graphstore.StateGone + `'
 		union all
@@ -124,10 +131,10 @@ func personNodesShowing(body string) string {
 			from related h
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
 			where h.from_kind <> '` + graphstore.KindComment + `' and n.state <> '` + graphstore.StateGone + `'
-			  and ` + refs.VisibleRow("n", "$2") + `
+			  and ` + refs.VisibleRow("n", "$2") + nodeSight + `
 			offset 0
 		) stored
-		where stored.kind = '` + graphstore.KindInteraction + `' or stored.issue_key is not null
+		where stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null` + issueSight + `)
 	)
 	select page.total, page.kind, page.id, page.relations,
 	       coalesce(case page.kind
@@ -186,7 +193,10 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	defer tx.Rollback(ctx)
 	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
 	var shown bool
-	if err := tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown); err != nil {
+	stop := AuthTimeOf(ctx).Span()
+	err = tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown)
+	stop()
+	if err != nil {
 		return PersonNodes{}, false, err
 	}
 	if !shown {
@@ -224,6 +234,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return PersonNodes{}, false, err
+		}
+		if row.DeletedBy != nil {
+			row.DeletedBy = new(VisibleActor(ctx, "", *row.DeletedBy))
 		}
 		if row.Kind == graphstore.KindComment {
 			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))

@@ -17,14 +17,16 @@ import (
 )
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
-// with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
-// space at either end. Every stored name goes through it (SearchNameOfIssue,
+// with each `-`, `_`, `.` and `/` read as a space, each run of white space read as one space, and
+// no space at either end. Every stored name goes through it (SearchNameOfIssue,
 // SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
-// `infra-controller` are the one name `infra controller`.
+// `infra-controller` are the one name `infra controller`. PostgreSQL's parser reads
+// "dispatch/legion" or "main.go" as one token, so a name left whole there would match none of its
+// words.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
-		case '-', '_', '.':
+		case '-', '_', '.', '/':
 			return true
 		}
 		return unicode.IsSpace(r)
@@ -79,13 +81,14 @@ func documentNameExtension(name string) (stem, extension string) {
 
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
-	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
+	// filter is the predicate every row of the source meets, "" where the joins alone decide.
 	// key is the source's primary key, which the worker reads by, and keyType the type its values
 	// compare as: text for an issue's key, uuid for the others.
 	kind         string
 	selected     string
 	filter       string
 	key, keyType string
+	fileText     bool
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
@@ -120,6 +123,25 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
 			filter: `a.kind = 'doc'`,
 			key:    "a.id", keyType: "uuid",
+			nameParts: SearchNameOfDocument,
+		},
+		{
+			kind: "document",
+			selected: `
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, v.created_at, 'artifact', a.ref_key,
+		       a.name, a.slug,
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || t.text,
+		       search_vector('', t.text)::text
+		  from artifacts a
+		  join projects p on p.key = a.project_key
+		  join file_text f on f.artifact_id = a.id and f.state = 'text'
+		  join artifact_versions v on v.artifact_id = a.id and v.number = f.number
+		  -- A left join, since Postgres copies a cross join's expression into both columns that
+		  -- read it and so converts the text twice.
+		  left join lateral (select search_document_text(f.text) as text) t on true`,
+			filter: `a.kind = 'file'`,
+			key:    "a.id", keyType: "uuid",
+			fileText:  true,
 			nameParts: SearchNameOfDocument,
 		},
 		{
@@ -322,16 +344,16 @@ type bm25CountsFillBatchResult struct {
 
 // ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
 // table or function a statement uses missing, on the three statements that pass through
-// progressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// ProgressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
 // done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
 // search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
 // and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from
 // migration 20261218160046. The batch's scan and write also call search_items_bm25_min_bytes and
 // search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
 // missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
-// the reopen, fails the batch, which the fill logs and tries again after its retry, five minutes
-// (api's bm25CountsFillRetry). A fingerprint already missing at the reopen fails the reopen, which
-// stops the fill.
+// the reopen, fails the batch, which the fill logs and tries again at its next look, about a
+// minute later (api.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
+// which stops the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
 const (
@@ -345,7 +367,7 @@ const (
 func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, `select done from search_items_bm25_terms_fill`).Scan(&done); err != nil {
-		return false, fmt.Errorf("read BM25 count fill progress: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return false, fmt.Errorf("read BM25 count fill progress: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	return done, nil
 }
@@ -361,9 +383,10 @@ const reopenStaleBM25CountsFillQuery = `
 
 // ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
 // another fingerprint: a server major version, a pg_textsearch version, a collation version or a
-// text-search configuration that changed since they were written. The boot calls it before it
-// reads whether the fill is done (api.RunBM25CountsFill), so a fingerprint change repairs itself
-// on the next boot rather than waiting for an operator to reset the record. The ordinary fill
+// text-search configuration that changed since they were written. The boot of a process that runs the
+// BM25 counts fill calls it before it reads whether the fill is done (api.RunSearchCounts), so a
+// fingerprint change repairs itself on the next such boot rather than waiting for an operator to reset
+// the record. The ordinary fill
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
 // fill still running is left as it is: rows before its cursor that a fingerprint change made stale
 // keep the old stamp until the first boot after the fill finishes, and the read scores them from
@@ -372,7 +395,7 @@ const reopenStaleBM25CountsFillQuery = `
 func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, reopenStaleBM25CountsFillQuery)
 	if err != nil {
-		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	if tag.RowsAffected() == 0 {
 		return false, nil
@@ -384,9 +407,8 @@ func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 // FillBM25CountsWhen writes the counts of every long search item that has none or whose stamp
 // differs from the current fingerprint (every long one when the record says force), and deletes
 // those of every item at or below the threshold, in keyset batches that share the worker's lock
-// and commit the cursor with their writes. It calls pause before each batch, which waits while the
-// serving process is busy; an error from pause ends the pass. A pass already finished costs one
-// read of the record and writes no line.
+// and commit the cursor with their writes. It calls pause before each batch; an error from pause
+// ends the pass. A pass already finished costs one read of the record and writes no line.
 func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
 	done, err := s.BM25CountsFillDone(ctx)
 	if err != nil {
@@ -496,7 +518,7 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 	var kind, id string
 	var done, force bool
 	if err := tx.QueryRow(ctx, `select kind, id, done, force from search_items_bm25_terms_fill for update`).Scan(&kind, &id, &done, &force); err != nil {
-		return bm25CountsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return bm25CountsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	if done {
 		return bm25CountsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil

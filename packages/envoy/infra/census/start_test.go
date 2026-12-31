@@ -772,12 +772,15 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 	}
 	own := released(1, 2*time.Hour)
 	own["phase"], own["effective_phase"], own["hold_id"] = "held", "held", "backup"
-	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+	endedByBound := func(age time.Duration) answer {
 		ended := maps.Clone(own)
 		ended["effective_phase"], ended["effective_reason"], ended["effective_at"] = "released", "bound", wtime().Add(-age).Format(time.RFC3339Nano)
-		cases = append(cases, window{"bound " + age.String(), answer{200, ended}, answer{}, "", ReasonHoldUnreadable})
+		return answer{200, ended}
 	}
-	cases = append(cases, window{"own hold ends by its bound", answer{200, own}, cases[len(cases)-1].before, "backup", ReasonHoldUnreadable})
+	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+		cases = append(cases, window{"bound " + age.String(), endedByBound(age), answer{}, "", ReasonHoldUnreadable})
+	}
+	cases = append(cases, window{"own hold ends by its bound", answer{200, own}, endedByBound(70 * time.Second), "backup", ReasonHoldUnreadable})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
@@ -955,6 +958,7 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"a census that names its hub twice", "start-two-servers.txt", []string{"census-json-v1 ", "reading start=2026-12-23T11:59:58Z hub=hub/hub\ncensus-json-v1 "}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, errHubUnnamed.Error()},
 		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet changed during the census"},
 		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), true, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
+		{"second server on an unmarked build with no hold id", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), false, settled(2, 2), settled(2, 2), "", ""},
 		{"a server that started as the range moved to it", "start-two-servers.txt", secondServer(`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`), true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -37,7 +37,7 @@ import (
 const (
 	prodRenderOutEnv     = "PRODUCTION_RENDER_OUT"
 	prodRenderGolden     = "production-render.golden"
-	prodRenderRegenerate = prodRenderOutEnv + "=$PWD/gcp/testdata/" + prodRenderGolden + " go test ./gcp -run '^TestProductionRender$'"
+	prodRenderRegenerate = prodRenderOutEnv + "=$PWD/gcp/testdata/" + prodRenderGolden + " go test $(../scripts/nats-server-stamp.sh) ./gcp -run '^TestProductionRender$'"
 )
 
 const prodRenderConsumer = "urn:pulumi:s::p::"
@@ -754,8 +754,9 @@ func prodRenderCompare(t assert.TestingT, golden string, want, got []byte) bool 
 	return assert.Equal(t, string(want), string(got), "production's render differs from %s; if the change is meant to move it, run %s from packages/envoy/infra and commit the golden it writes", golden, prodRenderRegenerate)
 }
 
-// Production runs its hubs with no nats-server feature flag, so js_ack_fc_v2 is off and a
-// flow-control reply takes the first form. No hub shape of the production render names
+// Production runs the clustered hub with no nats-server feature flag, so js_ack_fc_v2 is off and a
+// flow-control reply takes the first form. The VM hub stands in this render too, because the
+// component is offered. No hub shape of the production render names
 // feature_flags in an object key or a string, in any letter case, since nats-server reads its
 // option keys in any letter case: neither a clustered hub's chart values, from which the chart
 // renders nats.conf, nor the auth.conf they carry, which nats.conf includes, nor the VM hub's

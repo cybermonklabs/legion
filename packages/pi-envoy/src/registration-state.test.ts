@@ -852,6 +852,24 @@ describe("refreshRegistration", () => {
     expect(handBacks).toEqual([`${ALPHA}@ses_a`, `${ALPHA}@ses_a`]);
   });
 
+  for (const [held, wanted] of [
+    ["alpha", "_.alpha"],
+    ["_.alpha", "alpha"],
+  ] as const) {
+    test(`keeps an ended hold of ${held} for a session that wants the same role as ${wanted}`, async () => {
+      const { state, control, handBacks } = createHarness();
+      control.open = "ses_a";
+      state.recordClaimAfterDeadline(`${ROLE_TOPIC_PREFIX}${held}`, "ses_a");
+      const restored = await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(wanted);
+      });
+      expect(restored).toBe(true);
+      expect(state.heldRole()).toBe(held);
+      expect(handBacks).toEqual([]);
+    });
+  }
+
   test("leaves another session's abandoned hold where it is", async () => {
     const harness = createHarness();
     const { state, control, handBacks } = harness;

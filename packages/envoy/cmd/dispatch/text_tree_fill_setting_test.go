@@ -90,6 +90,7 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	if cursor := readTextTreeFillCursor(t, database); !cursor.through.Equal(paused.through) || cursor.done {
 		t.Errorf("with the fill off the cursor reads %+v, want it where it stood, %+v", cursor, paused)
 	}
+	off.awaitLinesQueuedSoFar(t)
 	if lines := off.linesMatching(textTreeFillDeferral); len(lines) != 1 {
 		t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), off.Output.String())
 	}

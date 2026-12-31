@@ -21,6 +21,13 @@ var ErrTransactionPastBound = errors.New("the transaction ran past the bound of 
 
 type TransactionBoundKey struct{}
 
+// BoundedTransaction is ctx for one server transaction of its own: it ends at ServerTransactionBound, and a statement
+// that the bound stops says so (ErrTransactionPastBound).
+func BoundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
+	bounded, cancel := context.WithTimeoutCause(ctx, ServerTransactionBound, ErrTransactionPastBound)
+	return context.WithValue(bounded, TransactionBoundKey{}, struct{}{}), cancel
+}
+
 var (
 	TransactionPastBoundRefusal = apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout}
 	CommitPastBoundRefusal      = apicode.Refusal{Condition: apicode.CommitPastBound, Code: apicode.TransactionOutcomeUnknown}
@@ -67,7 +74,7 @@ func (e *CommitUnknownError) Unwrap() error { return e.Err }
 
 func CommitMarkingUnknown(ctx context.Context, tx Committer) error {
 	err := tx.Commit(ctx)
-	if err == nil || store.CommitWasNotSent(err) {
+	if err == nil || store.CommitStoredNothing(err) {
 		return err
 	}
 	return &CommitUnknownError{Err: err}

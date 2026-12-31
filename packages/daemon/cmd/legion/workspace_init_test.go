@@ -1441,13 +1441,14 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 	remote := v.env["WINIT_REMOTE"]
 	main := "refs/heads/main"
 	for _, branch := range []string{
-		"legion/LEGION-42", "legion/LEGION-42.task", "legion/LEGION-420",
-		"legion/LEGION-421", "legion/OTHER-1", "cold/x",
+		"legion/LEGION-42", "legion/LEGION-42.task", "legion/LEGION-42-kept-20261229",
+		"legion/LEGION-420", "legion/LEGION-421", "legion/OTHER-1", "cold/x",
 	} {
 		v.commitAddingAFile(t, remote, main, "refs/heads/"+branch, strings.ReplaceAll(branch, "/", "-")+".txt", branch+"\n")
 	}
 	v.git(t, "--git-dir="+remote, "tag", "-a", "v1", "-m", "version", "refs/heads/cold/x")
 	cold := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/cold/x")
+	kept := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/legion/LEGION-42-kept-20261229")
 	tag := v.git(t, "--git-dir="+remote, "rev-parse", "v1^{tag}")
 	v.provisionEnv()
 
@@ -1478,6 +1479,7 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 		"^refs/heads/legion/LEGION-424*", "^refs/heads/legion/LEGION-425*",
 		"^refs/heads/legion/LEGION-426*", "^refs/heads/legion/LEGION-427*",
 		"^refs/heads/legion/LEGION-428*", "^refs/heads/legion/LEGION-429*",
+		"^refs/heads/legion/LEGION-42-kept-*",
 	}
 	if got, want := strings.Split(v.git(t, gitDir, "config", "--get-all", "remote.origin.fetch"), "\n"), wantFetch; !slices.Equal(got, want) {
 		t.Fatalf("remote.origin.fetch = %q, want %q", got, want)
@@ -1498,7 +1500,7 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 	if got := strings.TrimSpace(string(output)); got != "~*" {
 		t.Fatalf("remotes.origin.fetch-tags = %q, want ~*", got)
 	}
-	for _, object := range []string{cold, tag} {
+	for _, object := range []string{cold, kept, tag} {
 		cmd := exec.Command(v.env["WINIT_REAL_GIT"], "--git-dir="+filepath.Join(v.clone(), ".git"), "cat-file", "-e", object)
 		cmd.Env = v.runner(t).Env
 		if err := cmd.Run(); err == nil {

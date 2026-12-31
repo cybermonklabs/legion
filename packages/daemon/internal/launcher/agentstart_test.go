@@ -31,7 +31,7 @@ func agentOrder(t *testing.T) (*manager, shimwire.LauncherStart, []string, strin
 	command := shimwire.LauncherStart{ID: "start-7", Generation: 7, Argv: []string{"/bin/true"},
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "a", RoleType: "implementer",
 			Directory: state, RoleTextFile: text, Executable: trueCommand, SkillInstaller: trueCommand}}
-	active := &child{generation: 7, dir: dir, agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}),
+	active := &child{generation: 7, dir: dir, agentSpawned: make(chan struct{}),
 		runEnded: make(chan struct{}), done: make(chan struct{}), unproven: make(chan struct{})}
 	return m, command, append(os.Environ(), "XDG_STATE_HOME="+state), dir, active
 }
@@ -145,8 +145,78 @@ func TestACallOfTheRunnerLeavesWhenItsCallerSays(t *testing.T) {
 		if err == nil {
 			t.Error("the launcher's state was written while a call's frame still held the writer")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(agentEndBound + 5*time.Second):
 		t.Error("the launcher's state waits behind the frame of a call whose caller has left: the shared writer was never released")
+	}
+}
+
+func TestASlowDaemonThatKeepsReadingDoesNotLoseItsConnection(t *testing.T) {
+	t.Parallel()
+	m := commandManager(t)
+	sender, receiver := net.Pipe()
+	defer func() { _, _ = sender.Close(), receiver.Close() }()
+	m.writer, m.agentRuns = shimwire.NewWriter(sender), true
+	m.agentCalls = &agentCalls{conn: sender, waits: map[string]chan shimwire.Frame{}}
+	progress := make(chan struct{}, 64)
+	read := make(chan error, 1)
+	go func() {
+		block := make([]byte, 8)
+		for {
+			n, err := receiver.Read(block)
+			if err != nil {
+				read <- err
+				return
+			}
+			progress <- struct{}{}
+			if block[n-1] == '\n' {
+				read <- nil
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := m.agentCall(ctx, "slow-daemon", shimwire.LauncherStartTask{ID: "slow-daemon", Generation: 7, Session: "conversation-of-a-healthy-slow-daemon"})
+		answered <- err
+	}()
+	testwait.Receive(t, "the daemon reads the first bytes", progress)
+	cancel()
+	if err := testwait.Receive(t, "the caller leaves", answered); !errors.Is(err, context.Canceled) {
+		t.Errorf("the cancelled call answered %v", err)
+	}
+	if err := testwait.Receive(t, "the daemon finishes its slow read", read); err != nil {
+		t.Fatalf("the daemon read %d further chunks after cancellation, but the healthy slow connection ended: %v", len(progress), err)
+	}
+}
+
+func TestAnUnwrittenCallClosesItsConnectionAtTheRunEndBound(t *testing.T) {
+	t.Parallel()
+	m := commandManager(t)
+	sender, receiver := net.Pipe()
+	defer func() { _, _ = sender.Close(), receiver.Close() }()
+	m.writer, m.agentRuns = shimwire.NewWriter(sender), true
+	m.agentCalls = &agentCalls{conn: sender, waits: map[string]chan shimwire.Frame{}}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := m.agentCall(ctx, "unread-at-the-bound", shimwire.LauncherStartTask{ID: "unread-at-the-bound", Generation: 7, Session: "ses-1"})
+		answered <- err
+	}()
+	if err := testwait.Receive(t, "the call's cancelled caller", answered); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the unread call answered %v", err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- m.state() }()
+	if err := testwait.Receive(t, "the unread connection ends and releases the writer", ended); err == nil {
+		t.Error("the state was written on a connection its peer never reads")
+	}
+	if elapsed := time.Since(start); elapsed < agentEndBound {
+		t.Errorf("the unread connection ended after %s, before the run-end bound %s", elapsed, agentEndBound)
 	}
 }
 
