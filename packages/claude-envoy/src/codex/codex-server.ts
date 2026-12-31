@@ -191,7 +191,7 @@ import {
   spawnCodexEnvoyStandby,
 } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
-import { codexTakes } from "./codex-takes"
+import { type CodexAdds, codexAdds, codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
@@ -698,6 +698,7 @@ async function codexRuntimeOptions(
   const registrant = process.env["CODEX_ENVOY_POD_REGISTRATION_PID"]
   const refused = new Set<string>()
   return {
+    adds: codexAdds(),
     build: await runningBuild(installRoot, stateDirectory, warn),
     codexPid,
     configFile: sessionConfigFile("codex", process.env),
@@ -1209,6 +1210,7 @@ async function deregisterAfterAppServerExit(
 }
 
 interface CodexRuntimeOptions {
+  readonly adds: CodexAdds
   readonly build: CodexBuild
   readonly stateDirectory: string
   readonly codexPid: number
@@ -1511,6 +1513,7 @@ export async function cleanEndedSharedRegistrations(
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
   {
+    adds,
     stateDirectory,
     codexPid,
     configFile,
@@ -1724,6 +1727,7 @@ function startCodexThreadRuntime(
     }
     const takes = codexTakes({
       stateDirectory,
+      adds,
       command,
       warn,
       sessionOf,

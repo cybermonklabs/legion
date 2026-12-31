@@ -69,8 +69,19 @@ export interface CodexTakes {
   isLost(thread: string, identity: HandledIdentity, signal: AbortSignal): Promise<boolean>
 }
 
+export interface CodexAdds {
+  readonly running: Map<string, PromiseWithResolvers<HeldEnd>>
+  readonly over: Set<string>
+  readonly refused: Set<string>
+}
+
+export function codexAdds(): CodexAdds {
+  return { running: new Map(), over: new Set(), refused: new Set() }
+}
+
 export interface CodexTakeOptions {
   readonly stateDirectory: string
+  readonly adds: CodexAdds
   readonly command: () => CodexCommand
   readonly warn: (text: string) => void
   readonly sessionOf: (thread: string) => string
@@ -108,6 +119,7 @@ const isUnavailable = (answer: { readonly kind: string }): answer is Unavailable
 export function codexTakes(options: CodexTakeOptions): CodexTakes {
   const {
     stateDirectory,
+    adds: { running, over, refused },
     warn,
     outageOf,
     signal: ends,
@@ -142,10 +154,6 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       await outageWait("it was not saved")
     }
   }
-
-  const running = new Map<string, PromiseWithResolvers<HeldEnd>>()
-  const over = new Set<string>()
-  const refused = new Set<string>()
 
   let reader: CodexQueueReader | undefined
   let lookers = 0
@@ -472,7 +480,10 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
           const heldId = crypto.randomUUID()
           held = await untilSaved(sessionId, () =>
             store().recordHeld(identity, argument, thread, options.process(), heldId, clientId),
-          )
+          ).catch((error: unknown) => {
+            refused.add(heldId)
+            throw error
+          })
         }
         if (Date.now() - startedAt < RUN_SAVE_MAX_MS) break
       }
