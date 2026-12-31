@@ -117,13 +117,56 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 		}
 	}
 	if replayStatus {
-		replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
-		if err != nil || len(replay) > 0 {
-			return nil, todoProof{replay: replay, orderedReplay: true}, err
+		if w.taskIssues.finishedListedStatusReplay(recorded.Key, listed.Seq) {
+			events, err = w.withoutTakenListedStops(ctx, *recorded, events, listed.Seq)
+			if err != nil {
+				return nil, todoProof{}, err
+			}
+		} else {
+			replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
+			if err != nil || len(replay) > 0 {
+				return nil, todoProof{replay: replay, orderedReplay: true}, err
+			}
 		}
 	}
 	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
 	return change, todo, err
+}
+
+// withoutTakenListedStops leaves the original todo and its actor available to the listing. A stop
+// the worker already took stays in the record if it applies. A notice with no committed receipt
+// still needs the ordinary stop-authority check.
+func (w *workflowRuntime) withoutTakenListedStops(ctx context.Context, recorded record.Issue, events []json.RawMessage, through int64) ([]json.RawMessage, error) {
+	var ids []string
+	stopAt := make(map[int]string)
+	for i, raw := range events {
+		var event dispatch.Event
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, fmt.Errorf("read replayed event %d of %s: %w", i+1, recorded.Key, err)
+		}
+		if event.Seq > through {
+			break
+		}
+		if event.Seq > recorded.LastDispatchSeq && event.Type == intake.StopReachedEventType {
+			id := intake.DispatchEventID(event.ID)
+			stopAt[i] = id
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return events, nil
+	}
+	taken, err := intake.Applied(ctx, w.pool, "dispatch", ids)
+	if err != nil {
+		return nil, err
+	}
+	remaining := make([]json.RawMessage, 0, len(events))
+	for i, raw := range events {
+		if !taken[stopAt[i]] {
+			remaining = append(remaining, raw)
+		}
+	}
+	return remaining, nil
 }
 
 func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
