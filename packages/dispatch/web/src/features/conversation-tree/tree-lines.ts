@@ -1,6 +1,7 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
-import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
+import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
+import { keptLinesEntry } from "./kept-lines";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -9,12 +10,21 @@ export const LINE_KINDS: readonly LineKind[] = ["post", "question", "requirement
 export interface StoredNode {
   readonly kind: "comment" | "ask" | "requirement" | "check";
   readonly id: string;
+  readonly revision?: string;
 }
 
-export interface FrozenCreate {
+export interface FrozenWrite {
   readonly key: string;
   readonly text: string;
+  readonly negative?: string;
   readonly request: WriteRequest;
+}
+
+export type LineWords = Pick<FrozenWrite, "text" | "negative">;
+
+export interface FrozenEdit extends FrozenWrite {
+  readonly over: readonly LineWords[];
+  readonly readAt?: number;
 }
 
 export interface Line {
@@ -24,9 +34,13 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
-  readonly create?: FrozenCreate;
+  readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
+  readonly edit?: FrozenEdit;
   readonly savedText?: string;
+  readonly savedNegative?: string;
+  readonly refused?: readonly LineWords[];
+  readonly clashed?: Partial<LineWords>;
   readonly failed?: string;
   readonly tried?: boolean;
   readonly respondsTo?: string;
@@ -102,6 +116,80 @@ export function needsFailsWhen(line: Line): boolean {
   return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
 }
 
+function asSent(words = ""): string {
+  return words.trim();
+}
+
+export function sameWords(line: LineWords, written: LineWords): boolean {
+  return (
+    asSent(line.text) === asSent(written.text) && asSent(line.negative) === asSent(written.negative)
+  );
+}
+
+function asSaved(line: Line): LineWords {
+  return { negative: line.savedNegative, text: line.savedText ?? "" };
+}
+
+function clashes(line: Line, field: keyof LineWords): boolean {
+  const refused = line.clashed?.[field];
+  return refused !== undefined && asSent(line[field]) === asSent(refused);
+}
+
+export function goingOut(line: Line): LineWords {
+  const saved = asSaved(line);
+  return {
+    negative: clashes(line, "negative") ? saved.negative : line.negative,
+    text: clashes(line, "text") ? saved.text : line.text,
+  };
+}
+
+export function stillClashed(line: Line): Partial<LineWords> | undefined {
+  const { clashed } = line;
+  if (clashed === undefined) return undefined;
+  return {
+    ...(clashes(line, "negative") ? { negative: clashed.negative } : {}),
+    ...(clashes(line, "text") ? { text: clashed.text } : {}),
+  };
+}
+
+export function onlyClashes(line: Line): boolean {
+  return unsaved(line) && sameWords(goingOut(line), asSaved(line));
+}
+
+export function saysMore(line: LineWords, written: LineWords): boolean {
+  const { negative = "", text } = line;
+  const otherNegative = negative.trim() !== (written.negative ?? "").trim();
+  if (text.trim() === "") return otherNegative && negative.trim() !== "";
+  return otherNegative || text.trim() !== written.text.trim();
+}
+
+export function wordsOf(line: LineWords): LineWords {
+  return { negative: line.negative, text: line.text };
+}
+
+export function wordsPastBoth(line: Line, sent: LineWords): boolean {
+  const past = (now?: string, was?: string, saved?: string) =>
+    asSent(now) !== asSent(was) && asSent(now) !== asSent(saved);
+  return (
+    past(line.text, sent.text, line.savedText) ||
+    past(line.negative, sent.negative, line.savedNegative)
+  );
+}
+
+export function holdsNoWords(line: Line): boolean {
+  if (line.text.trim() !== "" && !onlyAKind(line.text)) return false;
+  return line.kind !== "check" || (line.negative ?? "").trim() === "";
+}
+
+export function rowHolds(row: TreeRow, words: LineWords): boolean {
+  const negative = row.node.attributes.negative_control ?? "";
+  return row.text === words.text.trim() && negative.trim() === (words.negative ?? "").trim();
+}
+
+export function unsaved(line: Line): boolean {
+  return !sameWords(line, asSaved(line));
+}
+
 export function saysNeedsFailsWhen(line: Line): boolean {
   return line.tried === true && needsFailsWhen(line);
 }
@@ -167,6 +255,18 @@ export function placedFirst(
 export function withOpened(lines: readonly Line[], line: Line): readonly Line[] {
   const at = line.after === null ? -1 : lines.findIndex((each) => each.after === line.after);
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
+}
+
+export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {
+  const gone = lines.find((each) => each.key === key);
+  if (gone === undefined) return lines;
+  return lines
+    .filter((each) => each.key !== key)
+    .map((each) => {
+      if (each.after === key) return { ...each, after: gone.after, parent: gone.parent };
+      if (each.parent !== key) return each;
+      return { ...each, after: each.after ?? gone.after, parent: gone.parent };
+    });
 }
 
 export function underAddress(
@@ -292,6 +392,25 @@ export function createRequest(
   }
 }
 
+export function editLineRequest(
+  issueKey: string,
+  stored: StoredNode,
+  line: Line
+): WriteRequest | undefined {
+  if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, line.text);
+  if (stored.revision === undefined) return undefined;
+  const node = { node: nodeAddress(stored), revision: stored.revision };
+  const text = asSent(line.text);
+  const negative = asSent(line.negative);
+  const texts: NodeOperation[] =
+    text === asSent(line.savedText) ? [] : [{ ...node, op: "text", text }];
+  const fields: NodeOperation[] =
+    negative === asSent(line.savedNegative)
+      ? []
+      : [{ ...node, fields: { negative_control: negative }, op: "set" }];
+  return nodeOperationsRequest(issueKey, [...texts, ...fields]);
+}
+
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
   const id = encodeURIComponent(stored.id);
   if (stored.kind === "comment") {
@@ -315,15 +434,17 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (typeof address !== "string") return undefined;
   const found = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u.exec(address);
   if (found === null) return undefined;
-  return { id: found[2] ?? "", kind: found[1] as "requirement" | "check" };
+  const revision: unknown = nodes[0]?.revision;
+  return {
+    id: found[2] ?? "",
+    kind: found[1] as "requirement" | "check",
+    ...(typeof revision === "string" ? { revision } : {}),
+  };
 }
 
-const STORE_PREFIX = "dispatch.tree-lines.v1.";
-
-export function readLines(issueKey: string): readonly Line[] {
+export function linesOfKept(raw: string | null): readonly Line[] {
+  if (raw === null) return [];
   try {
-    const raw = window.localStorage.getItem(`${STORE_PREFIX}${issueKey}`);
-    if (raw === null) return [];
     const held: unknown = JSON.parse(raw);
     return Array.isArray(held) ? (held as Line[]).filter((line) => isLineKey(line.key)) : [];
   } catch {
@@ -331,9 +452,23 @@ export function readLines(issueKey: string): readonly Line[] {
   }
 }
 
-export function keepLines(issueKey: string, lines: readonly Line[]): void {
+export function readLines(login: string | undefined, issueKey: string): readonly Line[] {
+  if (login === undefined) return [];
   try {
-    const key = `${STORE_PREFIX}${issueKey}`;
+    return linesOfKept(window.localStorage.getItem(keptLinesEntry(login, issueKey)));
+  } catch {
+    return [];
+  }
+}
+
+export function keepLines(
+  login: string | undefined,
+  issueKey: string,
+  lines: readonly Line[]
+): void {
+  if (login === undefined) return;
+  try {
+    const key = keptLinesEntry(login, issueKey);
     if (lines.length === 0) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify(lines));
   } catch {

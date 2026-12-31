@@ -20,6 +20,7 @@ import type {
   NodeOperationResult,
   NodeOperationsAnswer,
 } from "./conversation-wire";
+import { keptLinesEntry } from "./kept-lines";
 import {
   AGENT,
   answered,
@@ -169,6 +170,54 @@ async function withTree(
     get.mockRestore();
     send.mockRestore();
   }
+}
+
+for (const kept of [undefined, "Words from before."]) {
+  test(`with the signed-in person known only after the tree is read, the row to write in opens then ${kept === undefined ? "and keeps what is typed" : "with the words kept in the browser"}`, async () => {
+    if (kept !== undefined) {
+      const line = { after: null, key: "line:kept", kind: "post", parent: null, text: kept };
+      window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify([line]));
+    }
+    answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const known = Promise.withResolvers<void>();
+    const who = spyOn(api, "whoAmI").mockImplementation(async () => {
+      await known.promise;
+      return { event_head: "0", kind: "user", login: "alice" } as never;
+    });
+    const get = spyOn(api, "get").mockImplementation((async () => conversationPage([])) as never);
+    const user = userEvent.setup();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <ConversationTreeTab isClosed={false} issueKey={KEY} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    );
+    const fieldNow = () =>
+      view.container.querySelector<HTMLTextAreaElement>("[data-tree-line] textarea");
+    try {
+      await act(() => Bun.sleep(50));
+      const early = fieldNow();
+      if (early !== null) await user.type(early, "Typed early.");
+      known.resolve();
+      await waitFor(() => expect(who).toHaveBeenCalled());
+      await act(() => Bun.sleep(50));
+      const field = fieldNow();
+      expect(field?.value, "the open field lost its words").toBe(
+        early === null ? (kept ?? "") : "Typed early."
+      );
+      if (field === null) throw new Error("no row to write in opened");
+      expect(document.activeElement).toBe(field);
+      await user.type(field, " And more.");
+      await act(() => Bun.sleep(50));
+      expect(fieldNow()?.value.trim()).toBe(`${kept ?? ""} And more.`.trim());
+    } finally {
+      view.unmount();
+      get.mockRestore();
+      who.mockRestore();
+    }
+  });
 }
 
 const stateOf = (row: HTMLElement) =>
