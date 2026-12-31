@@ -7,6 +7,7 @@
     "capture-read": false,
     "catchup-answer": false,
     "catchup-store": true,
+    "connection-cut": false,
     "consumer-age": false,
     "consumer-drill": false,
     "daemon": false,

@@ -59,7 +59,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 		t.Helper()
 		req.UserNkey = userKey
 		req.Received = now
-		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
 		for _, subject := range denied {
 			require.Contains(t, []string(user.Pub.Deny), subject)

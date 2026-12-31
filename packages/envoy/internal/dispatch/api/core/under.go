@@ -197,7 +197,9 @@ func resolveUnder(ctx context.Context, q store.Queryer, reader model.Actor, issu
 	case named != issue:
 		return nil, nil
 	}
+	stop := AuthTimeOf(ctx).Span()
 	node, found, err := refs.Node(ctx, q, reader, kind, id, true)
+	stop()
 	if err != nil || !found {
 		return nil, err
 	}

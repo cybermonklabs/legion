@@ -34,8 +34,8 @@ const (
 	StoreAccount          = "STORE"
 )
 
-// SystemAccount is nats-server's system account, which no step declares: the hold's census user
-// sits in it at every step.
+// SystemAccount is nats-server's system account, which no step declares: the hold's census user and
+// the connection-cut login sit in it at every step.
 const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
