@@ -1323,7 +1323,11 @@ export function ProofDocument({
     if (admission !== undefined && !newerContent) return "closed";
     if (editorHandle === undefined || refusing) return "coming back";
     if (editorAccess(page, isClosed, schemaReadOnly) === "edit") return "there";
-    const boxIsBack = openBlockAsks.some((ask) => ask.block_id === heldKeys?.question);
+    const question = heldKeys?.question;
+    const boxIsBack =
+      question === undefined
+        ? anchoredThread !== undefined
+        : openBlockAsks.some((ask) => ask.block_id === question);
     return boxIsBack ? "there" : "closed";
   })();
 

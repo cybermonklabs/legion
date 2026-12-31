@@ -84,10 +84,14 @@ async function buildsRead(): Promise<void> {
 async function drawnDocument(
   shown: Pick<
     NonNullable<Parameters<typeof renderProofDocument>[0]>,
-    "queryClient" | "surface"
+    "anchoredThread" | "queryClient" | "surface"
   > = {}
 ) {
   const fake = fakeDocumentRuntime({ editableText: true, text: "Some text." });
+  const { createEditor } = fake.runtime;
+  // The fake's view has no schema from which a thread's block could be drawn.
+  fake.runtime.createEditor = (root, options) =>
+    createEditor(root, { ...options, anchoredBlock: undefined });
   const drawn = renderProofDocument({ fake, ...shown });
   await drawn.sync();
   await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
@@ -258,6 +262,24 @@ for (const { name, state, words } of [
     expect(line().textContent).toBe(words);
   });
 }
+
+test("a comment's thread in a reading pane that is built again waits for a click into its reply box", async () => {
+  const { fake, root } = await drawnDocument({
+    anchoredThread: { blockId: "b-1", children: null, markId: null },
+    surface: "pane",
+  });
+  const box = root.appendChild(document.createElement("textarea"));
+  act(() => box.focus());
+  press("a");
+  await act(async () => fake.refuse());
+  act(() => box.remove());
+  press("a");
+  expect(line().textContent).toBe(COMING);
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+  expect(line().textContent).toBe(THERE);
+});
 
 test("while the server's answer to a refused edit is out the line says that the text is coming back", async () => {
   const { fake } = await documentWithCursor();
