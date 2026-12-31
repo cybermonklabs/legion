@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -179,6 +180,42 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	clk.AwaitArmedAt(t, "the idle wait once the storage is trusted again", worker.fillAfter)
 	stop()
 	<-waited
+}
+
+func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.settle()
+	stored := func() (count int) {
+		t.Helper()
+		if err := w.pools[0].QueryRow(w.ctx, `select count from backlink_counts where target_id = $1`, w.ids.bare).Scan(&count); err != nil {
+			t.Fatalf("read the stored count: %v", err)
+		}
+		return count
+	}
+	before := stored()
+	clk := clocktest.New(time.Now())
+	idleUntil := clk.Now().Add(time.Hour)
+	worker := &KeptCounts{Pool: w.pools[0], Clock: clk, fillAfter: idleUntil}
+	wake := hubtest.Wakes(t, w.database, KeptCountsChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	running, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		worker.Run(running, wake)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the worker to return", stopped)
+	})
+	clk.AwaitArmedAt(t, "the idle worker's wait", idleUntil)
+
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'ask', $2, 'mentions')`, w.ids.comment, w.ids.bare)
+	testwait.Until(t, "the worker to count the ask's new link", func() (int, bool) {
+		count := stored()
+		return count, count == before+1
+	})
 }
 
 // keptUnitGuard is the deadline the test gives a unit it holds, and a wait of its own on what the

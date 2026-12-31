@@ -476,7 +476,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
       <QueryError
         error={map.error}
         message="Could not refresh the map. Showing the last loaded map."
-        onRetry={() => void map.refetch()}
+        onRetry={() => map.refetch()}
         retrying={map.isFetching}
       />
     );
@@ -494,7 +494,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
         <QueryError
           error={refusal}
           message="Could not load the map."
-          onRetry={() => void map.refetch()}
+          onRetry={() => map.refetch()}
           retrying={map.isFetching}
         />
       </MapRegion>
