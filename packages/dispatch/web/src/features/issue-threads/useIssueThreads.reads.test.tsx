@@ -71,6 +71,7 @@ import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { PanelShown } from "../shell/KeptPanel";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { landOnPageMain } from "../shell/roving";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
@@ -3598,9 +3599,11 @@ async function drawKeyedThreads(
     >
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <PanelShown value={shown}>
-            <KeyedThreads editLabels={editLabels} setPriority={setPriority} />
-          </PanelShown>
+          <main tabIndex={-1}>
+            <PanelShown value={shown}>
+              <KeyedThreads editLabels={editLabels} setPriority={setPriority} />
+            </PanelShown>
+          </main>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -4013,6 +4016,44 @@ test("with the focus in the list, the open question's own keys act on it", async
     expect(screen.queryByRole("dialog")).toBeNull();
     await page.user.keyboard("n");
     expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+async function drawFromPageMain(width: number) {
+  const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 6)], record: "ask-1" });
+  await screen.findByRole("textbox", { name: "Your answer" });
+  act(() => landOnPageMain(document.querySelector("main")));
+  expect(page.focused()).toBe("MAIN");
+  return page;
+}
+
+test("Enter goes to the open question's answer box from the page's main part, where a link lands", async () => {
+  const page = await drawFromPageMain(1_440);
+  try {
+    await page.user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Your answer" }));
+  } finally {
+    page.restore();
+  }
+});
+
+test("the open question's own keys act from the page's main part", async () => {
+  const page = await drawFromPageMain(1_440);
+  try {
+    await page.user.keyboard("n");
+    expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("in the single-item layout, Escape goes back to the list from the page's main part", async () => {
+  const page = await drawFromPageMain(700);
+  try {
+    await page.user.keyboard("{Escape}");
+    expect(page.opened()).toEqual(openThread());
   } finally {
     page.restore();
   }
