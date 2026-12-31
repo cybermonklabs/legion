@@ -570,19 +570,6 @@ func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, other
 					r.stopHeld(ctx, m, token, run.heldRefused)
 				}
 			}
-			if round := m.View().UpdateRound; round != "" {
-				if err := m.Handle(ctx, supervise.PodUpdateEnded{Claim: token, Round: round}); err != nil {
-					r.log.Warn("project release: take a claim of a Sandbox it leaves out of its update round",
-						"release", run.id, "claim", token, "round", round, "error", err)
-					add(unendedRound(token, round, err.Error()))
-				}
-			} else if holds {
-				if sentence := r.storedRound(ctx, token, run.heldRefused); sentence != "" {
-					r.log.Warn("project release: the store holds a claim of a Sandbox it leaves in an update round its machine holds it in none of",
-						"release", run.id, "claim", token, "detail", sentence)
-					add(sentence)
-				}
-			}
 		}()
 	}
 	for _, token := range held {
