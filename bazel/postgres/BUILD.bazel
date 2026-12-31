@@ -167,7 +167,7 @@ postgres_server(
         "-c",
         "max_wal_size=1GB",
     ],
-    medium_shm_mib = 1536,
+    medium_shm_mib = 512,
     visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
