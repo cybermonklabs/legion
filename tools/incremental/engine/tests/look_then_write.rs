@@ -145,8 +145,8 @@ fn written_in_one_turn(units: &[&str], asks: &Question, read: &str, skip: usize)
     let run = |name: &str| {
         let out = format!("out/{name}");
         scratch.write(&out, &scratch.read(read));
-        left.set(left.get() - 1);
-        if left.get() == 0 {
+        // The last unit of the first run arms the write. A unit that runs again at the next run, as it has to, arms nothing.
+        if left.replace(left.get().saturating_sub(1)) == 1 {
             arm(&scratch, read, b"two", skip);
         }
         with_path(done(name, vec![Asked::Alone(asks.clone())]), "text", &out)
