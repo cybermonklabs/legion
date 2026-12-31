@@ -131,6 +131,7 @@ type composedOutside struct {
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
 	launchFailure    *composedLaunchFailure
+	homePods         func(*composedWorkerRuntime, *store.Store) runtime.Runtime
 	origin           string
 }
 
@@ -312,6 +313,9 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				rt, err := fakeRuntime(workers, f.streams[r]).runtime(ctx, listener, address, apps, roles, repository, st, cached, proactive)
 				if err == nil && r == home && f.launchFailure != nil {
 					return composedFailureRuntime{composedWorkerRuntime: workers, failure: f.launchFailure}, nil
+				}
+				if err == nil && r == home && f.homePods != nil {
+					return f.homePods(workers, st), nil
 				}
 				return rt, err
 			}

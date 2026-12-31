@@ -31,7 +31,7 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge` and `upgrade`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `pod-plan-to-close` and `upgrade`.
 The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
@@ -50,6 +50,9 @@ The launch must wait with its event settled and no process, then start once at t
 `review-pass-first` checks that an authored failure returns work to the implementer even after a GitHub approval.
 `review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
+`pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
+A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.
+Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.
 `upgrade` runs alone.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
 All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.
