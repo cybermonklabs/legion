@@ -877,8 +877,8 @@ func TestANewStartOfTheProgramIsANewConversation(t *testing.T) {
 	l.load(said("m1", "Loaded."))
 	v.stop()
 	after := watch(t, source).replay()
-	if before.Conversation.ID == after.Conversation.ID {
-		t.Error("the page is not told that these are the lines of a new start")
+	if before.Conversation.ID != "reset:log-1" || after.Conversation.ID != "reset:log-2" {
+		t.Errorf("the conversations are %q and %q, want a name for each start that says that earlier rows can be missing", before.Conversation.ID, after.Conversation.ID)
 	}
 	if after.Conversation.Seq <= before.Conversation.Seq {
 		t.Errorf("the new conversation has sequence %d after %d", after.Conversation.Seq, before.Conversation.Seq)
