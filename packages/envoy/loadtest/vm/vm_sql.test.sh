@@ -98,7 +98,8 @@ readonly probe_any="nosuch' or datname = '$plain"
 readonly probe_escape="nosuch\\'' or datname = '$plain"
 readonly percent='vm_sql_pct%41'
 readonly percent_decoded=vm_sql_pctA
-readonly names=("$plain" "$quote" "$dquote" "$backslash" "$escaped" "$renamed" "$created" "$copied" "$probe_any" "$percent" "$percent_decoded")
+readonly role_db=$'vm_sql d/?#@%41 \xc3\xa9'
+readonly names=("$plain" "$quote" "$dquote" "$backslash" "$escaped" "$renamed" "$created" "$copied" "$probe_any" "$percent" "$percent_decoded" "$role_db")
 readonly utf8=$'\xc3\xa9'
 
 mark=$failures
@@ -115,16 +116,24 @@ passed "$mark" "pg_url_tail writes each byte of a UTF-8 database name under a UT
 readonly role='vm_sql u@'
 readonly role_password=$'p@ss/w:rd?#[]%41 it\'s "q" a\\b'
 admin_psql -v "role=$role" -v "password=$role_password" -f - <<<"set client_min_messages = warning; drop role if exists :\"role\"; create role :\"role\" login password :'password'"
-jq --arg user "$role" --arg password "$role_password" '.cloudsql.user = $user | .cloudsql.password = $password' "$CONFIG" >"$tmp/role.json"
+drop_db "$role_db"
+make_db "$role_db"
+jq --arg user "$role" --arg password "$role_password" --arg database "$role_db" --arg port "$pg_port" \
+  '.cloudsql.user = $user | .cloudsql.password = $password | .cloudsql.database = $database | .ports.proxy = $port' "$CONFIG" >"$tmp/role.json"
 CONFIG=$tmp/role.json
 cfg_load
 
 mark=$failures
-got=$(psql_at postgres 'select current_user' 2>&1) || true
-[ "$got" = "$role" ] || fail "psql_at as the user '$role' connected as [${got//$'\n'/ }], want '$role'"
-got=$(psql "$(pg_url postgres)" -X -w -qAt -c 'select current_user' 2>&1) || true
-[ "$got" = "$role" ] || fail "the URL of pg_url for the user '$role' connected as [${got//$'\n'/ }], want '$role'"
-passed "$mark" "psql_at and pg_url connect as the user they name, with the password they name"
+readonly role_want="$role_db|$role" role_query="select current_database() || '|' || current_user"
+got=$(psql_at "$role_db" "$role_query" 2>&1) || true
+[ "$got" = "$role_want" ] || fail "psql_at '$role_db' as the user '$role' read [${got//$'\n'/ }], want [$role_want]"
+got=$(PGPASSWORD="" PGPASSFILE=/dev/null psql "$(pg_url "$role_db")" -X -w -qAt -c "$role_query" 2>&1) || true
+[ "$got" = "$role_want" ] || fail "the URL of pg_url '$role_db' for the user '$role' read [${got//$'\n'/ }], want [$role_want]"
+env_url=$(container_env dispatch 2>/dev/null | sed -n 's/^DATABASE_URL=//p')
+got=$(PGPASSWORD="" PGPASSFILE=/dev/null psql "${env_url/@127.0.0.1:/@$pg_host:}" -X -w -qAt -c "$role_query" 2>&1) || true
+[ "$got" = "$role_want" ] ||
+  fail "the DATABASE_URL of container_env dispatch, for the user '$role' and the database '$role_db', read [${got//$'\n'/ }], want [$role_want]"
+passed "$mark" "psql_at, pg_url and the DATABASE_URL of the Dispatch container connect as the user they name, with its password, to the database they name"
 
 mark=$failures
 got=$(export PGPASSWORD=vm_sql_not_the_password && psql_at postgres 'select current_user' 2>&1) || true
