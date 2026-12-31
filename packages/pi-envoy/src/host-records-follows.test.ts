@@ -427,6 +427,66 @@ describe("a topic that a role left and a subagent follows", () => {
   );
 });
 
+test(
+  "a topic post that a subagent still saves goes back, also when that subagent loaded the plugin again",
+  inRow(async () => {
+    const topic = "notifications.team.alpha";
+    const label = "loaded-again";
+    const { ChildRefusedError }: typeof import("./ended-subagent-mail") = await import(
+      `./ended-subagent-mail.ts?${label}`
+    );
+    const host = await bootRecordedHost(label, new ConfirmedJournal());
+    const relay = resolveSubagentTopicRelay(
+      `/sessions/${RECORDED_SESSION}/Scout.jsonl`,
+      "ses_child"
+    );
+    if (relay === undefined) throw new Error("the session has no relay for its subagents");
+    let isSaving = true;
+    await relay.subscribe(
+      {
+        topics: new Map(),
+        open: () => true,
+        deliver: async () => {
+          if (isSaving) throw new ChildRefusedError("at-work");
+        },
+      },
+      [topic]
+    );
+    const post = async (delivered: number) => {
+      const inbox = host.relay(1, sessionMail("saving", { topic }), {
+        delivered,
+        subject: topic,
+        storedAt: Date.now(),
+      });
+      await settlement(host, inbox);
+      return host.settled(inbox);
+    };
+    expect(await post(1)).toEqual(["nak"]);
+    isSaving = false;
+    expect(await post(2)).toEqual(["done"]);
+  })
+);
+
+test(
+  "an empty topic in a subscribe is refused by name, and the session still gets its mail",
+  inRow(async () => {
+    const topic = "notifications.team.alpha";
+    const history = shownByEarlierBuild(sessionMail("history"), Date.now() - 2 * HOUR);
+    const host = await bootRecordedHost("empty-topic", new ConfirmedJournal(history));
+    const [answer] = (await host.follow(["", topic])).content;
+    expect(answer?.text).toContain('Envoy refused the empty topic ""');
+    expect([host.listed(topic), host.listed("")]).toEqual([true, false]);
+
+    const inbox = host.relay(1, sessionMail("after", { topic }), {
+      subject: topic,
+      storedAt: Date.now() + 1_000,
+    });
+    await settlement(host, inbox);
+    expect(host.settled(inbox)).toEqual(["done"]);
+    expect(host.shown("words after")).toHaveLength(1);
+  })
+);
+
 describe("a change of what is followed while the records do not answer", () => {
   const TOPIC = "notifications.team.alpha";
   const CHANGES = ["envoy_subscribe", "envoy_unsubscribe"] as const;
@@ -546,6 +606,67 @@ describe("a change of what is followed while the records do not answer", () => {
         expect(answers).toEqual([NOT_SAVED]);
         expect(host.listed(TOPIC)).toBe(!followed);
       })()
+  );
+
+  test.each([
+    { who: "session", second: "envoy_subscribe" },
+    { who: "task subagent", second: "envoy_unsubscribe" },
+  ] as const)(
+    "a Stop ends the wait of $second of a $who for the change before it, and nothing changes",
+    async ({ who, second }) =>
+      await inRow(async () => {
+        const { host, answers, change, untilHeld } = await duringAnOutage(
+          `unsaved-turn-${who.length}`,
+          { who, followed: false }
+        );
+        void change("envoy_subscribe");
+        await untilHeld();
+        const stop = new AbortController();
+        void change(second, stop.signal);
+        await settle();
+        expect(answers).toEqual([]);
+
+        stop.abort();
+        await settle();
+        expect(answers).toEqual([expect.objectContaining({ isError: true })]);
+        passFollowLimit();
+        await settle();
+        expect(answers.slice(1)).toEqual([NOT_SAVED]);
+        expect(host.listed(TOPIC)).toBe(true);
+      })()
+  );
+
+  test(
+    "a follow of a task subagent that the listener refuses waits for one limit only",
+    inRow(async () => {
+      let refuses = false;
+      const { answers, change, untilHeld } = await duringAnOutage("unsaved-refused", {
+        who: "task subagent",
+        followed: false,
+        refusesRegistrations: () => refuses,
+      });
+      refuses = true;
+      void change("envoy_subscribe");
+      await untilHeld();
+      expect(answers).toEqual([]);
+
+      passFollowLimit();
+      await settle();
+      expect(answers).toEqual([expect.objectContaining({ isError: true })]);
+    })
+  );
+
+  test(
+    "a change in a session whose records never opened is told as not saved",
+    inRow(async () => {
+      const journal = new ConfirmedJournal(
+        shownByEarlierBuild(sessionMail("history"), Date.now() - 2 * HOUR)
+      );
+      journal.failReads(() => true);
+      const host = await bootRecordedHost("records-shut", journal);
+      expect(await host.follow(TOPIC)).toEqual(NOT_SAVED);
+      expect(await host.unfollow(TOPIC)).toEqual(NOT_SAVED);
+    })
   );
 
   test.each([

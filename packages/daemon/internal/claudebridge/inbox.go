@@ -21,6 +21,8 @@ const InboxVariable = "LEGION_CLAUDE_INBOX"
 
 const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 
+// InboxDelivery is one line that brings mail.
+// NotSaid says that its sender reads the code not_said. Without it, a message that Claude Code left without a word stays open.
 type InboxDelivery struct {
 	ID        string            `json:"id"`
 	Content   string            `json:"content"`
@@ -29,6 +31,7 @@ type InboxDelivery struct {
 	Carried   string            `json:"carried,omitempty"`
 	InputUUID string            `json:"inputUuid,omitempty"`
 	Repeats   string            `json:"repeats,omitempty"`
+	NotSaid   bool              `json:"notSaid,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -286,7 +289,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && d.InputUUID != "" && !canonicalUUID(d.InputUUID):
 				refusal = "an inbox delivery's inputUuid is not a lowercase, hyphenated UUID"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, repeats: d.Repeats, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer, correlated: correlated != nil, place: correlated}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, repeats: d.Repeats, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer, correlated: correlated != nil, place: correlated, notSaid: correlated != nil && d.NotSaid}}
 			case d.Kind == "capabilities" && d.ID == "":
 				refusal = "an inbox capabilities line has no id"
 			case d.Kind == "capabilities":

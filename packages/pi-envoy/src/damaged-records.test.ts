@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { HostRecord } from "@legion/envoy-client/host/records";
+import type { HostRecord, RecordView } from "@legion/envoy-client/host/records";
 import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { until } from "@legion/test-fixtures/wait";
@@ -61,6 +61,36 @@ test.each([
     expect(damaged.rows).toHaveLength(journal.rows.length);
   }
 );
+
+test("of two records that each are saved only where nobody has, one is saved, also before the first is on disk", async () => {
+  const journal = new ConfirmedJournal();
+  const binding = { sessionId: journal.sessionId, journalId: journal.journalId };
+  const store = storeOver(journal);
+  const starts = ({ records }: RecordView) =>
+    records.flatMap(({ record }) => (record?.id.startsWith("start") ? [record.id] : []));
+  const answers = await Promise.all(
+    ["start-1", "start-2"].map((id) =>
+      store.appendIf(
+        binding,
+        [
+          {
+            format: 1,
+            required: true,
+            ...binding,
+            id,
+            recordedAt: 1,
+            kind: "relay-position",
+            payload: { consumer: id, sequence: 1 },
+          },
+        ],
+        (view) => starts(view).length === 0
+      )
+    )
+  );
+  expect(answers.map(({ kind }) => kind)).toEqual(["committed", "refused"]);
+  const saved = await store.read(binding);
+  expect(saved.kind === "found" && starts(saved.value)).toEqual(["start-1"]);
+});
 
 test("a card that Oh My Pi drops during its save does not count as saved, though a later line is still the last", async () => {
   const journal = new ConfirmedJournal();

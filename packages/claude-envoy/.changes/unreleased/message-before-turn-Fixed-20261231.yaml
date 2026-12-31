@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In a Claude Code terminal, a message that arrives after a person presses Enter, and before the turn
+  starts, is no longer lost when the person presses Escape before the model answers. The plugin counted
+  such a message as read after a quarter of a second, and the Escape then took it out of the
+  conversation together with the typed prompt.
+time: 2026-12-31T09:00:00Z
+custom:
+  Issue: INFRA-8612

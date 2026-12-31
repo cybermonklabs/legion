@@ -1,20 +1,16 @@
 import { expect, jest, test } from "bun:test"
-import { IDEMPOTENCY_KEY_HEADER, legacyAgentSubject } from "@legion/contracts"
+import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import {
-  DIRECT_POST,
-  type DirectReplyStandIn,
-  directReplyStandIn,
-} from "@legion/envoy-client/test/direct-reply-stand-in"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import type { DeliveryRecords } from "../src/claude-record-delivery"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
-import type { OpenHostRecords } from "../src/envoy-channel-server"
-import { ANSWER, SESSION, useAnsweringSessions } from "./answering-session"
+import { ANSWER, heldResponses, SESSION, useAnsweringSessions } from "./answering-session"
 import { FakeNats, noInterest, recordingClient } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, pass, passThrough, passUntil, start } = useAnsweringSessions()
+const { machineOf, machineThatOpens, machineWithHeldSave, pass, passThrough, passUntil, start } =
+  useAnsweringSessions()
 
 const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
   personPostFrame({
@@ -85,23 +81,10 @@ class StoredMail extends FakeNats {
   }
 }
 
-type Opening = ReturnType<OpenHostRecords>
-
-async function codexThatOpens(around: (open: () => Opening) => Opening) {
-  const machine = await machineOf("Codex")
-  const { hostRecords } = machine
-  if (hostRecords === undefined || !("open" in hostRecords)) {
-    throw new Error("a Codex session opens its own records")
-  }
-  const { file, open } = hostRecords
-  const watched: OpenHostRecords = (request) => around(() => open(request))
-  return { ...machine, hostRecords: { file, open: watched } }
-}
-
 async function relayedAtOnce(body: string) {
   const asked = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const machine = await codexThatOpens(async (open) => {
+  const machine = await machineThatOpens("Codex", async (open) => {
     asked.resolve()
     await release.promise
     return await open()
@@ -179,31 +162,8 @@ test("a Codex session whose follows cannot be read opens no relay, and shows eac
   ])
 })
 
-async function codexWithHeldSave(held: "completion" | "owed", { thenSilent = false } = {}) {
-  const order: string[] = []
-  const release = Promise.withResolvers<void>()
-  const machine = await codexThatOpens(async (open) => {
-    const opened = await open()
-    if (opened.kind !== "found" || order.length > 0) return opened
-    const { records, view } = opened.value
-    const append: DeliveryRecords["append"] = async (address, batch) => {
-      if (!batch.some(({ kind }) => kind === held)) {
-        if (thenSilent && order.length > 0) return await new Promise<never>(() => undefined)
-        return await records.append(address, batch)
-      }
-      order.push("the save began")
-      await release.promise
-      const saved = await records.append(address, batch)
-      order.push(saved.kind)
-      return saved
-    }
-    return { kind: "found", value: { records: { ...records, append }, view } }
-  })
-  return { machine, order, release: release.resolve }
-}
-
 test("a stop of a Codex session waits for an answer whose save is not done, posts it and records it", async () => {
-  const { machine, order, release } = await codexWithHeldSave("owed")
+  const { machine, order, release } = await machineWithHeldSave("Codex", "owed")
   const standIn = directReplyStandIn(() => "stored", "/compact")
   const session = await start(machine, standIn)
   session.relay(post("/compact"))
@@ -223,7 +183,9 @@ test("a stop of a Codex session waits for an answer whose save is not done, post
 })
 
 test("a stop of a Codex session posts an answer whose save does not come in time, and the next session sends the same one", async () => {
-  const { machine, order, release } = await codexWithHeldSave("owed", { thenSilent: true })
+  const { machine, order, release } = await machineWithHeldSave("Codex", "owed", {
+    thenSilent: true,
+  })
   const standIn = directReplyStandIn(() => "stored", "/compact")
   const posts = heldResponses(standIn, REPLIES_PATH)
   posts.release()
@@ -249,7 +211,7 @@ test("a stop of a Codex session posts an answer whose save does not come in time
 })
 
 test("a stop of a Codex session waits for the record of a command that its router just refused", async () => {
-  const { machine, order, release } = await codexWithHeldSave("completion")
+  const { machine, order, release } = await machineWithHeldSave("Codex", "completion")
   const standIn = directReplyStandIn(() => "stored", "/compact")
   const nats = new FakeNats()
   const session = await start(machine, standIn, { nats })
@@ -268,20 +230,6 @@ test("a stop of a Codex session waits for the record of a command that its route
   expect(order).toEqual(["the save began", "committed", "stopped"])
   expect(await machine.completions()).toEqual(["answered-command"])
 })
-
-function heldResponses(standIn: DirectReplyStandIn, path: string) {
-  const release = Promise.withResolvers<void>()
-  const keys: (string | null)[] = []
-  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    const response = await standIn.fetchImpl(input, init)
-    if (new URL(input instanceof Request ? input.url : input).pathname.endsWith(path)) {
-      keys.push(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER))
-      await release.promise
-    }
-    return response
-  }) as typeof fetch
-  return { keys, release: release.resolve, standIn: { ...standIn, fetchImpl } }
-}
 
 const REPLIES_PATH = "/direct-replies"
 const throughTheLock = { each: () => jest.advanceTimersByTime(5) }
@@ -365,11 +313,16 @@ for (const { answer, body, mode, recorded } of [
 }
 
 test.each([
-  ["before", ["answered-side-question"]],
-  ["after", ["passed-over", "answered-side-question"]],
+  ["before", "stays hidden", ["answered-side-question"], []],
+  [
+    "after",
+    "shows once as a possible repeat",
+    ["conversation", "answered-side-question"],
+    [{ as: "turn", text: expect.stringContaining(MAY_BE_A_REPEAT) }],
+  ],
 ] as const)(
-  "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded",
-  async (order, recorded) => {
+  "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded, and the question %s",
+  async (order, _, recorded, shown) => {
     const raw = post("what blocks it?", "btw")
     const machine = await machineOf("Codex")
     const standIn = directReplyStandIn(() => "stored")
@@ -395,6 +348,7 @@ test.each([
     if (order === "after") await answered()
     expect(standIn.tries).toEqual([expect.objectContaining({ body: ANSWER })])
     expect(next.asked()).toBe(0)
+    expect(next.shown).toEqual([...shown])
     expect(await machine.completions()).toEqual([...recorded])
   },
 )

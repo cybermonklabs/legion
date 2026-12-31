@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A session that a person goes back to in Codex, also in a new process, no longer shows a notice from
+  before it was left. One of them could say to remove a damaged record file that is whole again. A
+  notice that is still true comes again.
+time: 2026-12-31T05:20:00Z
+custom:
+  Issue: INFRA-8612

@@ -231,6 +231,12 @@ function ownerAndName(repo: string): [string, string] {
   return [owner, name];
 }
 
+export interface UnsubscribeRequest {
+  readonly event_id: string;
+  readonly topics: readonly string[];
+  readonly requested_at: string;
+}
+
 export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
@@ -554,11 +560,15 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
+export function answeredByOlderBuild(error: unknown): boolean {
+  return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
 export function refusedForGood(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
+    !answeredByOlderBuild(error) &&
     error.status !== 401 &&
     !outage(error.status)
   );
@@ -2977,6 +2987,25 @@ export class DispatchClient {
     return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
   }
 
+  async unsubscribeRequests(
+    sessionID: string,
+    page: { readonly limit: number; readonly offset: number }
+  ): Promise<readonly UnsubscribeRequest[]> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests"];
+    const { items } = await this.#json<{ readonly items: readonly UnsubscribeRequest[] | null }>(
+      "GET",
+      path,
+      undefined,
+      page
+    );
+    return items ?? [];
+  }
+
+  async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
+    await this.#json("PUT", path, { actor: { kind: "session", id: sessionID } });
+  }
+
   async writePersonWait(
     issue: string,
     id: string,
@@ -3065,16 +3094,7 @@ export class DispatchClient {
               signal
             );
     } catch (error) {
-      if (
-        receiptId === undefined &&
-        (error instanceof DispatchNoRouteError ||
-          isNoRoute(error) ||
-          (error instanceof DispatchServiceError &&
-            error.fromDispatch &&
-            error.status === 404 &&
-            error.code === "NO_ROUTE" &&
-            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
-      ) {
+      if (receiptId === undefined && answeredByOlderBuild(error)) {
         throw new Error(
           "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
         );
@@ -3581,7 +3601,7 @@ export class DispatchClient {
     path: readonly string[],
     refuse: (route: string) => DispatchServiceError
   ): unknown {
-    if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) return error;
+    if (!answeredByOlderBuild(error)) return error;
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 

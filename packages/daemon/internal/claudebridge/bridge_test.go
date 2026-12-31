@@ -35,6 +35,8 @@ const fakeClaudeGateEnv = "FAKE_CLAUDE_GATE"
 
 const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 
+const fakeClaudeCancelEnv = "FAKE_CLAUDE_CANCEL"
+
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool
@@ -116,7 +118,13 @@ func fakeClaude() int {
 	fmt.Fprintf(record, "bridge-session %s\n", os.Getenv("LEGION_CLAUDE_BRIDGE_SESSION"))
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
 	out := json.NewEncoder(os.Stdout)
-	emit := func(v any) { _ = out.Encode(v) }
+	cancels := os.Getenv(fakeClaudeCancelEnv)
+	emit := func(v any) {
+		if line, isMap := v.(map[string]any); isMap && line["subtype"] == "init" && cancels != "" {
+			line["capabilities"] = []string{"interrupt_receipt_v1", "interrupt_cancel_queued_v1"}
+		}
+		_ = out.Encode(v)
+	}
 	released := func(name string) {
 		path := filepath.Join(filepath.Dir(os.Getenv("FAKE_CLAUDE_RECORD")), name)
 		for os.Remove(path) != nil {
@@ -261,6 +269,12 @@ func fakeClaude() int {
 				}
 			case "interrupt":
 				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], msg.RequestID)
+			case "cancel_async_message":
+				if cancels == "keeps" {
+					emit(map[string]any{"type": "control_response", "response": map[string]any{
+						"subtype": "success", "request_id": msg.RequestID,
+						"response": map[string]any{"cancelled": false, "message_uuid": msg.Request.Input}}})
+				}
 			default:
 				return 3
 			}
@@ -487,6 +501,7 @@ type fakeClaudeInput struct {
 	Message   json.RawMessage `json:"message"`
 	Request   struct {
 		Subtype string `json:"subtype"`
+		Input   string `json:"message_uuid"`
 	} `json:"request"`
 	Response struct {
 		Subtype   string `json:"subtype"`

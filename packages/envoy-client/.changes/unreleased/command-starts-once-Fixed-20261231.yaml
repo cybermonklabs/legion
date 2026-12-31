@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The look for an earlier start of a person's command and the save of the new one are one step of the
+  record store, so two processes on one conversation do not both run it.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-8612

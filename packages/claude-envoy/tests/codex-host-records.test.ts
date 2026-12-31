@@ -10,6 +10,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import * as fs from "node:fs/promises"
@@ -637,6 +638,31 @@ test.each(["the source is deleted", "the first row of the source is damaged"] as
   },
 )
 
+test("a first row that is put right in place, at its old length, counts at the next look", async () => {
+  const { home, open } = homes()
+  const binding = { sessionId: FORK, journalId: FORK }
+  const identity = mail(FORK, "the build is green")
+  const records = open(FORK)
+  const card = found(await records.prepareCard(identity, cardOf("the build is green")))
+  const root = writeRollout(home, { thread: OTHER, made: 1 })
+  root.append(...inputRows(card))
+  const source = writeRollout(home, {
+    thread: THREAD,
+    made: 2,
+    base: root.here(),
+    forkedFrom: OTHER,
+  })
+  source.append(...typedRows("a long story ".repeat(1_000)))
+  writeRollout(home, { thread: FORK, made: 3, base: source.here(), forkedFrom: THREAD })
+  const whole = readFileSync(source.path, "utf8")
+  writeFileSync(source.path, whole.replace(OTHER, `!${OTHER.slice(1)}`))
+  expect((await records.findRow(binding, identity)).kind).toBe("absent")
+
+  writeFileSync(source.path, whole)
+  utimesSync(source.path, new Date(), new Date(Date.now() + 5_000))
+  expect((await records.findRow(binding, identity)).kind).toBe("found")
+})
+
 test("while the session's record cannot be read, no answer comes from its rollouts alone", async () => {
   const { home, state, open } = homes()
   const records = open(THREAD)
@@ -1193,6 +1219,14 @@ const OLDER_DAMAGE: Readonly<
     },
     "unavailable",
   ],
+  "names a history that nothing can go on from": [
+    (path) => {
+      const mode = '"history_mode":"paginated"'
+      const damaged = '"history_base":{}'.padEnd(mode.length)
+      writeFileSync(path, readFileSync(path, "utf8").replace(mode, damaged))
+    },
+    "absent",
+  ],
 }
 
 test.each(Object.keys(OLDER_DAMAGE))(
@@ -1222,6 +1256,27 @@ test.each(Object.keys(OLDER_DAMAGE))(
     expect((await next.findRow(POD, newer)).kind).toBe(answer)
   },
 )
+
+test("a pod's session holds its mail where an older thread has lost a recorded row, though the history of its running thread is broken", async () => {
+  const site = homes()
+  const identity = mail(POD_SESSION, "the build is green")
+  const first = await openPod(site, THREAD)
+  const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+  const older = writeRollout(site.home, { thread: THREAD, made: 1 })
+  older.append(...inputRows(card))
+  await recordShown(first, identity)
+  const source = writeRollout(site.home, { thread: FORK, made: 2 })
+  source.append(...inputRows("asked before the fork"))
+  writeRollout(site.home, { thread: OTHER, made: 3, base: source.here(), forkedFrom: FORK })
+  writeFileSync(source.path, readFileSync(source.path, "utf8").replace("{", "x"))
+  const next = await openPod(site, OTHER)
+  const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+  expect((await next.findRow(POD, newer)).kind).toBe("absent")
+
+  const whole = readFileSync(older.path, "utf8")
+  writeFileSync(older.path, whole.slice(0, whole.indexOf("\n") + 1))
+  expect((await next.findRow(POD, newer)).kind).toBe("unavailable")
+})
 
 test("a pod's session holds its mail after a restart where the recorded rollout of its running thread is deleted", async () => {
   const site = homes()

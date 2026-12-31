@@ -8,14 +8,14 @@ import {
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
-import { type CredentialPendingRow, DispatchServiceError } from "../dispatch-http";
+import {
+  answeredByOlderBuild,
+  type CredentialPendingRow,
+  DispatchServiceError,
+} from "../dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
-import {
-  isNoAnswersRoute,
-  renderSessionAnswersList,
-  sessionAnswersWereLeftOut,
-} from "../session-answers";
+import { renderSessionAnswersList, sessionAnswersWereLeftOut } from "../session-answers";
 import { LEFT_OUT, leftOutAt, leftOutWords, type ReadTime, readTime } from "./as-of";
 import type { DispatchToolResult, ReadingContext, SessionContext } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
@@ -30,7 +30,7 @@ export async function answersCommand(
   const response = await dispatchClient()
     .sessionAnswers(sessionId, { commandOutcomes: true }, cut)
     .catch((error: unknown) => {
-      if (isNoAnswersRoute(error)) {
+      if (answeredByOlderBuild(error)) {
         throw new Error(
           `This Dispatch (${configUrl}) has no answers route yet: its build is older than the answers route.`
         );

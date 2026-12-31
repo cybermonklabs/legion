@@ -398,6 +398,35 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "an unsubscribe is reported to Dispatch once the listener took the topic out",
+    inRow(async () => {
+      const issueTopic = legacyDispatchIssueSubject("INFRA-9", ">");
+      const steps: string[] = [];
+      const session = await bootConsumer("consumer-removal-report", {
+        unsubscribe: () => {
+          steps.push("unfollowed");
+          return new Response("{}", { headers: { "Content-Type": "application/json" } });
+        },
+        dispatch: (url) => {
+          const report = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(url.pathname);
+          if (report === null) return undefined;
+          steps.push(`reported ${report[1]}`);
+          return new Response(null, { status: 204 });
+        },
+      });
+      await session.follow(issueTopic);
+      await settle();
+      session.relay(1, removal("INFRA-9", issueTopic));
+      await until(
+        "the report",
+        rowProbe(() => steps.some((step) => step.startsWith("reported")))
+      );
+      expect(steps).toEqual(["unfollowed", "reported dispatch-INFRA-9"]);
+      expect(session.registrations.at(-1)?.topics).not.toContain(issueTopic);
+    })
+  );
+
   for (const [name, answer, uncertain] of [
     ["bus outage", () => busOutageAnswer(503), true],
     ["server error", () => busOutageAnswer(500), false],
