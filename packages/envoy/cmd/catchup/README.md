@@ -180,9 +180,14 @@ It writes `catch-up cannot tell who holds a duty` once, and goes on with the mai
 
 ## What one replica does for all sessions
 
-Two duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
+Three duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
 
 - **`renewal`** writes the list of each session again every 6 hours, since the stores keep it for 72, and once more after the session has left. A session counts as present as long as the [service's own record](#the-services-own-record) does not say that its absence is known. This duty goes on where the build of a NATS server is refused, since the lists would end without it.
+- **`looks`** goes once a minute through the open requests for the mail of replaced sessions, 16 at a time.
+  A session that starts for another one gets that one's mail at once only where the other is known to be gone; else its request stands in the key `look.<session>` of `envoy_session_records`.
+  The duty gives the mail to the first session that has asked and is there, once the replaced one has sent no heartbeat for 5 minutes or has stopped.
+  A session whose presence cannot be read counts as there.
+  The duty does nothing while the build of a NATS server is refused, since a request decides who gets the mail.
 - **`lists`** compares all lists with the log, 16 at a time, after the log or `envoy_session_records` was made anew, and at most once an hour when a replica finds that the log has lost a list.
   The sessions whose list has no copy in `envoy_session_records` come first.
   Until they are through, a session without a copy can be one that a backup lacks: each of its calls is `unavailable`, and so are `mail`, `receipt` and `refuse` of a session that replaced it, whose own mail is `unknown`.
@@ -269,10 +274,10 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_calls_dropped_total` | Calls other than heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_copies_total` | Copies of mail, by `what`: `confirmed` (a receipt has moved a place past the copy), `refused` (its session's host can never take it), `repeated` (a page has given it again), `expired` (it had ended before the session read it). `confirmed` and `refused` count in the replica whose write the store confirmed, so a copy counts once where two replicas take the same call, and not at all where that confirmation is lost |
 | `envoy_catchup_cases_total` | What an operator has to know, by `case`. The log has at most one line a minute for each case, with the session of the finding that wrote it. `build_refused` names no session, and has one line until the build is served again or the reason changes |
-| `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal` or `lists` |
+| `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal`, `lists` or `looks` |
 | `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did |
 | `envoy_catchup_lists_uncompared` | Sessions whose list the replica could not compare with the log yet, although it has tried all lists; 0 while it does not hold the duty `lists` |
-| `envoy_catchup_lists_total` | Lists that the replica wrote or compared by itself, by `what`: `renewed`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
+| `envoy_catchup_lists_total` | Lists and handovers that the replica wrote or compared by itself, by `what`: `renewed`, `handed_over`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
 
 The cases are:
 
@@ -287,6 +292,7 @@ The cases are:
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
 | `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |
+| `handover_old` | The handover of a session was last written more than 48 hours ago, although the session that it leads to is there. It ends after 72 |
 | `value_too_large` | A record, or the names of the sessions that one replaced, would no longer fit into one value. It is not written |
 | `copy_beside_chain` | A copy of a session's mail stands beside the chain in which each copy names the one before it. The session is told of a loss |
 | `copy_damaged` | No server has given a readable copy, or one could not be asked for 10 minutes. The session is told of a loss |

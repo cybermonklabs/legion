@@ -1,0 +1,14 @@
+# nats-calls-renewed-handover-stays-left-out: the handover of a session that was left out is renewed like any other, and nobody tries its end again.
+# package: ./internal/catchup/calls/
+# must fail: TestALeftOutSessionEndsWithItsOwnRenewal
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -176,7 +176,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	c.endLeftOut(ctx, store, own, end.End, mailrules.LeftOutOf(kept, []string{own.Session}))
++	_ = kept
+ 	return nil
+ }
+ 

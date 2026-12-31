@@ -131,11 +131,14 @@ func (c *Calls) judgeLost(ctx context.Context, store *stores.Store, at lists.Sta
 
 // NamesStand asks for the mail of each session that session has replaced and whose way leads nowhere, unless a move led
 // that one back. It is for the renewal of the list of session, which goes through all names and not only the unfinished
-// ones.
+// ones. Where a handover of session was renewed, it ends that one if the session that it leads to had left it out.
 func (c *Calls) NamesStand(ctx context.Context, store *stores.Store, session string) error {
 	own, err := c.settings.Keeper.Finished(ctx, store, session, nil)
 	if err != nil {
 		return err
+	}
+	if own.Newest != nil && own.Newest.Kind == kindHandover {
+		return c.endsOwn(ctx, store, own.State)
 	}
 	kept, err := c.namesOf(ctx, store, session)
 	if err != nil {
@@ -162,6 +165,19 @@ func (c *Calls) NamesStand(ctx context.Context, store *stores.Store, session str
 	}
 	_, err = c.judgeLost(ctx, store, own.State, read, len(read))
 	return errors.Join(append(failed, err)...)
+}
+
+func (c *Calls) endsOwn(ctx context.Context, store *stores.Store, own lists.State) error {
+	_, end, err := c.settings.Keeper.Way(ctx, store, own)
+	if err != nil || end.End == "" {
+		return err
+	}
+	kept, err := c.namesOf(ctx, store, end.End)
+	if err != nil {
+		return err
+	}
+	c.endLeftOut(ctx, store, own, end.End, mailrules.LeftOutOf(kept, []string{own.Session}))
+	return nil
 }
 
 // GoThrough takes the open look for the mail of session one step further, if there is one: it waits, gives the mail to
@@ -241,9 +257,6 @@ func (c *Calls) lookAsker(ctx context.Context, store *stores.Store, of lists.Sta
 		return out
 	}
 	out.Way, out.Kept = end, at.RecordAt.Value.Data != nil
-	if end.Nowhere {
-		return out
-	}
 	if end.End != "" {
 		if at, err = c.settings.Keeper.Finished(ctx, store, end.End, nil); err != nil {
 			out.Kept = true
@@ -251,11 +264,16 @@ func (c *Calls) lookAsker(ctx context.Context, store *stores.Store, of lists.Sta
 		}
 		out.Kept = out.Kept || at.RecordAt.Value.Data != nil
 	}
-	if at.Newest == nil || sideOf(c.moves(ctx, store, at.Session), at.State) != "new" {
+	if at.Newest == nil {
 		return out
 	}
 	scope, err := scopeOf(at.State)
-	if err != nil || proof(scope, of) != "same" {
+	if err != nil {
+		return out
+	}
+	whose := proof(scope, of)
+	out.Other = whose == "other"
+	if end.Nowhere || whose != "same" || sideOf(c.moves(ctx, store, at.Session), at.State) != "new" {
 		return out
 	}
 	out.Where, _ = c.whereabouts(ctx, at.Session)
@@ -315,7 +333,7 @@ func (c *Calls) endLook(ctx context.Context, store *stores.Store, at stores.Reco
 		if err := c.noteWay(ctx, store, look, own, gap); err != nil {
 			return err
 		}
-		if gap.Kind != native.SessionMailGapKindWentBack {
+		if !decision.Back {
 			continue
 		}
 		change := max(record.change, valueOf(own.NewestList.LeftBy))

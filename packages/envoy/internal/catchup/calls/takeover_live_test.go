@@ -303,6 +303,38 @@ func TestALeftOutSessionWhoseEndFailsIsStillRead(t *testing.T) {
 	require.Contains(t, s.record(session).Unfinished, next)
 }
 
+func TestALeftOutSessionEndsWithItsOwnRenewal(t *testing.T) {
+	s := startHandovers(t)
+	const session, next, oldest = "ses_n", "ses_x", "ses_oldest"
+	s.starts(session)
+	s.startsAndLeaves(next, oldest)
+	s.handsOver(oldest, session)
+	names := make([]string, 0, 1001)
+	for i := range 999 {
+		names = append(names, fmt.Sprintf("ses_%03d", i))
+	}
+	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{oldest} })
+	stays := func(why string, names ...string) {
+		t.Helper()
+		s.keepsNames(session, nil, names...)
+		s.isRenewed(oldest)
+		require.Equal(t, session, s.leadsTo(oldest), why)
+		require.Contains(t, s.record(session).Unfinished, oldest, why)
+	}
+	stays("999 names leave room", names...)
+	stays("it is one of the 1,000", append(names, oldest)...)
+
+	p := s.stopsAt(recordsBucket+"list."+oldest, 0)
+	got := p.ask(session, native.SessionListStatusStored, s.naming(session, next))
+	require.Equal(t, uint64(1), got.List.LeftOut)
+	require.Contains(t, p.found, LeftOutStays)
+	require.Equal(t, session, s.leadsTo(oldest))
+	s.isRenewed(oldest)
+	require.Empty(t, s.leadsTo(oldest))
+	require.NotContains(t, s.record(session).Unfinished, oldest)
+	require.Contains(t, s.record(session).Unfinished, next)
+}
+
 func TestANameThatFellOutInALostRaceIsEnded(t *testing.T) {
 	s := startHandovers(t)
 	const session, next, oldest = "ses_n", "ses_x", "ses_oldest"

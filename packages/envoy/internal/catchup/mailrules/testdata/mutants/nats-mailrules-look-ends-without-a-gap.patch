@@ -3,12 +3,12 @@
 # must fail: TestALookEndsInOneOfThreeWays
 --- a/packages/envoy/internal/catchup/mailrules/look.go
 +++ b/packages/envoy/internal/catchup/mailrules/look.go
-@@ -169,7 +169,7 @@
+@@ -173,7 +173,7 @@
  		if slices.ContainsFunc(f.Askers, func(each LookAsker) bool { return !each.Way.Known }) {
  			return wait
  		}
--		return LookDecision{Do: "end", Reader: gap.To, Gaps: lookGaps(f.Askers, gap)}
-+		return LookDecision{Do: "end", Reader: gap.To, Gaps: nil}
+-		return LookDecision{Do: "end", Reader: gap.To, Back: gap.Kind == "went_back", Gaps: lookGaps(f.Askers, gap, f.Look.Since)}
++		return LookDecision{Do: "end", Reader: gap.To, Back: gap.Kind == "went_back", Gaps: nil}
  	}
  	if f.Move != "closed" && f.Move != "missing" || !f.LastRead || !f.Way.Known {
  		return wait

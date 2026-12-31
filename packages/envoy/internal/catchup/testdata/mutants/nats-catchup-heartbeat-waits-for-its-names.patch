@@ -1,0 +1,19 @@
+# nats-catchup-heartbeat-waits-for-its-names: a heartbeat is answered only after its look at the names.
+# package: ./internal/catchup/
+# must fail: TestAHeartbeatDoesNotWaitForItsNames
+--- a/packages/envoy/internal/catchup/heartbeat_mail.go
++++ b/packages/envoy/internal/catchup/heartbeat_mail.go
+@@ -40,10 +40,10 @@
+ 		return s.send(p, reply, answer)
+ 	}
+ 	s.series.heartbeatMail.Inc(counted)
++	if read != nil {
++		s.followUp(p, read)
++	}
+ 	outcome = s.publish(p, reply, answer, body)
+-	if read != nil {
+-		p.underWay.Go(func() { s.followUp(p, read) })
+-	}
+ 	return outcome
+ }
+ 

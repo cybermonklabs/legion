@@ -63,6 +63,7 @@ go_test(
         "gaps_cases_live_test.go",
         "gaps_live_test.go",
         "gate_hooks_test.go",
+        "gone_live_test.go",
         "heartbeat_live_test.go",
         "heartbeat_mail_live_test.go",
         "heartbeat_reads_live_test.go",

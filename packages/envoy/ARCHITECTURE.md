@@ -79,17 +79,19 @@ The four share one module, which pins their dependency versions, and one image; 
   What a replica cannot read it never calls lost; only that reader's answer does.
   No reader stands there yet, so a page that needs it ends before that copy and says when to ask again.
 
-- Two duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
+- Three duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present or marked as suspended, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
+  It writes a handover, the entry by which one session reads another's mail, once a day while the reading session is there.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
+  `duty.looks` goes once a minute through the open requests for the mail of replaced sessions, `look.<session>`, and hands the mail over once the replaced session is gone.
 
 - The read service's storage login, `catchup-store`, has these rights on the stores and no others (`natsgrant.CatchupStore`):
 
   | Store | What it may read | What it may write |
   | --- | --- | --- |
   | `envoy_presence` | `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, each by its exact name, and the service's own record by a direct get | The presences and the service's own record |
-  | `envoy_session_records` | Its state, and single values at the leader | Its keys: a session's copy of its list (`list.<session>`), its record (`session.<session>`) and the names that it replaced (`replaced.<session>`), and those of the duties (`duty.<name>`, `compare.lists`) |
+  | `envoy_session_records` | Its state, and single values at the leader | Its keys: a session's copy of its list (`list.<session>`), its record (`session.<session>`) and the names that it replaced (`replaced.<session>`), an open request for its mail (`look.<session>`), and those of the duties (`duty.<name>`, `compare.lists`) |
   | The log, `ENVOY_NOTIFICATIONS` | Its state, and single messages at the leader | `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` |
   | The mailboxes, `ENVOY_MAILBOXES` | Its state, and single messages at the leader | Nothing |
   | `envoy_fanout`, `envoy_private_projects`, `envoy_session_marks`, `envoy_transfers` | The state of each, and single values at the leader | Nothing |

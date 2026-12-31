@@ -1,0 +1,14 @@
+# nats-duties-looks-come-twice-a-minute: the looks are gone through every 30 seconds.
+# package: ./internal/catchup/duties/
+# must fail: TestLooksAreGoneThroughOnceAMinute
+--- a/packages/envoy/internal/catchup/duties/looks.go
++++ b/packages/envoy/internal/catchup/duties/looks.go
+@@ -8,7 +8,7 @@
+ 	"github.com/sjawhar/envoy/internal/catchup/stores"
+ )
+ 
+-const looksEvery = time.Minute
++const looksEvery = 30 * time.Second
+ 
+ // Looks goes through the open looks for the mail of replaced sessions: at once when the duty is taken, and then once a
+ // minute. goThrough takes the look for one session a step further. A look that it cannot go through waits for the next

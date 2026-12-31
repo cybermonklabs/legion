@@ -1,0 +1,14 @@
+# nats-calls-look-does-not-ask-whose-session: a look does not ask whose session the replaced one is now, so a gap names another person's session.
+# package: ./internal/catchup/calls/
+# must fail: TestALookNeverNamesAnotherPersonsSession
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -272,7 +272,7 @@
+ 		return out
+ 	}
+ 	whose := proof(scope, of)
+-	out.Other = whose == "other"
++	out.Other = false
+ 	if end.Nowhere || whose != "same" || sideOf(c.moves(ctx, store, at.Session), at.State) != "new" {
+ 		return out
+ 	}

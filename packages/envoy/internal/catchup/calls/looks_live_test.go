@@ -266,6 +266,38 @@ func TestALookWaitsForWhoeverAsked(t *testing.T) {
 	require.Empty(t, s.wayGaps("ses_after"))
 }
 
+func TestALookNeverNamesAnotherPersonsSession(t *testing.T) {
+	s := startHandovers(t)
+	const session, moves, next = "ses_n", "ses_moves", "ses_w"
+	s.starts(session, moves, next)
+	s.belongsToAnother(next)
+	for _, replaced := range []string{"ses_s", moves} {
+		if replaced != moves {
+			s.starts(replaced)
+		}
+		s.hearsLater(session, replaced)
+		look := s.isLookedFor(replaced, session)
+		s.changeRecord(session, func(record *stores.Session) { record.Gaps = nil })
+		s.belongsToAnother(replaced)
+		s.keepsNames(session, nil, replaced)
+		if replaced == moves {
+			s.moved(replaced, moveRecord{state: moveClosed, change: 12})
+		} else {
+			s.handsOver(replaced, next)
+		}
+		s.isGoneThrough(replaced)
+		s.isNotLookedFor(replaced)
+		require.Empty(t, s.wayGaps(session), replaced)
+		gaps := s.gaps(session)
+		require.Len(t, gaps, 1, replaced)
+		require.Equal(t, native.SessionMailGapKindLost, gaps[0].Kind)
+		require.Equal(t, session, gaps[0].Session)
+		require.Equal(t, look.Since, gaps[0].Since)
+		require.Empty(t, gaps[0].To)
+	}
+	require.Equal(t, uint64(12), s.replacedBy(session).Sessions[0].BackBy, "a name that a move led back is not judged again")
+}
+
 func TestASessionThatWentBackIsToldOnce(t *testing.T) {
 	s := startHandovers(t)
 	const session, replaced = "ses_n", "ses_s"

@@ -218,6 +218,16 @@ rules:
         value: 0
         reason: Nothing repairs such a record by itself, so the session hears unavailable until an operator acts. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
 
+  - name: envoy_catchup_handover_old
+    owner: catchup
+    summary: A handover was not renewed for more than two days although the session that it leads to is there, so the mail of the replaced session is close to being lost.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: A handover is renewed once a day, and the log and the records keep it for 72 hours. After 48 hours one renewal has not come, and less than a day is left. The service finds it at each renewal that comes too late, so one count is a fault. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
   - name: envoy_catchup_value_too_large
     owner: catchup
     summary: A record of a session, or the names of the sessions that it replaced, no longer fits into one value, so it was not written.

@@ -81,7 +81,7 @@ func TestALookEndsInOneOfThreeWays(t *testing.T) {
 			for _, order := range [][]string{{"n", "x", "y"}, {"n", "y", "x"}, {"x", "n", "y"}, {"x", "y", "n"}, {"y", "n", "x"}, {"y", "x", "n"}} {
 				f := lookToHandOver(lookOf(order...))
 				tc.change(&f)
-				want := LookDecision{Do: tc.do, Reader: tc.to}
+				want := LookDecision{Do: tc.do, Reader: tc.to, Back: tc.kind == "went_back"}
 				if tc.do == over {
 					want.Reader = order[0]
 				}
@@ -136,6 +136,30 @@ func TestAGapGoesToWhoeverReadsForTheAsker(t *testing.T) {
 		if got := JudgeLook(unread); got.Do != "wait" {
 			t.Fatalf("the look goes and one of its sessions is not told: %+v", got)
 		}
+	}
+}
+
+func TestALookNeverNamesAnotherPersonsSession(t *testing.T) {
+	since := lookNow - 7200000
+	for name, tc := range map[string]struct {
+		ends func(*LookFacts)
+		gap  WayGap
+		back bool
+	}{
+		"handed over":      {handedOverTo("w"), WayGap{Session: "x", Kind: "went_to", To: "w"}, false},
+		"on the old path":  {func(f *LookFacts) { f.OldPath = true }, WayGap{Session: "x", Kind: "went_back"}, true},
+		"without an entry": {func(f *LookFacts) { f.Last = nil }, WayGap{Session: "x", Kind: "lost", Since: since}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := lookToHandOver(lookOf("n", "x", "m"))
+			f.Askers[0].Other, f.Askers[2].Other = true, true
+			f.Askers[2].Way.End = "r"
+			tc.ends(&f)
+			want := []WayGap{{Session: "n", Kind: "lost", Since: since}, tc.gap, {Session: "r", Kind: "lost", Since: since}}
+			if got := JudgeLook(f); got.Do != "end" || got.Reader != tc.gap.To || got.Back != tc.back || !slices.Equal(got.Gaps, want) {
+				t.Fatalf("got %+v, want the gaps %+v", got, want)
+			}
+		})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
@@ -33,6 +34,8 @@ type sessionCalls interface {
 	Refuse(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
 	MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, *calls.Followed, error)
 	FollowUp(ctx context.Context, conn *nats.Conn, read *calls.Followed) error
+	NamesStand(ctx context.Context, store *stores.Store, session string) error
+	GoThrough(ctx context.Context, store *stores.Store, session string) error
 }
 
 type servedCall struct {

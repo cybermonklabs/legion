@@ -1,0 +1,14 @@
+# nats-calls-name-led-back-is-judged-again: the name of a session on the old path is judged again and again where that session belongs to another person.
+# package: ./internal/catchup/calls/
+# must fail: TestALookNeverNamesAnotherPersonsSession
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -333,7 +333,7 @@
+ 		if err := c.noteWay(ctx, store, look, own, gap); err != nil {
+ 			return err
+ 		}
+-		if !decision.Back {
++		if gap.Kind != native.SessionMailGapKindWentBack {
+ 			continue
+ 		}
+ 		change := max(record.change, valueOf(own.NewestList.LeftBy))

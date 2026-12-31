@@ -162,6 +162,34 @@ func TestAMailPartThatHangsIsAnsweredInTime(t *testing.T) {
 	require.NoError(t, b.service.Failure(), "a fault of the mail counts as a presence that was not written")
 }
 
+func TestAHeartbeatDoesNotWaitForItsNames(t *testing.T) {
+	t.Parallel()
+	entered, held := make(chan struct{}, 2), make(chan struct{})
+	seq := uint64(7)
+	known := native.HeartbeatMail{
+		State: native.HeartbeatMailStateKnown, MailboxID: "m1", LogID: "l1", ListSeq: &seq, ListWrite: strings.Repeat("a", 32), ListRead: true,
+		Newest: map[string]uint64{benchSession: 9}, TakenOff: map[string][]string{},
+	}
+	b := startBench(t, benchWith{calls: &fakeCalls{
+		stands: func(string) (native.HeartbeatMail, error) { return known, nil },
+		follows: func() {
+			entered <- struct{}{}
+			<-held
+		},
+	}})
+	defer close(held)
+	for range 2 {
+		id := b.postBeat(t, "c1", &native.HeartbeatMailRequest{})
+		answer, err := native.DecodeHeartbeatAnswer(b.answer(t, id))
+		require.NoError(t, err)
+		require.Equal(t, native.HeartbeatPresenceStands, answer.Presence)
+		require.NotNil(t, answer.Mail)
+		require.Equal(t, native.HeartbeatMailStateKnown, answer.Mail.State)
+		testwait.Receive(t, "the look at the names to begin", entered)
+	}
+	require.True(t, b.service.Settled(), "the look at the names holds a place of the heartbeats")
+}
+
 func TestAFaultOfTheMailLeavesThePresence(t *testing.T) {
 	t.Parallel()
 	next := make(chan func() (native.HeartbeatMail, error), 1)

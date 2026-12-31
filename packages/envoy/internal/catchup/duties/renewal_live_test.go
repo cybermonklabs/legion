@@ -112,6 +112,54 @@ func TestALeftSessionsListIsWrittenOnceMore(t *testing.T) {
 		"a list lives on while its session is marked, or while nobody can tell that it has left")
 }
 
+type renews struct {
+	mu   sync.Mutex
+	does map[string]lists.Did
+}
+
+func (k *renews) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Seen, _ bool) (lists.Did, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if session == "ses_fails" {
+		return "", errors.New("the list was not renewed")
+	}
+	return k.does[session], nil
+}
+
+func (k *renews) rests() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.does = nil
+}
+
+func TestARenewalLooksAtTheNames(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	keeper := &renews{does: map[string]lists.Did{"ses_00": lists.Renewed, "ses_list": lists.Renewed, "ses_handover": lists.HandedOver, "ses_plain": lists.Renewed}}
+	for n, session := range []string{"ses_00", "ses_list", "ses_handover", "ses_plain", "ses_rests", "ses_fails"} {
+		hub.copyList(t, session, uint64(n+1), nil)
+	}
+	for _, session := range []string{"ses_00", "ses_list", "ses_rests", "ses_fails"} {
+		hub.put(t, recordsPrefix+"replaced."+session, []byte(`{}`))
+	}
+	only := hub.replica(t, "a")
+	held := only.take(t, "renewal")
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	var names passes
+	only.start(t, "the renewal", func(ctx context.Context) {
+		_ = renewal(only.clock, withNames{keeper, names.goesThrough}, here)(ctx, hub.store, held)
+	})
+	only.passed(t)
+	once := map[string]int{"ses_00": 1, "ses_list": 1, "ses_handover": 1}
+	require.Equal(t, once, names.gone(), "the names of each renewed list that has some, and each renewed handover")
+	failed := only.logs.Lines("level=WARN")
+	require.Equal(t, 1, strings.Count(failed, "\n"), failed)
+	require.Contains(t, failed, "failed=2")
+	keeper.rests()
+	only.pass(t)
+	require.Equal(t, once, names.gone(), "the names were looked at although nothing was renewed")
+}
+
 func TestAPassReadsTheReplacedNamesOfThoseThatHaveSome(t *testing.T) {
 	t.Parallel()
 	hub := startHub(t)

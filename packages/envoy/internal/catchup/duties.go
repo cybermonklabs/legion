@@ -22,6 +22,7 @@ import (
 const (
 	dutyRenewal = "renewal"
 	dutyLists   = stores.DutyLists
+	dutyLooks   = "looks"
 )
 
 func (s *Service) keepDuties(ctx context.Context) {
@@ -53,8 +54,11 @@ func (s *Service) keepDuties(ctx context.Context) {
 	}
 	serving := func(ctx context.Context) error { return s.standing().serving(ctx) }
 	var kept sync.WaitGroup
-	kept.Go(func() { s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen)) })
+	kept.Go(func() {
+		s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen, s.calls.NamesStand))
+	})
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })
+	kept.Go(func() { s.keepDuty(ctx, settings, dutyLooks, duties.Looks(s.clock, s.calls.GoThrough, serving)) })
 	kept.Go(func() { s.wanted.Renew(ctx, settings, s.keeper, s.seen) })
 	kept.Wait()
 }
@@ -72,8 +76,12 @@ func (s *Service) seenOf(ctx context.Context, sid string) (mailrules.PresenceFac
 	if err != nil {
 		return mailrules.PresenceFacts{Unread: true}, time.Time{}
 	}
-	live := heard.StateAt(s.clock.Now()) == session.Live
-	return mailrules.PresenceFacts{Live: live, Unread: !live && !known}, heard.Last
+	return presenceFacts(heard, known, s.clock.Now()), heard.Last
+}
+
+func presenceFacts(heard presence.Seen, absenceKnown bool, now time.Time) mailrules.PresenceFacts {
+	live := heard.StateAt(now) == session.Live
+	return mailrules.PresenceFacts{Live: live, Unread: !live && !absenceKnown}
 }
 
 func (s *Service) heard(ctx context.Context, sid string) (heard presence.Seen, absenceKnown bool, err error) {

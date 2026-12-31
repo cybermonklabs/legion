@@ -107,11 +107,13 @@ func WakingLook(held *Look, former string, over ListEntry, now int64) Look {
 
 // LookAsker is one session of a look. Its reader is the session at the end of its Way, or itself if nobody has replaced it.
 // Where is the reader's Whereabouts. Kept says that the record of the asker or of its reader stands, or can't be read.
+// Other says that the replaced session belongs to another person than the reader.
 type LookAsker struct {
 	Session string
 	Way     ChainEnd
 	Where   string
 	Kept    bool
+	Other   bool
 }
 
 func (a LookAsker) reader() string {
@@ -151,10 +153,12 @@ type WayGap struct {
 // Reader gets the handover, or has the mail where the look ends.
 // Where a Reader has the mail, its replaced and then its unfinished take the names, then come the gaps, and then the look goes.
 // Closed names of the Reader keep the look, since the Reader was replaced itself.
+// With Back the replaced session is on the old path, and nobody's name for it is judged again.
 type LookDecision struct {
 	Do     string
 	Again  bool
 	Reader string
+	Back   bool
 	Gaps   []WayGap
 }
 
@@ -162,13 +166,14 @@ type LookDecision struct {
 // While the handover in Over is still the last entry, the sign-in over it has not finished, so the look stays for five minutes.
 // Then the first asker whose reader is there gets the mail. A former reader's turn comes only once the session has been gone for five minutes.
 // A look does not end while the way of an asker is unread, since nobody knows then in whose record its gap belongs.
+// Where the session belongs to another person now, a gap says that mail was lost and not where it went.
 func JudgeLook(f LookFacts) LookDecision {
 	wait := LookDecision{Do: "wait", Again: f.Now-f.WrittenAt >= lookAgainMS && slices.ContainsFunc(f.Askers, func(each LookAsker) bool { return each.Kept })}
 	end := func(gap WayGap) LookDecision {
 		if slices.ContainsFunc(f.Askers, func(each LookAsker) bool { return !each.Way.Known }) {
 			return wait
 		}
-		return LookDecision{Do: "end", Reader: gap.To, Gaps: lookGaps(f.Askers, gap)}
+		return LookDecision{Do: "end", Reader: gap.To, Back: gap.Kind == "went_back", Gaps: lookGaps(f.Askers, gap, f.Look.Since)}
 	}
 	if f.Move != "closed" && f.Move != "missing" || !f.LastRead || !f.Way.Known {
 		return wait
@@ -200,10 +205,14 @@ func JudgeLook(f LookFacts) LookDecision {
 	return wait
 }
 
-func lookGaps(askers []LookAsker, gap WayGap) (gaps []WayGap) {
+func lookGaps(askers []LookAsker, way WayGap, since int64) (gaps []WayGap) {
 	for _, each := range askers {
+		gap := way
+		if each.Other {
+			gap = WayGap{Kind: "lost", Since: since}
+		}
 		gap.Session = cmp.Or(each.reader(), each.Session)
-		if gap.Session != gap.To && !slices.Contains(gaps, gap) {
+		if gap.Session != way.To && !slices.Contains(gaps, gap) {
 			gaps = append(gaps, gap)
 		}
 	}
