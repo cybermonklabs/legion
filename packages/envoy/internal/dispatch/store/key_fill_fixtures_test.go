@@ -446,6 +446,7 @@ func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first,
 	base := `null::` + table
 	patch := `jsonb_build_object(` + strings.Join(changes, ", ") + `)`
 	var withSeed string
+	generatedLast := last
 	if first < last {
 		// Decode the copied columns once. A materialized seed keeps the
 		// original JSON round trip for columns absent from each row's patch.
@@ -453,6 +454,7 @@ func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first,
 			select value, jsonb_populate_record(` + base + `, value) as seed from ` + original + `
 		) `
 		original, base = `seed_row original`, `original.seed`
+		generatedLast--
 	} else {
 		// The plan proof also uses this statement to measure one insert.
 		patch = `original.value || ` + patch
@@ -460,7 +462,7 @@ func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first,
 	tag, err := tx.Exec(ctx, withSeed+`insert into `+table+` (`+strings.Join(columns, ", ")+`) overriding system value
 		select `+strings.Join(copied, ", ")+` from `+original+`,
 		generate_series($1::int, $2::int) n,
-		lateral jsonb_populate_record(`+base+`, `+patch+`) copy`, first, last)
+		lateral jsonb_populate_record(`+base+`, `+patch+`) copy`, first, generatedLast)
 	if err != nil {
 		return fmt.Errorf("copy a stored row of %s: %w", clone.relation, err)
 	}
