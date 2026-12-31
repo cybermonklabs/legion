@@ -233,6 +233,7 @@ func newAdmissionBudgetBroker(t *testing.T) *admissionBudgetBroker {
 // caller file and the workflow) then each spend one call of the allowance, as a roster read does,
 // and none of the writer's hourly forwards, and each lease is settled.
 func TestOrdinaryGradeAdmissionSpendsTheDurableBudget(t *testing.T) {
+	t.Parallel()
 	b := newAdmissionBudgetBroker(t)
 	if status, code := b.admit(t, 1); status != http.StatusOK {
 		t.Fatalf("admission = %d %q, want 200", status, code)
@@ -254,6 +255,7 @@ func TestOrdinaryGradeAdmissionSpendsTheDurableBudget(t *testing.T) {
 // nothing. Here the window holds 5,000 calls, the reserve floor, so the first read's lease is
 // refused after the installation token request, which spends none of the allowance.
 func TestOrdinaryGradeAdmissionRefusedByTheBudgetReadsNothing(t *testing.T) {
+	t.Parallel()
 	b := newAdmissionBudgetBroker(t)
 	var now time.Time
 	if err := b.st.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {

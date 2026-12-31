@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -38,6 +39,7 @@ type ordinaryGradeSources struct {
 	secretPrefix string
 	app          secrets.GitHubApp
 	http         *http.Client
+	budget       *store.Store
 }
 
 func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, values secretstore.Store, prefix string, app secrets.GitHubApp, client *http.Client) *api.OrdinaryGrades {
@@ -49,7 +51,7 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 	transport := client.Transport
 	client = redirects.Refused(client)
 	app.Base, app.HTTP = "", client
-	s := ordinaryGradeSources{settings: settings, secretStore: values, secretPrefix: prefix, app: app, http: client}
+	s := ordinaryGradeSources{settings: settings, secretStore: values, secretPrefix: prefix, app: app, http: client, budget: st}
 	engine := &ordinarygrade.InstallEngine{
 		Policy: ordinarygrade.InstallPolicy{
 			Allows:               s.allowsInstall,
@@ -131,9 +133,10 @@ func ordinaryGradeRepositoryPath(repository string) (string, bool) {
 }
 
 // ReadInstallEvent finds the request's activity ID in the newest activity of the request's ref,
-// at most three pages of 100. It fills the event from GitHub's answer. It reads with the token
-// installToken minted for the request's repository ID, after GitHub named that ID's repository as
-// the request does. An answer it cannot decode is unknown.
+// at most three pages of 100, each a read under a lease of the durable budget (get). It fills the
+// event from GitHub's answer. It reads with the token installToken minted for the request's
+// repository ID, after GitHub named that ID's repository as the request does. An answer it cannot
+// decode is unknown.
 func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallEvent, error) {
 	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
 	if !ok {
@@ -145,7 +148,7 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 	}
 	query := url.Values{"ref": {req.Ref}, "per_page": {"100"}}
 	for range ordinaryGradeActivityPages {
-		answer, err := s.get(ctx, repository+"/activity?"+query.Encode(), token)
+		answer, err := s.get(ctx, req, repository+"/activity?"+query.Encode(), token)
 		if err != nil {
 			return ordinarygrade.InstallEvent{}, err
 		}
@@ -197,11 +200,12 @@ func ordinaryGradeNextCursor(header http.Header) string {
 }
 
 // ReadInstallCaller reads the caller file at the pushed revision and the ID of the workflow at
-// that path, with a token installToken mints as for ReadInstallEvent. It fills the caller from
-// GitHub's answers. An answer it cannot decode is unknown; a decoded answer that shows no file at
-// the caller path, or a workflow at another path, is a refusal. A 404 for the caller file is a
-// refusal, but a 404 for the workflow is unknown: the file is at the pushed commit, so GitHub has
-// not yet registered its workflow, and the installer retries.
+// that path, each under a lease of the durable budget (get), with a token installToken mints as
+// for ReadInstallEvent. It fills the caller from GitHub's answers. An answer it cannot decode is
+// unknown; a decoded answer that shows no file at the caller path, or a workflow at another path,
+// is a refusal. A 404 for the caller file is a refusal, but a 404 for the workflow is unknown: the
+// file is at the pushed commit, so GitHub has not yet registered its workflow, and the installer
+// retries.
 func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallCaller, error) {
 	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
 	if !ok || req.CallerPath == "" {
@@ -215,7 +219,7 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 	for i, segment := range segments {
 		segments[i] = url.PathEscape(segment)
 	}
-	answer, err := s.get(ctx, repository+"/contents/"+strings.Join(segments, "/")+"?"+url.Values{"ref": {req.Push.After}}.Encode(), token)
+	answer, err := s.get(ctx, req, repository+"/contents/"+strings.Join(segments, "/")+"?"+url.Values{"ref": {req.Push.After}}.Encode(), token)
 	if err != nil {
 		return ordinarygrade.InstallCaller{}, err
 	}
@@ -235,7 +239,7 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 	if file.Type != "file" {
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
 	}
-	answer, err = s.get(ctx, repository+"/actions/workflows/"+url.PathEscape(path.Base(req.CallerPath)), token)
+	answer, err = s.get(ctx, req, repository+"/actions/workflows/"+url.PathEscape(path.Base(req.CallerPath)), token)
 	if errors.Is(err, errOrdinaryGradeNotFound) {
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrForwardUnknown
 	}
@@ -255,14 +259,80 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 	return ordinarygrade.InstallCaller{WorkflowID: workflow.ID, Path: file.Path, Blob: file.SHA}, nil
 }
 
-// get reads one GitHub answer. A 404 is the refusal ErrInstallUnverified, which still wraps
-// errOrdinaryGradeNotFound so that a caller can tell it from GitHub's other refusals.
-func (s ordinaryGradeSources) get(ctx context.Context, target, token string) (ordinaryGradeProviderAnswer, error) {
-	ctx, cancel := context.WithTimeout(ctx, ordinaryGradeProviderTimeout)
+// get reads one GitHub answer for the admission of req under a lease of the durable budget
+// (admissionLease), and settles the lease, with no rate reading, once the answer has ended. A 404
+// is the refusal ErrInstallUnverified, which still wraps errOrdinaryGradeNotFound so that a caller
+// can tell it from GitHub's other refusals. When the budget refuses the lease, get sends nothing.
+func (s ordinaryGradeSources) get(ctx context.Context, req ordinarygrade.InstallRequest, target, token string) (_ ordinaryGradeProviderAnswer, err error) {
+	lease, err := s.admissionLease(ctx, req)
+	if err != nil {
+		return ordinaryGradeProviderAnswer{}, err
+	}
+	defer func() {
+		if settleErr := s.settleAdmissionLease(ctx, lease); settleErr != nil {
+			err = settleErr
+		}
+	}()
+	readCtx, cancel := context.WithDeadline(ctx, lease.Deadline)
 	defer cancel()
-	answer, err := ordinaryGradeGET(ctx, s.http, target, token, ordinaryGradeAnswerLimit)
+	readCtx, cancelRead := context.WithTimeout(readCtx, ordinaryGradeProviderTimeout)
+	defer cancelRead()
+	answer, err := ordinaryGradeGET(readCtx, s.http, target, token, ordinaryGradeAnswerLimit)
 	if errors.Is(err, errOrdinaryGradeNotFound) {
 		return ordinaryGradeProviderAnswer{}, errors.Join(ordinarygrade.ErrInstallUnverified, err)
 	}
 	return answer, err
+}
+
+// admissionLease takes a lease of the durable budget for one GitHub read of an admission. The read
+// spends the installation allowance under the reserve floor and the in-flight limit, as a roster
+// read does, and not the writer's forward limit. Without a current rate window it first reads
+// GitHub's rate through the request's repository and opens the window, as the roster does, so an
+// admission passes also while no roster reads the rate, as before the first admission. A refusal
+// of the budget, and any failure to read or open the window, is unavailable evidence, which the
+// route answers 503 so that the installer retries, never a refusal of the request. A repository
+// ID that the installation cannot read is the refusal ErrInstallUnverified, as in installToken.
+func (s ordinaryGradeSources) admissionLease(ctx context.Context, req ordinarygrade.InstallRequest) (store.OrdinaryGradeBudgetLease, error) {
+	if s.budget == nil {
+		return store.OrdinaryGradeBudgetLease{}, ordinarygrade.ErrForwardUnknown
+	}
+	installation := s.settings.GitHubInstallationID
+	lease, err := s.budget.ReserveOrdinaryGradeAdmissionBudget(ctx, installation)
+	var refusal *store.OrdinaryGradeBudgetError
+	if errors.As(err, &refusal) && refusal.Reason == "unverified_rate" {
+		reading, rateErr := s.readRate(ctx, installation, req.RepositoryID)
+		switch {
+		case errors.Is(rateErr, secrets.ErrRepositoryUnreadable):
+			return store.OrdinaryGradeBudgetLease{}, ordinarygrade.ErrInstallUnverified
+		case rateErr != nil:
+			return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, rateErr)
+		case reading.InstallationID != installation:
+			return store.OrdinaryGradeBudgetLease{}, ordinarygrade.ErrForwardUnknown
+		}
+		if err := s.budget.SeedOrdinaryGradeBudget(ctx, reading); err != nil {
+			return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, err)
+		}
+		lease, err = s.budget.ReserveOrdinaryGradeAdmissionBudget(ctx, installation)
+	}
+	if err != nil {
+		return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, err)
+	}
+	return lease, nil
+}
+
+// settleAdmissionLease settles an admission read's lease with no rate reading, also after its
+// request was cut, in up to two tries of a second each. A lease it cannot settle counts as spent
+// 30 seconds past its deadline, and the read is unavailable evidence.
+func (s ordinaryGradeSources) settleAdmissionLease(ctx context.Context, lease store.OrdinaryGradeBudgetLease) error {
+	cleanup := context.WithoutCancel(ctx)
+	var err error
+	for range 2 {
+		attempt, cancel := context.WithTimeout(cleanup, time.Second)
+		err = s.budget.FinishOrdinaryGradeBudget(attempt, lease, nil)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+	return errors.Join(ordinarygrade.ErrForwardUnknown, err)
 }

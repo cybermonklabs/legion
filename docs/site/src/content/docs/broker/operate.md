@@ -2482,7 +2482,10 @@ The broker checks the installer's scope (a configured installer, for a repositor
 
 That is five to seven GitHub requests per admission: the two token requests, one to three activity pages, the caller file and the workflow.
 The token requests are signed with the App's key, not the installation token, so they do not spend the installation's allowance.
-The three to five reads spend it. They take no lease of the durable budget below, as the rate reading does not, and the budget takes them into account at the next rate reading a forward returns.
+The three to five reads spend it, and each takes a lease of the durable budget, as a roster read does (below): it spends the installation allowance (`remaining`) under the same reserve floor of 5,000 calls and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`).
+So, by the budget's count, the 5,000 calls of the reserve floor stay for the installation's other users whatever ordinary grades do: admissions, rosters and forwards.
+When the stored budget has no current rate window, the broker first reads GitHub's rate limit, with one more installation token and `GET /rate_limit`, which spend none of the allowance, and opens the window.
+When the budget refuses a read's lease, for the reserve floor, the in-flight limit or a rate it cannot verify, the broker sends nothing more for the admission, and the admission is `503 install_unverified`, which the installer retries.
 A request that GitHub's decoded answers contradict is `403 install_unverified`: asking again gives the same answer.
 That is the case when the token request answers `422` (the repository ID is not in the installation) or names another repository for the ID, when GitHub answers `404` for the activity or the caller file, when the activity is not in the newest 300 events of the ref, when the caller path holds a directory or any other entry that is not a file, when the workflow is at another path, and when any other fact differs from the request.
 Any other failure is `503 install_unverified`, "ordinary grade evidence is unavailable", and the installer retries it by running the same `experiment.py ci <id> --ordinary` again: a network error, a `5xx`, a rate limit, an answer the broker cannot decode, or any other failed token request.
@@ -2530,7 +2533,7 @@ It asks for one installation token per repository for the whole roster, and read
 Each read takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
 When the in-flight limit refuses that lease, the read waits for a free slot.
 When the budget refuses it for another reason, such as the reserve floor, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
-Every lease of the durable budget, a forward's or a roster read's, ends with its request, at most 30 seconds after the broker took it.
+Every lease of the durable budget, a forward's, a roster read's or an admission read's, ends with its request, at most 30 seconds after the broker took it.
 A broker that dies during the request never settles its lease: 30 seconds past that deadline the lease counts as spent, without refund, and as finished then, so it no longer holds an in-flight slot or keeps the next hour's rate window from opening, and nobody has to clear it.
 The roster's row reads (the tip and caller-file reads above) stop 15 seconds after the roster starts (or after two thirds of the time left, when the request's deadline is nearer than 22.5 seconds), and each row read by then still gets its ticket.
 When the stored budget is unverified, the roster first reads GitHub's rate limit: an installation token, then `GET /rate_limit`.

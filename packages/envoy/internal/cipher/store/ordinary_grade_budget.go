@@ -32,11 +32,11 @@ type OrdinaryGradeRateReading struct {
 	Remaining      int
 }
 
-// OrdinaryGradeBudgetLease permits one forward or one roster read. Use Deadline for the request
-// and its response body. The slot stays occupied until FinishOrdinaryGradeBudget records
-// completion, or until the lease is 30 seconds past Deadline: a broker that died during the
-// request never settles it, so from then the lease counts as spent, without refund, and as
-// finished at that moment.
+// OrdinaryGradeBudgetLease permits one forward, one roster read or one admission read. Use
+// Deadline for the request and its response body. The slot stays occupied until
+// FinishOrdinaryGradeBudget records completion, or until the lease is 30 seconds past Deadline: a
+// broker that died during the request never settles it, so from then the lease counts as spent,
+// without refund, and as finished at that moment.
 type OrdinaryGradeBudgetLease struct {
 	Deadline       time.Time
 	installationID int64
@@ -185,17 +185,19 @@ func (s *Store) ReadOrdinaryGradeBudget(ctx context.Context, installationID int6
 	return remaining, writerRemaining, err
 }
 
-// ReserveOrdinaryGradeBudget spends a forward and holds a slot for one installation in one
-// transaction. Apply Deadline to the full outbound operation and settle the lease even if that
-// deadline passes before the caller can start. Each HTTP attempt needs its own lease.
-func (s *Store) ReserveOrdinaryGradeBudget(ctx context.Context, installationID int64) (OrdinaryGradeBudgetLease, error) {
-	return s.reserveOrdinaryGradeBudget(ctx, installationID, nil, false)
-}
-
 // ReserveOrdinaryGradeRosterBudget holds a slot for one roster read of a ref tip or a caller
 // file. It spends the installation allowance under the same reserve floor and in-flight limit as
 // a forward, and not the writer's forward ceiling, which is for the writer's own reads.
 func (s *Store) ReserveOrdinaryGradeRosterBudget(ctx context.Context, installationID int64) (OrdinaryGradeBudgetLease, error) {
+	return s.reserveOrdinaryGradeBudget(ctx, installationID, nil, true)
+}
+
+// ReserveOrdinaryGradeAdmissionBudget holds a slot for one GitHub read of an admission: the ref's
+// activity, the caller file or the workflow. It spends the installation allowance as a roster read
+// does, under the same reserve floor and in-flight limit as a forward and not the writer's forward
+// ceiling, and the budget counts it with the roster's reads. Apply Deadline to the read and settle
+// the lease even if that deadline passes before the caller can start.
+func (s *Store) ReserveOrdinaryGradeAdmissionBudget(ctx context.Context, installationID int64) (OrdinaryGradeBudgetLease, error) {
 	return s.reserveOrdinaryGradeBudget(ctx, installationID, nil, true)
 }
 
@@ -208,7 +210,9 @@ func (s *Store) ReserveOrdinaryGradeObservationBudget(ctx context.Context, insta
 	return s.reserveOrdinaryGradeBudget(ctx, installationID, &observation, false)
 }
 
-func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID int64, observation *OrdinaryGradeObservationReservation, roster bool) (OrdinaryGradeBudgetLease, error) {
+// reserveOrdinaryGradeBudget spends one call of the installation allowance and holds a slot in one
+// transaction. Unless allowanceOnly, the call is one of the writer's forwards, under its ceiling.
+func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID int64, observation *OrdinaryGradeObservationReservation, allowanceOnly bool) (OrdinaryGradeBudgetLease, error) {
 	lease := OrdinaryGradeBudgetLease{installationID: installationID}
 	var refusal error
 	reserve := func(tx pgx.Tx) error {
@@ -248,13 +252,13 @@ func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID i
 		switch {
 		case budget.remaining <= ordinaryGradeReserveFloor:
 			return &OrdinaryGradeBudgetError{Reason: "reserve_floor"}
-		case !roster && budget.forwards >= ordinaryGradeWriterCeiling:
+		case !allowanceOnly && budget.forwards >= ordinaryGradeWriterCeiling:
 			return &OrdinaryGradeBudgetError{Reason: "writer_ceiling"}
 		case active >= ordinaryGradeInFlightLimit:
 			return &OrdinaryGradeBudgetError{Reason: "in_flight"}
 		}
 		spend := `update ordinary_grade_budgets set forwards = forwards + 1, remaining = remaining - 1 where installation_id = $1`
-		if roster {
+		if allowanceOnly {
 			spend = `update ordinary_grade_budgets set roster_reads = roster_reads + 1, remaining = remaining - 1 where installation_id = $1`
 		}
 		if _, err := tx.Exec(ctx, spend, installationID); err != nil {

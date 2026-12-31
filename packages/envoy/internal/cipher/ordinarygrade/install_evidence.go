@@ -103,8 +103,9 @@ func (e *InstallEngine) now() time.Time {
 
 // installReadError keeps a refusal a refusal: GitHub reported the event or the caller missing,
 // the repository ID outside the installation, or another name for it. Any other failure (a
-// network error, a 5xx, a rate limit, an answer that cannot be decoded, an ended request) is
-// unavailable evidence, which the route answers 503 so the installer retries.
+// network error, a 5xx, a rate limit, a lease the broker's GitHub budget refused, an answer that
+// cannot be decoded, an ended request) is unavailable evidence, which the route answers 503 so the
+// installer retries.
 func installReadError(ctx context.Context, err error) error {
 	if errors.Is(err, ErrInstallUnverified) || errors.Is(err, ErrForwardDenied) {
 		return err

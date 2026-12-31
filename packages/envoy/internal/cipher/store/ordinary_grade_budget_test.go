@@ -41,7 +41,7 @@ func seedOrdinaryBudget(t *testing.T, st *store.Store, reading store.OrdinaryGra
 
 func reserveOrdinaryBudget(t *testing.T, st *store.Store) store.OrdinaryGradeBudgetLease {
 	t.Helper()
-	lease, err := st.ReserveOrdinaryGradeBudget(t.Context(), ordinaryBudgetInstallation)
+	lease, err := st.ReserveOrdinaryGradeForward(t.Context(), ordinaryBudgetInstallation)
 	if err != nil {
 		t.Fatalf("reserve an ordinary grade forward: %v", err)
 	}
@@ -65,7 +65,7 @@ func requireOrdinaryBudgetError(t *testing.T, err error, reason string) {
 
 func refuseOrdinaryBudget(t *testing.T, st *store.Store, reason string) {
 	t.Helper()
-	_, err := st.ReserveOrdinaryGradeBudget(t.Context(), ordinaryBudgetInstallation)
+	_, err := st.ReserveOrdinaryGradeForward(t.Context(), ordinaryBudgetInstallation)
 	requireOrdinaryBudgetError(t, err, reason)
 }
 
@@ -175,7 +175,7 @@ func TestOrdinaryGradeBudgetSharesLastCallBetweenPools(t *testing.T) {
 	results := make(chan result, 2)
 	for _, pool := range []*store.Store{st, peer} {
 		go func(pool *store.Store) {
-			lease, err := pool.ReserveOrdinaryGradeBudget(ctx, ordinaryBudgetInstallation)
+			lease, err := pool.ReserveOrdinaryGradeForward(ctx, ordinaryBudgetInstallation)
 			results <- result{lease, err}
 		}(pool)
 	}
@@ -218,7 +218,7 @@ func TestOrdinaryGradeBudgetFourSlotsSurviveExpiryAndDuplicateFinish(t *testing.
 	other := reading
 	other.InstallationID++
 	seedOrdinaryBudget(t, st, other)
-	lease, err := st.ReserveOrdinaryGradeBudget(t.Context(), other.InstallationID)
+	lease, err := st.ReserveOrdinaryGradeForward(t.Context(), other.InstallationID)
 	if err != nil {
 		t.Fatalf("reserve with four in flight for a different installation: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestOrdinaryGradeBudgetLeaseOfADeadBrokerCountsAsSpent(t *testing.T) {
 			if err := st.SeedOrdinaryGradeBudget(t.Context(), next); err != nil {
 				t.Fatalf("seed of a new rate window three days later = %v, want nil", err)
 			}
-			forward, err := st.ReserveOrdinaryGradeBudget(t.Context(), ordinaryBudgetInstallation)
+			forward, err := st.ReserveOrdinaryGradeForward(t.Context(), ordinaryBudgetInstallation)
 			if err != nil {
 				t.Fatalf("reserve in the new rate window = %v, want nil", err)
 			}
