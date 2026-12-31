@@ -445,13 +445,6 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-func decidedWording(ask asks.Ask) func(*pmdoc.Node) bool {
-	return func(node *pmdoc.Node) bool {
-		changed, err := writeDecidedWording(node, ask)
-		return err == nil && changed
-	}
-}
-
 func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	current, err := parseAskBlock(node)
 	if err != nil {
@@ -465,6 +458,10 @@ func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return writeDecidedChildren(node, children, decided)
+}
+
+func writeDecidedChildren(node *pmdoc.Node, children []*pmdoc.Node, decided model.AskEditPrevious) (bool, error) {
 	written := attributesOf(node)
 	written.Children = children
 	view := pmdoc.AskOf(written)
