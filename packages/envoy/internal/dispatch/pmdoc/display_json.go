@@ -21,13 +21,6 @@ var displayCacheBound = sync.OnceValue(func() int64 {
 
 func TextSum(text string) [32]byte { return sha256.Sum256([]byte(text)) }
 
-func DisplayJSON(markdown string, mode DisplayMode) json.RawMessage {
-	if markdown == "" {
-		return nil
-	}
-	return DisplayJSONOf(TextSum(markdown), markdown, mode)
-}
-
 func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMessage {
 	if markdown == "" {
 		return nil

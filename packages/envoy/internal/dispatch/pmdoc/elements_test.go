@@ -309,6 +309,26 @@ func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
 	}
 }
 
+func TestADocumentWeighsItsBlocksAndTextAndNoMore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown string
+		weight         int
+	}{
+		{"an empty quote", ">\n", 2 * blockWeight},
+		{"an empty list item", "-\n", 3 * blockWeight},
+		{"a callout holding an empty paragraph", ":::callout{#k}\n:::\n", 2 * blockWeight},
+		{"code alone", "```\n" + strings.Repeat("a line of code\n", 200) + "```\n", blockWeight},
+		{"a paragraph of text", "a\n", blockWeight + inlineWeight},
+		{"a heading of text", "# Title\n", blockWeight + inlineWeight},
+		{"a table of text", "| h |\n| --- |\n| c |\n", 3*blockWeight + 2*(tableCellWeight+inlineWeight)},
+	} {
+		if size := MeasureDocument(row.markdown); !size.Counted || size.Elements != row.weight {
+			t.Errorf("%s: the Markdown %q weighs %+v, want %d elements", row.name, row.markdown, size, row.weight)
+		}
+	}
+}
+
 func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 	t.Parallel()
 	repeated := func(unit string) func(int) string {

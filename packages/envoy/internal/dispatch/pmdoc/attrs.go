@@ -740,11 +740,11 @@ func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) a
 	}
 }
 
-func (c attrCodec[I]) decode(raw map[string]any, live, own bool) (I, carriedAttrs) {
+func (c attrCodec[I]) decode(raw map[string]any, live, own, node bool) (I, carriedAttrs) {
 	var zero I
 	core, v := c.visit(zero, attrVisit{action: decodeAttrs, raw: raw, live: live, own: own})
 	for name, value := range raw {
-		if _, known := c.byName[name]; !known {
+		if _, known := c.byName[name]; !known && (!node || name != BlockIDAttr) {
 			carry(&v.carried, name, value, own)
 		}
 	}
@@ -832,30 +832,37 @@ func carry(dst *carriedAttrs, name string, value any, own bool) {
 	(*dst)[name] = value
 }
 
-func carryAll(raw map[string]any, own bool) carriedAttrs {
+func carryAll(raw map[string]any, own, node bool) carriedAttrs {
 	var carried carriedAttrs
 	for name, value := range raw {
+		if node && name == BlockIDAttr {
+			continue
+		}
 		carry(&carried, name, value, own)
 	}
 	return carried
 }
 
-func decodeNodeAttrs(nodeType string, raw map[string]any, own bool) Attrs {
+func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
 	v, present := raw[BlockIDAttr]
-	delete(raw, BlockIDAttr)
+	if live {
+		delete(raw, BlockIDAttr)
+	}
 	var out Attrs
 	typ, typed := typedBlock(nodeType)
 	if typed {
-		out.Block = decodeBlockValues(typ, raw, own)
+		out.Block = decodeBlockValues(typ, raw, own, live)
 	} else if c, ok := nodeAttrCodecs[nodeType]; ok {
-		out.Core, out.carried = c.decode(raw, true, own)
-	} else if len(raw) != 0 {
+		out.Core, out.carried = c.decode(raw, live, own, true)
+	} else if live && len(raw) != 0 {
 		if own {
 			for name, value := range raw {
 				raw[name] = ownedValue(value)
 			}
 		}
 		out.carried = raw
+	} else {
+		out.carried = carryAll(raw, own, true)
 	}
 	if present {
 		switch id := v.(type) {
@@ -872,20 +879,27 @@ func decodeNodeAttrs(nodeType string, raw map[string]any, own bool) Attrs {
 
 func decodeMarkAttrs(typ string, raw map[string]any, own bool) MarkAttrs {
 	if c, ok := markAttrCodecs[typ]; ok {
-		core, carried := c.decode(raw, false, own)
+		core, carried := c.decode(raw, false, own, false)
 		return MarkAttrs{Core: core, carried: carried}
 	}
-	return MarkAttrs{carried: carryAll(raw, own)}
+	return MarkAttrs{carried: carryAll(raw, own, false)}
 }
 
-func decodeBlockValues(typ BlockTypeSchema, raw map[string]any, own bool) BlockValues {
-	if len(raw) == 0 {
-		return nil
+func decodeBlockValues(typ BlockTypeSchema, raw map[string]any, own, reuse bool) BlockValues {
+	var out BlockValues
+	if reuse && len(raw) != 0 {
+		out = raw
 	}
 	for name, value := range raw {
-		raw[name] = decodeBlockValue(typ.Attributes.Get(name), value, own)
+		if name == BlockIDAttr {
+			continue
+		}
+		if out == nil {
+			out = make(BlockValues, len(raw))
+		}
+		out[name] = decodeBlockValue(typ.Attributes.Get(name), value, own)
 	}
-	return raw
+	return out
 }
 
 func decodeBlockValue(definition BlockAttributeSchema, value any, own bool) any {

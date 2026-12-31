@@ -43,7 +43,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					}
 					continue
 				}
-				got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+				got := treeContent(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil))
 				read, item := decodedTree(t, got), decodedTree(t, held)
 				if same, byRuns := sameNodes(read, item); same && byRuns {
 					counts.byRuns++

@@ -19,3 +19,8 @@ func DisplayTreeLongestKept() int {
 }
 
 func countedOwnWork() (parsed, rendered, updated, scanned uint64) { return 0, 0, 0, 0 }
+
+func (e Element) Versions() (BlockElementVersions, bool) {
+	versions, declared := active.Load().versions[e]
+	return versions, declared
+}

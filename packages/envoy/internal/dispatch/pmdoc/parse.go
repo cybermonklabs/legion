@@ -142,10 +142,6 @@ func RenderingOutline(markdown string) (Outline, error) {
 	return outline, nil
 }
 
-func parseStamped(markdown string, budget *WriteBudget) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, keepLeadingMark, budget, mintBlockID)
-}
-
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
 	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {

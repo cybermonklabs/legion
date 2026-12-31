@@ -122,7 +122,7 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), copyAttrs)}
+	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
 	served := active.Load()
 	if typ, typed := served.types[e.NodeName]; typed {
 		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)

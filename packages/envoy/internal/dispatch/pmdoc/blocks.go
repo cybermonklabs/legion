@@ -59,17 +59,9 @@ func (d ValidDocument) BlockDescendantIDs(blockID string) ([]string, error) {
 	return ids, nil
 }
 
-func TableDescendantIDs(doc *Node) (map[string][]string, error) {
-	valid, err := ValidateDocument(doc, "TableDescendantIDs")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableDescendantIDs()
-}
-
 func (d ValidDocument) TableDescendantIDs() (map[string][]string, error) {
 	if d.doc == nil {
-		return TableDescendantIDs(nil)
+		return nil, wantsDocument("TableDescendantIDs")
 	}
 	doc := d.doc
 	tables := make(map[string][]string)

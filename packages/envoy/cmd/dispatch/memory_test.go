@@ -1124,7 +1124,11 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&before)
 			started := time.Now()
-			paths, rows, err := pmdoc.BlockPathsAndTableRows(tree)
+			valid, err := pmdoc.ValidateDocument(tree, "BlockPathsAndTableRows")
+			if err != nil {
+				t.Fatalf("BlockPathsAndTableRows: %v", err)
+			}
+			paths, rows, err := valid.BlockPathsAndTableRows()
 			elapsed := time.Since(started)
 			runtime.ReadMemStats(&after)
 			if err != nil {
@@ -1150,7 +1154,11 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&before)
 			started = time.Now()
-			alone, err := pmdoc.TableRows(tree)
+			valid, err = pmdoc.ValidateDocument(tree, "TableRows")
+			if err != nil {
+				t.Fatalf("TableRows: %v", err)
+			}
+			alone, err := valid.TableRows()
 			elapsed = time.Since(started)
 			runtime.ReadMemStats(&after)
 			if err != nil {

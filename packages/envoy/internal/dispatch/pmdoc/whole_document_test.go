@@ -14,30 +14,6 @@ func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, erro
 	return valid.MoveBlock(blockID, target, after)
 }
 
-func TableRowMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
-	valid, err := ValidateDocument(doc, "TableRowMarks")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableRowMarks(blockID, index)
-}
-
-func TableColumnMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
-	valid, err := ValidateDocument(doc, "TableColumnMarks")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableColumnMarks(blockID, index)
-}
-
-func DeleteTableRow(doc *Node, blockID string, index int) (*Node, error) {
-	valid, err := ValidateDocument(doc, "DeleteTableRow")
-	if err != nil {
-		return nil, err
-	}
-	return valid.DeleteTableRow(blockID, index)
-}
-
 func DeleteTableColumn(doc *Node, blockID string, index int) (*Node, error) {
 	valid, err := ValidateDocument(doc, "DeleteTableColumn")
 	if err != nil {
@@ -46,14 +22,36 @@ func DeleteTableColumn(doc *Node, blockID string, index int) (*Node, error) {
 	return valid.DeleteTableColumn(blockID, index)
 }
 
-func FindHeading(doc *Node, title string, occurrence *int) (Range, error) {
-	if doc == nil {
-		return Range{}, wantsDocument("FindHeading")
+func TableRows(doc *Node) (map[string][]TableRow, error) {
+	valid, err := ValidateDocument(doc, "TableRows")
+	if err != nil {
+		return nil, err
 	}
-	if err := doc.Validate(); err != nil {
+	return valid.TableRows()
+}
+
+func BlockPathsAndTableRows(doc *Node) (map[string]BlockPath, map[string][]TableRow, error) {
+	valid, err := ValidateDocument(doc, "BlockPathsAndTableRows")
+	if err != nil {
+		return nil, nil, err
+	}
+	return valid.BlockPathsAndTableRows()
+}
+
+func TableDescendantIDs(doc *Node) (map[string][]string, error) {
+	valid, err := ValidateDocument(doc, "TableDescendantIDs")
+	if err != nil {
+		return nil, err
+	}
+	return valid.TableDescendantIDs()
+}
+
+func FindHeading(doc *Node, title string, occurrence *int) (Range, error) {
+	valid, err := ValidateDocument(doc, "FindHeading")
+	if err != nil {
 		return Range{}, err
 	}
-	return findHeading(doc, title, occurrence)
+	return valid.FindHeading(title, occurrence)
 }
 
 func ParseForWrite(markdown string, live *Node) (*Node, error) {

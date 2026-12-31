@@ -29,7 +29,7 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	if !held {
 		t.Fatalf("%s: the table holds no display tree of %q in mode %d", what, text, mode)
 	}
-	if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
+	if want := pmdoc.DisplayJSONWithout(text, mode, nil); !bytes.Equal(tree, want) {
 		t.Errorf("%s: the stored tree of %q is\n\t%s\nwant\n\t%s", what, text, tree, want)
 	}
 }

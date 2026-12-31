@@ -13,11 +13,11 @@ func TestDisplayTreeBuildsCountsTheReadsAndNotTheSnippets(t *testing.T) {
 	markdown := fmt.Sprintf("A line counted by the display tree build counter and read nowhere else, run %d.\n",
 		displayTreeBuildsRuns.Add(1))
 	before := DisplayTreeBuilds()
-	DisplayJSON(markdown, DisplayLatest)
+	DisplayJSONWithout(markdown, DisplayLatest, nil)
 	if built := DisplayTreeBuilds() - before; built != 1 {
 		t.Errorf("a text no cache held was built %d times, want 1", built)
 	}
-	DisplayJSON(markdown, DisplayLatest)
+	DisplayJSONWithout(markdown, DisplayLatest, nil)
 	if built := DisplayTreeBuilds() - before; built != 1 {
 		t.Errorf("a second read of one text left the count at %d builds, want 1", built)
 	}
