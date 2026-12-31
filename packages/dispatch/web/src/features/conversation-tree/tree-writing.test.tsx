@@ -319,6 +319,30 @@ test("Enter on the person's own answer opens the new row right under it, first; 
   });
 });
 
+test("the answer to one post sends nothing of the next one while the person writes it, and Enter then sends it whole", async () => {
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await openUnderAnswer(row, user);
+    await user.keyboard("The first note.{Enter}");
+    const bodies = () => store.sent.map((sent) => sent.body.body);
+    await waitFor(() => expect(bodies()).toEqual(["The first note."]));
+    const field = document.activeElement;
+    await user.keyboard("Ship it only");
+    await act(async () => answer.resolve());
+    await waitFor(() =>
+      expect(store.nodes.some((node) => node.text === "The first note.")).toBe(true)
+    );
+    await act(() => Bun.sleep(50));
+    expect(document.activeElement).toBe(field);
+    expect(bodies(), "the first answer sent half of the next post").toEqual(["The first note."]);
+    await user.keyboard(" if the gate holds.{Enter}");
+    await waitFor(() =>
+      expect(bodies()).toEqual(["The first note.", "Ship it only if the gate holds."])
+    );
+  });
+});
+
 test("a row opened after a sibling is sent after the sibling's stored address, once the sibling has one", async () => {
   let release = (): void => {};
   const store: Store = {

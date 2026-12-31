@@ -85,6 +85,8 @@ export function useTreeLines({
   });
   const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
   const linesNow = useRef(lines);
+  const liveNow = useRef(live);
+  liveNow.current = live;
   const flying = useRef(new Set<string>());
   const again = useRef(new Set<string>());
   const pauses = useRef(new Map<string, number>());
@@ -231,14 +233,14 @@ export function useTreeLines({
           if (held.stored !== undefined) {
             for (const child of linesNow.current) {
               const waits = child.parent === key || child.after === key;
-              if (waits && child.key !== live && child.stored === undefined) {
+              if (waits && child.key !== liveNow.current && child.stored === undefined) {
                 save(child.key);
               }
             }
           }
         });
     },
-    [flight, issueKey, lineOf, live, onCreated, parentRowOf, patch, readAgain, treeNow]
+    [flight, issueKey, lineOf, onCreated, parentRowOf, patch, readAgain, treeNow]
   );
 
   const saveNow = useRef(save);
