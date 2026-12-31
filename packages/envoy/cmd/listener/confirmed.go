@@ -331,7 +331,12 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 	}
 	s.refuse(nil, func() {
-		refuseRole(s.w, s.role, s.shownHolder(result))
+		shown := s.shownHolder(result)
+		var held []string
+		if shown.State == roles.Unclaimed {
+			held = s.heldUnderProjects()
+		}
+		refuseRole(s.w, s.role, shown, held)
 		publishRefusalException(*s.d.delivery, s.item, result)
 		outcome := sendHolderLapsed
 		if result.State == roles.Unclaimed {
@@ -339,6 +344,33 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 		s.settle(outcome)
 	})
+}
+
+// heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
+// copy of the claims has them. It leaves out each role and each holder that the sender may not know of.
+func (s *roleSend) heldUnderProjects() []string {
+	asked, _ := contracts.RoleClaimOf(s.role)
+	if asked.Project != contracts.NoProject {
+		return nil
+	}
+	claims, err := s.d.registry.RolesBySession()
+	if err != nil {
+		return nil
+	}
+	var held []string
+	for holder, keys := range claims {
+		for _, key := range keys {
+			project, name := contracts.ParseRoleClaimKey(key)
+			if project == contracts.NoProject || name != asked.Role {
+				continue
+			}
+			if shown, err := s.private.holds(key); err == nil && shown && s.shownRecipient(holder) != "" {
+				held = append(held, contracts.RoleTopicPrefix+key)
+			}
+		}
+	}
+	slices.Sort(held)
+	return held
 }
 
 func (s *roleSend) shownRecipient(id string) string {

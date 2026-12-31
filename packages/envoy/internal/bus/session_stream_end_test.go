@@ -682,6 +682,9 @@ func TestASessionGoesOnAtOnceWhereEveryEndCoversItsLastAcknowledgedMessage(t *te
 						if err != nil || !start.Created || start.Clamped || start.StartSeq != r.stored[2] {
 							t.Fatalf("the session's new consumer = %+v, %v; want it created at once at %d, after the last message up to which it acknowledged all", start, err, r.stored[2])
 						}
+						if mode == consumernames.ModeFixed && start.HandedOut < r.stored[4] {
+							t.Fatalf("the new consumer says that the one before it handed out mail through %d, want at least %d, which it handed out before NATS named the end %d", start.HandedOut, r.stored[4], r.stored[3])
+						}
 						requireNext(t, pullSessionNamed(t, r.consumers, r.session, start.Name), r.stored[2], "the first message that the session did not acknowledge")
 					})
 				})

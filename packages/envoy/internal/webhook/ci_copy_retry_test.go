@@ -42,16 +42,18 @@ func addCopyStream(t *testing.T, js nats.JetStreamContext, maxAge time.Duration)
 	return info.Created.UnixMicro()
 }
 
-func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
-	t.Parallel()
+// refusingCopyRig posts one delivery, again and again, to a webhook whose NATS user may not publish on refused until
+// allow is called.
+func refusingCopyRig(t *testing.T, refused string, copyAge time.Duration) (rig *ciLaneRig, delivery string, post func() *httptest.ResponseRecorder, allow func()) {
+	t.Helper()
 	seed, public := testnats.User(t)
 	user := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{copyRetryReceiptTopic}},
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{refused}},
 		Subscribe: testnats.GrantRules{Allow: []string{">"}},
 	}}
 	server := testnats.StartGranted(t, user)
-	rig := newCILaneRigOn(t, server.AdminURL, nil)
-	epoch := addCopyStream(t, rig.js, time.Second)
+	rig = newCILaneRigOn(t, server.AdminURL, nil)
+	epoch := addCopyStream(t, rig.js, copyAge)
 	client, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +62,43 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI))
 	body, delivery := recordedJob(t, "completed"), uuid.NewString()
-	post := func() *httptest.ResponseRecorder { return serveSigned(handler, "workflow_job", delivery, body, "", "") }
+	return rig, delivery, func() *httptest.ResponseRecorder { return serveSigned(handler, "workflow_job", delivery, body, "", "") }, func() {
+		t.Helper()
+		user.Grant.Publish.Deny = nil
+		server.Regrant(t, user)
+	}
+}
+
+func TestCICopyReferenceNamesTheFirstReceiptAfterARefusedTry(t *testing.T) {
+	t.Parallel()
+	rig, _, post, allow := refusingCopyRig(t, copyRetryReferenceTopic, 12*time.Hour)
+	if result := post(); result.Code != http.StatusServiceUnavailable {
+		t.Fatalf("reference refusal answered HTTP %d, want 503: %s", result.Code, result.Body.String())
+	}
+	const besideTopic = "notifications.github.scrubbed-login-2.Hello-World.issue.1"
+	if _, err := rig.js.Publish(besideTopic, []byte("{}")); err != nil {
+		t.Fatalf("store another message before the second try: %v", err)
+	}
+	allow()
+	for range 2 {
+		if result := post(); result.Code != http.StatusOK {
+			t.Fatalf("retry answered HTTP %d, want 200: %s", result.Code, result.Body.String())
+		}
+	}
+	if got, want := rig.notificationSubjects(t), []string{copyRetryReceiptTopic, besideTopic, copyRetryReferenceTopic}; !slices.Equal(got, want) {
+		t.Fatalf("the notification stream holds %q, want %q", got, want)
+	}
+	got := rig.notificationMessages(t)
+	receipt, reference := got[0], got[2]
+	named, ok := contracts.DecodeGitHubCICopyReference(reference.Subject, envelopeOf(t, reference))
+	if !ok || named.ReceiptSequence != receipt.Sequence {
+		t.Fatalf("the reference at %d is read as one: %t, and names its receipt at %d, want %d", reference.Sequence, ok, named.ReceiptSequence, receipt.Sequence)
+	}
+}
+
+func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
+	t.Parallel()
+	rig, delivery, post, allow := refusingCopyRig(t, copyRetryReceiptTopic, time.Second)
 	if result := post(); result.Code != http.StatusServiceUnavailable {
 		t.Fatalf("receipt refusal answered HTTP %d, want 503: %s", result.Code, result.Body.String())
 	}
@@ -68,8 +106,8 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	if len(got) != 1 || got[0].Subject != copyRetryRawTopic {
 		t.Fatalf("want one stored raw copy, got %v", got)
 	}
-	if got := rig.notificationSubjects(t); len(got) != 1 || got[0] != copyRetryReferenceTopic {
-		t.Fatalf("want only the reference before receipt permission returns, got %v", got)
+	if got := rig.notificationSubjects(t); len(got) != 0 {
+		t.Fatalf("while its receipt is refused the notification stream holds %v, want no reference", got)
 	}
 	raw := got[0]
 	testwait.Until(t, "raw copy to expire from its store timestamp", func() (error, bool) {
@@ -82,19 +120,21 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	if age := time.Since(raw.Time); age < time.Second {
 		t.Fatalf("raw copy expired at age %s; MaxAge is measured from broker store time", age)
 	}
-	user.Grant.Publish.Deny = nil
-	server.Regrant(t, user)
+	allow()
 	for range 2 {
 		if result := post(); result.Code != http.StatusOK {
 			t.Fatalf("retry answered HTTP %d, want 200: %s", result.Code, result.Body.String())
 		}
 	}
 	got = rig.notificationMessages(t)
-	if len(got) != 2 || got[0].Subject != copyRetryReferenceTopic || got[1].Subject != copyRetryReceiptTopic {
-		t.Fatalf("want one reference and one late receipt, got %q", rig.notificationSubjects(t))
+	if len(got) != 2 || got[0].Subject != copyRetryReceiptTopic || got[1].Subject != copyRetryReferenceTopic {
+		t.Fatalf("want one late receipt and then one reference, got %q", rig.notificationSubjects(t))
 	}
-	receipt, err := contracts.DecodeGitHubCIReceipt(got[1].Subject, envelopeOf(t, got[1]))
-	if err != nil || receipt.RawSequence < raw.Sequence || got[1].Time.Sub(raw.Time) < time.Second {
+	if first, again := envelopeOf(t, raw).EventID, envelopeOf(t, got[1]).EventID; again != first {
+		t.Errorf("the delivery that is sent again has the event id %s, want %s as at first", again, first)
+	}
+	receipt, err := contracts.DecodeGitHubCIReceipt(got[0].Subject, envelopeOf(t, got[0]))
+	if err != nil || receipt.RawSequence < raw.Sequence || got[0].Time.Sub(raw.Time) < time.Second {
 		t.Fatalf("late receipt %+v (%v) predates raw sequence %d or its expiry", receipt, err, raw.Sequence)
 	}
 	if receipt.RawSequence != raw.Sequence {
@@ -123,8 +163,8 @@ func TestCICopyRequiresEveryBrokerAck(t *testing.T) {
 		{"raw ack lost", copyAckRawTopic, 0, true, "stored"},
 		{"raw ack lost without session followers", copyAckRawTopic, 0, false, "stored"},
 		{"dispatch receipt ack lost", copyAckDispatchReceiptTopic, 0, true, "stored"},
-		{"reference ack lost", copyAckReferenceTopic, 1, true, "stored"},
-		{"receipt ack lost", copyRetryReceiptTopic, 2, true, "duplicate"},
+		{"receipt ack lost", copyRetryReceiptTopic, 1, true, "stored"},
+		{"reference ack lost", copyAckReferenceTopic, 2, true, "duplicate"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cutCICopyAck(t, lines, row)
@@ -235,10 +275,7 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		}
 		var wantSubjects []string
 		if row.followed {
-			wantSubjects = []string{copyAckReferenceTopic, copyRetryReceiptTopic}
-			if row.subject == copyAckDispatchReceiptTopic {
-				wantSubjects = []string{copyRetryReceiptTopic, copyAckReferenceTopic}
-			}
+			wantSubjects = []string{copyRetryReceiptTopic, copyAckReferenceTopic}
 		}
 		if !slices.Equal(subjects, wantSubjects) {
 			t.Fatalf("after retry want notification subjects %q, got %q", wantSubjects, subjects)
@@ -277,10 +314,10 @@ func TestCICopyAndReceiptExpireAtTheirOwnBrokerBoundaries(t *testing.T) {
 		t.Fatalf("HTTP %d: %s", result.Code, result.Body.String())
 	}
 	copies, notifications := rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.notificationMessages(t)
-	if len(copies) != 1 || len(notifications) != 2 || notifications[1].Subject != copyRetryReceiptTopic {
-		t.Fatalf("want one raw copy, reference and receipt: %v, %q", copies, rig.notificationSubjects(t))
+	if len(copies) != 1 || len(notifications) != 2 || notifications[0].Subject != copyRetryReceiptTopic {
+		t.Fatalf("want one raw copy, receipt and reference: %v, %q", copies, rig.notificationSubjects(t))
 	}
-	raw, receipt := copies[0], notifications[1]
+	raw, receipt := copies[0], notifications[0]
 	expire := func(stream string, msg *nats.RawStreamMsg, ttl time.Duration) {
 		t.Helper()
 		testwait.WithinPolling(t, ttl+2*time.Second, 10*time.Millisecond, msg.Subject+" to expire", func() bool {
@@ -317,10 +354,10 @@ func TestCICopyRetryAfterBrokerRestartKeepsOriginalReceipt(t *testing.T) {
 		t.Fatalf("downstream failure answered %d after %d calls; want 503 after a publish", result.Code, len(observer.events))
 	}
 	copies, original := rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.notificationMessages(t)
-	if len(copies) != 1 || len(original) != 2 || original[0].Subject != copyRetryReferenceTopic || original[1].Subject != copyRetryReceiptTopic {
-		t.Fatalf("want the original copy, reference and receipt, got %q", rig.notificationSubjects(t))
+	if len(copies) != 1 || len(original) != 2 || original[0].Subject != copyRetryReceiptTopic || original[1].Subject != copyRetryReferenceTopic {
+		t.Fatalf("want the original copy, receipt and reference, got %q", rig.notificationSubjects(t))
 	}
-	raw, receipt := copies[0], original[1]
+	raw, receipt := copies[0], original[0]
 	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the raw copy to expire before restarting the broker", func() bool {
 		_, err := rig.js.GetMsg("ENVOY_CI_COPIES", raw.Sequence, testnats.MaxWait(t))
 		return errors.Is(err, nats.ErrMsgNotFound)
@@ -328,16 +365,16 @@ func TestCICopyRetryAfterBrokerRestartKeepsOriginalReceipt(t *testing.T) {
 	server.Stop(t)
 	server.Start(t)
 	restarted := newCILaneRigOn(t, url, nil)
-	if got := restarted.notificationMessages(t); len(got) != 2 || got[1].Sequence != receipt.Sequence {
+	if got := restarted.notificationMessages(t); len(got) != 2 || got[0].Sequence != receipt.Sequence {
 		t.Fatalf("restart must keep the reference and original receipt, got %q", restarted.notificationSubjects(t))
 	}
 	observer.err = nil
 	result := post(restarted.client)
 	got := restarted.notificationMessages(t)
-	if len(got) != 2 || got[1].Subject != copyRetryReceiptTopic {
+	if len(got) != 2 || got[0].Subject != copyRetryReceiptTopic {
 		t.Fatalf("retry must retain one reference and one receipt, got %q", restarted.notificationSubjects(t))
 	}
-	kept := got[1]
+	kept := got[0]
 	identity, err := contracts.DecodeGitHubCIReceipt(kept.Subject, envelopeOf(t, kept))
 	if err != nil || identity.DeliveryGUID != delivery || identity.RawSequence != raw.Sequence ||
 		kept.Sequence != receipt.Sequence || !kept.Time.Equal(receipt.Time) || !bytes.Equal(kept.Data, receipt.Data) {
