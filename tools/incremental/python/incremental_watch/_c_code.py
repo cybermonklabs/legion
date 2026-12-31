@@ -1,10 +1,11 @@
-"""Whose C code the process has. What this opens by itself, only the library hears."""
+"""Whose C code the process has. In a stage nobody hears what this opens by itself, and in a load
+only the library does."""
 
 from __future__ import annotations
 
 import sys
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from incremental_watch._places import COMPILED, STANDARD_LIBRARY
@@ -35,7 +36,7 @@ def loaded(owner: str) -> None:
 
 def unheard() -> str | None:
     """The packages with C code, without Python's own, in words for the user."""
-    for name in sys.modules.keys() - _looked_at:
+    for name in [name for name in sys.modules.copy() if name not in _looked_at]:
         _looked_at.add(name)
         module: Any = sys.modules.get(name)
         is_module = issubclass(type(module), types.ModuleType)  # and does not only say so
@@ -43,12 +44,18 @@ def unheard() -> str | None:
         is_compiled = isinstance(file, str) and file.endswith(COMPILED)
         if (is_compiled or name in _OPEN_FILES) and (owner := package(name, file)):
             loaded(owner)
-    names = ", ".join(sorted(_owners))
-    return (
-        f"C code that was loaded can have read files, and nobody hears it: {names}"
-        if names
-        else None
-    )
+    return said(_owners, "") if _owners else None
+
+
+def unheard_in_forks(owners: Iterable[str]) -> str | None:
+    """The same of the processes that a stage forked, without what `unheard` names already."""
+    others = [owner for owner in owners if owner not in _owners]
+    return said(others, " in a process that it forked") if others else None
+
+
+def said(owners: Iterable[str], where: str) -> str:
+    names = ", ".join(sorted(owners))
+    return f"C code that was loaded{where} can have read files, and nobody hears it: {names}"
 
 
 def _is_of_python(file: str) -> bool:

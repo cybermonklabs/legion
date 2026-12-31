@@ -10,12 +10,17 @@ again in the second load, and still has the old value: `asked_by_libraries` says
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import functools
+import importlib.machinery
 import os
 import stat
 import sys
 import time
 import types
 from collections.abc import Callable, Collection, Sequence
+from typing import Any
 
 import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
@@ -37,7 +42,6 @@ class _Load:
     """The listener while the load goes on. It hears the imports and the host's own looks too."""
 
     hears_all = True
-    folders = ()
 
     def __init__(
         self,
@@ -131,8 +135,6 @@ class _Load:
 
     load = hand_on = read_if_filled = read
 
-    def linked(self, source: str, made: str) -> None: ...
-
     def write(self, path: str, *, anew: bool) -> None:
         self.note("file", path)
 
@@ -140,7 +142,6 @@ class _Load:
         if not is_log and self._asked_by() is not None:
             _missed[_hooks.AT_ITS_END.format(self._places.short(path))] = None
 
-    def host_lists(self, path: str) -> None: ...
     def list(self, path: str) -> None:
         self.note("dir", path)
 
@@ -148,8 +149,6 @@ class _Load:
 
     def ask(self, path: str) -> None:
         self.note("link", path)
-
-    opens_directory = ask
 
     def looks_in(self, folder: str) -> bool:
         if self._counts is None:
@@ -186,9 +185,6 @@ class _Load:
     def makes_inside(self, path: str) -> bool:
         return False
 
-    def may(self, path: str, right: str) -> None: ...
-    def may_write(self, path: str) -> None: ...
-    def sets_rights(self, path: str) -> None: ...
     def remove(self, path: str) -> None:
         at = there(path, follow=False)
         if at is not None and stat.S_ISDIR(at.st_mode):  # it goes only where nothing is in it
@@ -204,8 +200,6 @@ class _Load:
 
     def network(self, address: object) -> None: ...
     def set_variable(self, name: str) -> None: ...
-    def imports(self) -> None: ...
-
     def imported(self, module: str) -> None: ...
 
     def line_number(self) -> None: ...
@@ -222,18 +216,8 @@ class _Load:
 _load: _Load | None = None
 _held: _library.Library | None = None
 _missed: dict[str, None] = {}
-_KINDS = {
-    "r": "file",
-    "h": "file",
-    "w": "file",
-    "b": "file",
-    "d": "dir",
-    "D": "dir",
-    "s": "link",
-    "l": "link",
-    "y": "link",
-    "z": "link",
-}
+_create = importlib.machinery.ExtensionFileLoader.create_module
+_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "D": "dir", "s": "link", "l": "link"}
 
 
 def load_begins(
@@ -281,11 +265,10 @@ def load_goes_on() -> None:
         frame = frame.f_back
     if _held is not None and _load.scratch is not None and _load.notes is None:
         try:
-            _load.notes = _held.begin(_load.scratch, _load._places)
-            if not _held.hears_names:
-                _missed[_library.BY_NAME] = None
+            _load.notes = _held.begin(_load.scratch)
         except OSError as error:
             _missed[f"nobody watched the C code of the load: {error}"] = None
+        importlib.machinery.ExtensionFileLoader.create_module = _create_module  # type: ignore[method-assign]
 
 
 def load_is_over() -> None:
@@ -300,6 +283,17 @@ def load_is_over() -> None:
     _load.names_of_modules()
     if (_held is None or _load.scratch is None) and (unheard := _c_code.unheard()):
         _missed[unheard] = None
+    importlib.machinery.ExtensionFileLoader.create_module = _create  # type: ignore[method-assign]
+
+
+@functools.wraps(_create)
+def _create_module(self: Any, spec: Any) -> Any:
+    # Loaded here, it is heard before its first own code runs. Python then finds it so.
+    if _held is not None:
+        with contextlib.suppress(OSError):  # and Python says why
+            ctypes.PyDLL(os.path.abspath(spec.origin), sys.getdlopenflags())
+            _held.tables()
+    return _create(self, spec)
 
 
 def _end_notes(load: _Load) -> None:
