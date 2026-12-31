@@ -223,6 +223,7 @@ type WorkflowTaskSlot struct {
 	ID                     string                    `json:"id"`
 	Key                    string                    `json:"key"`
 	Role                   string                    `json:"role"`
+	TakeRepository         string                    `json:"take_repository,omitempty"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`
@@ -262,6 +263,8 @@ type WorkflowAttempt struct {
 	Report            *report.Receipt   `json:"report,omitempty"`
 	Decision          string            `json:"decision,omitempty"`
 	CheckSerial       int64             `json:"check_serial,omitempty"`
+	TestedCommit      string            `json:"tested_commit,omitempty"`
+	ChecksNotPassed   []string          `json:"checks_not_passed,omitempty"`
 	Current           bool              `json:"current"`
 	PassStands        bool              `json:"pass_stands"`
 	Delivered         bool              `json:"delivered"`
@@ -283,6 +286,7 @@ type WorkflowLaunch struct {
 	EndedAt          *time.Time        `json:"ended_at,omitempty"`
 	ScopeEndedAt     *time.Time        `json:"scope_ended_at,omitempty"`
 	BindingID        string            `json:"binding_id,omitempty"`
+	RoleType         string            `json:"role_type,omitempty"`
 	EndResult        string            `json:"result,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
@@ -626,7 +630,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
-	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
 		return TaskLaunchWord{}, err
 	}
