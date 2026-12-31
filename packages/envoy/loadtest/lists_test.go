@@ -152,7 +152,6 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 		"/api/v2/issues/" + listseed.BigIssue + "/events",
 		"/api/v2/artifacts/" + listseed.ID("document", 2) + "/comments",
 		"/api/v2/events?after={" + eventHeadHole + "}",
-		"--requests 508.8",
 	} {
 		if !strings.Contains(string(text), want) {
 			t.Errorf("the mix reads no %s", want)

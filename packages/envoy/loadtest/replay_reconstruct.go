@@ -686,12 +686,14 @@ type servedDocument struct {
 	Blocks        []servedBlock `json:"blocks"`
 }
 
+func (d servedDocument) isStored() bool { return d.Kind == "file" || d.Kind == "image" }
+
 func readServedDocument(body []byte) (servedDocument, error) {
 	var doc servedDocument
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return doc, err
 	}
-	if doc.Blocks == nil {
+	if doc.Blocks == nil && !doc.isStored() {
 		return doc, errors.New("no blocks in " + trunc(body))
 	}
 	return doc, nil
@@ -763,11 +765,11 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 				return refused(err)
 			}
 			served, err := readServedDocument(body)
-			if served.Kind == "file" || served.Kind == "image" {
-				return refused(nil)
-			}
 			if err != nil {
 				return notOfV2(rel, err)
+			}
+			if served.isStored() {
+				return refused(nil)
 			}
 			cur := served.LatestVersion
 			var markdown string

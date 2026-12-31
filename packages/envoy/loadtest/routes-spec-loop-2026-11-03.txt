@@ -5,7 +5,7 @@
 # seven add up to 99: the loop's remaining 1% is reads of no one shape.
 #
 # The reads were counted on 2026-11-03 at the old addresses, where a comments read answered the
-# whole list. Its row is now the first page of 200. The loop's driver is not in this repository,
+# whole list. Its row reads the first page of 200. The loop's driver is not in this repository,
 # so how many pages it reads is not known here. The seed's proposals hold up to 15,947 comments,
 # and half of them hold 7 or fewer, so on the large ones the row costs less than the old read did.
 # A search row is one page of 20 hits, the server's default on both addresses.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -925,9 +926,29 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("read sequences\n got %q\nwant %q", seen, want)
 	}
-	p = rpPlan(t, o, []string{rpEvent(1, "comment.created", "ACME-2", rpSession, time.Second, map[string]any{"id": "Q", "body": "b"})}, nil)
-	if r := p.Actions[0]; r.Kind == rkRead && !slices.Contains(routes(r)[2], "GET /api/v2/agents?limit=200&offset=0 [read]") {
-		t.Fatalf("read of a session-claimed issue: %q", routes(r))
+	mix, err := parseReadMix(rkRead + "=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.mix = mix
+	for roster, pages := range map[int]int{5: 1, 200: 1, 201: 2, 762: 4} {
+		o.roster = roster
+		p = rpPlan(t, o, []string{rpEvent(1, "comment.created", "ACME-2", rpSession, time.Second, map[string]any{"id": "Q", "body": "b"})}, nil)
+		var read []string
+		for _, stage := range routes(p.Actions[0]) {
+			for _, request := range stage {
+				if strings.HasPrefix(request, "GET /api/v2/agents?") {
+					read = append(read, request)
+				}
+			}
+		}
+		var want []string
+		for n := range pages {
+			want = append(want, fmt.Sprintf("GET /api/v2/agents?limit=200&offset=%d [read]", n*200))
+		}
+		if !slices.Equal(read, want) {
+			t.Errorf("a read of an issue that a session holds, over a roster of %d: %q, want each page of the agents list: %q", roster, read, want)
+		}
 	}
 }
 

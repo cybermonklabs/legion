@@ -160,22 +160,6 @@ func notOfV2(rel string, err error) error {
 		filepath.Join(bundleRawDir, rel), err)
 }
 
-type fetchedList[T any] struct {
-	Items []T  `json:"items"`
-	Total *int `json:"total"`
-}
-
-func decodeList[T any](body []byte) (fetchedList[T], error) {
-	var list fetchedList[T]
-	if err := json.Unmarshal(body, &list); err != nil {
-		return list, err
-	}
-	if list.Items == nil || list.Total == nil {
-		return list, errors.New("no items and total in " + trunc(body))
-	}
-	return list, nil
-}
-
 func fetchList[T any](ctx context.Context, f *replayFetcher, rel, route, path string) ([]T, error) {
 	body, err := f.kept(rel, func() ([]byte, error) { return f.wholeList(ctx, route, path) })
 	if err != nil {
@@ -196,45 +180,43 @@ type listedRow struct {
 
 func (f *replayFetcher) wholeList(ctx context.Context, route, path string) ([]byte, error) {
 	for range replayListReadings {
-		rows, whole, err := f.readPages(ctx, route, path)
-		if err != nil {
-			return nil, err
+		rows, err := f.readPages(ctx, route, path)
+		if err == nil {
+			return json.Marshal(listPage[json.RawMessage]{Items: rows, Total: new(len(rows))})
 		}
-		if whole {
-			return json.Marshal(fetchedList[json.RawMessage]{Items: rows, Total: new(len(rows))})
+		if !errors.Is(err, errListMoved) {
+			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("GET %s: the list kept changing through %d readings: run replay-fetch again", route, replayListReadings)
 }
 
-func (f *replayFetcher) readPages(ctx context.Context, route, path string) (rows []json.RawMessage, whole bool, err error) {
-	rows = []json.RawMessage{}
+func (f *replayFetcher) readPages(ctx context.Context, route, path string) ([]json.RawMessage, error) {
 	distinct := map[listedRow]bool{}
 	total := -1
-	for {
-		body, err := f.get(ctx, route, fmt.Sprintf("%slimit=%d&offset=%d", path, replayPageLimit, len(rows)), 6)
+	return wholeList(func(held int) (page listPage[json.RawMessage], err error) {
+		body, err := f.get(ctx, route, fmt.Sprintf("%slimit=%d&offset=%d", path, replayPageLimit, held), 6)
 		if err != nil {
-			return nil, false, err
+			return page, err
 		}
-		page, err := decodeList[json.RawMessage](body)
-		if err != nil {
-			return nil, false, fmt.Errorf("GET %s: %w", route, err)
+		if page, err = decodeList[json.RawMessage](body); err != nil {
+			return page, fmt.Errorf("GET %s: %w", route, err)
 		}
 		for _, raw := range page.Items {
 			var row listedRow
 			if err := json.Unmarshal(raw, &row); err != nil {
-				return nil, false, fmt.Errorf("GET %s: %w", route, err)
+				return page, fmt.Errorf("GET %s: %w", route, err)
 			}
 			distinct[row] = true
 		}
-		rows = append(rows, page.Items...)
 		if total < 0 {
 			total = *page.Total
 		}
-		if *page.Total != total || len(rows) >= total || len(page.Items) == 0 {
-			return rows, *page.Total == total && len(rows) == total && len(distinct) == total, nil
+		if *page.Total != total || len(distinct) != held+len(page.Items) {
+			return page, errListMoved
 		}
-	}
+		return page, nil
+	})
 }
 
 type issueLog struct {
@@ -246,33 +228,43 @@ type issueLog struct {
 func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, until time.Time) (issueLog, error) {
 	lg := issueLog{Key: key, Number: number}
 	after := 0
-	for {
-		rel := filepath.Join("events", key, strconv.Itoa(after)+".json")
+	var rel string
+	for page, err := range listPages(func(held int) (page listPage[json.RawMessage], err error) {
+		rel = filepath.Join("events", key, strconv.Itoa(after)+".json")
 		path := fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", url.PathEscape(key), after, replayPageLimit)
 		body, err := f.cached(ctx, rel, "/api/v2/issues/{key}/events", path)
 		if err != nil {
+			return page, err
+		}
+		if page, err = decodeList[json.RawMessage](body); err != nil {
+			return page, notOfV2(rel, err)
+		}
+		*page.Total += held
+		return page, nil
+	}) {
+		if errors.Is(err, errListMoved) {
+			return lg, fmt.Errorf("%s: %w", filepath.Join(bundleRawDir, rel), err)
+		}
+		if err != nil {
 			return lg, err
 		}
-		page, err := decodeList[json.RawMessage](body)
-		if err != nil {
-			return lg, notOfV2(rel, err)
-		}
-		for _, raw := range page.Items {
+		for _, raw := range page {
 			ev, err := parseReplayEvent(raw)
 			if err != nil {
 				return lg, fmt.Errorf("%s events after %d: %w", key, after, err)
 			}
 			lg.Events = append(lg.Events, ev)
 		}
-		if len(page.Items) < replayPageLimit {
-			return lg, nil
+		if len(page) == 0 {
+			break
 		}
 		last := lg.Events[len(lg.Events)-1]
 		if last.CreatedAt.After(until.Add(replayPageSlack)) {
-			return lg, nil
+			break
 		}
 		after = last.Seq
 	}
+	return lg, nil
 }
 
 type listedArtifact struct {

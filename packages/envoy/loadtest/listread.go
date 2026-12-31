@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -27,42 +31,133 @@ func listPageLimit(path string) int {
 	return listPageRows
 }
 
+type listPage[T any] struct {
+	Items []T  `json:"items"`
+	Total *int `json:"total"`
+}
+
+func decodeList[T any](body []byte) (listPage[T], error) {
+	var list listPage[T]
+	if err := json.Unmarshal(body, &list); err != nil {
+		return list, err
+	}
+	if list.Items == nil || list.Total == nil {
+		return list, errors.New("no items and total in " + trunc(body))
+	}
+	return list, nil
+}
+
+var errListMoved = errors.New("the list's pages do not make its total")
+
+func listPages[T any](read func(held int) (listPage[T], error)) iter.Seq2[[]T, error] {
+	return func(yield func([]T, error) bool) {
+		held := 0
+		for {
+			page, err := read(held)
+			if err == nil && (page.Items == nil || page.Total == nil) {
+				err = errors.New("no items and total in the answer")
+			}
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			held += len(page.Items)
+			if held > *page.Total || len(page.Items) == 0 && held < *page.Total {
+				yield(nil, fmt.Errorf("%w: it ends at %d of its %d rows", errListMoved, held, *page.Total))
+				return
+			}
+			if !yield(page.Items, nil) || held == *page.Total {
+				return
+			}
+		}
+	}
+}
+
+func wholeList[T any](read func(held int) (listPage[T], error)) ([]T, error) {
+	rows := []T{}
+	for page, err := range listPages(read) {
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+	}
+	return rows, nil
+}
+
+type listRefusal struct{ res callResult }
+
+func (e *listRefusal) Error() string {
+	return fmt.Sprintf("%d %s %v, want 200", e.res.status, trunc(e.res.body), e.res.err)
+}
+
 func readList[T any](ctx context.Context, a *api, path string, w who) ([]T, error) {
 	join := "?"
 	if strings.Contains(path, "?") {
 		join = "&"
 	}
-	rows := []T{}
-	for {
-		page := path + join + "limit=" + strconv.Itoa(listPageLimit(path)) + "&offset=" + strconv.Itoa(len(rows))
+	var page string
+	rows, err := wholeList(func(held int) (answer listPage[T], err error) {
+		page = path + join + "limit=" + strconv.Itoa(listPageLimit(path)) + "&offset=" + strconv.Itoa(held)
 		res := a.callRetry(ctx, http.MethodGet, page, w, nil)
 		if res.err != nil || res.status != http.StatusOK {
-			return nil, fmt.Errorf("GET %s: %d %s %v, want 200", page, res.status, trunc(res.body), res.err)
+			return answer, &listRefusal{res}
 		}
-		var answer struct {
-			Items *[]T `json:"items"`
-			Total *int `json:"total"`
+		return decodeList[T](res.body)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", page, err)
+	}
+	return rows, nil
+}
+
+type laterPage struct {
+	issue  seedIssue
+	offset int
+}
+
+const laterPageReaders = 8
+
+func (m routeMix) readLaterPages(ctx context.Context, a *api, issues []seedIssue) error {
+	for i := range m.Routes {
+		rt := &m.Routes[i]
+		if !slices.Contains(rt.holes, laterPageHole) {
+			continue
 		}
-		if err := json.Unmarshal(res.body, &answer); err != nil {
-			return nil, fmt.Errorf("GET %s: %w", page, err)
+		pages := make([][]laterPage, len(issues))
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(laterPageReaders)
+		for n, is := range issues {
+			g.Go(func() error {
+				first := *rt
+				first.laterPages = []laterPage{{issue: is}}
+				path := first.render(is, is.Project, nil, "")
+				res := a.callRetry(gctx, http.MethodGet, path, who{}, nil)
+				if res.err != nil || res.status != http.StatusOK {
+					return fmt.Errorf("GET %s: %w", path, &listRefusal{res})
+				}
+				page, err := decodeList[json.RawMessage](res.body)
+				if err != nil {
+					return fmt.Errorf("GET %s: %w", path, err)
+				}
+				for offset := listPageRows; offset < *page.Total; offset += listPageRows {
+					pages[n] = append(pages[n], laterPage{is, offset})
+				}
+				return nil
+			})
 		}
-		if answer.Items == nil || answer.Total == nil {
-			return nil, fmt.Errorf("GET %s: no items and total in %s", page, trunc(res.body))
+		if err := g.Wait(); err != nil {
+			return fmt.Errorf("route mix %s: count the pages of %s: %w", m.Source, rt.Name, err)
 		}
-		rows = append(rows, *answer.Items...)
-		if len(rows) >= *answer.Total {
-			return rows, nil
-		}
-		if len(*answer.Items) == 0 {
-			return nil, fmt.Errorf("GET %s: the list ends at %d of its %d rows", page, len(rows), *answer.Total)
+		if rt.laterPages = slices.Concat(pages...); len(rt.laterPages) == 0 {
+			return fmt.Errorf("route mix %s: %s reads a page after the first, and none of the seed's %d issues has one", m.Source, rt.Name, len(issues))
 		}
 	}
+	return nil
 }
 
 type documentText struct {
 	Markdown string `json:"markdown"`
 	Token    string `json:"token"`
-	Version  int    `json:"version"`
 }
 
 func documentTextPath(id string) string {

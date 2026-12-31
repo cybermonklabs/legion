@@ -433,31 +433,33 @@ func refsFetch(ctx context.Context, a *api, sf seedFile, out string) error {
 	answers, nonEmpty, notOK, total := 0, 0, 0, 0
 	for _, key := range keys {
 		for _, relation := range []string{"members", "links", "linked_from"} {
-			for offset, more := 0, true; more; {
-				res := a.call(ctx, "GET", fmt.Sprintf("%s&limit=%d&offset=%d", refListPath(key, relation), listPageRows, offset), who{}, nil)
+			pages := listPages(func(held int) (page listPage[json.RawMessage], err error) {
+				res := a.call(ctx, "GET", fmt.Sprintf("%s&limit=%d&offset=%d", refListPath(key, relation), listPageRows, held), who{}, nil)
 				if res.err != nil {
-					return fmt.Errorf("references of %s: %w", key, res.err)
+					return page, res.err
 				}
 				sum := sha256.Sum256(res.body)
-				fmt.Fprintf(&tsv, "%s\t%s\t%d\t%d\t%s\t%s\t%d\n", key, relation, offset, res.status, res.etag, hex.EncodeToString(sum[:]), len(res.body))
+				fmt.Fprintf(&tsv, "%s\t%s\t%d\t%d\t%s\t%s\t%d\n", key, relation, held, res.status, res.etag, hex.EncodeToString(sum[:]), len(res.body))
 				answers++
 				total += len(res.body)
 				if res.status != http.StatusOK {
+					return page, &listRefusal{res}
+				}
+				return decodeList[json.RawMessage](res.body)
+			})
+			listed := 0
+			for rows, err := range pages {
+				if refused := (*listRefusal)(nil); errors.As(err, &refused) {
 					notOK++
 					break
 				}
-				var page struct {
-					Items []json.RawMessage `json:"items"`
-					Total *int              `json:"total"`
+				if err != nil {
+					return fmt.Errorf("the %s of %s: %w", relation, key, err)
 				}
-				if err := json.Unmarshal(res.body, &page); err != nil || page.Total == nil {
-					return fmt.Errorf("references of %s: no list of %s in %s (%v)", key, relation, trunc(res.body), err)
-				}
-				if relation == "members" && offset == 0 && *page.Total > 0 {
-					nonEmpty++
-				}
-				offset += len(page.Items)
-				more = len(page.Items) > 0 && offset < *page.Total
+				listed += len(rows)
+			}
+			if relation == "members" && listed > 0 {
+				nonEmpty++
 			}
 		}
 	}

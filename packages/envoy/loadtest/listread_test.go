@@ -2,14 +2,22 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/time/rate"
 )
 
-func pagedList(t *testing.T, rows, stopAt int) *api {
+func pagedList(t *testing.T, rows int) *api {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -23,7 +31,7 @@ func pagedList(t *testing.T, rows, stopAt int) *api {
 			return
 		}
 		items := []int{}
-		for n := offset; n < min(offset+limit, rows, stopAt); n++ {
+		for n := offset; n < min(offset+limit, rows); n++ {
 			items = append(items, n)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": rows, "limit": limit, "offset": offset})
@@ -36,7 +44,7 @@ func TestAListIsReadToItsLastPage(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"/api/v2/issues/LS-1/comments?artifact=a", "/api/v2/issues/LS-1/asks?include=thread,mark"} {
 		for _, rows := range []int{0, 1, 200, 201, 450} {
-			got, err := readList[int](t.Context(), pagedList(t, rows, rows), path, who{})
+			got, err := readList[int](t.Context(), pagedList(t, rows), path, who{})
 			if err != nil || len(got) != rows {
 				t.Fatalf("%s: a list of %d rows read as %d: %v", path, rows, len(got), err)
 			}
@@ -49,24 +57,94 @@ func TestAListIsReadToItsLastPage(t *testing.T) {
 	}
 }
 
-func TestAListThatIsNoWholePageListIsRefused(t *testing.T) {
+func TestEachReaderRefusesAListThatIsNotWhole(t *testing.T) {
 	t.Parallel()
-	if got, err := readList[int](t.Context(), pagedList(t, 450, 300), "/api/v2/issues", who{}); err == nil || !strings.Contains(err.Error(), "300 of its 450 rows") {
-		t.Errorf("a list that ends early read as %d rows: %v", len(got), err)
+	fetcher := func(t *testing.T, a *api) *replayFetcher {
+		return &replayFetcher{api: a, raw: t.TempDir(), conc: 1, lg: log.New(io.Discard, "", 0)}
 	}
-	for _, body := range []string{`[1,2]`, `{"edges":[1,2]}`, `{"items":[1,2]}`, `{"items":null,"total":0}`} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
-		if got, err := readList[int](t.Context(), newAPI(srv.URL, "token", 1), "/api/v2/references", who{}); err == nil {
-			t.Errorf("%s read as the rows %v", body, got)
+	readers := map[string]func(t *testing.T, a *api, url string) error{
+		"readList": func(t *testing.T, a *api, _ string) error {
+			_, err := readList[json.RawMessage](t.Context(), a, "/api/v2/issues/LGA-1/comments", who{})
+			return err
+		},
+		"refs-fetch": func(t *testing.T, a *api, _ string) error {
+			return refsFetch(t.Context(), a, seedFile{Issues: []seedIssue{{Key: "LGA-1"}}}, filepath.Join(t.TempDir(), "refs.tsv"))
+		},
+		"refs-census": func(t *testing.T, a *api, address string) error {
+			base, err := url.Parse(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &refsCensusClient{base: base, http: a.client, limiter: rate.NewLimiter(rate.Inf, 1)}
+			_, _, err = client.edges(t.Context(), "dispatch://LGA-1", nil)
+			return err
+		},
+		"replay-fetch's lists": func(t *testing.T, a *api, _ string) error {
+			_, err := fetcher(t, a).wholeList(t.Context(), "/api/v2/issues", "/api/v2/issues?project=PRJ&")
+			return err
+		},
+		"replay-fetch's event log": func(t *testing.T, a *api, _ string) error {
+			_, err := fetcher(t, a).fetchLog(t.Context(), "PRJ-1", 1, time.Now())
+			return err
+		},
+	}
+	const served = 2
+	for _, list := range []struct {
+		name  string
+		total any
+		items bool
+		want  string
+	}{
+		{"whole", served, true, ""},
+		{"shorter than its total", served + 1, true, "2 of its 3 rows|kept changing"},
+		{"longer than its total", served - 1, true, "2 of its 1 rows|kept changing"},
+		{"without a total", nil, true, "no items and total"},
+		{"without items", 0, false, "no items and total"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			offset, _ := strconv.Atoi(query.Get("offset"))
+			after, _ := strconv.Atoi(query.Get("after"))
+			answer := map[string]any{"total": list.total}
+			if total, counted := list.total.(int); counted {
+				answer["total"] = total - after
+			}
+			if list.items {
+				items := []map[string]any{}
+				for n := offset + after; n < served; n++ {
+					row := map[string]any{"key": "PRJ-" + strconv.Itoa(n+1)}
+					if query.Has("after") {
+						row = map[string]any{"id": n + 1, "seq": n + 1, "issue_key": "PRJ-1", "type": "issue.updated", "actor": sessionActor("s"),
+							"payload": map[string]any{}, "created_at": "2026-01-02T10:00:00Z"}
+					}
+					items = append(items, row)
+				}
+				answer["items"] = items
+			}
+			_ = json.NewEncoder(w).Encode(answer)
+		}))
+		t.Cleanup(srv.Close)
+		for name, read := range readers {
+			t.Run(name+" "+list.name, func(t *testing.T) {
+				err := read(t, newAPI(srv.URL, "token", 1), srv.URL)
+				if list.want == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err == nil || !regexp.MustCompile(list.want).MatchString(err.Error()) {
+					t.Errorf("read with %v, want a refusal that says %q", err, list.want)
+				}
+			})
 		}
-		srv.Close()
 	}
 }
 
 func TestADocumentWithoutItsTokenIsNoText(t *testing.T) {
 	t.Parallel()
 	doc, err := readDocumentText(callResult{status: http.StatusOK, body: []byte(`{"id":"a","markdown":"# A","token":"tok","version":3}`)})
-	if err != nil || doc != (documentText{Markdown: "# A", Token: "tok", Version: 3}) {
+	if err != nil || doc != (documentText{Markdown: "# A", Token: "tok"}) {
 		t.Errorf("the text read as %+v: %v", doc, err)
 	}
 	for _, res := range []callResult{

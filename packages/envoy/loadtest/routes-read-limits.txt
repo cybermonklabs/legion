@@ -7,10 +7,13 @@
 #   - The 324 asks of the largest issue are 17 pages with their threads, and the 20 largest reference targets are
 #     33 to 65 pages each. Such a list has a line for its first, its middle and its last page, and each of the three
 #     carries a third of the list's reads times its pages.
+#   - The pages of those 20 targets are 49% of the reads of GET /api/v2/references, so the route's p95 is one of their
+#     deep pages. It does not compare with a run that reads each target in one answer, where they are 2%.
 #   - me/threads and ask-threads are read by the page, 50 threads or 20 asks, and a line is one of those pages.
-#   - A list's line with neither limit nor include=thread was counted at /api/v2, and keeps the server's page of 50.
-#   - An Inbox line is the read that the caller sends today: the web app the whole Inbox, the command its unread items.
-#     No caller filters the Inbox by project any more, so those lines read the project's open asks, the closest read.
+#   - A list's line with neither limit nor include=thread reads the server's page of 50, as its callers do.
+#   - An Inbox line is the read that its caller sends: the web app the whole Inbox, the command its unread items. The
+#     reads of one project's Inbox are reads of that project's open asks.
+#   - An ask's line reads its thread too.
 # Largest paths from the asks census (reads on the baseline day): 153 for the ask, 5 for the comment, 392 for the issue's ask list.
 # Each requests_per_day is the line's share of the baseline day; a weight of 8640 is 1 request/s at 10x.
 # A route (a "# route=" block) whose rate at 10x gives at least 1,000 requests in 30 minutes, 4,800 requests/day or more,
@@ -50,14 +53,12 @@
 16.5 cli person GET /api/v2/asks?state=open&include=thread&waiting_on=me
 
 # route=GET /api/v2/asks/{id}
-# requests_per_day=9178.5
-9178.5 agent agent GET /api/v2/asks/{ask_id}
+# requests_per_day=9192
+9192 agent agent GET /api/v2/asks/{ask_id}?include=thread
 # requests_per_day=169062
-169062 browser person GET /api/v2/asks/{ask_id} trees
+169062 browser person GET /api/v2/asks/{ask_id}?include=thread trees
 # requests_per_day=153
-153 browser person GET /api/v2/asks/{largest_ask_id} trees
-# requests_per_day=13.5
-13.5 agent agent GET /api/v2/asks/{ask_id}?include=thread
+153 browser person GET /api/v2/asks/{largest_ask_id}?include=thread trees
 
 # route=GET /api/v2/comments/{id}
 # requests_per_day=53286

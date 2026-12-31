@@ -1309,14 +1309,21 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	read.Path += "?include=open_asks,progress,reach"
 	last := []*replayReq{{Method: "GET", Path: "/api/v2/references?to={key_ref}&" + firstPage, Params: issueURI},
 		{Method: "GET", Path: "/api/v2/references?from={key_ref}&" + firstPage, Params: issueURI}}
-	if c := pl.claim[key]; c != nil && c.Kind == "session" {
-		last = append(last, &replayReq{Method: "GET", Path: "/api/v2/agents?" + firstPage})
-	}
 	act.Stages = [][]*replayReq{
 		{read, {Method: "GET", Path: "/api/v2/issues/{key}/references?relation=links&" + firstPage, Params: params},
 			{Method: "GET", Path: "/api/v2/issues/{key}/references?relation=linked_from&" + firstPage, Params: params}},
 		{{Method: "GET", Path: "/api/v2/issues/{key}/events?after={after}&limit=10", Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
 		last,
+	}
+	if c := pl.claim[key]; c != nil && c.Kind == "session" {
+		for offset := 0; offset < pl.o.roster; offset += listPageRows {
+			page := &replayReq{Method: "GET", Path: fmt.Sprintf("/api/v2/agents?limit=%d&offset=%d", listPageRows, offset)}
+			if offset == 0 {
+				act.Stages[2] = append(act.Stages[2], page)
+				continue
+			}
+			act.Stages = append(act.Stages, []*replayReq{page})
+		}
 	}
 	return act
 }

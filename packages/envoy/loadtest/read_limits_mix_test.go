@@ -36,7 +36,7 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 			"state=open&include=thread":                        {16.5, 0},
 			"state=open&include=thread&waiting_on=me":          {16.5, 0},
 		},
-		"GET /api/v2/asks/{id}":                {"": {178380 + 13.5 - 153, 169215 - 153}, "include=thread": {13.5, 0}},
+		"GET /api/v2/asks/{id}":                {"include=thread": {178380 + 13.5 - 153, 169215 - 153}},
 		"GET /api/v2/comments/{id}":            {"": {135420 + 6 - 5, 82140 - 5}, "include=blocks": {6, 0}},
 		"GET /api/v2/issues/{key}/ask-threads": {"include=thread": {16450, 7125}},
 		"GET /api/v2/issues/{key}/asks":        {"limit=200": {16450, 7125}, "": {7, 0}, "include=thread": {16450 + 7 - 392, 7125 - 392}},
@@ -63,7 +63,7 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 		query      string
 	}
 	heaviest := map[string]heavyRead{
-		"{largest_ask_id}": {reads: 153}, "{largest_comment_id}": {reads: 5},
+		"{largest_ask_id}": {reads: 153, query: "include=thread"}, "{largest_comment_id}": {reads: 5},
 		"{largest_asks_key}": {392, census.Populations["issue_asks"].Max, threadPage, "include=thread"},
 	}
 	for i, node := range census.References.Largest {
@@ -149,7 +149,7 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 		}
 	}
 	for target, want := range heaviest {
-		lines := map[string]float64{target + " ": want.reads}
+		lines := map[string]float64{target + " " + want.query: want.reads}
 		if want.rows > 0 {
 			pages := (want.rows + want.page - 1) / want.page
 			lines = map[string]float64{}

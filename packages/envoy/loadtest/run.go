@@ -822,6 +822,11 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	for _, p := range st.pops {
+		if err := p.routes.readLaterPages(ctx, a, p.sf.Issues); err != nil {
+			return err
+		}
+	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -1025,7 +1030,7 @@ func checkPreflightMix(m routeMix) error {
 			return fmt.Errorf("route mix %s: %s reads with a person's own token, which the preflight does not load", m.Source, rt.Name)
 		}
 		for _, hole := range rt.holes {
-			if !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
+			if hole != laterPageHole && !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which the preflight does not fill", m.Source, rt.Name, hole)
 			}
 		}
@@ -1065,6 +1070,9 @@ func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mod
 }
 
 func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
+	if err := routes.readLaterPages(ctx, a, sf.Issues); err != nil {
+		return err
+	}
 	rng := rand.New(rand.NewPCG(seed, requestStream))
 	for _, rt := range routes.Routes {
 		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng, "")

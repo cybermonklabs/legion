@@ -10,17 +10,18 @@
 # gives only the group totals.
 #
 # The capture counted reads of the old addresses. Each row sends the /api/v2 read that gives its
-# caller the same answer, at the old read's weight:
-#   - A row of a list is one page, of 200 rows where the caller reads the whole list. The seed's
-#     lists fit it, but for the agents list, which has a row for each page of a step's 400
-#     sessions. A step with more sessions has more pages than those two rows read.
-#   - An issue's references are three lists now, and `dispatch read` prints all three.
-#   - include= names what the issue page and `dispatch read` get from the old issue read.
-#   - The dashboard no longer reads all its replies, which /me/inbox holds. The replies row is the
-#     nearest read that it sends: the unread threads of one issue.
-#   - The capture does not name the callers of the last group, so whether they read on past a
-#     first page is not known. Its rows read one page.
-# So the capture's 100 reads are 115 requests here: a step at --requests R sends R/1.15 of its
+# caller the same answer, at the counted read's weight:
+#   - A row of a list is one page, of 200 rows where the caller reads the whole list. A list of the
+#     seed that has more pages has rows for them: the agents list, a row for each page of a step's
+#     400 sessions, and an issue's members and links. {later_page} draws one of the pages after the
+#     first over the 400 issues of LGA, which a step of 400 sessions reads: 161 of members and
+#     168 of links, so 0.40 and 0.42 of a page for each read of an issue.
+#     A step with other sessions has other pages than those rows read.
+#   - An issue's references are three lists, and `dispatch read` prints all three.
+#   - include= names what the issue page and `dispatch read` show of an issue.
+#   - The replies row reads the unread threads of one issue.
+#   - The rows of the last group read one page, since the capture does not name their callers.
+# So the capture's 100 reads are 120.7 requests here: a step at --requests R sends R/1.207 of its
 # reads a second.
 #
 # Format, one route per line:
@@ -37,11 +38,13 @@
 2 browser person GET /api/v2/me/marks?kind=issue&limit=200
 2 browser person GET /api/v2/issues/{key}/events?sort=-seq&limit=200
 
-# dispatch read (34 reads, 49 requests)
+# dispatch read (34 reads, 54.7 requests)
 7 cli agent GET /api/v2/issues/{key}?include=approval_gate,blocks,children,comment_count,conversation_nodes,design_gates,open_asks,plan_needs,progress,pull_request,reach
 7 cli agent GET /api/v2/issues/{key}/events?after=0&limit=200
 7 cli agent GET /api/v2/issues/{key}/references?relation=members&limit=200
+2.8 cli agent GET /api/v2/issues/{key}/references?relation=members&limit=200&offset={later_page}
 7 cli agent GET /api/v2/issues/{key}/references?relation=links&limit=200
+2.9 cli agent GET /api/v2/issues/{key}/references?relation=links&limit=200&offset={later_page}
 7 cli agent GET /api/v2/issues/{key}/references?relation=linked_from&limit=200
 6 cli agent GET /api/v2/references?to={key_ref}&limit=200
 6 cli agent GET /api/v2/references?from={key_ref}&limit=200

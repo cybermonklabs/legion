@@ -136,6 +136,7 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 `trees` asks for display trees (`Dispatch-Trees: 1`).
 `whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
+`{later_page}` is the offset of a page after the first of `{key}`'s or `{key_ref}`'s list: the run counts the pages of each seeded issue before the load, unmeasured, and each request reads one of them.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 
@@ -315,6 +316,7 @@ Percentiles are the lower nearest rank; `server-latency` and `accesslog` take th
 ## Replay
 
 `loadgen run -source replay` sends a bundle's logged writes in place of all generated load: the LINUX project's write log of 2026-10-26, 22:55:00Z to 23:34:00Z, re-sent at its offsets as the dispatch CLI sends each write, with read actions before each write at a stated assumption, since no read was logged.
+A read of an issue that a session holds reads every page of the agents list, four at the 762 sessions of `-replay-roster`; the comments of a document and the references are read by their first page of 200.
 It runs on a database that holds the restored replay seed, whose `public.loadtest_replay_ids` maps each logged id to its local one.
 
 [The replay manifest](replay-2026-10-26.json) names the bundle's and the seed dump's parts, each a file artifact of a Dispatch issue, with their sizes and SHA-256, and names no issue.

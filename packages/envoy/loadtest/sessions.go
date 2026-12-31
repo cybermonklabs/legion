@@ -291,15 +291,14 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 		}
 		template := "/api/v2" + kind.route
 		path := verdictHole.ReplaceAllLiteralString(template, id)
-		res := a.callRetry(ctx, http.MethodGet, path, who{}, nil)
-		if reportedSubscriberRefusal(template, "reported", res) {
-			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, res.status, res.code)
-			continue
-		}
 		type subscriber struct {
 			SessionID string `json:"session_id"`
 		}
 		subscribers, err := readList[subscriber](ctx, a, path, who{})
+		if refused := (*listRefusal)(nil); errors.As(err, &refused) && reportedSubscriberRefusal(template, "reported", refused.res) {
+			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, refused.res.status, refused.res.code)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("subscriber check: %w", err)
 		}

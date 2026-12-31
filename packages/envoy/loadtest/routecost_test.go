@@ -89,23 +89,82 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("the conditional mix reads each row", func(t *testing.T) {
+	t.Run("a step of the conditional mix, logged by Dispatch's own handler, makes each row", func(t *testing.T) {
 		mix, err := loadRouteMix("routes-conditional.txt")
 		if err != nil {
 			t.Fatal(err)
 		}
-		read := map[string]bool{}
+		serve := func(logged *logtest.Buffer) *httptest.Server {
+			logger := slog.New(slog.NewTextHandler(logged, nil))
+			mux := http.NewServeMux()
+			served := map[string]bool{}
+			for _, rt := range mix.Routes {
+				pattern := routeTemplatePath(rt.Template)
+				if served[pattern] {
+					continue
+				}
+				served[pattern] = true
+				mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("ETag", `"same"`)
+					if r.Header.Get("If-None-Match") == `"same"` {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					_, _ = io.WriteString(w, `{"items":[],"total":201}`)
+				}), nil, logger, nil))
+			}
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			return srv
+		}
+		issue := seedIssue{Key: "LGA-1", Project: "LGA", ArtifactID: "artifact-1"}
+		if err := mix.readLaterPages(t.Context(), newAPI(serve(new(logtest.Buffer)).URL, "fixture-token", 1), []seedIssue{issue}); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]routeCostRoute{}
+		const reads = 2
 		for _, rt := range mix.Routes {
 			_, name, _ := strings.Cut(rt.Name, " ")
-			path, query, _ := strings.Cut(name, "?")
+			name, query, _ := strings.Cut(name, "?")
 			if strings.HasPrefix(query, "to=") {
-				path += "?to="
+				name += "?to="
 			}
-			read[path] = true
+			if rt.Conditional {
+				want[name] = routeCostRoute{Route: name, Count: 1, NotModified: 1, Statuses: map[string]int{"304": 1}, Unvalidated: &routeCostUnvalidated{InWindow: 1}}
+				continue
+			}
+			row := want[name]
+			want[name] = routeCostRoute{Route: name, Count: row.Count + reads, Statuses: map[string]int{"200": row.Count + reads}}
 		}
-		for _, name := range routeCostRoutes {
-			if !read[name] {
-				t.Errorf("no line of the conditional mix reads %s", name)
+		var logged logtest.Buffer
+		srv := serve(&logged)
+		a := newAPI(srv.URL, "fixture-token", 1)
+		defer a.client.CloseIdleConnections()
+		window := metaFile{Step: "measured", WindowStart: time.Now().Add(-time.Second)}
+		for _, rt := range mix.Routes {
+			for range reads {
+				if res := rt.call(t.Context(), a, rt.render(issue, issue.Project, nil, ""), who{}, ""); res.err != nil {
+					t.Fatal(res.err)
+				}
+			}
+		}
+		srv.Close()
+		window.WindowEnd = time.Now()
+		metaJSON, err := json.Marshal(window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := routeCost(step(t, metaJSON, logged.String()))
+		if err != nil {
+			t.Fatalf("%v in\n%s", err, logged.String())
+		}
+		if len(got.Routes) != len(routeCostRoutes) {
+			t.Errorf("the report has %d rows, want %d", len(got.Routes), len(routeCostRoutes))
+		}
+		for _, row := range got.Routes {
+			row.P95MS = 0
+			if !reflect.DeepEqual(row, want[row.Route]) {
+				t.Errorf("%s = %+v, want %+v", row.Route, row, want[row.Route])
 			}
 		}
 	})

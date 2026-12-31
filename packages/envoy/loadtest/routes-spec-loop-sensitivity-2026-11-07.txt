@@ -21,7 +21,7 @@
 # query (13.7) is unchanged: it already reads the issue's own comment listing.
 #
 # The costs and the weights were measured by 2026-11-07 at the old addresses. As in the spec
-# loop's mix, a comments row is now the first page of 200, not the whole list.
+# loop's mix, a comments row reads the first page of 200.
 #
 # Format, callers, identities and placeholders: routes-spec-loop-2026-11-03.txt.
 

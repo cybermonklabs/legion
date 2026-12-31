@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -51,6 +54,8 @@ func TestRouteMixRefusalsNameTheirLine(t *testing.T) {
 		"zero weight":         "0 cli agent GET /api/v2/projects",
 		"negative weight":     "-2 cli agent GET /api/v2/projects",
 		"unknown identity":    "1 cli robot GET /api/v2/projects",
+		"later page of what":  "1 cli agent GET /api/v2/projects?limit=200&offset={later_page}",
+		"later page's limit":  "1 cli agent GET /api/v2/issues/{key}/comments?offset={later_page}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			const source = "custom-routes.txt"
@@ -60,6 +65,56 @@ func TestRouteMixRefusalsNameTheirLine(t *testing.T) {
 				t.Fatalf("refused %q with %v, want %s line 3", line, err, source)
 			}
 		})
+	}
+}
+
+func TestALaterPageRowDrawsEachPageAfterTheFirst(t *testing.T) {
+	t.Parallel()
+	totals := map[string]int{"LGA-1": 201, "LGA-2": 200, "LGA-3": 601, "LGA-4": 0}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("limit") != "200" || r.URL.Query().Get("offset") != "0" {
+			t.Errorf("the run counted by %s, want the first page of 200", r.URL)
+		}
+		key := strings.Split(r.URL.Path, "/")[4]
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []int{}, "total": totals[key]})
+	}))
+	defer srv.Close()
+	const list = "/comments?artifact={artifact_id}&limit=200&offset="
+	mix, err := parseRouteMix("test", "1 cli agent GET /api/v2/issues/{key}"+list+"{later_page}\n1 cli agent GET /api/v2/issues/{key}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := func(key string) seedIssue { return seedIssue{Key: key, Project: "LGA", ArtifactID: "spec-of-" + key} }
+	issues := []seedIssue{issue("LGA-1"), issue("LGA-2"), issue("LGA-3"), issue("LGA-4")}
+	a := newAPI(srv.URL, "token", 1)
+	if err := mix.readLaterPages(t.Context(), a, issues); err != nil {
+		t.Fatal(err)
+	}
+	const draws = 4000
+	drawn := map[string]int{}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range draws {
+		drawn[mix.Routes[0].render(issue("LGA-4"), "LGA", rng, "")]++
+	}
+	for _, page := range []string{"LGA-1 200", "LGA-3 200", "LGA-3 400", "LGA-3 600"} {
+		key, offset, _ := strings.Cut(page, " ")
+		path := "/api/v2/issues/" + key + strings.Replace(list, "{artifact_id}", "spec-of-"+key, 1) + offset
+		if n := drawn[path]; n < draws/4*9/10 || n > draws/4*11/10 {
+			t.Errorf("%s is drawn %d times in %d, want about a quarter of them: %v", path, n, draws, drawn)
+		}
+		delete(drawn, path)
+	}
+	if len(drawn) > 0 {
+		t.Errorf("the row also reads %v", drawn)
+	}
+	if path := mix.Routes[1].render(issue("LGA-4"), "LGA", rng, ""); path != "/api/v2/issues/LGA-4" {
+		t.Errorf("a row with no later page reads %s, want the issue that the step drew", path)
+	}
+	if err := mix.readLaterPages(t.Context(), a, []seedIssue{issue("LGA-2"), issue("LGA-4")}); err == nil || !strings.Contains(err.Error(), "none of the seed's 2 issues has one") {
+		t.Errorf("a seed whose lists all fit one page: %v, want a refusal", err)
+	}
+	if err := checkRouteMixSeed(mix, &loopSeed{}); err == nil || !strings.Contains(err.Error(), "{later_page}") {
+		t.Errorf("a loop seed with a row of later pages: %v, want a refusal that names the placeholder", err)
 	}
 }
 

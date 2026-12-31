@@ -260,8 +260,12 @@ func TestRefsReadsEveryPageOfAnIssuesReferences(t *testing.T) {
 		rows := map[string]int{"members": members, "links": links, "linked_from": 0}[query.Get("relation")]
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		offset, _ := strconv.Atoi(query.Get("offset"))
+		if limit < 1 || limit > 200 {
+			http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+			return
+		}
 		items := []map[string]any{}
-		for n := offset; n < min(offset+min(limit, 200), rows); n++ {
+		for n := offset; n < min(offset+limit, rows); n++ {
 			row := map[string]any{"name": strconv.Itoa(n), "kinds": []string{"mentions"}}
 			if query.Get("relation") == "members" {
 				row["artifact"] = map[string]any{"version_count": 29}
@@ -297,7 +301,7 @@ func TestRefsReadsEveryPageOfAnIssuesReferences(t *testing.T) {
 		_, _ = io.WriteString(w, `{"members":[],"links":[],"linked_from":[]}`)
 	}))
 	defer bare.Close()
-	if err := refsFetch(t.Context(), newAPI(bare.URL, "token", 1), sf, out); err == nil || !strings.Contains(err.Error(), "no list of members") {
+	if err := refsFetch(t.Context(), newAPI(bare.URL, "token", 1), sf, out); err == nil || !strings.Contains(err.Error(), "the members of LGA-1: no items and total") {
 		t.Errorf("refs-fetch over an answer that is no list gave %v", err)
 	}
 	if err := refsShape(t.Context(), newAPI(bare.URL, "token", 1), sf); err == nil || !strings.Contains(err.Error(), "no items and total") {

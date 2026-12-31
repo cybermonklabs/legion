@@ -14,8 +14,8 @@
 # and listseed.ID("document", 2), the list seed's small one. An issue's comments of its spec name
 # the spec's own id ({artifact_id}), since the filter matches the anchor's artifact id.
 #
-# The table counted reads of the old addresses, which answered a whole list. A line of a list is
-# now one page, of 200 rows where its caller reads the whole list, so such a list takes the read's
+# The table counted reads of the old addresses, each answered with a whole list. A line of a list
+# is one page, of 200 rows where its caller reads the whole list, so such a list takes the read's
 # rate times its pages. A list that fits one page has one line: the lists of {key}, the small
 # document's. A longer one has a line for its first, its middle and its last page, a third of the
 # rate each: LS-1's 10,000 comments (50 pages) and the 7,200 of its anchor document (36), the big

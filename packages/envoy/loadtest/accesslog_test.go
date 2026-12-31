@@ -328,17 +328,20 @@ func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
 	}
 }
 
-func TestTheAccessLogJudgesAStreamToItsFirstByteAndAPageToItsLast(t *testing.T) {
+func TestTheAccessLogJudgesAStreamToItsFirstByteAndAWholeListToItsLast(t *testing.T) {
 	t.Parallel()
-	const streamed, paged = "/api/v1/issues", "/api/v2/projects/{key}/artifacts"
+	const streamed, whole, paged = "/api/v1/issues", "/api/v1/projects/{key}/artifacts", "/api/v2/projects/{key}/artifacts"
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
-	reports := judged(t, accessText(at, "GET", streamed, 200, 1200)+" stream_fetches=3 first_byte_ms=80\n"+accessText(at, "GET", paged, 200, 1200), nil, nil)
+	const firstByte = " stream_fetches=3 first_byte_ms=80\n"
+	reports := judged(t, accessText(at, "GET", streamed, 200, 1200)+firstByte+accessText(at, "GET", whole, 200, 1200)+firstByte+
+		accessText(at, "GET", paged, 200, 1200), nil, nil)
 	for _, want := range []struct {
 		route       string
 		ms          int64
 		failedRules int
 	}{
 		{streamed, 80, 0},
+		{whole, 1200, 2},
 		{paged, 1200, 2},
 	} {
 		r := reports["GET "+want.route]

@@ -413,6 +413,10 @@ func TestTheReadBackReadsEveryPageOfAList(t *testing.T) {
 		if text := query.Get("limit"); text != "" {
 			limit, _ = strconv.Atoi(text)
 		}
+		if limit < 1 || limit > 200 {
+			http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+			return
+		}
 		answer := map[string]any{"total": rows}
 		switch before := query.Get("before"); {
 		case query.Get("state") != "dismissed":
@@ -429,7 +433,7 @@ func TestTheReadBackReadsEveryPageOfAList(t *testing.T) {
 			answer["total"] = nil
 		}
 		items := []map[string]any{}
-		for n := start; n < min(start+min(limit, 200), served); n++ {
+		for n := start; n < min(start+limit, served); n++ {
 			items = append(items, map[string]any{"thread_id": strconv.Itoa(n), "dismissed_at": fmt.Sprintf("at-%d", n), "subject": "ten  bytes",
 				"waiting_on": []string{"agent", "human"}[n%2], "waiting_on_person": fmt.Sprintf("person-%d", n%7)})
 		}

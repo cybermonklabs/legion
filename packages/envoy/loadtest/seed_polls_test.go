@@ -188,7 +188,11 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 				limit = 50
 			}
 			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-			page := list[min(offset, len(list)):min(offset+min(limit, 200), len(list))]
+			if limit < 1 || limit > 200 {
+				http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+				return
+			}
+			page := list[min(offset, len(list)):min(offset+limit, len(list))]
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": page, "total": len(list), "limit": limit, "offset": offset})
 			return
 		}

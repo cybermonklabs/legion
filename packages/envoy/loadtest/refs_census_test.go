@@ -290,29 +290,36 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	})
 }
 
-func TestRefsCensusReadsEveryPageOfANodesEdges(t *testing.T) {
-	const target = "dispatch://LGA/artifact/notes"
-	served := 431
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v2/me" {
-			_, _ = io.WriteString(w, `{"kind":"person","person":"alice"}`)
-			return
+func TestRefsCensusCountsTargetsNotTheirPages(t *testing.T) {
+	const quota = 2
+	for _, first := range []int{201, 431} {
+		edges := map[string]int{"dispatch://LGA/artifact/first": first, "dispatch://LGA/artifact/second": 1, "dispatch://LGA/artifact/third": 7}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v2/me" {
+				_, _ = io.WriteString(w, `{"kind":"person","person":"alice"}`)
+				return
+			}
+			total := edges[r.URL.Query().Get("to")]
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			if limit < 1 || limit > 200 {
+				http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+				return
+			}
+			items := []map[string]any{}
+			for range min(limit, max(0, total-offset)) {
+				items = append(items, map[string]any{"node": map[string]any{"kind": "comment"}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": total})
+		})
+		dist, report, err := runOrdinaryRefsFixture(t, handler, "token", quota,
+			"dispatch://LGA/artifact/first", "dispatch://LGA/artifact/second", "dispatch://LGA/artifact/third")
+		if err != nil || !report.Complete || dist.Members != quota || dist.Max != first || dist.P50 != 1 {
+			t.Errorf("a first target of %d edges: %+v, err %v; want the first two targets alone", first, dist, err)
 		}
-		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-		items := []map[string]any{}
-		for range min(limit, 200, max(0, served-offset)) {
-			items = append(items, map[string]any{"node": map[string]any{"kind": "comment"}})
+		if want := map[string]int{"200": (first+199)/200 + 1}; !mapsEqualCensusStatuses(report, want) {
+			t.Errorf("a first target of %d edges: reads %v, want comment=%v", first, report.Reads, want)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": 431})
-	})
-	dist, report, err := runOrdinaryRefsFixture(t, handler, "token", 1, target)
-	if err != nil || dist.Max != 431 || !mapsEqualCensusStatuses(report, map[string]int{"200": 3}) {
-		t.Errorf("census: %+v, %+v, err %v; want one node of 431 edges, read in three pages", dist, report, err)
-	}
-	served = 300
-	if _, _, err := runOrdinaryRefsFixture(t, handler, "token", 1, target); err == nil || !strings.Contains(err.Error(), "300 of its 431 edges") {
-		t.Errorf("a list that ends early gave %v", err)
 	}
 }
 
