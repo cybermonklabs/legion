@@ -102,7 +102,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
 		if r.form.HasTaskRunStarts() {
 			var err error
-			starts, err = versions.TaskRunStarts(number, markdown, starts)
+			starts, err = versions.TaskRunStartsForWrite(ctx, tx, document.ID, number, markdown, &starts)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}
