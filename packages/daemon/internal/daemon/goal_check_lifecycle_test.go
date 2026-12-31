@@ -699,13 +699,20 @@ func (r *goalTimerRig) designOpened(key string) bool {
 func (r *goalTimerRig) move(key, kind, status string) {
 	r.t.Helper()
 	i := r.issue(key)
-	r.apply(intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status, StatusChanged: true,
-		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"})
+	r.apply(asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status,
+		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"}))
 }
 
 func (r *goalTimerRig) readmit(key string) {
 	r.t.Helper()
 	old := r.issue(key)
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		if todo := r.seq + 1; !old.TodoClearsHold(todo) {
+			return fmt.Errorf("the todo of %s at %d clears no stop: held by %q at %d", key, todo, old.StoppedBy, old.StopSeq)
+		}
+		_, err := r.records.ResumeStopped(ctx, tx, key)
+		return err
+	})
 	r.move(key, "issue.updated", "todo")
 	i := r.issue(key)
 	if i.Phase != phase.Admitted || i.Generation <= old.Generation || r.designOpened(key) {
@@ -738,6 +745,7 @@ func (r *goalTimerRig) closeVerified(key string) {
 		LastSeq: r.seq, ResolvedRepo: liveRepo, HandedOver: true}
 	r.runner.dispatch = &outboxDispatch{issue: remote}
 	var receipt dispatch.CloseRecord
+	r.runner.closeState = neverAskedToClose
 	r.runner.requestClose = func(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		if issue != key || request.RequestID == "" || request.ExpectedRevision != remote.LastSeq {
 			return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, request)

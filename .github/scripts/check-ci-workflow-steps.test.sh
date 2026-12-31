@@ -223,12 +223,62 @@ echo "case: an artifact named for its part passes, and any other name is refused
 upload_step='      - uses: actions/upload-artifact@0
         with:
           name: bazel-bep'
-ci_uploading=$ci_steps$'\n'$upload_step
+ci_uploading=$ci_steps$'\n'$upload_step'${{ env.LEGION_REPORT_SUFFIX }}'
 run_check "$(pair part-artifact "$ci_uploading" "$cache_steps"$'\n'"$upload_step"'-${{ matrix.part }}')"
 check "exits 0" "$(is "$status" 0)"
 for name in '' '-rest' '-${{ matrix.part }}-2'; do
   run_check "$(pair "artifact${name//[^a-z0-9]/}" "$ci_uploading" "$cache_steps"$'\n'"$upload_step$name")"
   check "bazel-bep$name fails" "$(is "$status" 1)"
 done
+
+echo "case: BUILD_SERVICE_TAILNET in the two tailnet steps passes, and anywhere else is refused"
+read_step='      - name: Read the build service'"'"'s private network
+        env:
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '"'"'[[ -z $BUILD_SERVICE ]] || echo read'"'"
+join_step='      - name: Join the build service'"'"'s private network
+        uses: tailscale/github-action@0
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}'
+leaky_build_step='      - name: Build and test
+        env:
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: echo test'
+ci_joining=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$permitted_input" "$shared_input")" "$docker_step" "$read_step" "$join_step" "$build_step")
+cache_joining=$(steps "$fetch_step" "$take_step" "$checkout_step" \
+  "$(setup_step "$shared_input")" "$docker_step" "$read_step" "$join_step" "$build_step")
+run_check "$(pair tailnet-steps "$ci_joining" "$cache_joining")"
+check "the tailnet steps pass" "$(is "$status" 0)"
+run_check "$(pair tailnet-build "${ci_joining/"$build_step"/"$leaky_build_step"}" \
+  "${cache_joining/"$build_step"/"$leaky_build_step"}")"
+check "Build and test with it fails" "$(is "$status" 1)"
+check "names ci.yaml's step" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: job ci's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
+check "names main-cache.yaml's step" "$(contains "$out" \
+  "::error::.github/workflows/main-cache.yaml: job main-cache's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
+ungated_read_step=${read_step/"[[ -z \$BUILD_SERVICE ]] || "/}
+run_check "$(pair tailnet-ungated "${ci_joining/"$read_step"/"$ungated_read_step"}" \
+  "${cache_joining/"$read_step"/"$ungated_read_step"}")"
+check "a read step without the BUILD_SERVICE gate fails" "$(is "$status" 1)"
+check "names ci.yaml's read step" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: job ci's step Read the build service's private network runs without the BUILD_SERVICE gate")"
+check "names main-cache.yaml's read step" "$(contains "$out" \
+  "::error::.github/workflows/main-cache.yaml: job main-cache's step Read the build service's private network runs without the BUILD_SERVICE gate")"
+lower_build_step='      - name: Build and test
+        env:
+          NETWORK_CONFIG: ${{ secrets.build_service_tailnet }}
+        run: echo test'
+run_check "$(pair tailnet-lower "${ci_joining/"$build_step"/"$lower_build_step"}" \
+  "${cache_joining/"$build_step"/"$lower_build_step"}")"
+check "the secret in lower case fails, as GitHub reads secret names in any case" "$(is "$status" 1)"
+check "names that step" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: job ci's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
+root=$(pair tailnet-workflow "$ci_joining" "$cache_joining")
+printf 'env:\n  BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}\n' >> "$root/.github/workflows/ci.yaml"
+run_check "$root"
+check "a workflow env with it fails" "$(is "$status" 1)"
+check "names the workflow" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: the workflow names BUILD_SERVICE_TAILNET outside its jobs, which Bazel would publish")"
 
 summary "check-ci-workflow-steps.sh"

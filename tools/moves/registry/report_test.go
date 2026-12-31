@@ -229,7 +229,7 @@ func fixtureProjector(t *testing.T) string {
 		exe = ".exe"
 	}
 	bin := filepath.Join(t.TempDir(), "registryinputs"+exe)
-	cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"+exe), "build", "-o", bin, "../internal/registryinputs")
+	cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"+exe), "build", "-buildvcs=false", "-o", bin, "../internal/registryinputs")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build the projector: %v\n%s", err, out)
 	}

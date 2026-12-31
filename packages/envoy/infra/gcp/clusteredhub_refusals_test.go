@@ -95,6 +95,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a NATS image without a digest", func(a *A) { a.NatsImage = "example.invalid/nats:2.15.1" }, "natsImage", []string{`natsImage "example.invalid/nats:2.15.1"`, "@sha256:"}},
 		{"a reloader image without a digest", func(a *A) { a.ReloaderImage = "example.invalid/reloader:0.24.0" }, "reloaderImage", []string{"@sha256:"}},
 		{"an exporter image without a digest", func(a *A) { a.ExporterImage = "example.invalid/exporter:0.20.2" }, "exporterImage", []string{"@sha256:"}},
+		{"a waiting-items metrics image without a digest", func(a *A) { a.WaitingItemsMetricsImage = "example.invalid/envoy:latest" }, "waitingItemsMetricsImage", []string{"pinned by digest"}},
 
 		{"natsReplicas 0", func(a *A) { a.NatsReplicas = pulumi.IntRef(0) }, "natsReplicas", []string{"natsReplicas 0 must be from 1 to 3", "the hub runs 3 servers"}},
 		{"natsReplicas 4", func(a *A) { a.NatsReplicas = pulumi.IntRef(4) }, "natsReplicas", []string{"natsReplicas 4 must be from 1 to 3"}},
@@ -225,6 +226,13 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		}, "tailnetIdentity.googleServiceAccount", []string{"tailnetIdentity.googleServiceAccount"}},
 		{"natsReplicas without a listener", func(a *A) { withoutTailnet(a).NatsReplicas = pulumi.IntRef(3) }, "natsReplicas",
 			[]string{"natsReplicas is given without a session listener (listener or tailnet.listener)"}},
+		{"streamsOperatorMade without a listener or a callout", func(a *A) { withoutTailnet(a).StreamsOperatorMade = pulumi.BoolRef(true) }, "streamsOperatorMade",
+			[]string{"streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout"}},
+		{"streamsOperatorMade with an auth service that may update a stream", func(a *A) {
+			service := authServiceUser()
+			service.Permissions.Publish.Allow = append(service.Permissions.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_example")
+			a.Users, a.AuthCallout, a.StreamsOperatorMade = append(a.Users, service), authCallout(), pulumi.BoolRef(true)
+		}, "streamsOperatorMade", []string{`callout.serviceUser "example-auth": publish.allow[1] "$JS.API.STREAM.UPDATE.KV_example"`}},
 		{"notificationsRetention without a listener", func(a *A) { withoutTailnet(a).NotificationsRetention = str("interest") }, "notificationsRetention",
 			[]string{"notificationsRetention is given without a session listener (listener or tailnet.listener)", "ENVOY_NOTIFICATIONS_RETENTION"}},
 		{"a tailnet service name with an uppercase letter", func(a *A) { a.Tailnet.ServiceName = "Envoy-hub" }, "tailnet.serviceName",
@@ -370,6 +378,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"natsImage", "natsImage", "natsImage", func(a *A, s string) { a.NatsImage = "example.invalid/" + s + digest }},
 		{"reloaderImage", "reloaderImage", "reloaderImage", func(a *A, s string) { a.ReloaderImage = "example.invalid/" + strings.ToLower(s) + digest }},
 		{"exporterImage", "exporterImage", "exporterImage", func(a *A, s string) { a.ExporterImage = "example.invalid/" + splitSeed(s, ".") + digest }},
+		{"waitingItemsMetricsImage", "waitingItemsMetricsImage", "waitingItemsMetricsImage", func(a *A, s string) { a.WaitingItemsMetricsImage = "example.invalid/" + splitSeed(s, ".") + digest }},
 		{"storageClassName", "storageClassName", "storageClassName", func(a *A, s string) { a.StorageClassName = str(strings.ToLower(s)) }},
 		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
 		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
@@ -379,6 +388,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"privateProjectsDaemon", "privateProjectsDaemon", "privateProjectsDaemon", func(a *A, s string) { a.PrivateProjectsDaemon = s }},
 		{"accountLayout", "accountLayout", "accountLayout", func(a *A, s string) { a.AccountLayout = s }},
 		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
 			a.AccountLayoutEdgeMachines = []string{s}

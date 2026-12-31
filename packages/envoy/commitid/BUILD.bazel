@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "commitid",
-    srcs = ["commitid.go"],
+    srcs = [
+        "commitid.go",
+        "format.go",
+        "pattern.go",
+    ],
     importpath = "github.com/sjawhar/envoy/commitid",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/internal/contracts"],
@@ -10,7 +14,12 @@ go_library(
 
 go_test(
     name = "commitid_test",
-    srcs = ["commitid_test.go"],
+    srcs = [
+        "commitid_test.go",
+        "format_test.go",
+        "pattern_test.go",
+        "zero_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/commitid/commitid_test.tsv",
     embed = [":commitid"],
 )

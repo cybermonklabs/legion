@@ -21,10 +21,9 @@ import (
 
 const PrivateProjectsSyncedKey = "synced"
 
-// PrivateProjectsListedFor is how long a Sync trusts the list of an earlier one whose stream reads
-// as unmoved. Where NATS loses a message that the list read, the stream can read as it did before
-// the list, so only another list shows the loss. It has to stay below privateprojects.Interval, so
-// that each timed pass lists in full.
+// PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream
+// reads as unmoved. NATS can lose readable bytes without changing that state, so another full list
+// must renew freshness. It stays below privateprojects.Interval so each timed writer pass lists in full.
 const PrivateProjectsListedFor = 3 * time.Second
 
 const privateProjectsWriteWait = 2 * time.Second
@@ -43,6 +42,7 @@ type PrivateProjects struct {
 	mu     sync.Mutex
 	kv     KeyValue
 	listed *privateProjectsListed
+	copies CopyNote
 }
 
 type privateProjectsListed struct {
@@ -144,7 +144,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			pass.readFailed = true
 			return pass, err
 		}
-		state, err := p.kv.ReadStreamState(ctx)
+		state, err := p.kv.ReadLeadersState(ctx)
 		if err != nil {
 			return pass, err
 		}
@@ -176,7 +176,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		var err error
 		switch key.act(says) {
 		case writeKey:
-			if err = p.write(ctx, project, key.at, standing.state.LastSeq, says); err == nil {
+			if err = p.write(ctx, project, key.at, standing.deleted[project], says); err == nil {
 				pass.Put = append(pass.Put, project)
 			}
 		case deleteKey:
@@ -213,20 +213,13 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	return pass, nil
 }
 
-func (p *PrivateProjects) write(ctx context.Context, project string, at, listed uint64, says ProjectPrivacy) error {
+func (p *PrivateProjects) write(ctx context.Context, project string, at, deletedAt uint64, says ProjectPrivacy) error {
 	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
 	_, err := p.kv.UpdateWithin(ctx, project, value, at)
-	if at != 0 || !IsCASConflict(err) {
+	if at != 0 || deletedAt == 0 || !IsCASConflict(err) {
 		return err
 	}
-	marker, readErr := p.kv.newestMarkerWithin(ctx, project)
-	if readErr != nil {
-		return fmt.Errorf("read its delete marker: %w", readErr)
-	}
-	if marker == 0 || marker > listed {
-		return err
-	}
-	_, err = p.kv.UpdateWithin(ctx, project, value, marker)
+	_, err = p.kv.UpdateWithin(ctx, project, value, deletedAt)
 	return err
 }
 
@@ -268,6 +261,7 @@ func (k projectKey) act(says ProjectPrivacy) keyAct {
 
 type privateProjectsStanding struct {
 	keys     map[string]projectKey
+	deleted  map[string]uint64
 	projects map[string]ProjectPrivacy
 	marked   bool
 	state    StreamState
@@ -289,12 +283,13 @@ func (s privateProjectsStanding) compared() []string {
 
 func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pass *privateProjectsPass) (privateProjectsStanding, error) {
 	for {
-		listed, held, err := p.kv.HeldEntries(ctx, ">")
+		listed, err := p.kv.HeldEntries(ctx, ">")
 		if err != nil {
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
-		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(held)), state: listed}
-		for _, entry := range held {
+		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
+		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, state: listed.State}
+		for _, entry := range listed.Entries {
 			if entry.Key() == PrivateProjectsSyncedKey {
 				standing.marked = true
 			} else if projectKeyPattern.MatchString(entry.Key()) {
@@ -305,11 +300,11 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			pass.readFailed = true
 			return privateProjectsStanding{}, err
 		}
-		after, err := p.kv.ReadStreamState(ctx)
+		after, err := p.kv.ReadLeadersState(ctx)
 		if err != nil {
 			return privateProjectsStanding{}, err
 		}
-		if after.Unchanged(listed) {
+		if after.Unchanged(listed.State) {
 			return standing, nil
 		}
 	}

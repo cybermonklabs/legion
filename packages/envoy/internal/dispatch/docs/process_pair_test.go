@@ -7,11 +7,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 type processPair struct {
@@ -22,6 +24,12 @@ type processPair struct {
 	taskB      *Service
 	serverB    *httptest.Server
 	gateB      *gatedAppends
+
+	roomsA, roomsB       *envoybus.Rooms
+	traceB               *storetest.StatementRecorder
+	busServer            *testnats.Server
+	catchUpsA, catchUpsB catchUpNotes
+	appendReleasesA      chan string
 }
 
 func newProcessPair(t *testing.T) processPair {

@@ -248,7 +248,7 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(refused.exception.status, 404)
 
     def test_a_coverage_failure_is_tried_again_and_then_answers(self):
-        """The launcher reads /api/v1/search/coverage, whose three waiting codes are 503s: a
+        """harvest.py reads /api/v1/search/coverage, whose three waiting codes are 503s: a
         read that meets one and then succeeds must come back with the answer, not a refusal."""
         for code in (b"SEARCH_COVERAGE_TIMEOUT", b"SEARCH_COVERAGE_NOT_FILLED",
                      b"SEARCH_COVERAGE_FOLD_BEHIND"):
@@ -289,7 +289,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                     "Unauthorized": 401, "TooManyRequests": 429, "UnprocessableEntity": 422,
                     "MethodNotAllowed": 405, "Gone": 410}
         seen, unresolved = {}, set()
-        for call in re.finditer(r'(?:both|renamed|v1Only|v2Only)\((.*?)\)', codes, re.S):
+        for call in re.finditer(r'(?:both|hookBoth|renamed|v1Only|v2Only)\((.*?)\)', codes, re.S):
             where = re.search(r'http\.Status(\w+)', call[1])
             if where is None or where[1] not in statuses:
                 continue
@@ -387,7 +387,7 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(refused.exception.status, 404)
 
     def test_a_real_command_on_the_path_retries_a_503_and_stops_on_a_404(self):
-        """The launcher's own path, end to end: a real server, a real `dispatch` on PATH that
+        """The client's own path, end to end: a real server, a real `dispatch` on PATH that
         states its status, and this client's retry loop.
 
         A 503 is asked again and the second answer is served; a 404 stops after one call. The

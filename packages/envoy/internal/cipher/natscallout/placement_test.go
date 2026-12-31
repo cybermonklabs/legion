@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 // placementAccount is the account BROKER_NATS_ACCOUNT names in these tests. It is not $G, so a
@@ -145,6 +146,7 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 		req = serviceRequest(occupant.Kind + "-token")
 		req.User = occupant.User
 	}
+	req.Received = r.deps.now()
 	req.ServerTags = tags
 	return req
 }
@@ -155,7 +157,7 @@ func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags .
 	t.Helper()
 	req := r.request(t, occupant, tags)
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), req, r.deps.now(), decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now(), nil)
 	return decision, user, refused
 }
 
@@ -278,9 +280,9 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 }
 
 // undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
-// client of: the static users, which the hub's render places, and fan-out's and catch-up's kinds,
-// which it does not admit.
-var undecidedPlacements = []string{"static", "fanout", "catchup-store", "catchup-census", "catchup-answer"}
+// client of: the static users, which the hub's render places, and fan-out's kind and catch-up's
+// census kind, which it does not admit.
+var undecidedPlacements = []string{"static", "fanout", "catchup-census"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: each kind config
@@ -545,7 +547,9 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 // the configured account or a step's CLIENTS, the census's grant without its JSZ, and the census's
 // grant with anything added: a $NRG or a reply-inbox subscribe, any $SYS subscribe, or another
 // system request. It refuses the PING requests' wildcard form, the census's literals or its KICK in
-// another kind's grant, and another kind placed in $SYS.
+// another kind's grant, and another kind placed in $SYS. The one other exception is a connection's
+// request about its own login, in the exact grants of the role service's two sign-ins
+// (natsgrant.RoleStorage, natsgrant.RoleService) and outside $SYS.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()
@@ -571,17 +575,22 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"ping-wildcard", "$SYS", pingWildcard, false},
 		{"without-jsz", "$SYS", withoutJsz, false},
 		{"ping-in-another-kind", "$SYS", with(natsgrant.JSRead(), []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz}, nil), false},
-		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub"), []string{natsgrant.HoldCensusKick}, nil), false},
+		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub", natslayout.StoreAccountWords()), []string{natsgrant.HoldCensusKick}, nil), false},
 		{"another-kind-in-sys", "$SYS", natsgrant.Daemon(), false},
+		{"role-storage", "ROLE", natsgrant.RoleStorage(), true},
+		{"role-storage-in-sys", "$SYS", natsgrant.RoleStorage(), false},
+		{"role-storage-with-a-ping", "ROLE", with(natsgrant.RoleStorage(), []string{natsgrant.HoldCensusConnz}, nil), false},
+		{"role-storage-with-a-sys-subscribe", "ROLE", with(natsgrant.RoleStorage(), nil, []string{"$SYS.ACCOUNT.>"}), false},
+		{"login-info-in-another-kind", "CLIENTS", with(natsgrant.Daemon(), []string{natsgrant.LoginSubject}, nil), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
 			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
-				require.Equal(t, "$SYS", user.Audience)
+				require.Equal(t, row.account, user.Audience)
 				return
 			}
 			require.NotNil(t, refused, "the guard admitted %q into %s", row.grant, audience(user))
@@ -599,10 +608,10 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 	t.Parallel()
 	before := testnats.NewCalloutKeys(t)
-	beforeURL := testnats.StartWithCallout(t, before)
+	beforeURL := startPatientCallout(t, before)
 	after := testnats.NewCalloutKeys(t)
 	_, afterURL := testnats.StartConfig(t,
-		"server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}),
+		withHubTimeout(t, "server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}), patientTimeout(t)),
 		[]string{"-js"}, false, testnats.AwaitSeed(after.ServiceSeed))
 	r := newPlacementRig(t, config.NATSListener)
 	for _, server := range []struct {
@@ -688,7 +697,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
-// stays in the kind's account, is admitted too and crosses through no service import at all. The two
+// stays in the kind's account, is admitted too and crosses through no service import at all. The three
 // barrier publishes alone are admitted by no grant: the listener's denies them. No issued grant of a
 // listener admits a subject of a protected family that another client writes, such as a role's kept
 // session or daemon lane, and no service import carries one out of its account. Only the reviewed
@@ -700,8 +709,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
 	kinds := hubServiceKinds(t)
 	require.Contains(t, kinds, config.NATSListener)
-	session, err := natsgrant.Session("s1")
-	require.NoError(t, err)
+	session := sessionAnswer(t, newSession(t, "s1", time.Hour))
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}
 	occupants := map[string]natslayout.Occupant{natsgrant.KindClickHouse: clickHouseOccupant, natslayout.KindSession: sessionOccupant}
 	for _, kind := range kinds {
@@ -712,13 +720,13 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
+	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
 		"notifications.envoy.mailbox.session.s1",
 		"notifications.envoy.mailbox.fence.p0",
-		"notifications.envoy.mailbox.role.p1.r1",
+		"notifications.envoy.mailbox.role.p1.r1.c1",
 		"notifications.envoy.fanout.p0",
 		"notifications.envoy.authority.pass",
 		"notifications.envoy.retire.s1",
@@ -800,8 +808,8 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer,
-		natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupCensus, natslayout.KindSession,
+		natslayout.KindStatic,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))

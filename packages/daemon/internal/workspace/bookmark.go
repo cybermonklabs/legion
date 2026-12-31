@@ -21,7 +21,6 @@ import (
 
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
-	commitID            = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 	operationID         = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
@@ -31,12 +30,11 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 
 type virtualCopy struct {
 	base, record string
-	env          []string
+	held         *fetchCredential
 }
 
 func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {
 	cloneDir := workspace.Clone
-	workspaceName := filepath.Base(workspace.Dir)
 	remote := workspace.Bookmark + "@origin"
 	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
 	if err != nil {
@@ -88,6 +86,11 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
 		}
 	}
+	return registerWorkspace(ctx, run, workspace, revision, virtual)
+}
+
+func registerWorkspace(ctx context.Context, run Runner, workspace Workspace, revision string, virtual *virtualCopy) error {
+	cloneDir, workspaceName := workspace.Clone, filepath.Base(workspace.Dir)
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}
@@ -106,9 +109,16 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 			"jj", "workspace", "add", "--working-copy", "vws", "--vws-base", virtual.base, "--vws-record", virtual.record,
 			"--name", workspaceName, "--revision", byCommitID(revision), "--no-colocate", workspace.Dir, "-R", cloneDir,
 		}
-		env = virtual.env
+		env = virtual.held.remote.env
 	}
-	result, err := runCommand(ctx, run, add, env, cloneDir)
+	register := func() (Result, error) {
+		result, err := runCommand(ctx, run, add, env, cloneDir)
+		if virtual != nil {
+			result.Stderr = virtual.held.scrub(result.Stderr)
+		}
+		return result, err
+	}
+	result, err := register()
 	if err != nil {
 		return runFailure(add, result, err)
 	}
@@ -120,7 +130,8 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "workspace", "forget", workspaceName); err != nil {
 			return err
 		}
-		if _, err := RunChecked(ctx, run, add, env, cloneDir); err != nil {
+		result, err := register()
+		if _, err := checkedResult(add, result, err); err != nil {
 			return err
 		}
 	}

@@ -1,5 +1,6 @@
 /** @stack real Issues, the board and Inbox draw each list part's mark from the issues, asks and
  *  claims this file seeds through Dispatch */
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import type { Ask, Comment, Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -18,6 +19,7 @@ import {
   resolveAsk,
 } from "./api";
 import { failTooltip, holdTooltip, holdTooltipRequest, missingDescriptions } from "./cold-tooltip";
+import { designFindings } from "./design-audits";
 import { control, controlRow } from "./filters";
 import { drawer } from "./inbox-drawer";
 import {
@@ -265,25 +267,31 @@ function inheritedWords(seeded: Seeded): string {
   return `P0, from ${seeded.parent.key}`;
 }
 
+function priorityControlWords(seeded: Seeded, side: Side): string {
+  const levelWords = PRIORITY_SCHEDULING.trim();
+  return side === "own" ? levelWords : `${inheritedWords(seeded)}. ${levelWords}`;
+}
+
 async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
   const key = seeded.issues[side].key;
   const control = listForm(scope, "priority", "control");
   const trigger = control.locator("[data-issue-priority]");
+  const words = priorityControlWords(seeded, side);
+  const wordsLine = `- text: ${JSON.stringify(words)}`;
   await expect(trigger).toHaveRole("button");
+  await expect(trigger).toHaveAccessibleDescription(words);
   if (side === "own") {
     await expect(trigger).toHaveAccessibleName(`Priority of ${key} P1`);
-    await expect(trigger).toHaveAccessibleDescription("");
-    await expectExposed(control, [`- button "Priority of ${key} P1": P1`]);
+    await expectExposed(control, [`- button "Priority of ${key} P1": P1`, wordsLine]);
     return;
   }
   await expect(trigger).toHaveAccessibleName(`Priority of ${key} P0`);
-  await expect(trigger).toHaveAccessibleDescription(inheritedWords(seeded));
   await expectExposed(control, [
     `- button "Priority of ${key} P0": P0`,
     "- text: · from",
     `- link "${seeded.parent.key}":`,
     `  - /url: /issues/${seeded.parent.key}`,
-    `- text: ${inheritedWords(seeded)}`,
+    wordsLine,
   ]);
 }
 
@@ -402,10 +410,9 @@ async function expectAskHeaderAge(
 async function openIssuesTab(page: Page): Promise<void> {
   await page.goto("/projects/CORE/issues");
   await page.getByRole("button", { exact: true, name: "Columns" }).click();
-  await page
-    .getByRole("dialog", { name: "Columns" })
-    .getByRole("checkbox", { exact: true, name: "Updated" })
-    .check();
+  const columns = page.getByRole("dialog", { name: "Columns" });
+  await columns.getByText("Updated", { exact: true }).click();
+  await expect(columns.getByRole("checkbox", { exact: true, name: "Updated" })).toBeChecked();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("columnheader", { name: /^Updated/ })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: /^Created(?! by)/ })).toBeVisible();
@@ -490,6 +497,51 @@ test("Board column heads draw each full column's status pill, its rings icon hid
         [`- text: ${words}`]
       );
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads five pages.
+test("The tables, the board, the Inbox's rows and an issue's status draw the card's corner and their words as typed", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    const corners = async (boxes: Locator) => {
+      await expect(boxes.first()).toBeVisible();
+      expect(
+        await boxes.evaluateAll((all) => [
+          ...new Set(all.map((box) => getComputedStyle(box).borderRadius)),
+        ])
+      ).toEqual(["8px"]);
+    };
+    await openIssuesTab(page);
+    await corners(page.getByTestId("issues-table-scroll"));
+
+    const board = await openBoard(page);
+    await corners(board.locator('[data-list-part="issue-card"]'));
+    await corners(board.getByTestId("board-column-header"));
+    await corners(board.getByText("Nothing here"));
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    await expect(page.getByRole("region", { name: "P0 lane" })).toBeVisible();
+    expect(
+      await designFindings(page, 'section[aria-label$=" lane"] > h2', "type"),
+      "the lanes' headings"
+    ).toEqual([]);
+
+    await page.goto(`/issues/${seeded.issues.own.key}`);
+    const status = page.locator('[data-list-part="status"]').filter({ hasText: "In progress" });
+    await expect(status.first()).toBeVisible();
+    expect(
+      await designFindings(page, '[data-list-part="status"]', "type"),
+      "the issue's status"
+    ).toEqual([]);
+
+    await page.goto("/");
+    await corners(page.locator('[data-list-part="inbox-row-frame"]'));
   } finally {
     await alice.close();
   }

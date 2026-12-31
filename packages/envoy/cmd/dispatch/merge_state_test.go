@@ -20,7 +20,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -281,7 +281,7 @@ type mergeStateRig struct {
 func newMergeStateRig(t *testing.T, github appMergeStates, pulls ...mergestate.PullRequest) *mergeStateRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := bus.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect to NATS: %v", err)
 	}
@@ -390,6 +390,8 @@ func (b *memoryRecords) Get(key string) ([]byte, uint64, error) {
 	}
 	return value, 1, nil
 }
+
+func (b *memoryRecords) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
 
 func (b *memoryRecords) Create(key string, value []byte) (uint64, error) {
 	b.values[key] = value

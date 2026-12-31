@@ -11,7 +11,7 @@ type WorkflowAsk struct {
 	ID              string                `json:"id"`
 	Link            string                `json:"link"`
 	Kind            string                `json:"kind"`
-	State           string                `json:"state" enum:"open,answered,resolved"`
+	State           string                `json:"state" closedset:"ask_state"`
 	Revision        int                   `json:"revision"`
 	Author          model.Actor           `json:"author"`
 	Question        string                `json:"question"`

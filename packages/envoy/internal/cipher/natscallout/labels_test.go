@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func labelKey(first byte) []byte {
@@ -267,7 +269,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 			continue
 		}
 		listed++
-		require.ElementsMatch(t, want, []string(connection.Tags), "the labels of %s", connection.AuthorizedUser)
+		require.ElementsMatch(t, append(want, natslevel.Tag(natslevel.Newest())), []string(connection.Tags), "the login level and the labels of %s", connection.AuthorizedUser)
 	}
 	require.Equal(t, len(rights), listed, "the hub does not list each connection")
 	require.Len(t, holders[label("person", "some.person@example.com")], 2, "one person's two connections do not share the person's label")
@@ -296,6 +298,9 @@ func TestAPersonHasAnotherLabelInAnotherDatabase(t *testing.T) {
 		require.Contains(t, tags[i], newLabel(t, labelKey(byte(i)))("person", person))
 	}
 	for _, tag := range tags[0] {
+		if tag == natslevel.Tag(natslevel.Newest()) {
+			continue
+		}
 		require.NotContains(t, tags[1], tag, "a label of one database is one of the other's too")
 	}
 }
@@ -322,7 +327,7 @@ func TestAPathsLabelIsNewAfterAMoveThereAndBack(t *testing.T) {
 	require.NotContains(t, after.Labels, label("path", linkOf("first")))
 }
 
-func TestAUserCarriesNoTagWithoutALabel(t *testing.T) {
+func TestAUserCarriesTheLoginLevelAloneWithoutALabel(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	s := signInOf(t, "ses_a", func(*oauthwire.Introspection) {})
@@ -330,7 +335,7 @@ func TestAUserCarriesNoTagWithoutALabel(t *testing.T) {
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, req)
 	require.NoError(t, err)
 	require.Nil(t, decision.Labels)
-	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, decision, nil)
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now, nil)
 	require.Nil(t, refused)
-	require.Empty(t, user.Tags)
+	require.Equal(t, jwt.TagList{natslevel.Tag(natslevel.Newest())}, user.Tags)
 }

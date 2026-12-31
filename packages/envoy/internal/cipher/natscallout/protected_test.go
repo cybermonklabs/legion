@@ -16,11 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -56,7 +58,8 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	check := func(t *testing.T, req Request, decision Decision, denied, kept []string, unchanged bool) {
 		t.Helper()
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, nil)
+		req.Received = now
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
 		for _, subject := range denied {
 			require.Contains(t, []string(user.Pub.Deny), subject)
@@ -160,7 +163,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				owner = natsgrant.OSSVFindConsumersOwner()
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder"}
 			}
-			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed"})
+			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 			require.NoError(t, err)
 			require.Equal(t, serviceGrant(entry), decision.Grant)
 			check(t, Request{}, decision, denied, kept, unchanged)
@@ -227,7 +230,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	t.Run("clickhouse", func(t *testing.T) {
 		issuer, public := newIssuer(t)
 		token, _ := clickHouseJWT(t, issuer, now, now.Add(time.Hour))
-		req := Request{User: natscred.ClickHouseUser, Password: token}
+		req := Request{User: natscred.ClickHouseUser, Password: token, Received: now}
 		decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: public}, nil, req)
 		require.NoError(t, err)
 		check(t, req, decision, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}, true)
@@ -247,12 +250,100 @@ func TestProtectedConsumerCalloutRefusesToStartWithout(t *testing.T) {
 	require.ErrorContains(t, err, "BROKER_NATS_LISTENER_MACHINE_IDS", order)
 }
 
+func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:daemon"
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	admin, err := testnats.ConnectSeed(t, url, adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	_, err = testnatsstream.Provision([]string{url}, testnatsstream.Settings{Environment: testnats.SeedOnly(adminSeed)})
+	require.NoError(t, err)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	stream, err := adminJS.Stream(t.Context(), bus.Stream)
+	require.NoError(t, err)
+	captured := stream.CachedInfo().Config
+	captured.Subjects = append(captured.Subjects, "private.*.notifications.>")
+	_, err = adminJS.UpdateStream(t.Context(), captured)
+	require.NoError(t, err)
+	settings := serviceSettings(t, url, keys)
+	settings.Services, err = config.ParseNATSServices("daemon/-/-="+account, boot.Settings{})
+	require.NoError(t, err)
+	settings.Protected = protectedInventory(t, []string{"ACME", "BETA", "PEER"}, []string{"example-machine"})
+	now := time.Now()
+	startServiceWith(t, settings, Deps{
+		ServiceToken:   serviceTokens(map[string]platformToken{"daemon": {account: account, issued: now, expiry: now.Add(time.Hour)}}),
+		DaemonProjects: func(string, string) ([]string, bool) { return []string{"ACME", "BETA"}, true },
+	}, Decide)
+	daemon := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, "daemon"), natsgrant.InboxPrefix(account))
+	js, err := jetstream.New(daemon.Conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+
+	type reader struct{ name, subject string }
+	readersOf := func(project, token string) []reader {
+		return []reader{
+			{"legion-go-" + project + "-wake-project", "notifications.legion." + token + ".wake"},
+			{"legion-go-" + project + "-private-wake", "private." + project + ".notifications.legion.wake"},
+		}
+	}
+	configOf := func(name, subject string) jetstream.ConsumerConfig {
+		return jetstream.ConsumerConfig{Durable: name, FilterSubject: subject, AckPolicy: jetstream.AckExplicitPolicy}
+	}
+	create := func(name, subject string) (string, map[string]any) {
+		return "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name + "." + subject, map[string]any{"stream_name": bus.Stream, "config": configOf(name, subject)}
+	}
+	positions := func(readers []reader) (states []jetstream.ConsumerInfo) {
+		for _, r := range readers {
+			consumer, err := adminJS.Consumer(t.Context(), bus.Stream, r.name)
+			require.NoError(t, err, "%s is gone", r.name)
+			info := consumer.CachedInfo()
+			require.False(t, info.Paused, "%s is paused", r.name)
+			states = append(states, jetstream.ConsumerInfo{Name: info.Name, Created: info.Created, Config: info.Config, Delivered: info.Delivered, AckFloor: info.AckFloor})
+		}
+		return states
+	}
+	for _, own := range [][]reader{readersOf("ACME", "acme"), readersOf("BETA", "beta")} {
+		for _, r := range own {
+			consumer, err := js.CreateConsumer(t.Context(), bus.Stream, configOf(r.name, r.subject))
+			require.NoError(t, err, "make %s on %s", r.name, r.subject)
+			_, err = adminJS.Publish(t.Context(), r.subject, []byte("a wake on "+r.subject))
+			require.NoError(t, err)
+			message, err := consumer.Next(jetstream.FetchMaxWait(testwait.Remaining(t, time.Second)))
+			require.NoError(t, err, "read %s", r.name)
+			require.Equal(t, "a wake on "+r.subject, string(message.Data()))
+			require.NoError(t, message.DoubleAck(t.Context()), "confirm at %s", r.name)
+		}
+		before := positions(own)
+		for i, r := range own {
+			subject, body := create(r.name, own[1-i].subject)
+			daemon.refused(t, subject, body)
+			subject, body = create(own[0].name+"%2", r.subject)
+			daemon.refused(t, subject, body)
+			for _, verb := range []string{"DELETE", "PAUSE", "RESET"} {
+				daemon.refused(t, "$JS.API.CONSUMER."+verb+"."+bus.Stream+"."+r.name, nil)
+			}
+		}
+		require.Equal(t, before, positions(own), "a refused call changed a reader")
+	}
+	for _, r := range readersOf("PEER", "peer") {
+		_, err := adminJS.CreateConsumer(t.Context(), bus.Stream, configOf(r.name, r.subject))
+		require.NoError(t, err)
+		subject, body := create(r.name, r.subject)
+		daemon.refused(t, subject, body)
+		for _, verb := range []string{"INFO", "MSG.NEXT", "DELETE", "PAUSE", "RESET"} {
+			daemon.refused(t, "$JS.API.CONSUMER."+verb+"."+bus.Stream+"."+r.name, nil)
+		}
+	}
+}
+
 func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	projects := []string{"INFRA", "PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH", "PI", "PJ", "PK", "PL", "PM", "PN", "PO"}
 	machines := []string{"example-machine", "example-1", "example-2", "example-3", "example-4", "example-5"}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	url := startPatientCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -405,7 +496,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("slowest protected-consumer client connect: %s (hub timeout 2s)", slowest)
+	t.Logf("slowest protected-consumer client connect: %s", slowest)
 	t.Run("inventory without INFRA admits the listener delete", func(t *testing.T) {
 		service.Close()
 		settings.Protected = protectedInventory(t, projects[1:], machines)

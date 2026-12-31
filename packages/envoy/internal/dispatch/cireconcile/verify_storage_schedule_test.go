@@ -15,8 +15,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -166,7 +167,7 @@ func (s simStoragePostgres) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceB
 
 type simStorageLegacy struct {
 	nats.KeyValue
-	kv      bus.KeyValue
+	kv      envoybustest.KeyValue
 	storage *simStorage
 }
 
@@ -269,16 +270,14 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	storage := &simStorage{clock: s.clock, by: storageCall, keys: map[string]contracts.CIHead{},
 		heads: map[time.Time]contracts.CIHead{}, nats: map[contracts.CIHead]map[string]int{}, postgres: map[time.Time]map[string]int{}}
 	r := s.processes[0]
-	takenUp := r.hooks.takenUp
-	r.hooks.takenUp = func(head contracts.CIHead, read bool) {
-		takenUp(head, read)
+	hearAfterTakenUp(t, r, func(head contracts.CIHead, _ bool) {
 		storage.mu.Lock()
 		storage.heads[s.clock.Now()] = head
 		storage.mu.Unlock()
-	}
+	})
 	observer := testnats.Connect(t, testnats.URL(t))
 	defer observer.Close()
-	sub, err := observer.SubscribeSync("$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket)
+	sub, err := observer.SubscribeSync("$JS.API.STREAM.INFO.KV_" + cievidence.BucketName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,9 +333,9 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 				t.Fatalf("pass %d refreshed %d of %d verify placements with %d interrupted calls but no warning", s.turn, placed, placements, interrupted)
 			}
 		case 1:
-			slots := int(cistore.RecordWait / storageCall)
+			slots := int(cirecord.RecordWait / storageCall)
 			if interrupted != 1 || placed < slots-1 || placed > slots || placed+interrupted > placements {
-				t.Fatalf("pass %d refreshed %d of %d verify placements with %d interrupted calls and one warning, outside the %s shared bound at %s per call", s.turn, placed, placements, interrupted, cistore.RecordWait, storageCall)
+				t.Fatalf("pass %d refreshed %d of %d verify placements with %d interrupted calls and one warning, outside the %s shared bound at %s per call", s.turn, placed, placements, interrupted, cirecord.RecordWait, storageCall)
 			}
 		default:
 			t.Fatalf("pass %d logged %d placement warnings, want at most one bounded refresh failure", s.turn, warnings)
@@ -382,7 +381,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	}
 	requests := append(append([]simRequest(nil), older...), younger...)
 	for _, request := range requests {
-		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cistore.State{})
+		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cirecord.State{})
 		var suites []object
 		for i := range suiteCount {
 			suite := atHead(gitHubRepository, request.pull.sha, checkSuite(request.pull.number*100+int64(i), "completed", "success", githubActionsApp, "2026-12-01T00:05:01Z"))
@@ -397,7 +396,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 			})
 		}
 		s.h.github.setStatuses(gitHubRepository, request.pull.sha, statuses...)
-		key := cistore.Key(request.head.Owner, request.head.Repo, request.head.Number, request.head.SHA)
+		key := cirecord.Key(request.head.Owner, request.head.Repo, request.head.Number, request.head.SHA)
 		storage.keys[key] = request.head
 		storage.keys[readRequestKey(request.head)] = request.head
 		storage.keys[verifyRequestKey(request.head)] = request.head

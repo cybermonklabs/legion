@@ -774,6 +774,46 @@ test("an upload's file survives a reload and the upload resumes with it", async 
   });
 });
 
+test("a kept upload whose file is read after another person signed in is dropped unsent, and after a lapse it waits", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockResolvedValue({ artifact: {}, version: {} } as never);
+    const left: unknown[] = [];
+    try {
+      for (const next of ["bob", undefined]) {
+        const tab = keptTab();
+        const files = memoryFiles();
+        const read = Promise.withResolvers<File | undefined>();
+        const before = new Writes(signedIn(), tab.page(), files);
+        void uploadWrite(before, spec, () => Promise.withResolvers<never>().promise).catch(
+          () => {}
+        );
+        await settle();
+        const key = row(before)?.key ?? "";
+
+        const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
+        after.signedIn("alice");
+        after.resume("alice");
+        after.signedIn(next);
+        read.resolve(spec);
+        await settle();
+        left.push([
+          next,
+          after.rows().map((write) => [write.login, write.status]),
+          tab.kept(key) !== undefined,
+        ]);
+        tab.close();
+      }
+      expect(left).toEqual([
+        ["bob", [], false],
+        [undefined, [["alice", "queued"]], true],
+      ]);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  });
+});
+
 function sentDeleteCount(body: unknown): unknown {
   if (body instanceof FormData) return body.get("delete_count");
   return typeof body === "object" && body !== null && "delete_count" in body
@@ -1056,6 +1096,130 @@ test("a retried upload whose file is not kept moves its key and is kept nowhere"
       expect(tab.kept(next)).toBeUndefined();
       expect(files.rows.has(old)).toBe(false);
       expect(files.rows.has(next)).toBe(false);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("a row says whether the tab stores it, which is whether a reload brings it back", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const before = new Writes(signedIn(), tab.page(), files);
+    const send = spyOn(api, "send").mockImplementation(
+      () => Promise.withResolvers<never>().promise
+    );
+    const setItem = tab.storage.setItem;
+    tab.storage.setItem = (name, value) => {
+      if (value.includes("Too large to store")) throw new Error("QuotaExceededError");
+      setItem(name, value);
+    };
+    const out = (label: string, stored?: false) =>
+      void before
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label,
+          presentation: "indicator",
+          request: { ...patch },
+          stored,
+        })
+        .catch(() => {});
+    const stored = () =>
+      before
+        .rows()
+        .filter((write) => write.stored)
+        .map((write) => write.label);
+    try {
+      out("Stored");
+      out("Never stored", false);
+      out("Too large to store");
+      for (const name of ["stored.md", "refused.md"]) {
+        const file = new File(["body"], name);
+        void uploadWrite(before, file, () => Promise.reject(verdict)).catch(() => {});
+      }
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored"]);
+
+      const [first = "", second = ""] = files.pending();
+      await files.release(first);
+      await files.release(second, false);
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored", "Upload of stored.md"]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows().map((write) => write.label)).toEqual(stored());
+      expect(after.rows().map((write) => write.stored)).toEqual([true, true]);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("an upload whose file is stored after the session ended does not say that the tab stores it, as a new page cannot send it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const writes = new Writes(signedIn(), tab.page(), files);
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      const file = new File(["body"], "late.md");
+      void uploadWrite(writes, file, () => Promise.withResolvers<never>().promise).catch(() => {});
+      await settle();
+      writes.signedIn(undefined);
+      const [key = ""] = files.pending();
+      await files.release(key);
+      await settle();
+      expect(marks()).toEqual([{ label: "Upload of late.md", stored: false }]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("a change that a later one replaced no longer says that the tab stores it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), heldFiles());
+    const numbered = defineWriteKind<number>({
+      kept: (value): value is number => typeof value === "number",
+      name: "numbered",
+      outdates: ({ detail: later }, { detail: earlier }) => earlier < later,
+    });
+    const change = (detail: number, write: () => Promise<unknown>) =>
+      void writes
+        .run({
+          detail,
+          kind: numbered,
+          label: `Change ${detail}`,
+          request: { ...patch },
+          presentation: "indicator",
+          write,
+        })
+        .catch(() => {});
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      change(1, () => Promise.reject(new SendStoppedError()));
+      await settle();
+      expect(marks()).toEqual([{ label: "Change 1", stored: true }]);
+      const [key = ""] = writes.rows().map((write) => write.key);
+      expect(tab.kept(key)).toBeDefined();
+
+      change(2, () => Promise.resolve({}));
+      await settle();
+      expect(tab.kept(key)).toBeUndefined();
+      expect(marks()).toEqual([{ label: "Change 1", stored: false }]);
     } finally {
       tab.close();
     }

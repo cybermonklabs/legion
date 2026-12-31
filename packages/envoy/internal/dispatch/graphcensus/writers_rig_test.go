@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -164,9 +165,9 @@ func newWritersRig(t *testing.T) *writersRig {
 	rig.daemon = ciphertokentest.NewCaller(t)
 	tokenBroker := ciphertokentest.NewStubBroker(t)
 	tokenBroker.Says(sizingDaemonToken, ciphertoken.Introspection{
-		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + "SIZE", Person: "alice",
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"SIZE"},
-		Scope: ciphertoken.ScopeLegionStatus, ClientID: ciphertoken.ExchangeClientID,
+		Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + "SIZE", Person: "alice",
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"SIZE"},
+		Scope: cipheroauth.ScopeLegionStatus, ClientID: cipheroauth.ExchangeClientID,
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), Thumbprint: rig.daemon.JKT(),
 	})
 	verifier, err := ciphertoken.New(ciphertoken.Options{
@@ -237,8 +238,6 @@ func (r *writersRig) request(t *testing.T, method, target string, body any, logi
 	return r.requestForRun(t, "", method, target, body, login, want)
 }
 
-// requestForRun is request made for run, which it names in contracts.GoingRunHeader as a write
-// made for that run sends it (api's GoingCaller.Do); with no run it names none.
 func (r *writersRig) requestForRun(t *testing.T, run, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)

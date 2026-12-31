@@ -60,6 +60,21 @@ func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	fake.Set(receipt)
 }
 
+func expireReceiptWaitIntoPause(t *testing.T, fake *clocktest.Fake, pause time.Duration) time.Time {
+	t.Helper()
+	receipt := fake.Now().Add(relayReceiptWait)
+	backoff := receipt.Add(pause)
+	onlyReceipt := func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, receipt.Equal) && !slices.ContainsFunc(armed, backoff.Equal)
+	}
+	for moved := false; !moved; {
+		fake.AwaitArmedWhere(t, "the unanswered frame's receipt deadline, with no other timer due at the end of the pause after it", onlyReceipt)
+		_, moved = fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return receipt, onlyReceipt(armed) })
+	}
+	fake.AwaitArmedAt(t, "the relay's own pause", backoff)
+	return backoff
+}
+
 func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -146,7 +161,10 @@ func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *test
 	expireReceiptWait(t, fake)
 
 	followed, _ := rig.storeEvent(t, topic)
-	requireFrames(t, silent.receive(t, 3), e1, e2, followed)
+	again := silent.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{again}, e1)
+	silent.reply(again, bus.RelayReplyReceived)
+	requireFrames(t, silent.receive(t, 2), e2, followed)
 	requireSameConsumer(t, "a registration that followed "+topic, before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID, "wake_filter_changed")
 }
@@ -156,9 +174,7 @@ func TestAPausedProbeWhoseConsumerReadFailsKeepsTheConsumerAndBacksOff(t *testin
 	const sessionID = "ses_probe_read_fails"
 	rig, fake, silent, e1, _ := relayInAProbe(t, sessionID)
 	before := rig.sessionConsumer(t, sessionID)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(2 * relayPauseFirst)
-	fake.AwaitArmedAt(t, "the pause after the first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, 2*relayPauseFirst)
 
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {

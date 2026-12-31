@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,18 +33,6 @@ func (p blockPair) fromFits(refKey string) bool {
 		return graphstore.AddressFits(p.nodeAddress)
 	}
 	return blockIDFits(refKey, p.blockID)
-}
-
-func blockFits(refKey string, nodes []model.ArtifactBlock) ([]bool, int) {
-	fits := make([]bool, len(nodes))
-	past := 0
-	for index, block := range nodes {
-		fits[index] = blockIDFits(refKey, block.ID)
-		if !fits[index] {
-			past++
-		}
-	}
-	return fits, past
 }
 
 func blockNode(address string, record IndexedVersion, at time.Time, state, supertag string, changed bool) graphstore.Node {
@@ -139,7 +128,7 @@ func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q store.Queryer,
 	stale bool,
-	nodes []model.ArtifactBlock,
+	nodes versionNodes,
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
@@ -229,26 +218,25 @@ func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
 	q store.Queryer,
 	index BlockIndex,
-	nodes []model.ArtifactBlock,
-	fits []bool,
+	nodes versionNodes,
 	askParents map[string]string,
 	only map[string]struct{},
 	writer model.Actor,
 ) ([]graphstore.UncausedTuple, map[string]blockFarEnd, error) {
 	placement := maps.Clone(index.placed)
-	if len(nodes) == 0 {
+	if len(nodes.blocks) == 0 {
 		return nil, placement, nil
 	}
-	placed, parents := placeBlocks(nodes, fits)
+	placed, parents, ordinals := placeBlocks(nodes)
 	if only != nil {
 		kept := 0
 		for position, block := range placed {
-			if _, own := only[nodes[block].ID]; own {
-				placed[kept], parents[kept] = block, parents[position]
+			if _, own := only[nodes.id(block)]; own {
+				placed[kept], parents[kept], ordinals[kept] = block, parents[position], ordinals[position]
 				kept++
 			}
 		}
-		placed, parents = placed[:kept], parents[:kept]
+		placed, parents, ordinals = placed[:kept], parents[:kept], ordinals[:kept]
 	}
 	if len(placed) == 0 {
 		return nil, placement, nil
@@ -266,14 +254,14 @@ func (b *BlockIndexing) planBlockParents(
 		asks = make([]*string, len(placed))
 	}
 	for position, block := range placed {
-		b.placedIDs[position] = nodes[block].ID
-		b.placedPositions[position] = int32(block)
+		b.placedIDs[position] = nodes.id(block)
+		b.placedPositions[position] = ordinals[position]
 		wanted[position] = blockFarEnd{kind: "artifact", id: refKey}
-		if parents[position] >= 0 {
-			b.placedParents[position] = &nodes[parents[position]].ID
-			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes[parents[position]].ID)}
+		if parent := parents[position]; parent >= 0 {
+			b.placedParents[position] = &nodes.blocks[parent].ID
+			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes.id(parent))}
 		}
-		if ask, held := askParents[nodes[block].ID]; held {
+		if ask, held := askParents[nodes.id(block)]; held {
 			asks[position] = &ask
 			wanted[position] = blockFarEnd{kind: graphstore.KindAsk, id: ask}
 		}
@@ -720,32 +708,39 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
 }
 
-func PlaceBlocks(refKey string, blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, placed, parents []int) {
+func PlaceBlocks(refKey string, blocks []pmdoc.BlockOffset) (nodes []pmdoc.BlockOffset, placed, parents []int) {
 	nodes, _, _ = uniqueBlocks(blocks)
-	fits, _ := blockFits(refKey, nodes)
-	placed, parents = placeBlocks(nodes, fits)
+	placed, parents, _ = placeBlocks(versionNodes{blocks: nodes, refKey: refKey})
 	return nodes, placed, parents
 }
 
-func placeBlocks(nodes []model.ArtifactBlock, fits []bool) (placed, parents []int) {
+func placeBlocks(nodes versionNodes) (placed, parents []int, ordinals []int32) {
 	held := blockParents(nodes)
-	placed = make([]int, 0, len(nodes))
-	parents = make([]int, 0, len(nodes))
-	for index := range nodes {
-		if !fits[index] {
+	placed = make([]int, 0, len(nodes.blocks))
+	parents = make([]int, 0, len(nodes.blocks))
+	ordinals = make([]int32, 0, len(nodes.blocks))
+	var ordinal int32
+	for position := range nodes.blocks {
+		if !nodes.node(position) {
+			continue
+		}
+		at := ordinal
+		ordinal++
+		if !nodes.fits(position) {
 			continue
 		}
 		parent := -1
-		for above := held[index]; above >= 0; above = held[above] {
-			if fits[above] {
+		for above := held[position]; above >= 0; above = held[above] {
+			if nodes.fits(above) {
 				parent = above
 				break
 			}
 		}
-		placed = append(placed, index)
+		placed = append(placed, position)
 		parents = append(parents, parent)
+		ordinals = append(ordinals, at)
 	}
-	return placed, parents
+	return placed, parents, ordinals
 }
 
 func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor, asserted bool) graphstore.UncausedTuple {
@@ -756,18 +751,21 @@ func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor,
 	}}
 }
 
-func blockParents(blocks []model.ArtifactBlock) []int {
-	parents := make([]int, len(blocks))
+func blockParents(nodes versionNodes) []int {
+	parents := make([]int, len(nodes.blocks))
 	stack := make([]int, 0, 8)
-	for index, block := range blocks {
-		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= block.From {
+	for position, block := range nodes.blocks {
+		parents[position] = -1
+		if !nodes.node(position) {
+			continue
+		}
+		for len(stack) > 0 && nodes.blocks[stack[len(stack)-1]].To <= block.From {
 			stack = stack[:len(stack)-1]
 		}
-		parents[index] = -1
 		if len(stack) > 0 {
-			parents[index] = stack[len(stack)-1]
+			parents[position] = stack[len(stack)-1]
 		}
-		stack = append(stack, index)
+		stack = append(stack, position)
 	}
 	return parents
 }

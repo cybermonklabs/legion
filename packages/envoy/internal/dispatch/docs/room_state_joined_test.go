@@ -164,7 +164,7 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 				}
 				rebuild := func(loaded persistence.Version) {
 					t.Helper()
-					report, err := versioned.RebuildTx(joined, tx, artifactID, loaded, 0, seed)
+					report, err := versioned.RebuildTx(joined, tx, artifactID, loaded, 0, seed, judged(t, versioned, tx, artifactID))
 					if err != nil {
 						t.Fatalf("rebuild in the joined transaction: %v", err)
 					}

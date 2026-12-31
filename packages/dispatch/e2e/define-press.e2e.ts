@@ -452,6 +452,40 @@ for (const place of PLACES) {
   });
 }
 
+const PHONE_PLACES: readonly Place[] = [
+  EDITABLE,
+  {
+    access: "read",
+    key: D_KEY,
+    name: "a past version",
+    open: async (page, seeded) => {
+      await page.goto(`/issues/${seeded.key}/artifacts/spec?v=1`);
+      const editor = page
+        .getByTestId("version-view")
+        .getByRole("textbox", { name: "Document editor" });
+      await expect(editor).toHaveAttribute("contenteditable", "false");
+      return editor;
+    },
+  },
+];
+
+for (const place of PHONE_PLACES) {
+  // SLOW(>=2s): a seeded issue opened in its place, a selection's settling time and a definition.
+  test(`on a phone, words selected by touch in ${place.name} offer ${OFFERS[place.access].join(", ")} and no other act @phone @phone-only`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    const editor = await place.open(page, seeded);
+    await expectOffers(page, place, editor, ACCESS_WORDS);
+    const acts = page
+      .locator("button:visible")
+      .filter({ hasText: /^(?:Comment|Flag|Suggest|Ask|Define)$/ });
+    await expect(acts).toHaveText([...OFFERS[place.access]]);
+    await acts.filter({ hasText: "Define" }).tap();
+    await expect(popover(page)).toHaveAttribute("aria-label", named(ACCESS_WORDS));
+  });
+}
+
 // SLOW(>=2s): a seeded issue, its spec and margin thread opened.
 test("with the focus in the spec page's comment box, d types d there and neither Define key opens a popover", async ({
   page,

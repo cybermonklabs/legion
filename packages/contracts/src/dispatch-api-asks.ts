@@ -255,6 +255,9 @@ export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayload
   restored: z.boolean().optional(),
   quiet: z.boolean().optional(),
   ...askScopeFields,
+  cleared_block_id: z.string().optional(),
+  orphaned_before: z.boolean().optional(),
+  under: z.string().optional(),
 }));
 
 export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
@@ -402,6 +405,7 @@ const inboundAskEventPayloadFields = /* @__PURE__ */ lazySchema(
     asked_of_at: askFields.asked_of_at.optional(),
     thread_logins: threadLoginsFields.thread_logins,
     scope_artifact_id: askScopeFields.scope_artifact_id,
+    under: askEventPayloadFields.under,
   })
 );
 
@@ -439,7 +443,7 @@ export const askFollowerEventPayloadFields = /* @__PURE__ */ lazySchema(
   "askFollowerEventPayloadFields",
   () => ({
     ask_id: z.string(),
-    session_id: z.string(),
+    session_id: z.string().optional(),
     by: ActorSchema,
     ...askScopeFields,
   })
@@ -457,7 +461,7 @@ export const AskFollowerEventPayloadSchema = /* @__PURE__ */ lazySchema(
   () =>
     z.object({
       ask_id: askFollowerEventPayloadFields.ask_id.optional(),
-      session_id: askFollowerEventPayloadFields.session_id.optional(),
+      session_id: askFollowerEventPayloadFields.session_id,
       by: InboundBySchema.optional(),
       scope_artifact_id: askScopeFields.scope_artifact_id,
     })

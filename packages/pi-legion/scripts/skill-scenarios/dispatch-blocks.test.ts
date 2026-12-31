@@ -29,6 +29,7 @@ import {
   preparedUploadGlue,
   READ_BACK_GLUE,
   readBackGlue,
+  selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
@@ -132,6 +133,10 @@ test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
     const module = apiModule(WITH_REQUEST);
+    writeFileSync(
+      path.join(module, "internal/dispatch/api/asks.go"),
+      'package api\nfunc parseAskListState(r *http.Request) (string, error) { return "all", nil }\nfunc (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }\n'
+    );
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
@@ -152,6 +157,9 @@ test(
     );
   }, PARSER_BUILD)
 );
+
+const ARTIFACT_VERSION_BLOCKS_DECLARED =
+  "func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error)";
 
 function fakeBuild(builds: string[], commit: string) {
   return (binary: string) => {
@@ -374,7 +382,7 @@ test("the upload-precondition glue's selected forms build, and the declaring for
 });
 
 function versionBlocksProbeModule(
-  declares: "markdown" | "stored" | false,
+  declares: "markdown" | "stored" | "artifact" | "none",
   form?: VersionBlocksGlue
 ): string {
   const module = fresh();
@@ -410,10 +418,17 @@ function versionBlocksProbeModule(
       '\treturn "rendered " + stored.Text, []model.ArtifactBlock{{ID: stored.Text}}, nil',
       "}",
     ],
+    artifact: [
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/versions"\n)`,
+      "",
+      `${ARTIFACT_VERSION_BLOCKS_DECLARED} {`,
+      '\treturn "rendered " + artifactID + " " + stored.Text, []model.ArtifactBlock{{ID: artifactID}}, nil',
+      "}",
+    ],
   };
   write("internal/dispatch/docs/mutation.go", [
     "package docs",
-    ...(declares ? ["", ...bodies[declares]] : []),
+    ...(declares === "none" ? [] : ["", ...bodies[declares]]),
   ]);
   writeFileSync(
     path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
@@ -425,7 +440,7 @@ function versionBlocksProbeModule(
     `import (\n\t"encoding/json"\n\t"os"\n\n\t"${DISPATCH}/docs"\n)`,
     "",
     "func main() {",
-    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("stored")',
+    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("artifact-1", "stored")',
     "\t_ = json.NewEncoder(os.Stdout).Encode([]any{markdown, blocks, read, err})",
     "}",
   ]);
@@ -433,26 +448,37 @@ function versionBlocksProbeModule(
 }
 
 test("the version-blocks glue's selected forms build, and the declaring forms require VersionBlocks as they call it", () => {
+  const withArtifact = runProbe(versionBlocksProbeModule("artifact"));
+  expect(withArtifact.exitCode, withArtifact.stderr).toBe(0);
+  expect(JSON.parse(withArtifact.stdout)).toEqual([
+    "rendered artifact-1 stored",
+    [{ id: "artifact-1" }],
+    true,
+    null,
+  ]);
   for (const declares of ["markdown", "stored"] as const) {
     const called = runProbe(versionBlocksProbeModule(declares));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)[2]).toBe(true);
-    expect(JSON.parse(called.stdout)[0]).toBe("rendered stored");
+    expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
   }
 
-  const none = runProbe(versionBlocksProbeModule(false));
+  const none = runProbe(versionBlocksProbeModule("none"));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
 
-  const { declared, stored } = VERSION_BLOCKS_GLUE.forms;
-  for (const form of [declared.source, stored.source]) {
-    const mismatched = runProbe(versionBlocksProbeModule(false, form));
+  const { declared, stored, artifact } = VERSION_BLOCKS_GLUE.forms;
+  for (const form of [declared.source, stored.source, artifact.source]) {
+    const mismatched = runProbe(versionBlocksProbeModule("none", form));
     expect(mismatched.exitCode).not.toBe(0);
     expect(mismatched.stderr).toContain("undefined: VersionBlocks");
   }
   const crossed = runProbe(versionBlocksProbeModule("markdown", stored.source));
   expect(crossed.exitCode).not.toBe(0);
   expect(crossed.stderr).toContain("cannot use versions.Stored");
+
+  const storedAlone = runProbe(versionBlocksProbeModule("stored", artifact.source));
+  expect(storedAlone.exitCode).not.toBe(0);
+  expect(storedAlone.stderr).toContain("too many arguments in call to VersionBlocks");
 });
 
 const STUB_PACKAGES = {
@@ -950,7 +976,7 @@ function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARA
 test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
   const commit = "4".repeat(40);
   const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
-  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.admittedCallerGlue).toBeNull();
   const declaring = admittedCallerModule("declared");
   const none = admittedCallerModule();
   expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
@@ -990,13 +1016,28 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
   const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
   const module = (...declarations: string[]) =>
     plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
-  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.preparedUploadGlue).toBeNull();
   expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
   expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
   for (const declarations of [[other, read], [prepare]]) {
     expect(() => preparedUploadGlue(module(...declarations), commit)).toThrow(
       `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
     );
+  }
+});
+
+test("the split parser decodes typed request bodies in both API packages", () => {
+  expect(built.glue).toBe("WriteHandlerError(w, r, err)");
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  for (const [route, body, invalid] of [
+    ["POST /api/v1/issues", '{"project":"example"}', '{"project":42}'],
+    ["POST /api/v1/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+  ] as const) {
+    expect(parser.readBody(route, body)).toEqual({ refusal: undefined, untyped: false });
+    expect(parser.readBody(route, invalid)).toMatchObject({
+      refusal: { status: 400, body: { code: "INVALID_JSON" } },
+      untyped: false,
+    });
   }
 });
 

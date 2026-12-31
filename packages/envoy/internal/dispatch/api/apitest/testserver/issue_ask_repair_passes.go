@@ -1,0 +1,89 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// RepairIssueAsks runs one pass without taking the lease or retrying issues from an earlier pass.
+func RepairIssueAsks(ctx context.Context, deps core.Deps, markedSince *time.Time) (core.IssueAskRepair, error) {
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
+	repair, _, _, err := api.ServerRepairIssueAsksForTest(s, ctx, markedSince, nil)
+	return repair, err
+}
+
+type RepairFixture struct {
+	Handler   http.Handler
+	Database  *store.Store
+	Documents *docs.Service
+	Deps      core.Deps
+	served    *api.ServerForTest
+}
+
+func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) RepairFixture {
+	t.Helper()
+	database := storetest.Open(t)
+	if tracer != nil {
+		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	}
+	documentDeps := docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: settle, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, TestHooks: true, Rooms: roombus.None()}
+	if documentClock != nil {
+		if settle != 0 {
+			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
+		}
+		documentDeps.Clock = documentClock
+	}
+	documents := docs.New(documentDeps)
+	testcleanup.Add(t, func() {
+		if documentClock != nil {
+			_ = docstest.Shutdown(t, testwait.Context(t), documents)
+			return
+		}
+		_ = docstest.Shutdown(t, context.Background(), documents)
+	})
+	apitest.RunDocumentRoomSync(t, database, documents)
+	apitest.SeedPeople(t, database, "alice", "bob")
+	deps, err := api.NewDeps(api.DepsInput{
+		Store:       database,
+		Identity:    apitest.HeaderIdentity(database),
+		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
+		Docs:        documents,
+		ServerURL:   "https://dispatch.example",
+		SpecForm:    specFormOn(t, specRoots, apitest.TestOrigins, documents),
+	})
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	mux := http.NewServeMux()
+	served := api.RegisterForTest(mux, t.Context(), deps)
+	registerQuietServerUntil(apitest.CleanupsOf(t), database, served, documents, documentClock, nil, false)
+	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(served))
+	return RepairFixture{Handler: mux, Database: database, Documents: documents, Deps: deps, served: served}
+}
+
+func RepairNow(t *testing.T, f RepairFixture) core.IssueAskRepair {
+	t.Helper()
+	repair, err := RepairIssueAsks(context.Background(), f.Deps, nil)
+	if err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	return repair
+}

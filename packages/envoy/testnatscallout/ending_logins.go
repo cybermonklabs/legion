@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,14 +39,12 @@ func ServiceToken(t testing.TB, account string, issued time.Time) (token, file s
 	return token, file
 }
 
-// EndingLogins is a hub that lists one service and ends each of its logins two seconds after it
-// admits it, as the auth service ends one at its bound. The service's token outlives the test, so
-// only the server ends the connection and natscred's keeper never renews it.
+// EndingLogins is a hub that lists one service and gives each login a two-second lifetime on the
+// server's whole-second clock. The service's token outlives the test, so only the server ends the
+// connection and natscred's keeper never renews it.
 type EndingLogins struct {
 	*Hub
 	TokenFile string
-
-	admitted atomic.Int64
 }
 
 // StartEndingLogins starts the hub. Its one service is listed as entry, a BROKER_NATS_SERVICES
@@ -60,8 +58,7 @@ func StartEndingLogins(t testing.TB, entry string) *EndingLogins {
 		if raw != token {
 			return "", false, time.Time{}, time.Time{}, errors.New("not the token of the hub's one service")
 		}
-		ending.admitted.Add(1)
-		return endingAccount, false, issued, time.Now().Add(loginLife), nil
+		return endingAccount, false, issued, time.Now().Add(loginLife).Truncate(time.Second), nil
 	})
 	return ending
 }
@@ -78,29 +75,40 @@ func (e *EndingLogins) Environment(name string) (string, bool) {
 // program that does not show its own. The hub also lists a login that the auth service still judges,
 // under the user it presented, which the auth service's answer replaces.
 func (e *EndingLogins) Holds(name string) bool {
-	connections, err := e.server.Connz()
-	if err != nil {
-		return false
-	}
-	for _, connection := range connections.Conns {
-		if connection.Name == name && !natscred.IsServiceUser(connection.AuthorizedUser) {
-			return true
-		}
-	}
-	return false
+	_, holds := e.login(name)
+	return holds
 }
 
-// RequireBackAfterTwoCuts fails the test unless the program is connected again after each of the
-// next two logins that the hub ends, and logs the time from the last look that found it connected
-// to the first one after the hub admitted it again, so a cut between two looks counts too.
-func (e *EndingLogins) RequireBackAfterTwoCuts(t testing.TB, connected func() bool) {
+func sameClient(connected, name string) bool {
+	build, found := strings.CutPrefix(connected, name)
+	return found && (build == "" || strings.HasPrefix(build, " legion@"))
+}
+
+func (e *EndingLogins) login(name string) (id uint64, holds bool) {
+	connections, err := e.server.Connz()
+	if err != nil {
+		return 0, false
+	}
+	for _, connection := range connections.Conns {
+		if sameClient(connection.Name, name) && !natscred.IsServiceUser(connection.AuthorizedUser) {
+			id, holds = max(id, connection.Cid), true
+		}
+	}
+	return id, holds
+}
+
+// RequireBackAfterTwoCuts fails the test unless the program's connection of that name is back after
+// each of the next two logins of it that the hub ends, and logs the time from the last look that
+// found it connected to the first one after the hub admitted it again, so a cut between two looks
+// counts too.
+func (e *EndingLogins) RequireBackAfterTwoCuts(t testing.TB, name string, connected func() bool) {
 	t.Helper()
 	testwait.Eventually(t, "the program's first connection", connected)
 	for cut := 1; cut <= 2; cut++ {
-		admitted, held := e.admitted.Load(), time.Now()
+		ending, held := testwait.Until(t, "the hub to hold the connection "+name, func() (uint64, bool) { return e.login(name) }), time.Now()
 		gap := testwait.UntilPolling(t, time.Millisecond, fmt.Sprintf("the program to be connected again after the hub ended login %d", cut), func() (time.Duration, bool) {
 			look, up := time.Now(), connected()
-			if e.admitted.Load() == admitted {
+			if login, holds := e.login(name); !holds || login == ending {
 				if up {
 					held = look
 				}

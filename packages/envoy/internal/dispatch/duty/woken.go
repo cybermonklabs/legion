@@ -52,6 +52,7 @@ type WokenLoop struct {
 		Now() time.Time
 		NewTimer(time.Duration) clock.Timer
 	}
+	Hooks WokenHooks
 	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
 	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
 	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
@@ -92,6 +93,11 @@ type WokenLoop struct {
 // also reports it did not run, and the loop returns then rather than retrying.
 func RunWoken(ctx context.Context, loop WokenLoop) {
 	loop.run(ctx, Exclusive)
+}
+
+// RunWokenFenced is RunWoken with each pass of a leased loop under ExclusiveFenced.
+func RunWokenFenced(ctx context.Context, loop WokenLoop) {
+	loop.run(ctx, ExclusiveFenced)
 }
 
 // MergeWakes is the one wake a WokenLoop reads, signalled by any of wakes: a loop woken by more
@@ -199,7 +205,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			case timer == nil:
 				timer = c.NewTimer(at.Sub(c.Now()))
 			case !at.Equal(armed):
-				timer.Reset(at.Sub(c.Now()))
+				timer.ResetAt(at)
 			}
 			armed, fire = at, timer.C()
 		} else {
@@ -210,6 +216,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			if l.Idle != nil {
 				l.Idle()
 			}
+			l.Hooks.reportIdle()
 		}
 		if l.Waiting != nil {
 			if !ok {
@@ -222,10 +229,11 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			}
 			l.Waiting(at, ok)
 		}
+		woken := l.Hooks.reportWait(wake, at, ok)
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
+		case <-woken:
 			owed = true
 			continue
 		case <-fire:

@@ -14,6 +14,9 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
+	// SearchCoverageCountsUnfilled is a search coverage asked before the counts the search upkeep
+	// worker keeps have activated, on a schema without the old count triggers.
+	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
@@ -30,7 +33,8 @@ var (
 
 var (
 	// OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's
-	// kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+	// kind and id that the caller may see now at the hit's rank, its place in the answer's results
+	// plus the answer's offset.
 	OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"}
 	// SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records)
 	// whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours

@@ -21,10 +21,11 @@ import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import { AgentThread, TOOL_TEXT_NAMES } from "./AgentThread";
+import { AgentThread } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
+import { RAW_ARGUMENTS_NAME, TOOL_RESULT_NAME } from "./tool-parts";
 import { LIVE_SCROLL_FLOOR } from "./use-live-follow";
 
 beforeAll(async () => {
@@ -141,7 +142,7 @@ const toolTurn: KeyedMessage = {
   status: { reason: "stop", type: "complete" },
 };
 
-test("a tool call's arguments and its result are each a region named for what it holds while its text runs past its box", async () => {
+test("a tool call's raw arguments and its result are each a region named for what it holds while its text runs past its box", async () => {
   const user = userEvent.setup();
   const sheet = document.createElement("style");
   sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
@@ -149,12 +150,14 @@ test("a tool call's arguments and its result are each a region named for what it
   const restore = overflowing('[data-testid="agent-tool-call"] pre');
   try {
     render(<Harness messages={[toolTurn]} />);
-    await user.click(within(screen.getByTestId("agent-tool-call")).getByRole("button"));
+    const row = within(screen.getByTestId("agent-tool-call"));
+    await user.click(row.getByTestId("agent-tool-header"));
+    await user.click(row.getByRole("button", { name: "raw" }));
     await act(async () => {});
-    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
+    expect(screen.getByRole("region", { name: RAW_ARGUMENTS_NAME })).toHaveTextContent(
       '{"path":"notes.md"}'
     );
-    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.result })).toBe(
+    expect(screen.getByRole("region", { name: TOOL_RESULT_NAME })).toBe(
       screen.getByTestId("agent-tool-result")
     );
   } finally {
@@ -179,7 +182,7 @@ function withArguments(argsText: string): KeyedMessage {
   };
 }
 
-test("a tool call's arguments that grow in place past their box are named once they run past it", async () => {
+test("a tool call's raw arguments that grow in place past their box are named once they run past it", async () => {
   const user = userEvent.setup();
   const sheet = document.createElement("style");
   sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
@@ -187,16 +190,18 @@ test("a tool call's arguments that grow in place past their box are named once t
   let restore = (): void => {};
   try {
     const view = render(<Harness messages={[withArguments('{"path":"notes.md"}')]} />);
-    await user.click(within(screen.getByTestId("agent-tool-call")).getByRole("button"));
+    const row = within(screen.getByTestId("agent-tool-call"));
+    await user.click(row.getByTestId("agent-tool-header"));
+    await user.click(row.getByRole("button", { name: "raw" }));
     await act(async () => {});
-    expect(screen.queryByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toBeNull();
+    expect(screen.queryByRole("region", { name: RAW_ARGUMENTS_NAME })).toBeNull();
 
     restore = overflowing('[data-testid="agent-tool-call"] pre');
     view.rerender(
       <Harness messages={[withArguments('{"path":"notes.md","lines":"one line past the box"}')]} />
     );
     await act(async () => {});
-    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
+    expect(screen.getByRole("region", { name: RAW_ARGUMENTS_NAME })).toHaveTextContent(
       "one line past the box"
     );
   } finally {
@@ -250,41 +255,38 @@ function toolRows(): HTMLElement[] {
     toolResult(4, "untitled", false),
   ];
   render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))} />);
-  return screen.getAllByTestId("agent-tool-call").map((card) => within(card).getByRole("button"));
+  return screen
+    .getAllByTestId("agent-tool-call")
+    .map((card) => within(card).getByTestId("agent-tool-header"));
 }
 
-test("a tool call's row reads its name, then the publisher's title for it, then how it ended", () => {
+test("a tool call's row reads the publisher's title for it, else its tool's name, then how it ended", () => {
   expect(toolRows().map((row) => [...row.children].map((part) => part.textContent))).toEqual([
-    ["bash", RUN_TESTS, "done", ""],
-    ["bash", RUN_TESTS, "failed", ""],
-    ["bash", RUN_TESTS, "running…", ""],
-    ["bash", "done", ""],
+    ["", RUN_TESTS, "done", ""],
+    ["", RUN_TESTS, "failed", ""],
+    ["", RUN_TESTS, "running", ""],
+    ["", "bash", "done", ""],
   ]);
 });
 
-test("a tool call's name and title each cut with an ellipsis and keep their whole text", () => {
+test("a tool call's title cuts with an ellipsis and keeps its whole text", () => {
   const [row] = toolRows();
-  const [name, title] = [...(row?.children ?? [])];
-  expect(name).toHaveAttribute("title", "bash");
-  expect(name).toHaveClass("truncate", "max-w-1/2", "shrink-0", "font-semibold");
+  const title = row?.children[1];
   expect(title).toHaveAttribute("title", RUN_TESTS);
-  expect(title).toHaveClass("truncate", "min-w-0");
-  expect(title).not.toHaveClass("font-semibold");
+  expect(title).toHaveClass("truncate", "min-w-0", "font-semibold");
   expect(title).not.toHaveClass("font-mono");
 });
 
-test("a tool call's state word never shrinks, whether it says done, failed or running…", () => {
+test("a tool call's state word never shrinks, whether it says done, failed or running", () => {
   const states = toolRows().map((row) => row.children[row.children.length - 2]);
-  expect(states.map((state) => state?.textContent)).toEqual(["done", "failed", "running…", "done"]);
+  expect(states.map((state) => state?.textContent)).toEqual(["done", "failed", "running", "done"]);
   for (const state of states) expect(state).toHaveClass("shrink-0");
 });
 
-test("a tool call with no title lets its name use the whole row and cut with an ellipsis", () => {
-  const name = toolRows().at(-1)?.children[0];
+test("a tool call with no title shows its name in the title's place and cuts it with an ellipsis", () => {
+  const name = toolRows().at(-1)?.children[1];
   expect(name).toHaveAttribute("title", "bash");
   expect(name).toHaveClass("truncate", "min-w-0", "font-semibold");
-  expect(name).not.toHaveClass("max-w-1/2");
-  expect(name).not.toHaveClass("shrink-0");
 });
 
 function eventTurn(id: string, body: string): KeyedMessage {
@@ -333,6 +335,151 @@ test("a long event folds behind the shared fold control, which names the body it
   await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(shown.textContent).toBe(body);
+});
+
+function kindedEvent(seq: number, id: string, eventKind: unknown, ...texts: string[]) {
+  return {
+    kind: "message",
+    message: {
+      at: seq * 10,
+      eventKind,
+      id,
+      parts: texts.map((text) => ({ text, type: "text" })),
+      role: "user",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  } as unknown as AgentStreamFrame;
+}
+
+function drawnEvents(...frames: AgentStreamFrame[]): HTMLElement[] {
+  render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))} />);
+  return screen.getAllByTestId("agent-message-event");
+}
+
+test("a notice is one muted line that names its sender and the start of its words, and a press opens its whole text", async () => {
+  const user = userEvent.setup();
+  const body = ["The hook ran.", "Second line.", "Third line."].join("\n");
+  const [row] = drawnEvents(kindedEvent(1, "e:omp:hook", "notice", "Oh My Pi hook context:", body));
+  if (row === undefined) throw new Error("no notice row");
+  expect(row).toHaveAttribute("data-event-kind", "notice");
+  expect(row).toHaveClass("text-ink-muted");
+  expect(row).not.toHaveClass("border");
+  const toggle = within(row).getByTestId("agent-event-toggle");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveAccessibleName("Oh My Pi hook context: The hook ran.");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Oh My Pi hook context:");
+  expect(within(row).getByTestId("agent-event-body")).not.toBeVisible();
+  expect(within(row).getAllByRole("button")).toEqual([toggle]);
+
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const shown = within(row).getByTestId("agent-event-body");
+  expect(shown.textContent).toBe(body);
+  expect(shown.closest(`[id="${toggle.getAttribute("aria-controls")}"]`)).not.toBeNull();
+});
+
+test("a notice with no words is its sender alone, with nothing to open", () => {
+  const [row] = drawnEvents(
+    kindedEvent(1, "e:omp:quiet", "notice", "Claude Code session context:")
+  );
+  if (row === undefined) throw new Error("no notice row");
+  expect(row).toHaveAttribute("data-event-kind", "notice");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe(
+    "Claude Code session context:"
+  );
+  expect(within(row).queryByRole("button")).toBeNull();
+  expect(within(row).queryByTestId("agent-event-body")).toBeNull();
+});
+
+test("a compaction is a divider that names it, and its summary is one press away", async () => {
+  const user = userEvent.setup();
+  const summary = "What came before.\nThe next step.";
+  const [row] = drawnEvents(
+    kindedEvent(1, "e:cut", "compaction", "Claude Code compaction:", summary)
+  );
+  if (row === undefined) throw new Error("no compaction row");
+  expect(row).toHaveAttribute("data-event-kind", "compaction");
+  expect(row).not.toHaveClass("border");
+  const toggle = within(row).getByTestId("agent-event-toggle");
+  expect(toggle).toHaveAccessibleName("Claude Code compaction");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(within(row).getByTestId("agent-event-body")).not.toBeVisible();
+
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(within(row).getByTestId("agent-event-body").textContent).toBe(summary);
+});
+
+test("a folded notice and a folded compaction summary keep every word in the page for the browser's find, and a match opens each", () => {
+  const rows = drawnEvents(
+    kindedEvent(1, "e:omp:hook", "notice", "Oh My Pi hook context:", "First line.\nA second line."),
+    kindedEvent(2, "e:cut", "compaction", "Claude Code compaction:", "Before.\nThe next step.")
+  );
+  for (const [row, words] of [
+    [rows[0], "A second line."],
+    [rows[1], "The next step."],
+  ] as const) {
+    if (row === undefined) throw new Error("no folded row");
+    const toggle = within(row).getByTestId("agent-event-toggle");
+    const folded = row.querySelector(`[id="${toggle.getAttribute("aria-controls")}"]`);
+    expect(folded).toHaveAttribute("hidden", "until-found");
+    expect(folded?.textContent).toContain(words);
+    act(() => {
+      folded?.dispatchEvent(new Event("beforematch"));
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(folded).not.toHaveAttribute("hidden");
+  }
+});
+
+test("a notice's sender that does not fit is whole in its title, and whole on the line once the notice is open or when it has no words", async () => {
+  const user = userEvent.setup();
+  const sender = `Envoy message from ${"a-very-long-session-name-".repeat(6)}end:`;
+  const [row, bare] = drawnEvents(
+    kindedEvent(1, "e:omp:long", "notice", sender, "The words."),
+    kindedEvent(2, "e:omp:bare", "notice", sender)
+  );
+  if (row === undefined || bare === undefined) throw new Error("no notice rows");
+  const source = within(row).getByTestId("agent-event-source");
+  expect(within(source).getByTitle(sender)).toHaveClass("truncate");
+  await user.click(within(row).getByTestId("agent-event-toggle"));
+  for (const opened of [row, bare]) {
+    const whole = within(opened).getByTestId("agent-event-source");
+    expect(whole.querySelector(".truncate")).toBeNull();
+    expect(whole).not.toHaveClass("truncate");
+    expect(whole.textContent).toBe(sender);
+  }
+});
+
+test("a compaction with no recorded summary is a divider alone", () => {
+  const [row] = drawnEvents(kindedEvent(1, "e:codex-line-65", "compaction", "Codex compaction:"));
+  if (row === undefined) throw new Error("no compaction row");
+  const divider = within(row).getByRole("separator");
+  expect(divider).toHaveAccessibleName("Codex compaction");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Codex compaction");
+  expect(within(row).queryByRole("button")).toBeNull();
+  expect(within(row).queryByTestId("agent-event-body")).toBeNull();
+});
+
+test("an event with no kind, or a kind this page does not know, draws as the card it always was", () => {
+  const rows = drawnEvents(
+    kindedEvent(1, "e:omp:old", undefined, "Oh My Pi hook context:", "The hook ran."),
+    kindedEvent(2, "e:omp:new", "teammate", "A newer runtime:", "Its words.")
+  );
+  expect(rows).toHaveLength(2);
+  for (const [row, source, body] of [
+    [rows[0], "Oh My Pi hook context:", "The hook ran."],
+    [rows[1], "A newer runtime:", "Its words."],
+  ] as const) {
+    if (row === undefined) throw new Error("no event row");
+    expect(row).not.toHaveAttribute("data-event-kind");
+    expect(row).toHaveClass("rounded-lg", "border");
+    expect(within(row).getByTestId("agent-event-source").textContent).toBe(source);
+    expect(within(row).getByTestId("agent-event-body").textContent).toBe(body);
+    expect(within(row).queryByRole("button")).toBeNull();
+  }
 });
 
 function reasoningTurn(
