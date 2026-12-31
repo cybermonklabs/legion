@@ -8,7 +8,7 @@ use common::*;
 use incremental::ability::{ABILITIES, Ability, Sign};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Why};
+use incremental::message::{Answer, Asked, Complete, Full, Given, Observer, Question, Unit, Why};
 use incremental::plugin::Program;
 use incremental::reason::NotUsed;
 use incremental::store::{Maker, Store};
@@ -38,7 +38,7 @@ fn lacks(name: &str) -> String {
 }
 
 fn ability(name: &str, concerns: &[Sign]) -> Ability {
-    Ability { name: name.to_owned(), lacks: lacks(name), concerns: concerns.to_vec() }
+    Ability { name: name.to_owned(), lacks: lacks(name), concerns: concerns.to_vec(), observed_by: None }
 }
 
 const UNITS: [&str; 4] = ["opened", "looked", "listed", "asked nothing"];
@@ -126,6 +126,19 @@ fn a_unit_starts_once_more_where_an_earlier_version_could_miss_something_of_it()
     }
 }
 
+/// One that says by whom the run was observed concerns no other run. The runs here are all of a plug-in that vouches for them.
+#[test]
+fn an_ability_of_one_observer_concerns_no_run_that_another_one_observed() {
+    let _turn = TURN.lock();
+    for (observed_by, count) in [(Observer::Engine, 0), (Observer::User, 0), (Observer::PlugIn, UNITS.len())] {
+        let scratch = Scratch::new();
+        scratch.drive(&mut plugin(&[]));
+        let one = Ability { observed_by: Some(observed_by), ..ability("one", &[Sign::default()]) };
+        assert_eq!(ran(&scratch.drive(&mut plugin(&[one]))).0.len(), count, "{observed_by:?}");
+    }
+    told();
+}
+
 /// Nothing of another version is used, whatever it could miss. That is no start for an ability, and the run says nothing of
 /// one.
 #[test]
@@ -158,7 +171,7 @@ fn a_status_says_which_unit_starts_once_more() {
 #[test]
 fn two_abilities_of_one_name_and_a_name_that_is_none_are_refused() {
     for (names, word) in
-        [(["one", "one"], "names the ability one twice"), (["one", "a b"], "has a space"), (["", "b"], "empty")]
+        [(["one", "one"], "the ability one is named twice"), (["one", "a b"], "has a space"), (["", "b"], "empty")]
     {
         let scratch = Scratch::new();
         let mut plugin = plugin(&names.map(|name| ability(name, &[])));

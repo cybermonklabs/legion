@@ -40,7 +40,13 @@ An ability concerns a record with a question that fits one of `concerns` with it
 What you leave out fits everything, so `{}` fits every record, and an empty list fits none.
 All other units stay kept, and the engine asks your program nothing for this.
 At the end the run says in one line how many units started once more, and why.
-Keep each name for as long as you keep the store. A program that does not name an ability uses the records that were made with it as before.
+A program that does not name an ability uses the records that were made with it as before.
+Everyone who works in a store has to change over to the new version: an older one that still runs there keeps what it did wrong, and puts those results back.
+
+Never give a name a second meaning, and take it out of the list only with a new `version`.
+Where you can't say exactly which records an ability concerns, name too many: a unit that runs once more costs time, and a record that is kept wrongly stays wrong.
+With `"observed_by": "engine"` an ability concerns only the units whose run the engine observed.
+The recorder's own abilities have that, and the engine adds them to yours (`ABILITIES` in `observer/src/lib.rs`).
 Then your program answers two requests until its input ends.
 The engine waits for each answer as long as it takes.
 
