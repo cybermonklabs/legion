@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -49,7 +50,37 @@ func (c *callerCredential) present(h http.Header, method, target string) error {
 	return nil
 }
 
+// authorBrokerToken is token with a session and its person written after it. The broker's stand-in
+// alone reads them and answers with that session (stubBroker.introspect), so the load writes as an
+// item's own author without a minted token for each author of the copy.
+func authorBrokerToken(token, session, person string) string {
+	enc := base64.RawURLEncoding
+	return token + "." + enc.EncodeToString([]byte(session)) + "." + enc.EncodeToString([]byte(person))
+}
+
+func splitAuthorBrokerToken(presented string) (token, session, person string, ok bool) {
+	parts := strings.Split(presented, ".")
+	if len(parts) != 3 {
+		return "", "", "", false
+	}
+	enc := base64.RawURLEncoding
+	id, err := enc.DecodeString(parts[1])
+	who, whoErr := enc.DecodeString(parts[2])
+	if err != nil || whoErr != nil || len(id) == 0 {
+		return "", "", "", false
+	}
+	return parts[0], string(id), string(who), true
+}
+
 type mixCredentials map[string]*callerCredential
+
+func (c mixCredentials) of(req mixRequest) *callerCredential {
+	held := c[req.credentialKey()]
+	if held == nil || req.author.session == "" {
+		return held
+	}
+	return &callerCredential{token: authorBrokerToken(held.token, req.author.session, req.author.person), key: held.key}
+}
 
 func readMixCredentials(o mixReplayOptions) (mixCredentials, error) {
 	creds := mixCredentials{accesslog.KindSharedToken: nil}

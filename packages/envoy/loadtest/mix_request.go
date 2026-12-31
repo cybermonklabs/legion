@@ -18,6 +18,7 @@ type mixRequest struct {
 	anonymous          bool
 	caller, credential string
 	daemonProject      string
+	author             mixAuthor
 	reader             string
 	conditional        bool
 	browser            bool
@@ -32,6 +33,10 @@ type mixRequest struct {
 	landed             func(context.Context) error
 	closing            *mixCloseIssue
 }
+
+// mixAuthor is the session that a broker's token speaks for where its item has an author, and the person that the
+// session is tied to; the person is empty where none is, and the token's own person then stands.
+type mixAuthor struct{ session, person string }
 
 type mixDrawer struct {
 	s          *mixSetup
@@ -316,6 +321,12 @@ func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session st
 	}
 	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && sentByDaemon(mount) {
 		req.daemonProject, _, _ = strings.Cut(issueKey, "-")
+	}
+	if t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && writtenByItsAuthor(mount) {
+		req.author = mixAuthor{session: t.session}
+		if len(t.owners) > 0 {
+			req.author.person = t.owners[0]
+		}
 	}
 	switch {
 	case t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession && req.credential != accesslog.KindBrokerToken:
