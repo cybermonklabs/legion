@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/handoffs/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/handoffs/{id}"),
 		Description: "One handoff by id with its body, the text as stored, check_states_serial only where a " +
 			"handoff another release wrote stores one: this build stores none, so the member is absent from every handoff it writes, " +
