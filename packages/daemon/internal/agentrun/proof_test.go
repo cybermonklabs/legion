@@ -323,6 +323,56 @@ func TestAMessageWhoseOwnTurnFailsForGoodIsDropped(t *testing.T) {
 	}
 }
 
+func TestAClientThatOffersItsMessageAgainAndAgainStartsNoTurnsBesideTheNewTries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 3
+		var tries []time.Time
+		r.agent.Refuse = func(prompt string) *acp.RequestError {
+			if prompt != "Use main." {
+				return nil
+			}
+			tries = append(tries, time.Now())
+			return agentruntest.Overloaded().Error
+		}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+		r.launch()
+		v := r.viewAs(ana, "write")
+		offers := func(times int) {
+			for range times {
+				asked := v.asks("m-81", "Use main.")
+				pass(10 * time.Second)
+				v.mu.Lock()
+				answer := string(v.answers[asked])
+				v.mu.Unlock()
+				if strings.Contains(answer, legionacp.ReasonNoRunningTurn) {
+					v.prompt("m-81", "Use main.")
+				}
+			}
+		}
+		offers(360)
+		if len(tries) != 4 || len(r.daemon.ends()) != 4 {
+			t.Fatalf("a client offered its message for an hour, and the program got it at %v, with %d ends, want 4 of each", tries, len(r.daemon.ends()))
+		}
+		for i, least := range []time.Duration{2500 * time.Millisecond, 5 * time.Second, 10 * time.Second} {
+			if pause := tries[i+1].Sub(tries[i]); pause < least {
+				t.Errorf("the pause before new try %d is %v, want %v or more", i+1, pause, least)
+			}
+		}
+		if got := slices.Compact(v.statesOf("m-81")); !slices.Equal(got, []string{"dropped"}) {
+			t.Fatalf("the message has the states %q, want dropped", got)
+		}
+
+		r.agent.Refuse = nil
+		r.turn("m-2", "Go on.").next()
+		offers(6)
+		if got := slices.Compact(v.statesOf("m-81")); !slices.Equal(got, []string{"dropped", "saved"}) {
+			t.Fatalf("after a turn that ended well the message has the states %q, want dropped and saved", got)
+		}
+		wantShown(t, r, "Use main.", 1)
+	})
+}
+
 func TestANewTryThatAnotherTurnReplacesStillBringsTheMessage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
