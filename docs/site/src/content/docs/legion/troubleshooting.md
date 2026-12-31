@@ -740,8 +740,8 @@ which the list says:
   its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
   no record of the root.
 - `outbox parked decision handled before under this key`: the same notice came through again (a
-  re-held copy, or a run of its row again); the first line logged under that key says what became
-  of it.
+  copy that an earlier release queued, or a run of its row again); the first line logged under that
+  key says what became of it.
 - `outbox parked decision kept for its root's start, which waits for its slot` or `workflow: a
   person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
   set to `todo` already, and its architect's start names the decision.
