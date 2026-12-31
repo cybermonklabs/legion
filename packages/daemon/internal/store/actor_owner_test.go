@@ -229,8 +229,8 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 		{"a reservation intended deleted", deleted, nil, "so it is not intended deleted"},
 		{"a reservation with a delete reason", withReason, ErrActorReasonNotDeleted, ""},
 		{"a controller's actor whose key is another project", otherController, ErrActorControllerKey, ""},
-		{"an actor of an issue of another project", otherIssue, ErrActorIssueNotInProject, "OTHER-1 is an issue of OTHER"},
-		{"an actor of a key that no issue has", noIssue, ErrActorIssueNotInProject, "no issue is TEST-9"},
+		{"an actor of an issue of another project", otherIssue, ErrActorIssueNotInProject, "names no issue of the project"},
+		{"an actor of a key that no issue has", noIssue, ErrActorIssueNotInProject, "names no issue of the project"},
 		{"a reservation with no atespace", ActorOwner{Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue, Key: "TEST-3"},
 			nil, "needs the actor's atespace and name"},
 		{"a reservation with no owner's key", ActorOwner{Atespace: "legion-test", Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue},
@@ -244,6 +244,15 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 		if err == nil || inserted || refused.is != nil && !errors.Is(err, refused.is) || !strings.Contains(err.Error(), refused.reason) {
 			t.Errorf("%s = inserted %v, %v; want a refusal (%v) that says %q", refused.what, inserted, err, refused.is, refused.reason)
 		}
+	}
+	// An issue of another project gets the refusal of a key that no issue has, in the same words: it names neither the
+	// other project nor anything of its issue but the key that the caller gave.
+	_, _, foreign := st.ReserveActorOwner(ctx, issueActor("OTHER-1", "test-4-aaaaaaaa"))
+	_, _, absent := st.ReserveActorOwner(ctx, issueActor("TEST-9", "test-4-aaaaaaaa"))
+	if !errors.Is(foreign, ErrActorIssueNotInProject) || absent == nil || strings.ReplaceAll(foreign.Error(), "OTHER-1", "TEST-9") != absent.Error() ||
+		strings.Contains(strings.ReplaceAll(foreign.Error(), "OTHER-1", ""), "OTHER") {
+		t.Errorf("the refusal of the issue OTHER-1 of OTHER = %v; want ErrActorIssueNotInProject, in the words of the refusal of a key that no issue has (%v), and no other mention of OTHER",
+			foreign, absent)
 	}
 	want := []string{controller.Name, first.Name, second.Name}
 	if owners, err := st.ActorOwners(ctx, testProject); err != nil || !slices.Equal(actorNames(owners), want) {

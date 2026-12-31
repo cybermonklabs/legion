@@ -175,11 +175,13 @@ func (s *Store) readOneActorOwner(ctx context.Context, what, where string, args 
 // It checks in this order. First the record as given: it needs the atespace, the name, the project and the key, and
 // no UID, no intent to delete and no delete reason; a controller's key that is not its project is refused with
 // ErrActorControllerKey. Next, the key of an issue's actor must name an issue of the project in issues, or the call
-// is refused with ErrActorIssueNotInProject. Then the owner's live record comes before the name: where the owner has
-// one, the call writes nothing and returns that record and false, whatever name it holds, or refuses with
+// is refused with ErrActorIssueNotInProject. The refusal is the same for an issue of another project as for a key that
+// no issue has, so it tells nothing of another project. Then the owner's live record comes before the name: where the
+// owner has one, the call writes nothing and returns that record and false, whatever name it holds, or refuses with
 // ErrActorOwnerDeleting where that record is intended deleted, because the owner's next actor waits until the old
 // one is recorded gone. Only where the owner has no live record is a name that another record of the atespace holds
-// refused with ErrActorNameTaken.
+// refused with ErrActorNameTaken. That check reads only whether the name is taken, and nothing of the record that holds
+// it, which can be another project's.
 //
 // Inside a fact, the reservation joins the fact's transaction and commits only with it. Call CreateActor only after
 // that commit: an actor made before it can lose its record to a rollback.
@@ -203,15 +205,12 @@ func (s *Store) ReserveActorOwner(ctx context.Context, owner ActorOwner) (ActorO
 	var inserted bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if owner.Kind == ActorOwnerIssue {
-			var project string
-			err := tx.QueryRow(ctx, `select project from issues where key = $1`, owner.Key).Scan(&project)
-			switch {
-			case errors.Is(err, pgx.ErrNoRows):
-				return fmt.Errorf("%w: no issue is %s", ErrActorIssueNotInProject, owner.Key)
-			case err != nil:
-				return fmt.Errorf("read the project of the issue %s: %w", owner.Key, err)
-			case project != owner.Project:
-				return fmt.Errorf("%w: %s is an issue of %s", ErrActorIssueNotInProject, owner.Key, project)
+			var found bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and project = $2)`, owner.Key, owner.Project).Scan(&found); err != nil {
+				return fmt.Errorf("read the issue %s of %s: %w", owner.Key, owner.Project, err)
+			}
+			if !found {
+				return ErrActorIssueNotInProject
 			}
 		}
 		for range reserveAttempts {
@@ -246,8 +245,9 @@ func (s *Store) ReserveActorOwner(ctx context.Context, owner ActorOwner) (ActorO
 				reserved = live
 				return nil
 			}
-			_, taken, err := readActorOwner(ctx, tx, `atespace = $1 and actor_name = $2`, owner.Atespace, owner.Name)
-			if err != nil {
+			var taken bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from actor_owners where atespace = $1 and actor_name = $2)`,
+				owner.Atespace, owner.Name).Scan(&taken); err != nil {
 				return err
 			}
 			if taken {
