@@ -927,9 +927,8 @@ func TestNoTurnStartsUntilTheOutcomeOfATakeBackIsSaved(t *testing.T) {
 				next := other.prompt("m-4", "Do m-4.")
 				pass(20 * time.Second)
 				wantPrompts(t, r, "Do m-1.", "Do m-3.")
-				if writer.answers[asked] != nil || writer.answers[again] != nil || writer.refused[again] != nil {
-					t.Fatal("a client got an answer before the outcome was saved")
-				}
+				writer.gets(asked, "")
+				writer.gets(again, "")
 				if err := os.Chmod(file, open); err != nil {
 					t.Fatal(err)
 				}
@@ -940,8 +939,8 @@ func TestNoTurnStartsUntilTheOutcomeOfATakeBackIsSaved(t *testing.T) {
 				if tc.want == rewound {
 					last = "On branch main"
 					writer.gets(again, `-32600 {"reason":"taken_back"}`)
-				} else if writer.answers[again] == nil {
-					t.Errorf("the repeat of a message that stayed got %v", writer.refused[again])
+				} else {
+					writer.gets(again, `{"outcome":"injected"}`)
 				}
 				wantPrompts(t, r, "Do m-1.", "Do m-3.", last)
 				r.crash()
