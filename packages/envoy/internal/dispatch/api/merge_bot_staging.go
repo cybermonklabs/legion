@@ -148,7 +148,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 	for _, staging := range stagings {
 		members = append(members, staging.Members...)
 	}
-	sight, err := readMergeBotSight(ctx, q, viewer, repo, members, numbers)
+	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, members, numbers)
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
@@ -167,13 +167,8 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		if row.Retried == nil {
 			row.Retried = []string{}
 		}
-		batchHidden := false
 		for j, member := range staging.Members {
 			row.Members[j] = mergeBotMemberV2Of(member, sight)
-			batchHidden = batchHidden || sight.hides(member.Number)
-		}
-		if batchHidden {
-			row.Retried = []string{}
 		}
 		for j, push := range staging.Pushes {
 			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
@@ -186,34 +181,26 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 			}
 			for k, pair := range push.Retry {
 				p.Retry[k] = mergeBotRetryPairV2{Target: pair.Target, Key: pair.Key}
-				if batchHidden {
-					p.Retry[k].Target = ""
-				}
 			}
 			row.Pushes[j] = p
 		}
 		for _, work := range slices.Sorted(maps.Keys(staging.Cancels)) {
-			cancel := mergeBotStagingCancelV2{Work: work, Count: staging.Cancels[work]}
-			if batchHidden {
-				cancel.Work = ""
-			}
-			row.Cancels = append(row.Cancels, cancel)
+			row.Cancels = append(row.Cancels, mergeBotStagingCancelV2{Work: work, Count: staging.Cancels[work]})
 		}
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
 			named := l.IssueKey == "" || slices.ContainsFunc(staging.Members, func(member mergebot.Member) bool {
 				return member.Number == l.Number && member.Head == l.Head && member.Rank.IssueKey == l.IssueKey
 			})
-			if named && !sight.hidden[l.Number] {
-				if !sight.hidesDeparture(l.Reason, batchHidden) {
-					entry.Test = l.Test
-				}
+			if named {
+				entry.Test = l.Test
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}
 			}
 			row.Left = append(row.Left, entry)
 		}
+		sight.blankStaging(&row)
 		answer.Stagings[i] = row
 	}
 	return answer, nil

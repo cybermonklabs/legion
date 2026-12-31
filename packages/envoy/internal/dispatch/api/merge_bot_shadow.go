@@ -220,9 +220,6 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		ended[mergeBotHead{outcome.Number, outcome.Head}] = outcome
 		numbers = append(numbers, outcome.Number)
 	}
-	for _, cause := range causes {
-		numbers = append(numbers, cause.Named...)
-	}
 	slices.SortFunc(groupRuns, oldestRunFirst)
 	ranked := mergeBotGroupPulls(groups)
 	beside := make([]mergeBotRunGroup, len(groupRuns))
@@ -236,7 +233,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		}
 		ranked = append(ranked, mergeBotGroupPulls([]mergebot.Group{beside[i].group})...)
 	}
-	sight, err := readMergeBotSight(ctx, q, viewer, repo, ranked, numbers)
+	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, ranked, numbers)
 	if err != nil {
 		return mergeBotShadowV2{}, err
 	}
@@ -287,7 +284,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		verdict := "unknown"
 		if mergeBotRunFailed(fetched.Conclusion) {
 			run.Cause = runCause(causesByAttempt, fetched)
-			if sight.hidesTests(run.Cause.Named, run.Members) {
+			if sight.hidesTests(run.Members) {
 				run.Cause.Tests = []string{}
 			}
 			verdict = run.Cause.Verdict
@@ -330,7 +327,11 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 	slices.SortFunc(workflowRuns, oldestRunFirst)
 	for _, fetched := range workflowRuns {
 		if fetched.HeadBranch != nil && strings.HasPrefix(*fetched.HeadBranch, mergeBotStagingBranches) {
-			report.BotRuns = append(report.BotRuns, mergeBotRunV2Of(fetched))
+			run := mergeBotRunV2Of(fetched)
+			if sight.hidesBranch(run.HeadBranch) {
+				run.HeadBranch = ""
+			}
+			report.BotRuns = append(report.BotRuns, run)
 		}
 	}
 	report.Failures, report.Diagnostics = shadowDayStatus(repo, day, through, now, report.Groups, report.Runs, report.BotRuns)
@@ -415,9 +416,6 @@ type mergeGroupReads struct {
 	first map[string]mergeGroupRead
 }
 
-// mergeBotRunGroup is the merge bot's group beside a merge-group run of GitHub's: the last one it
-// recorded for the run's pull requests before they entered the queue. A day's first runs can have one
-// of the day before.
 type mergeBotRunGroup struct {
 	group                             mergebot.Group
 	found, entryKnown, entryAmbiguous bool

@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -39,6 +40,8 @@ type outsiderLeftPull struct {
 	word                  string
 	head, delivered, rank string
 	title, branch         string
+	deliveredTitle        string
+	deliveredBranchKey    string
 	linked                string
 	namesVault            bool
 }
@@ -56,7 +59,14 @@ var outsiderLeftPulls = []outsiderLeftPull{
 	{number: vaultBranchPull, word: "fossa", branch: "legion/VAULT-1-export", namesVault: true},
 	{number: hubBesideVault, word: "lychee", head: "HUB-1"},
 	{number: vaultLinkedPull, word: "margay", head: "HUB-1", linked: "VAULT-1", namesVault: true},
+	{number: 907116, word: "bilby", deliveredTitle: "fix: the wording of VAULT-1", namesVault: true},
+	{number: 907117, word: "pika", deliveredBranchKey: "VAULT-1", namesVault: true},
 }
+
+const (
+	outsiderStagingBranch = "automation/merge-bot/019a1c0b-7777-7000-8000-000000000001/1"
+	outsiderRefusal       = `"refused_reason":"The words of this refusal can name a pull request that you do not see."`
+)
 
 func outsiderPullHead(number int) string { return fmt.Sprintf("head-%d", number) }
 
@@ -135,7 +145,7 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 			{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(1, 30), Verdict: "leaves", Named: []int{vaultRankedPull}, Tests: []string{"//vault:narwhal_test"}},
 			{Repo: shadowRepo, Run: 102, Attempt: 1, GroupSHA: "g2", At: shadowAt(3, 30), Verdict: "leaves", Named: []int{vaultUnrankedPull}, Tests: []string{"//left:wombat_test"}},
 			{Repo: shadowRepo, Run: 103, Attempt: 1, GroupSHA: "g3", At: shadowAt(5, 30), Verdict: "leaves", Named: []int{vaultRankedPull, hubBesideVault}, Tests: []string{"//left:lychee_test", "//shared:manatee_test"}},
-			{Repo: shadowRepo, Run: 104, Attempt: 1, GroupSHA: "g4", At: shadowAt(7, 30), Verdict: "leaves", Named: []int{hubRankedPull}, Tests: []string{"//hub:plum_test"}},
+			{Repo: shadowRepo, Run: 104, Attempt: 1, GroupSHA: "g4", At: shadowAt(7, 30), Verdict: "leaves", Named: []int{hubRankedPull}, Tests: []string{"//shared:okapi_test"}},
 			{Repo: shadowRepo, Run: 105, Attempt: 1, GroupSHA: "g5", At: shadowAt(9, 30), Verdict: "runs_again", Tests: []string{"//shared:dugong_test"}},
 			{Repo: shadowRepo, Run: 106, Attempt: 1, GroupSHA: "g6", At: shadowAt(13, 30), Verdict: "runs_again", Tests: []string{"//hub:plum_rerun_test"}},
 			{Repo: shadowRepo, Run: 107, Attempt: 1, GroupSHA: "g7", At: shadowAt(14, 30), Verdict: "runs_again", Tests: []string{"//shared:quoll_test"}},
@@ -168,7 +178,10 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		{id: 108, sha: "g8", branch: queueBranch, created: shadowAt(15, 0), conclusion: "failure"},
 		{id: 109, sha: "g9", branch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-base0", vaultEarlierPull), created: shadowAt(0, 10), conclusion: "failure"},
 		{id: 110, sha: "g10", branch: queueBranch, created: shadowAt(16, 0), conclusion: "failure"},
-	}, []shadowRun{{id: 201, sha: "s1", branch: "automation/merge-bot/" + uuid.NewString() + "/1", created: shadowAt(10, 0), conclusion: "success"}})
+	}, []shadowRun{
+		{id: 201, sha: "s1", branch: outsiderStagingBranch, created: shadowAt(10, 0), conclusion: "success"},
+		{id: 202, sha: "s2", branch: "automation/merge-bot/VAULT-1-fix", created: shadowAt(10, 30), conclusion: "success"},
+	})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "HUB", "VAULT")
 	for _, issue := range []struct{ key, title string }{{"VAULT-1", "Quokka ledger"}, {"HUB-1", "Plum harvest"}, {"VAULT-2", "Axolotl outage"},
@@ -185,10 +198,17 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		apitest.WriteHeadOnBase(t, database, shadowRepo, pull.number, outsiderPullHead(pull.number), "open", pull.head, "main")
 		apitest.SeedExec(t, database, "the pull request's title and branch", `update pull_request_heads set title = $1, head_ref = coalesce(nullif($2, ''), head_ref)
 			where number = $3`, pull.title, pull.branch, pull.number)
-		if pull.delivered != "" {
+		if pull.delivered != "" || pull.deliveredTitle != "" || pull.deliveredBranchKey != "" {
 			delivered := apitest.HubPR(pull.number, shadowAt(12, 0))
-			delivered.Repo, delivered.IssueKey = shadowRepo, &pull.delivered
+			delivered.Repo, delivered.Title = shadowRepo, cmp.Or(pull.deliveredTitle, delivered.Title)
+			if pull.delivered != "" {
+				delivered.IssueKey = &pull.delivered
+			}
 			apitest.UpsertPR(t, database, delivered)
+		}
+		if pull.deliveredBranchKey != "" {
+			apitest.SeedExec(t, database, "the key in the branch of the delivery", `update delivery_pull_requests set attribution_branch_keys = array[$1::text]
+				where number = $2`, pull.deliveredBranchKey, pull.number)
 		}
 		if pull.linked != "" {
 			apitest.SeedExec(t, database, "the issue's link to the pull request", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
@@ -241,7 +261,9 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		($1, $2, 'failure_posted', 'main-1', $3::timestamptz + interval '2 hours', 'github_refused', 'Required status check "the plum check" is expected', $3, '',
 			'[{"number":907102,"head":"head-907102","commit":""}]'),
 		($1, $2, 'failure_posted', 'main-1', $3::timestamptz + interval '3 hours', 'github_refused', 'Required status check "the meerkat check" is expected', $3, '',
-			'[{"number":907102,"head":"head-907102","commit":""},{"number":907108,"head":"head-907108","commit":""}]')`, shadowRepo, mixed, shadowAt(5, 0))
+			'[{"number":907102,"head":"head-907102","commit":""},{"number":907108,"head":"head-907108","commit":""}]'),
+		($1, $2, 'failure_posted', 'main-1', $3::timestamptz + interval '4 hours', '', 'Required status check "the tarsier check" is expected', null, '',
+			'[{"number":907111,"head":"head-907111","commit":""}]')`, shadowRepo, mixed, shadowAt(5, 0))
 	apitest.SeedExec(t, database, "the tested trees' checks", `insert into merge_bot_tree_checks (repo, id, kind, number, head_sha, head_ref, base_sha, members, verdict, state, intended_at) values
 		($1, $2, 'merge_group', 0, 'g1', 'refs/heads/gh-readonly-queue/main/pr-907102-base1', 'base1',
 			'[{"number":907101,"head":"head-907101","position":1},{"number":907102,"head":"head-907102","position":2}]', 'runs_ci', 'ci_running', $4),
@@ -256,17 +278,19 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 }
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages: a batch holds a pull request of
-// VAULT's and one of HUB's, and leaves out nine more that VAULT hides: one source is enough, be it
-// the stored head's issue, the delivery's, the rank's own one, an issue's link, or a key in the pull
-// request's title or branch. It also leaves out two of HUB's, one of which ranks by an issue of
-// VAULT's and stays visible all the same, and one that names no issue. The staging and the shadow
-// report hold them all, the journal four, the tested trees three. The day's first run tests a pull
+// VAULT's and one of HUB's, and leaves out eleven more that VAULT hides: one source is enough, be it
+// the stored head's issue, the delivery's, the rank's own one, an issue's link, or a key in the title
+// or the branch of the stored head or of the delivery. It also leaves out two of HUB's, one of which
+// ranks by an issue of VAULT's and stays visible all the same, and one that names no issue. The
+// staging and the shadow report hold them all, the journal five, the tested trees three. The day's first run tests a pull
 // request that only the rank of the evening before ties to VAULT. Once VAULT is private, bob, whom
 // its list does not name, finds on none of the five pages VAULT's key, a title, or a check or test of
 // a hidden pull request, nor the words of a refusal of a merge that holds one, be it the last of its
-// layers and hidden by its rank alone. What belongs to a whole batch goes when one of its pull
-// requests is hidden, by its title alone too, and what a run lays to nobody goes too where its batch
-// is not known or holds an entry that GitHub did not name. A visible pull request's departure keeps
+// layers and hidden by its rank alone: a fixed sentence says that there was one, also where the
+// refusal has no kind. What belongs to a whole batch goes when one of its pull requests is hidden, by
+// its title alone too: a run's tests go although the run lays them to a visible one, and also where
+// its batch is not known or holds an entry that GitHub did not name. A branch that somebody pushed by
+// hand under the merge bot's prefix is not named. A visible pull request's departure keeps
 // its words where they speak of it or of the layer below it, and where a batch without a hidden one
 // left together; the merge window's line on one that was not ready goes from every batch. A test
 // that a run lays to a hidden and a visible pull request goes from the run and stays with the visible
@@ -288,7 +312,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 	}
 	markers := append([]string{"VAULT", "vault", "Quokka", "quokka", "Axolotl", "axolotl", "Kakapo", "kakapo",
 		"narwhal", "manatee", "dugong", "quoll", "vicuna", "numbat", "zorilla", "meerkat", "must pass first",
-		"bongo", "kudu", "coati", "caracal", "olingo", "jerboa"}, leftWords(true)...)
+		"bongo", "kudu", "coati", "caracal", "olingo", "jerboa", "okapi", "tarsier"}, leftWords(true)...)
 	read := func(request func(target string) *http.Request) map[string]string {
 		t.Helper()
 		answers := map[string]string{}
@@ -305,8 +329,8 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		"staging": append([]string{"dispatch://VAULT-1/comment/comment-narwhal", "dispatch://HUB-1/comment/comment-plum", `"target":"//shared:numbat_test"`, `"retried":["//shared:numbat_test"]`, "the numbat job", "narwhal",
 			`"target":"//shared:zorilla_test"`, `"retried":["//shared:zorilla_test"]`, "the zorilla job",
 			"the coati job", "caracal", "olingo", "jerboa", "below the plum layer", "the plum_cancelled job"}, slices.Concat(leftWords(true), leftWords(false))...),
-		"shadow":      append([]string{"VAULT-1", "narwhal", "manatee", "dugong", "quoll", "vicuna", "bongo", "kudu", "//hub:plum_test", "//hub:plum_rerun_test", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
-		"journal":     {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check"},
+		"shadow":      append([]string{"VAULT-1", "narwhal", "manatee", "dugong", "quoll", "vicuna", "bongo", "kudu", "okapi", "automation/merge-bot/VAULT-1-fix", "//hub:plum_test", "//hub:plum_rerun_test", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
+		"journal":     {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check", "the tarsier check"},
 		"tree-checks": {outsiderPullHead(vaultRankedPull)},
 	} {
 		for _, word := range words {
@@ -333,9 +357,12 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 	if causeTests := "runs[].cause.tests[]"; slices.Contains(apitest.LeakedFields(outside["shadow"], []string{"lychee"}, apitest.SightCall{}), causeTests) {
 		t.Errorf("shadow shows bob in %s the test that a run lays to VAULT's pull request and HUB's together: %s", causeTests, outside["shadow"])
 	}
+	if got := strings.Count(outside["journal"], outsiderRefusal); got != 3 {
+		t.Errorf("the journal tells bob of %d refusals whose words he may not see, want 3: %s", got, outside["journal"])
+	}
 	t.Run("the names of what is visible and the numbers, reasons and states of what is hidden stay", func(t *testing.T) {
 		kept := []string{"plum", "the lychee check", `"test":"//left:lychee_test"`, `"refused_kind":"github_refused"`, `"reason":"check_not_passed"`, `"reason":"own_failure"`,
-			`"kind":"left_own_failure"`, `"verdict":"leaves"`, fmt.Sprintf(`"number":%d`, vaultRankedPull)}
+			`"kind":"left_own_failure"`, `"verdict":"leaves"`, outsiderStagingBranch, `"id":202`, fmt.Sprintf(`"number":%d`, vaultRankedPull)}
 		for _, pull := range outsiderLeftPulls {
 			kept = append(kept, fmt.Sprintf(`"number":%d`, pull.number))
 		}
