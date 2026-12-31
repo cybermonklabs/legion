@@ -1283,12 +1283,11 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
   }
 });
 
-// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then two loads of each of two views.
-test("on a narrow phone the buttons that show more rows break their words and stay inside their places, the two wide ones also in a font of 32 px", async ({
+// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then three loads of each of two views.
+test("on a narrow phone the buttons that show more rows break their words and stay inside their places, also in a font of 32 px", async ({
   browser,
 }) => {
   await phase(browser, seedEveryLongList, async (page, key) => {
-    await page.setViewportSize({ height: 800, width: 360 });
     const view = issuePage(page);
     const pastPlace = async (control: Locator, place: Locator) =>
       place.evaluate(
@@ -1306,7 +1305,8 @@ test("on a narrow phone the buttons that show more rows break their words and st
         },
         await control.elementHandle()
       );
-    const readIn = async (font: number) => {
+    const readIn = async (width: number, font: number) => {
+      await page.setViewportSize({ height: 800, width });
       const content = `html { font-size: ${font}px; }`;
       await gotoIssue(page, presetPath(key, "dashboard"));
       await page.addStyleTag({ content });
@@ -1326,18 +1326,16 @@ test("on a narrow phone the buttons that show more rows break their words and st
       const list = more.locator("xpath=ancestor::*[@data-thread-list]");
       return { ...pastDashboard, threads: await pastPlace(more, list) };
     };
-    expect(await readIn(16), "px the button is past its place, or its words past it").toEqual({
-      threads: 0,
-      tile: 0,
-      waiting: 0,
-    });
-    expect(
-      await readIn(32),
-      "px the button is past its place, or its words past it, in a font of 32 px"
-    ).toMatchObject({
-      threads: 0,
-      waiting: 0,
-    });
+    for (const [width, font] of [
+      [360, 16],
+      [360, 32],
+      [280, 32],
+    ] as const) {
+      expect(
+        await readIn(width, font),
+        `px a button is past its place, or its words past it, at ${width} px in a font of ${font} px`
+      ).toEqual({ threads: 0, tile: 0, waiting: 0 });
+    }
   });
 });
 

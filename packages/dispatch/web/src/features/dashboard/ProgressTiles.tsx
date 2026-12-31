@@ -19,8 +19,6 @@ import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
-const buttonInTile = "[&>button]:shrink [&>button]:whitespace-normal";
-
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
 
 interface TileEntry {
@@ -182,11 +180,12 @@ function TileList({
         })}
       </ul>
       {left > 0 ? (
-        <div className={`flex ${pressLine} ${buttonInTile}`}>
+        <div className={`flex ${pressLine}`}>
           <PageButton
             count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
             onClick={() => setPages((count) => count + 1)}
             ref={moreLeft}
+            wrap
           >
             {DASHBOARD_WORDS.next_twenty}
           </PageButton>
@@ -240,14 +239,14 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
     [asks, coverage, issue, results, viewer]
   );
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
+    <section aria-label={DASHBOARD_WORDS.parts.progress} className="@container/tiles space-y-2">
       <h2
         className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.progress}
       </h2>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 @max-[13rem]/tiles:grid-cols-1 lg:grid-cols-4">
         {tiles.map((tile) => (
           <Tile key={tile.key} tile={tile} />
         ))}
