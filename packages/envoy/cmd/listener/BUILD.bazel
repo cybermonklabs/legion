@@ -930,6 +930,7 @@ go_test(
         "event_queue_gaps_test.go",
         "event_store_route_test.go",
         "exact_session_task_binding_test.go",
+        "exact_session_task_route_test.go",
         "exact_session_task_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
