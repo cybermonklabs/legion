@@ -106,13 +106,14 @@ const maxSessionsQueryParams = 10000
 
 // ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does: pair by pair, as
 // url.ParseQuery does. A refused query is a *SessionsQueryError. It refuses a query of more than
-// 10,000 parameters, which url.ParseQuery reads as no query at all. It refuses a limit, machine,
-// subagents, untitled or exclude_ids whose escape does not decode or that a semicolon joins to
-// another pair, which url.ParseQuery would drop and so widen the list. It refuses a limit,
-// machine, subagents, untitled, ids or exclude_ids sent more than once, an empty limit or one outside
-// 1 to MaxSessionPageLimit, an empty machine, a subagents or untitled other than true or false, and
-// an ids or exclude_ids of more than MaxSessionQueryIDs sessions. A pair of any other key that does
-// not decode is dropped, and a key it does not know is ignored.
+// 10,000 parameters, Go's default bound for a query (net/url), past which url.ParseQuery reads no
+// pair at all. It refuses a limit, machine, subagents, untitled or exclude_ids whose escape does not
+// decode or that an unescaped semicolon joins to another pair, which url.ParseQuery would drop and
+// so widen the list. It refuses a limit, machine, subagents, untitled, ids or exclude_ids sent more
+// than once, an empty limit or one outside 1 to MaxSessionPageLimit, an empty machine, a subagents
+// or untitled other than true or false, and an ids or exclude_ids of more than MaxSessionQueryIDs
+// sessions. A pair of any other key that does not decode is dropped, and a key it does not know is
+// ignored.
 func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
 	if strings.Count(raw, "&") >= maxSessionsQueryParams {
 		return SessionsQuery{}, &SessionsQueryError{Reason: fmt.Sprintf("the query holds more than %d parameters", maxSessionsQueryParams)}
