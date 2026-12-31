@@ -979,11 +979,6 @@ func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time
 		}
 		read.pulls, read.err = held.pulls, held.err
 	}
-	for index := range read.pulls.Heads {
-		if read.pulls.Heads[index].CheckedAt != nil {
-			read.pulls.Heads[index].CheckedAt = &now
-		}
-	}
 	return read.pulls, read.err
 }
 

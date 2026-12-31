@@ -85,10 +85,10 @@ internal/dispatch/delivery.RecordDeploy
 internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.applyWindowSourceTx
 internal/dispatch/delivery.fanOutBatch
+internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordDeployedEvent
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.writePullRequestHead
-internal/dispatch/delivery.writeRepositoryBranch
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
 internal/dispatch/docs.(*DecisionStep).restoreIssueAttempt
