@@ -6,11 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,9 +27,7 @@ func seededIssuePayload(t testing.TB, status string, changed ...string) string {
 }
 
 func retractedAdvancesTuple(issueKey, priority string, at time.Time) []any {
-	tuple := apitest.SeededAdvancesTuple(issueKey, priority, at)
-	tuple[slices.Index(apitest.SeededTupleColumns, "asserted")] = false
-	return tuple
+	return speedcorpus.RetractedAdvancesTuple(issueKey, priority, at)
 }
 
 const issuesLastEventAtFillMigration = "20261125144002_issues_last_event_at_backfill.up.sql"
