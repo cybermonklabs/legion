@@ -82,7 +82,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A wait that an agent saved goes to Dispatch under its own ID, so a repeat is the same wait, and it ends at the agent's next turn, at its time, or when the agent declares another.
   The launcher sends these waits in the order in which the agent declared them, because in Dispatch each new one ends the one before it.
   While an agent rests, the daemon puts on its claim whether it waits for a job of its own, in the record that the plugin's activity report writes for other agents, so the replacement, the release and the close of a pod read one fact for both.
-  Such a job ends with the process that ran it, so when that process was started again, the daemon tells the agent once that the job is gone and ends the wait.
+  Such a job ends with the process that ran it, so when that process was started again, the agent hears that the job is gone and its wait ends.
+  Claude Code finds the lost job in the conversation and writes a notice there, but starts no turn for it, so the runner gives an agent at rest one turn that points to the notice.
+  The daemon tells the agent itself only when no turn has begun half a minute after the new start, because then the agent program did not know of the job.
   When the workspace is newer than the last saved line of the conversation that a run goes on with, each prompt of work says so until a turn of work has completed: the agent believes what its conversation says of files that went with the old disk.
   The journal keeps the time at which that workspace was made, because the program writes lines of its own before the first prompt, so a later start cannot find the difference again.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.

@@ -3,7 +3,8 @@ body: |-
     An agent that takes its tasks by command, and whose conversation goes on with a new disk, hears in
     its next prompt that its workspace was made anew and that the files and commits that it had not
     pushed are gone. It hears this in each prompt of work until a turn has completed, also after a
-    restart of its launcher or its program.
+    restart of its launcher or its program. When only the process was replaced and a job of the agent
+    in the background ended with it, an agent at rest gets one turn that tells it so.
 time: 2026-12-31T04:38:21Z
 custom:
     Issue: INFRA-8609

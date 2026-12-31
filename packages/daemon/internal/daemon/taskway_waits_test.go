@@ -343,6 +343,31 @@ func (r *taskNoticeRig) countOf(t *testing.T, kind string) (count int) {
 	return count
 }
 
+func TestAnAgentWhoseProgramToldItOfItsLostJobHearsNoMoreOfIt(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]bool{"its turn still runs": false, "its turn is over": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAskedRig(t)
+			rig.endsTurn("turn-1", rig.saysItWaits("wait-1", true))
+			rig.passes(time.Hour)
+			rig.startsAgain()
+			rig.passes(25 * time.Second)
+			rig.wantHeard(t, "before its program told it", 0, 0)
+			rig.wantWaits(t, "before its program told it", "wait-1")
+			rig.beginsTurn("turn-2")
+			if ends {
+				rig.endsTurn("turn-2", nil)
+			}
+			rig.passes(20 * time.Second)
+			rig.wantWaits(t, name)
+			if told := rig.countOf(t, "own-job-gone"); told != 0 {
+				t.Errorf("the program told the agent that its job is gone, and the daemon told it %d times more", told)
+			}
+		})
+	}
+}
+
 func TestAnAgentHearsOnceThatItsOwnJobIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newAskedRig(t)
