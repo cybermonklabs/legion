@@ -154,7 +154,8 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	before := len(r.daemon.ends())
 	// Nobody can know the job's output before it ends: the kernel makes it then.
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	seconds, then := "30", "Now end your turn at once."
+	// The subagent can wait 30 seconds with one call, and answers with nothing when its command takes longer.
+	seconds, then := "25", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
 		seconds, then = "6", "After that one call, call no other tool: end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
 	}
