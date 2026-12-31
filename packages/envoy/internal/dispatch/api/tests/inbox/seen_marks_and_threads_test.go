@@ -701,11 +701,12 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 // TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget marks one target of each kind under a key,
 // alone and in a list, as a member of the private project, whose repeat gets the first answer. Once they are off
 // the list, the repeat gets what a repeated mark of a missing target gets, and no row of theirs changes.
+// An agent's reply that a mark names is a target too.
 // Their token marks an agent, and gets nothing that the person themselves wrote.
 func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
-	targets := rig.markTargets(t)
+	targets, reply := rig.markTargets(t), rig.replyTo(t, rig.direct(t, countsPrivateProject))
 	rig.makePrivate(t)
 	token := testserver.PersonalTokenOwnedBy(t, rig.database, seenReader, model.ScopePerson)
 	apitest.SeedExec(t, rig.database, "list both projects on the reader's token", `update agent_tokens set projects = $1 where owner = $2`,
@@ -725,16 +726,20 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 		name            string
 		target          seenMarkTarget
 		send            func(path string, body map[string]any, key string) *httptest.ResponseRecorder
-		many            bool
+		many, reply     bool
 		missing         int
 		key, missingKey string
 		first           *httptest.ResponseRecorder
 	}
 	sendTo := func(asked *write, id, key string) *httptest.ResponseRecorder {
-		if asked.many {
-			return asked.send("/api/v2/me/marks", map[string]any{"items": []map[string]any{seenMark(asked.target.kind, id, asked.target.mark)}}, key)
+		mark := asked.target.mark
+		if asked.reply {
+			id, mark = seenSessions[countsPrivateProject], map[string]any{"read_replies": []string{id}}
 		}
-		return asked.send("/api/v2/me/marks/"+asked.target.kind+"/"+id, asked.target.mark, key)
+		if asked.many {
+			return asked.send("/api/v2/me/marks", map[string]any{"items": []map[string]any{seenMark(asked.target.kind, id, mark)}}, key)
+		}
+		return asked.send("/api/v2/me/marks/"+asked.target.kind+"/"+id, mark, key)
 	}
 	var writes []*write
 	for _, many := range []bool{false, true} {
@@ -742,7 +747,9 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 			writes = append(writes, &write{name: "the person's mark of a " + name, target: target, send: asPerson, many: many, missing: http.StatusNotFound})
 		}
 		session := seenMarkTarget{"agent", seenSessions[countsPrivateProject], "no-such-session", map[string]any{"pinned": true}}
-		writes = append(writes, &write{name: "their token's mark of an agent", target: session, send: asToken, many: many, missing: http.StatusForbidden})
+		writes = append(writes, &write{name: "their token's mark of an agent", target: session, send: asToken, many: many, missing: http.StatusForbidden},
+			&write{name: "the person's mark of an agent's reply", target: seenMarkTarget{kind: "agent", hidden: reply, missing: uuid.NewString()},
+				send: asPerson, many: many, reply: true, missing: http.StatusBadRequest})
 	}
 	for _, asked := range writes {
 		if asked.many {

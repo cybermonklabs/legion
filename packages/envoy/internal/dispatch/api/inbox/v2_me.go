@@ -423,13 +423,18 @@ func (s *Server) requireMarkTargets(w http.ResponseWriter, r *http.Request, writ
 }
 
 func (s *Server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredMarkTargets(w, r, []markWrite{{kind: r.PathValue("kind"), id: r.PathValue("id")}})
+	return s.authorizeStoredMarkTargets(w, r, []markWrite{{kind: r.PathValue("kind"), id: r.PathValue("id"), arm: core.V2BodyArm(r)}})
 }
 
 func (s *Server) authorizeStoredMarks(w http.ResponseWriter, r *http.Request, _ []byte) bool {
 	var writes []markWrite
 	for _, item := range core.V2Body[marksPatchV2Input](r).Items {
-		writes = append(writes, markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID)})
+		write, err := markItemWrite(item)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+		writes = append(writes, write)
 	}
 	return s.authorizeStoredMarkTargets(w, r, writes)
 }
@@ -443,10 +448,15 @@ func (s *Server) authorizeStoredMarkTargets(w http.ResponseWriter, r *http.Reque
 		return false
 	}
 	for _, write := range writes {
-		if write.kind != "agent" {
+		mark, marksAgent := write.arm.(agentMarkV2Input)
+		if !marksAgent {
 			continue
 		}
-		if err := requireMarkableSession(r.Context(), s.Database(), write.id); err != nil {
+		replies, err := parseReadReplies(mark.ReadReplies)
+		if err == nil {
+			err = requireMarkableAgent(r.Context(), s.Database(), write.id, replies)
+		}
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}

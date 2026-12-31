@@ -305,6 +305,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: asPerson(http.MethodGet, "/api/v2/me/marks/thread/"+own.Comment, nil)},
 		{What: "a person's read of the earlier messages of an agent", Gate: "access.(*Server).readsSessionContent", Status: http.StatusConflict,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/"+uuid.NewString()+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil)},
+		{What: "a person's mark on a reply of an agent", Gate: "inbox.requireOwnReplies", Status: http.StatusBadRequest,
+			Send: asPerson(http.MethodPatch, "/api/v2/me/marks/agent/ses-seen", map[string]any{"read_replies": []string{uuid.NewString()}})},
 		{What: "a person's marks on a document", Gate: "access.(*Server).unseen", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
 		{What: "a person's marks on an ask", Gate: "access.(*Server).unseen", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
