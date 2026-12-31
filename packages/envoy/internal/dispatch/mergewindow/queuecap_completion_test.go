@@ -377,13 +377,11 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 
 // A draft whose state at its head is unread may be ready, and a ready pull request takes a place
 // under the queue cap, so the replay counts such a draft among the pull requests that may fill the
-// cap's places. The input is trial 18743 of the stacks-and-holders draw: #21, ready, and #22, a
-// draft above it whose state is unread, are a stack on main; #11's state is unread; #12 is a
-// draft whose state is unread; and #1, which a request for changes keeps from ready, conflicts
-// with #21. With three places, where #11 and #22 both read ready, #11 and the stack take every
-// place first, and #1 waits for the cap, so #1 is Not judged on both facts. Control: with five
-// places, a place stays for #1 in every outcome, and #1 is Free. Without the fix the replay counts
-// no draft among the places and tries neither fact, so #1 is Free with three places too.
+// cap's places. Window: #21, ready, and #22, a draft above it whose state is unread, are a stack on
+// main; #11's state is unread; #12 is a draft whose state is unread; and #1, which a request for
+// changes keeps from ready, conflicts with #21. With three places, where #11 and #22 both read
+// ready, #11 and the stack take every place first, and #1 waits for the cap, so #1 is Not judged on
+// both facts. Control: with five places, a place stays for #1 in every outcome, and #1 is Free.
 func TestTheQueueCapCountsADraftWhoseStateIsUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -412,14 +410,13 @@ func TestTheQueueCapCountsADraftWhoseStateIsUnread(t *testing.T) {
 	}
 }
 
-// The queue place of a pull request at a head decides whether the queue gives that head its place or
-// the head waits for one of the cap's places, so the replay of another pull request at that head
-// tries it where it is unread. The input is trial 1957 of the reviewer's draw (seed 1), cut down: the
-// cap is 1 and #90 fills the queue; #1 and #12, both ready, share head h1, and #1's queue place is
-// unread. Where #1 is in the queue, the queue holds h1 and #12 is Free; where it is not, h1 waits for
-// the cap. So #12 is Not judged on #1's queue place. Controls: #1 read as out of the queue, and #12
-// waits for the cap; #1 read in the queue, and #12 is Free. Without the fix the replay of h1 tries no
-// queue place of #1, so #12 is Free.
+// The queue place of a pull request at a head decides whether the queue gives that head its place
+// or the head waits for one of the cap's places, so the replay of another pull request at that head
+// tries it where it is unread. Window: the cap is 1 and #90 fills the queue; #1 and #12, both
+// ready, share head h1, and #1's queue place is unread. Where #1 is in the queue, the queue holds
+// h1 and #12 is Free; where it is not, h1 waits for the cap. So #12 is Not judged on #1's queue
+// place. Controls: #1 read as out of the queue, and #12 waits for the cap; #1 read in the queue,
+// and #12 is Free.
 func TestTheReplayTriesTheUnreadQueuePlaceOfAPullRequestAtTheSameHead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -448,13 +445,12 @@ func TestTheReplayTriesTheUnreadQueuePlaceOfAPullRequestAtTheSameHead(t *testing
 }
 
 // A pull request in the queue takes a place under the cap first, so where the places may run out,
-// the replay tries each unread queue place in the window. The input is trial 1590 of the reviewer's
-// draw (seed 1), cut down: the cap is 2 and the queue is empty; #1 at rank 47 is ready, and #3 at
-// rank 57 and #11 at rank 54 are drafts whose states and queue places are unread. Where both are in
-// the queue, they take both places and #1 waits for the cap; where neither is, #1 takes a place. So
-// #1 is Not judged on both queue places. Controls: #3 and #11 read as drafts out of the queue, and #1
-// is Free; both read ready in the queue, and #1 waits for the cap. Without the fix the replay tries
-// neither queue place, so #1 is Free.
+// the replay tries each unread queue place in the window. Window: the cap is 2 and the queue is
+// empty; #1 at rank 47 is ready, and #3 at rank 57 and #11 at rank 54 are drafts whose states and
+// queue places are unread. Where both are in the queue, they take both places and #1 waits for the
+// cap; where neither is, #1 takes a place. So #1 is Not judged on both queue places. Controls: #3
+// and #11 read as drafts out of the queue, and #1 is Free; both read ready in the queue, and #1
+// waits for the cap.
 func TestTheReplayTriesTheUnreadQueuePlacesThatMayFillTheCap(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -488,14 +484,12 @@ func TestTheReplayTriesTheUnreadQueuePlacesThatMayFillTheCap(t *testing.T) {
 
 // A pull request at a head that the queue holds takes a place under the cap first, so a draft whose
 // state is unread, at the head of a pull request on its way into the queue, may take a place before
-// any other. The input is trial 8317 of the reviewer's draw (seed 1), cut down: the cap is 3 and #90
-// is in the queue; #1 at rank 19 is ready; #2 at rank 48 has an unread queue place, so it is on its
-// way in and takes a place first, and #12 at rank 47, a draft whose state is unread, shares #2's
-// head. Where #12 is ready, #2 and #12 take both free places and #1 waits for the cap; where #12 is a
-// draft, #1 takes the last place. So #1 is Not judged on #12's state. Controls: #12 read ready, and
-// #1 waits for the cap; #12 read as a draft, and #1 is Free; #2 read out of the queue, and #1, above
-// #2 and #12, is Free. Without the fix the replay counts no first seat for the draft and tries none
-// of its state, so #1 is Free.
+// any other. Window: the cap is 3 and #90 is in the queue; #1 at rank 19 is ready; #2 at rank 48
+// has an unread queue place, so it is on its way in and takes a place first, and #12 at rank 47, a
+// draft whose state is unread, shares #2's head. Where #12 is ready, #2 and #12 take both free
+// places and #1 waits for the cap; where #12 is a draft, #1 takes the last place. So #1 is Not
+// judged on #12's state. Controls: #12 read ready, and #1 waits for the cap; #12 read as a draft,
+// and #1 is Free; #2 read out of the queue, and #1, above #2 and #12, is Free.
 func TestADraftAtTheHeadOfAPullRequestOnItsWayIntoTheQueueMayTakeAPlaceFirst(t *testing.T) {
 	t.Parallel()
 	onItsWay := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
@@ -553,13 +547,11 @@ func requireQueuePlace(t *testing.T, rows []queuePlaceRow, edges []edge, build f
 
 // A head in the queue takes a place under the cap for each pull request at it, so the unread queue
 // place of a pull request that the window judges at another head may decide how many places that
-// head takes (the INFRA-10019 reviewer's review of 4ae08fb7). Window: cap 3; #90 is in the queue;
-// #2 at rank 20 and #3 at rank 30, both ready, share head h2, which conflicts with #90; #1 at rank
-// 40 is ready and conflicts with nothing. Where #2 is in the queue, h2 takes a place for #2 and one
-// for #3 beside #90's, and #1 waits for the cap; where #2 is on its way in, it takes a place first,
-// but #90 holds #3, which takes none, and #1 takes the last place. So #1 is Not judged on #2's queue
-// place. Without the fix the replay for #1 tries the queue places only of pull requests that the
-// window does not judge, so #1 is Free.
+// head takes. Window: cap 3; #90 is in the queue; #2 at rank 20 and #3 at rank 30, both ready,
+// share head h2, which conflicts with #90; #1 at rank 40 is ready and conflicts with nothing. Where
+// #2 is in the queue, h2 takes a place for #2 and one for #3 beside #90's, and #1 waits for the
+// cap; where #2 is on its way in, it takes a place first, but #90 holds #3, which takes none, and
+// #1 takes the last place. So #1 is Not judged on #2's queue place.
 func TestTheReplayTriesTheUnreadQueuePlaceOfAPullRequestAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	requireQueuePlace(t, queuePlaceRows(inQueue(90), inQueue(90, 2), mergewindow.Free, mergewindow.WaitsForCap), conflictEdges("h2", "h90"),
@@ -596,13 +588,12 @@ func TestTheReplayTriesTheQueuePlaceOfAPullRequestOnItsWayInOnce(t *testing.T) {
 }
 
 // A pull request on its way into the queue gives a first place to each pull request at its head,
-// also where the window does not judge it, so the count that decides whether the places may run
-// out counts such a pull request at its head that is not viable. Window: cap 2 and an empty queue;
-// #1 at rank 19 is ready; #2 at rank 48 has no approval; #12 at rank 47, approved, shares #2's head
+// also where the window does not judge it, so the count that decides whether the places may run out
+// counts such a pull request at its head that is not viable. Window: cap 2 and an empty queue; #1
+// at rank 19 is ready; #2 at rank 48 has no approval; #12 at rank 47, approved, shares #2's head
 // and stands in stack 5 on #11, which has no approval. Where #2 is in the queue, it takes a place
-// and h2 takes one for #12, and #1 waits for the cap; where it is not, #12 waits for #11 and #1 takes
-// a place. So #1 is Not judged on #2's queue place. Without the fix #12 gets a first place only from
-// a pull request that the window judges, the count finds no more than two places, and #1 is Free.
+// and h2 takes one for #12, and #1 waits for the cap; where it is not, #12 waits for #11 and #1
+// takes a place. So #1 is Not judged on #2's queue place.
 func TestAPullRequestOnItsWayIntoTheQueueGivesAFirstPlaceAtItsHead(t *testing.T) {
 	t.Parallel()
 	unapproved := func(p *mergewindow.PullRequest) { p.Approvals = nil }
@@ -617,8 +608,8 @@ func TestAPullRequestOnItsWayIntoTheQueueGivesAFirstPlaceAtItsHead(t *testing.T)
 // other count holds, here that of a pull request whose trunk is unread. Window: cap 1 and an empty
 // queue; #1 at rank 40 is ready; #9, with no approval, is based on main, and #2, with no approval,
 // is based on #9's branch and its stack is unread. Where #2 is in the queue, it takes the place and
-// #1 waits for the cap; where it is not, #1 takes the place. So #1 is Not judged on #2's queue place.
-// Without the fix the count finds one place, the replay tries no queue place, and #1 is Free.
+// #1 waits for the cap; where it is not, #1 takes the place. So #1 is Not judged on #2's queue
+// place.
 func TestTheQueueCapCountsTheUnreadQueuePlaceOfAPullRequestWhoseTrunkIsUnread(t *testing.T) {
 	t.Parallel()
 	unapproved := func(p *mergewindow.PullRequest) { p.Approvals = nil }
@@ -631,12 +622,11 @@ func TestTheQueueCapCountsTheUnreadQueuePlaceOfAPullRequestWhoseTrunkIsUnread(t 
 		})
 }
 
-// An uncapped replay judges only the pull requests at the head it replays, so it charges the
-// pass's replay budget (replayBudget) for those alone (the INFRA-10019 reviewer's review of
-// 4ae08fb7). Window: no queue cap, 100 pull requests at ranks 10 to 109, every conflict answer
-// clean, and #1, whose Dispatch issue is unread. The replay for #1 tries its rank and judges #1
-// alone in each of its outcomes, so the replays judge 1 to 64 pull requests. Without the fix each
-// outcome charges all 101 pull requests of the window.
+// An uncapped replay judges only the pull requests at the head it replays, so it charges the pass's
+// replay budget (replayBudget) for those alone. Window: no queue cap, 100 pull requests at ranks 10
+// to 109, every conflict answer clean, and #1, whose Dispatch issue is unread. The replay for #1
+// tries its rank and judges #1 alone in each of its outcomes, so the replays judge 1 to 64 pull
+// requests.
 func TestAnUncappedReplayChargesTheBudgetForThePullRequestsItJudges(t *testing.T) {
 	t.Parallel()
 	prs := []mergewindow.PullRequest{pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"})}
@@ -897,15 +887,15 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 	}
 }
 
-// The replay of 64 outcomes stays within its time at 200 heads under a cap with the merge bot on and
-// two layers whose stacks are unread, as INFRA-10019's reviewer asked: #2 at rank 30 above #1 and #4
-// at rank 40 above #3 have their stacks unread and no answer of the bot, which takes each other pull
-// request; each other pull request conflicts with the one before it, and every second one has its
-// reviews unread, so each replay tries the stacks of #2 and #4, the bot's answers for both and the
-// reviews of its neighbours. Rows: #5 at rank 10 conflicts with #2 and #4; #5 conflicts with #2 and
-// #6 at rank 20 with #4. The outcomes of each replay depend on the pull requests it reads only by
-// the stacks it tries, so a replay of the same facts for another head reuses them: the replays judge
-// at most 30000 pull requests (20000 and 21200 in the rows; 40000 and 34000 without that reuse).
+// The replay of 64 outcomes stays within its time at 200 heads under a cap with the merge bot on
+// and two layers whose stacks are unread: #2 at rank 30 above #1 and #4 at rank 40 above #3 have
+// their stacks unread and no answer of the bot, which takes each other pull request; each other
+// pull request conflicts with the one before it, and every second one has its reviews unread, so
+// each replay tries the stacks of #2 and #4, the bot's answers for both and the reviews of its
+// neighbours. Rows: #5 at rank 10 conflicts with #2 and #4; #5 conflicts with #2 and #6 at rank 20
+// with #4. The outcomes of each replay depend on the pull requests it reads only by the stacks it
+// tries, so a replay of the same facts for another head reuses them: the replays judge at most
+// 30000 pull requests (20000 and 21200 in the rows; 40000 and 34000 without that reuse).
 //
 //nolint:paralleltest // Evaluate's time against each row's limit
 func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
@@ -975,16 +965,16 @@ func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 	}
 }
 
-// The replay stays within its time in INFRA-10019's reviewer's large windows under a queue cap of 5:
-// count pull requests at spread ranks (n·7919 mod 100003), where every tenth is the upper layer of a
-// stack on the one before it and the stacks of the first two such layers are unread, every third
-// other one has no approval, and each fifth conflicts with the one before it. With the merge bot on,
-// it takes each ready pull request but those two layers. The place under the cap of each ready pull
-// request below the two layers depends on their stacks, so most heads replay the same two stacks.
-// Rows: 200 pull requests with the merge bot on, where a replay of the facts of another head reuses
-// its outcomes, so the replays judge at most 40000 pull requests (24800; 168800 without that reuse),
-// and 900 without the bot, where the stacks the replays try differ from head to head, so the pass's
-// budget of replayed outcomes (replayBudget) bounds the cost: the replays judge at most 400000 pull
+// The replay stays within its time in large windows under a queue cap of 5: count pull requests at
+// spread ranks (n·7919 mod 100003), where every tenth is the upper layer of a stack on the one
+// before it and the stacks of the first two such layers are unread, every third other one has no
+// approval, and each fifth conflicts with the one before it. With the merge bot on, it takes each
+// ready pull request but those two layers. The place under the cap of each ready pull request below
+// the two layers depends on their stacks, so most heads replay the same two stacks. Rows: 200 pull
+// requests with the merge bot on, where a replay of the facts of another head reuses its outcomes,
+// so the replays judge at most 40000 pull requests (24800; 168800 without that reuse), and 900
+// without the bot, where the stacks the replays try differ from head to head, so the pass's budget
+// of replayed outcomes (replayBudget) bounds the cost: the replays judge at most 400000 pull
 // requests (294300; 1341900 without the budget).
 //
 // Fails by the count of pull requests the replays judge where a pass replays 64 outcomes for every

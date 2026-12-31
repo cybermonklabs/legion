@@ -187,15 +187,35 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 // (relevantFacts), for those tests: a question answered clean leaves the replay, as in
 // evaluateCompletions.
 func ReplayedFacts(s Snapshot, a Answers, number int) []string {
-	w := newWindow(s)
-	x := w.completionIndex()
-	for i, qs := range x.questions {
-		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
-	}
-	inputs, _ := w.relevantFacts(x, []int{w.byNumber(number)}, a, false, true)
+	_, inputs, _ := replayInputs(s, a, number)
 	var names []string
 	for _, f := range inputs {
 		names = append(names, f.key.name)
 	}
 	return names
+}
+
+// ReplayedStacks is, for each unread stack that the replay of ReplayedFacts tries, each stack in
+// which it tries that stack (stackCompletions), by the fact's name: the number of a stack that is
+// read, or a negative number for a stack in which no pull request is read.
+func ReplayedStacks(s Snapshot, a Answers, number int) map[string][]int {
+	w, inputs, relevant := replayInputs(s, a, number)
+	stacks := w.stackCompletions(inputs, relevant)
+	tried := map[string][]int{}
+	for k, f := range inputs {
+		for _, stack := range stacks[k] {
+			tried[f.key.name] = append(tried[f.key.name], stack.Number)
+		}
+	}
+	return tried
+}
+
+func replayInputs(s Snapshot, a Answers, number int) (*window, []replayFact, []bool) {
+	w := newWindow(s)
+	x := w.completionIndex()
+	for i, qs := range x.questions {
+		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
+	}
+	inputs, relevant := w.relevantFacts(x, []int{w.byNumber(number)}, a, false, true)
+	return w, inputs, relevant
 }

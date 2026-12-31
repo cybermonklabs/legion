@@ -1099,6 +1099,140 @@ func TestQueueCapReadsTheUnreadQueuePlaceOfAPullRequestWithNoPlace(t *testing.T)
 	})
 }
 
+// TestAWaitForTheCapWithAnAnswerMissingTriesNoUnreadPlaceOfAPullRequestWithNoPlace: under cap 3
+// with #1 and #2 queued, #11 at rank 5 takes the last place and #10 at rank 20 waits for the cap.
+// The question of #12's change at rank 30 against #11's has the deadline's error, so the pass lacks
+// an answer. One, three or five pull requests with no approval have unread queue places. A place
+// that reads as taken only fills the cap more, and a wait for the cap holds every member of the
+// head that is free, so #10 waits for the cap in every reading, as it does in the whole pass, and
+// the replay for #10 tries none of those places. Five places beside the question are more facts
+// than the replay tries, so a replay that tried them would leave #10 Not judged.
+func TestAWaitForTheCapWithAnAnswerMissingTriesNoUnreadPlaceOfAPullRequestWithNoPlace(t *testing.T) {
+	t.Parallel()
+	for _, places := range []int{5, 3, 1} {
+		t.Run(fmt.Sprintf("%d unread places", places), func(t *testing.T) {
+			t.Parallel()
+			prs := []mergewindow.PullRequest{
+				pull(1, issueAt("ACME", 1), queued), pull(2, issueAt("ACME", 2), queued),
+				pull(10, issueAt("ACME", 20)), pull(11, issueAt("ACME", 5)), pull(12, issueAt("ACME", 30)),
+			}
+			for n := 31; n < 31+places; n++ {
+				prs = append(prs, pull(n, issueAt("ACME", n), func(p *mergewindow.PullRequest) {
+					p.Approvals, p.Unread = nil, []string{mergewindow.UnreadQueue}
+				}))
+			}
+			s := capped(3, inQueue(1, 2), prs...)
+			whole, cut, asked := answer(s), mergewindow.Answers{}, false
+			for _, q := range mergewindow.Needed(s) {
+				key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+				cut[key] = whole[key]
+				if q.Head == headOf(12) && q.Protected == headOf(11) || q.Head == headOf(11) && q.Protected == headOf(12) {
+					cut[key], asked = deadlineError(q), true
+				}
+			}
+			if !asked {
+				t.Fatal("no pass asks the question of #12 and #11")
+			}
+			for _, pass := range []struct {
+				name    string
+				answers mergewindow.Answers
+			}{{"the whole pass", whole}, {"the question of #12 and #11 unanswered", cut}} {
+				if _, v := verdictOf(t, mergewindow.Evaluate(s, pass.answers).Heads, 10); v.Kind != mergewindow.WaitsForCap {
+					t.Fatalf("%s: #10 = kind %d on %q; want WaitsForCap", pass.name, v.Kind, v.Unread)
+				}
+			}
+		})
+	}
+}
+
+// TestAHoldOfAReadQueueEntryReplaysNoQueuePlace: a read entry of the queue holds a pull request in
+// every reading of the unread queue places, so the replay tries none of them. Under cap 2 the
+// queue holds #90 at rank 1, and #10's change at rank 30 conflicts with #90's. #31 to #33 have no
+// approval and unread queue places. #10 is Held by #90, and the replays judge no pull request.
+func TestAHoldOfAReadQueueEntryReplaysNoQueuePlace(t *testing.T) {
+	t.Parallel()
+	prs := []mergewindow.PullRequest{pull(90, issueAt("ACME", 1), queued), pull(10, issueAt("ACME", 30))}
+	for n := 31; n <= 33; n++ {
+		prs = append(prs, pull(n, issueAt("ACME", n), func(p *mergewindow.PullRequest) {
+			p.Approvals, p.Unread = nil, []string{mergewindow.UnreadQueue}
+		}))
+	}
+	s := capped(2, inQueue(90), prs...)
+	a := answer(s, edge{"h10", "h90"})
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 10); v.Kind != mergewindow.Held || !slices.Equal(holders(v), []int{90}) {
+		t.Fatalf("#10 = kind %d held by %v on %q; want Held by #90", v.Kind, holders(v), v.Unread)
+	}
+	if n := mergewindow.ReplayedPullRequests(s, a); n != 0 {
+		t.Fatalf("the replays judged %d pull requests; want none", n)
+	}
+}
+
+// TestATieAtARankThatAnUpperLayerLendsTriesTheReadinessTimesOfTheOtherPullRequest: under cap 1,
+// #1 at rank 10, approved at ten, and #2 at rank 50 compete for the one place. #3, the layer above
+// #2 in stack 7, is ready at rank 10 of #1's issue, so #2 holds rank 10 and ties with #1, and the
+// one that became ready first takes the place. While #2's reviews are unread, #2 may have become
+// ready before ten, so #1 is Not judged on them. Controls: #2 approved at nine takes the place,
+// and #1 waits for the cap; #2 approved at eleven does not, and #1 is Free.
+func TestATieAtARankThatAnUpperLayerLendsTriesTheReadinessTimesOfTheOtherPullRequest(t *testing.T) {
+	t.Parallel()
+	at := func(hour int) time.Time { return time.Date(2026, 12, 5, hour, 0, 0, 0, time.UTC) }
+	for _, row := range []struct {
+		name string
+		two  func(*mergewindow.PullRequest)
+		want mergewindow.VerdictKind
+	}{
+		{"#2's reviews unread", func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadReviews} }, mergewindow.NotJudged},
+		{"control: #2 approved at nine", approvedAt(at(9)), mergewindow.WaitsForCap},
+		{"control: #2 approved at eleven", approvedAt(at(11)), mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(1, nil,
+				pull(1, issueAt("ACME", 10), approvedAt(at(10))),
+				pull(2, issueAt("ACME", 50), layerOf(7, "main"), row.two),
+				pull(3, issueAt("ACME", 10), layerOf(7, "b2")),
+			)
+			_, v := verdictOf(t, evaluate(s).Heads, 1)
+			if v.Kind != row.want || row.want == mergewindow.NotJudged && !slices.Contains(v.Unread, "the reviews of #2") {
+				t.Fatalf("#1 = kind %d on %q; want kind %d, and where Not judged, on the reviews of #2", v.Kind, v.Unread, row.want)
+			}
+		})
+	}
+}
+
+// TestADraftWhoseStateIsUnreadAtAQueuedHeadMayTakeAPlace: under cap 2 the queue holds #1, so one
+// place is free, and ready #3 at rank 20 takes it where nothing else does. #2 shares #1's head and
+// is the layer of stack 7 above #4, which has no approval. Each pull request at a head in the queue
+// takes a place with it whatever its verdict, so where #2 reads as no draft, #3 waits for the cap.
+// While #2 is a draft as last read and its state at that head is unread, #3 is Not judged on that
+// state. Controls: #2 a draft as read at its head (#3 Free) and #2 no draft (#3 WaitsForCap).
+func TestADraftWhoseStateIsUnreadAtAQueuedHeadMayTakeAPlace(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		two  func(*mergewindow.PullRequest)
+		want mergewindow.VerdictKind
+	}{
+		{"#2 a draft as last read, its state unread", func(p *mergewindow.PullRequest) {
+			p.Draft, p.Unread = true, []string{mergewindow.UnreadState}
+		}, mergewindow.NotJudged},
+		{"control: #2 a draft as read at its head", func(p *mergewindow.PullRequest) { p.Draft = true }, mergewindow.Free},
+		{"control: #2 no draft", func(*mergewindow.PullRequest) {}, mergewindow.WaitsForCap},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one := pull(1, issueAt("ACME", 30), queued)
+			four := pull(4, issueAt("ACME", 40), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+			two := pull(2, issueAt("ACME", 50), atHead(one.Head), layerOf(7, four.HeadRef), row.two)
+			s := capped(2, inQueue(1), one, two, pull(3, issueAt("ACME", 20)), four)
+			_, v := verdictOf(t, evaluate(s).Heads, 3)
+			if v.Kind != row.want || row.want == mergewindow.NotJudged && !slices.Contains(v.Unread, "the state of #2 at h1") {
+				t.Fatalf("#3 = kind %d on %q; want kind %d, and where Not judged, on the state of #2 at h1", v.Kind, v.Unread, row.want)
+			}
+		})
+	}
+}
+
 // A pull request at a queued one's head takes a place first, so another head waits even though
 // the recorded queue is below its cap. The wait names that charged pull request, not the queued one.
 func TestQueueCapNamesThePlaceTakenAtAQueuedHead(t *testing.T) {
