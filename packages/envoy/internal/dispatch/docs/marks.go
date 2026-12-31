@@ -199,9 +199,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return Anchored{}, err
 	}
-	if s.afterReadWarm != nil {
-		s.afterReadWarm(artifactID)
-	}
+	s.serviceSeams.runAfterReadWarm(artifactID)
 
 	wait, stop := s.markTimer(s.markWait)
 	defer stop()
@@ -221,9 +219,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		if final {
 			return Anchored{}, ErrAnchorMissing
 		}
-		if s.afterMarkMiss != nil {
-			s.afterMarkMiss(artifactID)
-		}
+		s.serviceSeams.runAfterMarkMiss(artifactID)
 
 		select {
 		case <-updates:
@@ -366,6 +362,10 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return write(next, nil)
 		}
 
+		if pmdoc.HoldsUnreadNode(tree, range_) {
+			return &ErrInvalidOp{Field: "anchor", Reason: "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
+				"and accepting it would remove that; reject the suggestion, or make it again without it"}
+		}
 		with := pmdoc.LineFeeds(replaceWith)
 		budget := pmdoc.NewWriteBudget()
 		next, err := acceptedSuggestionTree(valid, range_, id, with, budget)

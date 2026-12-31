@@ -59,6 +59,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
+import { noteEndedRoute } from "./event-compatibility";
 import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -647,12 +648,14 @@ export function projectAccessRequest(
   key: string,
   input: Body<"/api/v2/projects/{key}/access", "put">
 ) {
-  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  const request = writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  return { ...request, underKey: true } as const;
 }
 
 export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
   const path = "/api/v2/projects/{key}/access/persons/{email}";
-  return writeRequest(listed ? "put" : "delete", path, { key, email });
+  const request = writeRequest(listed ? "put" : "delete", path, { key, email });
+  return { ...request, underKey: true } as const;
 }
 
 const marksPrefix = "/api/v2/me/marks/";
@@ -851,8 +854,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
 }
 
 const REFERENCE_READS_IN_FLIGHT = 6;
-const PROJECTS_PAGE = 200;
-const AGENT_TOKENS_PAGE = 200;
+const LIST_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1239,7 +1241,11 @@ export class DispatchApiClient {
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        throw refusal;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
@@ -1453,11 +1459,7 @@ export class DispatchApiClient {
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
     const projects = await everyRow((offset) =>
-      this.read(
-        "/api/v2/projects",
-        {},
-        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
-      )
+      this.read("/api/v2/projects", {}, { include: ["default_assignee"], limit: LIST_PAGE, offset })
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]
@@ -1513,12 +1515,12 @@ export class DispatchApiClient {
   }
 
   getArchitecture(project: string) {
-    return this.read("/api/v1/projects/{key}/architecture", { key: project });
+    return this.read("/api/v2/projects/{key}/architecture", { key: project });
   }
 
   listAgentTokens() {
     return everyRow((offset) =>
-      this.read("/api/v2/me/agent-tokens", {}, { limit: AGENT_TOKENS_PAGE, offset })
+      this.read("/api/v2/me/agent-tokens", {}, { limit: LIST_PAGE, offset })
     );
   }
 
@@ -1545,8 +1547,8 @@ export class DispatchApiClient {
     );
   }
 
-  async listUsers(): Promise<DispatchUser[]> {
-    return (await this.read("/api/v1/users", {})).users ?? [];
+  listUsers(): Promise<DispatchUser[]> {
+    return everyRow((offset) => this.read("/api/v2/users", {}, { limit: LIST_PAGE, offset }));
   }
 
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
@@ -1828,8 +1830,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/agreements", {}, query);
   }
 
-  listPersonNodes(login: string, page: Query<"/api/v1/people/{login}/nodes", "get">) {
-    return this.read("/api/v1/people/{login}/nodes", { login }, page);
+  listPersonNodes(person: string, page: { limit: number; offset: number }) {
+    return this.read("/api/v2/nodes", {}, { person, ...page });
   }
 
   listMyReplies(
@@ -2360,16 +2362,16 @@ export class DispatchApiClient {
   getGitHubSnippet(
     owner: string,
     repo: string,
-    query: QueryParams<Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">>
+    query: QueryParams<Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">>
   ): Promise<GitHubSnippetRead> {
     const startedAt = Date.now();
     return this.exchange(
-      routeUrl("/api/v1/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      routeUrl("/api/v2/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
       {},
       undefined,
       async (response) => {
         const answer = (await response.json()) as Json200<
-          Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">
+          Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">
         >;
         return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
       }

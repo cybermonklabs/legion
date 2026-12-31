@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
@@ -68,6 +69,10 @@ type NatsServiceArgs struct {
 	MetricFilterLogicalNamePrefix string            `pulumi:"metricFilterLogicalNamePrefix,optional"`
 	WaitForSteadyState            *bool             `pulumi:"waitForSteadyState,optional"`
 	Adopt                         bool              `pulumi:"adopt,optional"`
+}
+
+func (a *NatsServiceArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token.")
 }
 
 type AuthorizationArgs struct {
@@ -307,6 +312,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		DeploymentMaximumPercent:        pulumi.Int(100),
 		DeploymentMinimumHealthyPercent: pulumi.Int(0),
 		EnableExecuteCommand:            pulumi.Bool(args.EcsExec),
+		HealthCheckGracePeriodSeconds:   pulumi.Int(int(core.NATSStoreStartup / time.Second)),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets:        pulumi.StringArray(network.subnets),
 			SecurityGroups: pulumi.StringArray{taskGroup},
@@ -320,8 +326,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	}
 	waits := append(append(data.ready(), tsnet.ready()...), network.egress()...)
 	waits = append(waits, groupRules...)
+	wait := core.NATSDeploymentWait.String()
 	service, err := ecs.NewService(ctx, name+"-service", serviceArgs,
-		append(slices.Clip(child), pulumi.DependsOn(waits))...)
+		append(slices.Clip(child), pulumi.DependsOn(waits), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: wait, Update: wait}))...)
 	if err != nil {
 		return nil, err
 	}

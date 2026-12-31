@@ -25,6 +25,7 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		return maxPayload - without - int64(len(native.HeaderOriginSubject+": "+origin+"\r\n"))
 	}
 	keyed := int64(len(KeptKeyedHeader + ": true\r\n"))
+	const coordinates = "1 1 0 0"
 	const claimed = "_.legion-acme-acme-5-tester"
 	marked := func(topic, mark string) contracts.Envelope { return contracts.Envelope{Topic: topic, Role: mark} }
 	agentSubject := contracts.AgentSubject("ACME", "ses_"+strings.Repeat("s", 400))
@@ -54,7 +55,11 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 	} {
 		judge := func(t *testing.T, header nats.Header) nats.Header {
 			t.Helper()
-			fitted, dropped, err := fitHeader(row.data, header, row.item, maxPayload, false)
+			data := row.data
+			if kept := header.Get(keptIdentityHeader); kept != "" {
+				data -= int64(len(keptIdentityHeader + ": " + kept + "\r\n"))
+			}
+			fitted, dropped, err := fitHeader(data, header, row.item, maxPayload, false)
 			var refused *OriginTooLargeError
 			got := keeps
 			switch {
@@ -74,6 +79,9 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 			if fitted.Get(nats.MsgIdHdr) != msgID || header.Get(native.HeaderOriginSubject) != row.origin {
 				t.Errorf("the copy is stored under id %q and its caller's header now names %q, want %q and %q", fitted.Get(nats.MsgIdHdr), header.Get(native.HeaderOriginSubject), msgID, row.origin)
 			}
+			if got, want := fitted.Get(keptIdentityHeader), header.Get(keptIdentityHeader); got != want {
+				t.Errorf("the copy goes out with the coordinates %q, want %q", got, want)
+			}
 			if (got == refuses || got == fails) && !errors.Is(err, ErrTooLarge) {
 				t.Errorf("the refusal %v is no ErrTooLarge", err)
 			}
@@ -86,14 +94,64 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 			t.Parallel()
 			judge(t, nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}})
 		})
-		t.Run(row.name+", marked as keyed", func(t *testing.T) {
+		for name, kept := range map[string]string{"marked as keyed": "", "marked as keyed, with its coordinates": coordinates} {
+			t.Run(row.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				header := nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}, KeptKeyedHeader: {"true"}}
+				if kept != "" {
+					header.Set(keptIdentityHeader, kept)
+				}
+				fitted := judge(t, header)
+				if carries, fits := fitted.Get(KeptKeyedHeader) != "", row.data+keyed <= stored(row.origin); carries != fits || header.Get(KeptKeyedHeader) == "" {
+					t.Errorf("the copy carries its mark: %t, want %t, and its caller's header %q", carries, fits, header.Get(KeptKeyedHeader))
+				}
+			})
+		}
+	}
+}
+
+func TestKeptIdentityOverflowDoesNotHideAnOversizedBody(t *testing.T) {
+	t.Parallel()
+	const limit = int64(4096)
+	header := nats.Header{nats.MsgIdHdr: {"stored-copy"}, keptIdentityHeader: {"1 1 0 0"}}
+	without := nats.Header{nats.MsgIdHdr: {"stored-copy"}}
+	for _, row := range []struct {
+		name     string
+		data     int64
+		metadata bool
+	}{
+		{"identity alone exceeds the limit", limit - int64(MessageBytes(&nats.Msg{Header: header})) + 1, true},
+		{"body exceeds the limit without identity", limit - int64(MessageBytes(&nats.Msg{Header: without})) + 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			header := nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}, KeptKeyedHeader: {"true"}}
-			fitted := judge(t, header)
-			if carries, fits := fitted.Get(KeptKeyedHeader) != "", row.data+keyed <= stored(row.origin); carries != fits || header.Get(KeptKeyedHeader) == "" {
-				t.Errorf("the copy carries its mark: %t, want %t, and its caller's header %q", carries, fits, header.Get(KeptKeyedHeader))
+			fitted, dropped, err := fitHeader(row.data, header, contracts.Envelope{}, limit, false)
+			var metadata *KeptMetadataTooLargeError
+			if !errors.Is(err, ErrTooLarge) || errors.As(err, &metadata) != row.metadata || dropped {
+				t.Fatalf("copy refusal = %v, dropped %t; want metadata-only %t", err, dropped, row.metadata)
+			}
+			if fitted.Get(keptIdentityHeader) != header.Get(keptIdentityHeader) {
+				t.Fatal("required kept identity was removed")
 			}
 		})
+	}
+}
+
+func TestRequiredKeptIdentityCountsThePhysicalHeaderBlockLimit(t *testing.T) {
+	t.Parallel()
+	const payloadLimit = int64(1 << 20)
+	for _, over := range []int{0, 1} {
+		header := nats.Header{nats.MsgIdHdr: {"opaque"}, keptIdentityHeader: {"1 1 1 0 a"}}
+		base := MessageBytes(&nats.Msg{Header: header})
+		header.Set(keptIdentityHeader, "1 1 1 0 "+strings.Repeat("a", 65_535-base+1+over))
+		err := copyPayloadTooLarge(10, header, payloadLimit)
+		var metadata *KeptMetadataTooLargeError
+		if (err != nil) != (over == 1) || errors.As(err, &metadata) != (over == 1) {
+			t.Fatalf("%d bytes beyond the header boundary: %v", over, err)
+		}
+		if over == 1 && (!errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "65536")) {
+			t.Fatalf("header overflow lost typed refusal or actual byte count: %v", err)
+		}
 	}
 }
 
