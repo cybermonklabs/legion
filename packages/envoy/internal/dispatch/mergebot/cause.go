@@ -332,8 +332,8 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		}
 		if omitted {
 			fileComplete = remainingComplete
-		} else if service && f.Version == FailedTargetsVersion {
-			fileComplete = fileComplete || remainingComplete
+		} else if service && f.IncompleteOnlyForBuildService() {
+			fileComplete = true
 		}
 		c.Complete = c.Complete && fileComplete
 	}
@@ -356,6 +356,25 @@ var buildServiceClasses = []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTI
 // no member's change causes: Bazel gives these classes only for a blob or input the cache lost.
 func (t FailedTarget) BuildServiceFailure() bool {
 	return t.Status == "FAILED_TO_BUILD" && t.Infrastructure && slices.Contains(buildServiceClasses, t.Class)
+}
+
+// IncompleteOnlyForBuildService is whether a version 2 file is incomplete only for the defects of
+// targets that failed for a fault of the build service, whose rules gave no result to judge: the
+// writer found no leg defect, and every other target failed with its inputs read and no defect.
+func (f *FailedTargetsFile) IncompleteOnlyForBuildService() bool {
+	if f.Complete || f.Version != FailedTargetsVersion || f.LegDefects == nil || len(*f.LegDefects) != 0 {
+		return false
+	}
+	service := false
+	for _, t := range f.Targets {
+		switch {
+		case t.BuildServiceFailure():
+			service = true
+		case !slices.Contains(FailedStatuses, t.Status) || len(t.Defects) > 0 || len(t.Inputs) == 0:
+			return false
+		}
+	}
+	return service
 }
 
 // BuildFailureMark is the infrastructure mark the failed-target writer gives a file for this
