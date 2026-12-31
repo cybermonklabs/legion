@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -718,6 +720,92 @@ func TestTheEndOfAJobDuringATakeBackDoesNotComeAgain(t *testing.T) {
 	}
 }
 
+func TestAResultThatTheProgramStillHasStaysHeldAfterALaterTakeBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const hint = "Your background subagent One ended."
+		r, s := scripted(t)
+		s.untold.Store(hint)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
+		r.launch()
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1")
+		r.sendJob(map[string]any{"id": "job:One", "name": "subagent One", "untold": true})
+		pass(time.Minute)
+		writer.sends("m-2")
+		writer.gets(writer.takesBack("m-2"), rewound)
+		pass(time.Minute)
+		wantHeld(t, r, "job:One")
+		r.crash()
+		r.launch()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do m-1.", hint, "Do m-2.", "subagent One")
+	})
+}
+
+func TestNoTurnStartsUntilTheOutcomeOfATakeBackIsSaved(t *testing.T) {
+	for name, tc := range map[string]struct{ file, reason, want string }{
+		"it went":                               {"journal", "", rewound},
+		"it stayed":                             {"journal", "notFound", `{"rewound":false,"reason":"not_found"}`},
+		"it went, and it told of a command too": {"shell.jsonl", "", rewound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := rewindable(t)
+				r.host.shell = prints("On branch main\n", nil)
+				closed, open := os.FileMode(0o500), os.FileMode(0o700)
+				file := r.settings.Journal
+				if tc.file != "journal" {
+					file, closed, open = filepath.Join(r.dir, tc.file), 0o400, 0o600
+				}
+				t.Cleanup(func() { _ = os.Chmod(file, open) })
+				r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+					if err := os.Chmod(file, closed); err != nil {
+						t.Error(err)
+					}
+					return tc.reason, nil
+				}
+				writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+				writer.sends("m-1")
+				writer.asksShell("m-2", "git status")
+				writer.sends("m-3")
+				if os.Geteuid() == 0 {
+					t.Skip("root writes each file, so no save can fail here")
+				}
+				asked := writer.takesBack("m-3")
+				again := writer.steers("m-3", "Do m-3.")
+				next := other.prompt("m-4", "Do m-4.")
+				pass(20 * time.Second)
+				wantPrompts(t, r, "Do m-1.", "Do m-3.")
+				if writer.answers[asked] != nil || writer.answers[again] != nil || writer.refused[again] != nil {
+					t.Fatal("a client got an answer before the outcome was saved")
+				}
+				if err := os.Chmod(file, open); err != nil {
+					t.Fatal(err)
+				}
+				pass(time.Minute)
+				writer.gets(asked, tc.want)
+				other.gets(next, `{"stopReason":"end_turn"}`)
+				last := "Do m-4."
+				if tc.want == rewound {
+					last = "On branch main"
+					writer.gets(again, `-32600 {"reason":"taken_back"}`)
+				} else if writer.answers[again] == nil {
+					t.Errorf("the repeat of a message that stayed got %v", writer.refused[again])
+				}
+				wantPrompts(t, r, "Do m-1.", "Do m-3.", last)
+				r.crash()
+				r.launch()
+				if writer = r.viewAs(ana, "write"); tc.want == rewound {
+					writer.isTakenBack("m-3")
+				} else {
+					writer.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+				}
+			})
+		})
+	}
+}
+
 func TestNobodyLooksForTheEndOfAJobThatWasTakenBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, s := scripted(t)
@@ -780,7 +868,7 @@ func TestAProgramThatDoesNotAnswerATakeBackIsEnded(t *testing.T) {
 		}
 		writer := r.viewAs(ana, "write")
 		writer.sends("m-1", "m-2")
-		writer.takesBack("m-2")
+		asked := writer.takesBack("m-2")
 		pass(59 * time.Second)
 		if len(r.ended) != 0 {
 			t.Fatal("the program had less than a minute to answer")
@@ -788,6 +876,7 @@ func TestAProgramThatDoesNotAnswerATakeBackIsEnded(t *testing.T) {
 		if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
 			t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
 		}
+		writer.gets(asked, `-32603 {"reason":"session_ended"}`)
 		r.launch()
 		writer = r.viewAs(ana, "write")
 		writer.isTakenBack("m-2")

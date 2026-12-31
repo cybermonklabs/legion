@@ -648,7 +648,8 @@ func (j *Journal) Read(turn, message string) error {
 
 // TakeBack records that these messages, the last ones of the conversation, are out of it again and never
 // come in again. Each one counts as started, also one that the journal does not know. The launcher then
-// owes nothing for a turn, because the last one went with them, and holds no job that ended.
+// owes nothing for a turn, because the last one went with them, and holds no job
+// that ended, except one whose message stays in the conversation.
 func (j *Journal) TakeBack(messages ...string) error {
 	return j.change(func(s *state, now time.Time) error {
 		for _, message := range messages {
@@ -657,7 +658,10 @@ func (j *Journal) TakeBack(messages ...string) error {
 			m.TakenBack, m.Inside, m.At = true, false, now
 			s.Messages[message] = m
 		}
-		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return held.State != HeldRuns })
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool {
+			m := s.Messages[held.ID]
+			return held.State != HeldRuns && (m.Proof == "" || m.TakenBack)
+		})
 		s.Owed, s.Retry, s.Taking = nil, Retry{}, nil
 		return nil
 	})

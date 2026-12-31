@@ -39,11 +39,10 @@ func (a asked) Rewind(ctx context.Context, back acphub.Rewind) (legionacp.Rewind
 	result, err := a.stopAndRewind(back.Cursor, point)
 	switch {
 	case err == nil && result.Rewound:
-		a.tookBack(back, point)
+		messages := a.tookBack(back, point)
+		a.untilSaved(func() error { return a.takeBack(messages) })
 	case err == nil || errors.As(err, new(*acp.RequestError)):
-		if err := a.failure(a.journal.Take()); err != nil {
-			a.log.Error("after a new start messages count as taken back that are still there", "cursor", back.Cursor, "error", err)
-		}
+		a.untilSaved(func() error { return a.failure(a.journal.Take()) })
 	}
 	if err != nil {
 		return result, refusalOf(err)
@@ -142,13 +141,23 @@ func (r *runner) unwritten(message string) bool {
 	return t != nil && last.Turn == t.id
 }
 
-func (r *runner) tookBack(back acphub.Rewind, point acphub.Point) {
+func (r *runner) untilSaved(save func() error) {
+	for failures := 1; ; failures++ {
+		err := save()
+		if err == nil {
+			return
+		}
+		r.log.Error("no turn starts until the journal says how a take-back ended", "error", err)
+		if backoff.Sleep(r.life, backoff.Wait(retryDelay, failures)) != nil {
+			return
+		}
+	}
+}
+
+func (r *runner) tookBack(back acphub.Rewind, point acphub.Point) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	messages := r.hub.Rewound(back, point)
-	if err := r.takeBack(messages); err != nil {
-		r.log.Error("until a new start a message that was taken back counts as saved", "messages", messages, "error", err)
-	}
 	for _, message := range messages {
 		delete(r.messages, message)
 		if t := r.unshown[message]; t != nil {
@@ -157,16 +166,23 @@ func (r *runner) tookBack(back acphub.Rewind, point acphub.Point) {
 		}
 	}
 	for _, it := range slices.Clone(r.items) {
-		r.forget(it)
+		if slices.Contains(messages, it.id) || r.journal.Message(it.id).State != journal.MessageStarted {
+			r.forget(it)
+		}
 	}
+	return messages
 }
 
 func (r *runner) takeBack(messages []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	turns := slices.Clone(messages)
 	for _, message := range messages {
 		turns = append(turns, r.journal.Message(message).Turn)
 	}
-	r.unreadShells(turns)
+	if err := r.unreadShells(turns); err != nil {
+		return err
+	}
 	return r.failure(r.journal.TakeBack(messages...))
 }
 

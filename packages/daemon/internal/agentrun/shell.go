@@ -164,18 +164,20 @@ func (r *runner) readShellsIn(turn string) {
 	}
 }
 
-func (r *runner) unreadShells(turns []string) {
+func (r *runner) unreadShells(turns []string) error {
 	for _, run := range r.shells {
-		told := len(run.Turns)
-		run.Turns = slices.DeleteFunc(run.Turns, func(turn string) bool { return slices.Contains(turns, turn) })
-		if len(run.Turns) == told {
+		told, read := run.Turns, run.Read
+		run.Turns = slices.DeleteFunc(slices.Clone(told), func(turn string) bool { return slices.Contains(turns, turn) })
+		if len(run.Turns) == len(told) {
 			continue
 		}
 		run.Read = false
 		if err := r.saveShell(run); err != nil {
-			r.log.Error("after a new start the agent does not read of a shell command again", "message", run.ID, "error", err)
+			run.Turns, run.Read = told, read
+			return err
 		}
 	}
+	return nil
 }
 
 func (r *runner) shellFile() string {

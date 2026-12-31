@@ -185,6 +185,12 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 		case a.closing || a.session == nil:
 			a.mu.Unlock()
 			return false, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded})
+		case a.rewinding && saved.State != journal.MessageUnknown:
+			a.mu.Unlock()
+			if refusal := await(ctx, changed); refusal != nil {
+				return false, refusal
+			}
+			continue
 		case saved.TakenBack:
 			a.mu.Unlock()
 			return false, acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonTakenBack})

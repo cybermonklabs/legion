@@ -590,10 +590,11 @@ func TestAMessageThatWasTakenBackNeverStartsAgain(t *testing.T) {
 		t.Errorf("after the program refused, the launcher takes back %q", taking)
 	}
 	r.must(r.Take("message-1"))
-	r.must(r.Hold(Held{ID: "job-1", State: HeldEnded}, Held{ID: "job-2", State: HeldRuns}))
+	r.must(r.Read(proven, "job-3"))
+	r.must(r.Hold(Held{ID: "job-1", State: HeldEnded}, Held{ID: "job-2", State: HeldRuns}, Held{ID: "job-3", State: HeldUntold}))
 	r.must(r.TakeBack("message-1", "message-2", "message-3", "message-4"))
-	if held := r.Held(); len(held) != 1 || held[0].ID != "job-2" {
-		t.Errorf("the journal holds the jobs %+v, want only the one that runs", held)
+	if held := r.Held(); len(held) != 2 || held[0].ID != "job-2" || held[1].ID != "job-3" {
+		t.Errorf("the journal holds the jobs %+v, want the one that runs and the one whose message stays", held)
 	}
 	if taking := r.Taking(); len(taking) != 0 {
 		t.Errorf("after they were taken back, the launcher still takes back %q", taking)

@@ -53,7 +53,7 @@ func refusalOf(err error) *acp.RequestError {
 	switch {
 	case errors.As(err, &refusal):
 		return refusal
-	case errors.Is(err, acpclient.ErrLost), errors.Is(err, context.Canceled):
+	case errors.Is(err, acpclient.ErrLost), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded})
 	default:
 		return internal(err)
