@@ -43,7 +43,7 @@ export async function planViewRead(
   let cursor: string | undefined;
   let pages = 0;
   do {
-    const page = await client.issuePlanPage(issueKey, cursor);
+    const page = await client.issueTreeViewPage(issueKey, "plan", cursor);
     pages += 1;
     nodes.push(...page.nodes);
     for (const tuple of page.tuples) {
