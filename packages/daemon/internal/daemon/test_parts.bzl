@@ -476,6 +476,8 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
+    # Four subtests of TestTheExperimentSetsHowEachIssueIsDone each run a built Dispatch and a
+    # daemon at the same time, so the part reserves four CPUs.
     go_test_part(
         name = "daemon_plan_experiment_test",
         size = "small",
@@ -487,7 +489,10 @@ def daemon_test_parts(daemon_test_env):
         ],
         deadline = 60,
         shared = True,
-        tags = ["x86_64"],
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ],
         tools = [
             "jj",
             "tmux",

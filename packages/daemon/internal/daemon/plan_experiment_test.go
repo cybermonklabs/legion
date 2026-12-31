@@ -28,7 +28,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
+		issues := issuesUnder(t, unseededTitles, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
@@ -41,7 +41,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
+		issues := issuesUnder(t, unseededTitles, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
@@ -55,7 +55,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Run("shares", func(t *testing.T) {
 		t.Parallel()
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := tenIssuesUnder(t, []config.Experiment{declared})
+		issues := issuesUnder(t, experimentTitles[:], []config.Experiment{declared})
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("control-no-experiment", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, nil)
+		issues := issuesUnder(t, unseededTitles, nil)
 		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
 		if err == nil {
 			t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
@@ -141,6 +141,11 @@ var experimentTitles = [...]string{
 	"Profiles show avatar thumbnails",
 }
 
+// unseededTitles are the issues of a project whose arm is on, or that declares no experiment.
+// Neither draws from the seeded source, so the first issue and two admitted after it show how
+// every issue is done; only the draws of shares and children need all ten.
+var unseededTitles = experimentTitles[:3]
+
 func ownersPlan(issue string) string {
 	built := "dispatch://" + issue + "/artifact/plan-md#b-a"
 	return ":::plan_task{#a role=\"implementer\"}\nBuild the widget.\n:::\n\n" +
@@ -161,20 +166,20 @@ type planAnswer struct {
 	failure api.Failure
 }
 
-func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
+func issuesUnder(t *testing.T, titles []string, experiments []config.Experiment) []drawnIssue {
 	t.Helper()
-	r := newPersonHandoverRig(t, len(experimentTitles))
+	r := newPersonHandoverRig(t, len(titles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
 	r.boot()
-	issues := make([]drawnIssue, len(experimentTitles))
-	created := make([]scratchIssue, len(experimentTitles))
-	grants := make([]func() string, len(experimentTitles))
-	documents := make([]string, len(experimentTitles))
+	issues := make([]drawnIssue, len(titles))
+	created := make([]scratchIssue, len(titles))
+	grants := make([]func() string, len(titles))
+	documents := make([]string, len(titles))
 	// Each issue is admitted, and so drawn, before the next is created, so the seeded source
 	// draws in the order of creation. The later steps of each issue wait on the daemon, not on
-	// the other issues, so each step is taken for all ten before the next step.
-	for i, title := range experimentTitles {
+	// the other issues, so each step is taken for every issue before the next step.
+	for i, title := range titles {
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
 		r.queue(created[i].Key)
 		issues[i].key = created[i].Key
@@ -195,7 +200,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	for i := range issues {
 		r.readDrawn(&issues[i])
 	}
-	t.Logf("the ten issues came to %+v", issues)
+	t.Logf("the %d issues came to %+v", len(issues), issues)
 	return issues
 }
 
