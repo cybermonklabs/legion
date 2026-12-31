@@ -47,7 +47,39 @@ So the conflict worker's git reaches an `https` origin through a relay in the wo
 Each one it gives up logs `merge window: the origin left a new connection without an answer`.
 A request that names a proxy of its own, as the merge bot's do, goes through that proxy and has no such bound.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
-The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
+Each decision pass reads the default branch's rules from GitHub once (`GET /repos/{owner}/{repo}/rules/branches/{branch}`) and decides under that read.
+The reconcile pass reads them through the same reader, but only to time the first read of each head's required checks (`required_check_started_at`); it records no rules on the repository, and a failed read fails the repository's read.
+The reader keeps the ETag of its last read for each installation and sends it with the next read; GitHub answers an unchanged read with 304, which does not count against the primary rate limit.
+GitHub gives each token its own ETag for the same rules, so the first read after the installation's token is renewed is a whole 200 again; the ETag only validates a read, and the hash of the rules themselves is their version.
+A read that fails decides nothing: every pull request of the repository stays not judged (`unread` in the decision journal), and the pass stores its next try as its retry time, so the pass at that time, on any replica, reads again.
+A pull request whose GitHub facts were read under rules that require other checks, other check Apps or other reviews than the rules read now stays not judged for its effective rules (`review_rules`) until a readiness read reads its facts again: GitHub's review decision and the check runs that a read kept answer the rules read with them.
+Only rulesets apply: GitHub's endpoint returns the active rules of every ruleset that targets the branch, of the repository or of its organization, and no branch protection rule.
+A `repository_ruleset` delivery of the webhook of the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`), for the repository or for its organization, carries no rules: it starts a decision of each window repository the ruleset can reach, and owes a readiness read of each of their pull requests that has GitHub facts.
+GitHub sends that event only to an App with Administration read, of the repository or of the organization ([GitHub's webhook events](https://docs.github.com/en/webhooks/webhook-events-and-payloads#repository_ruleset)); the Envoy App's manifest (`scripts/github-apps/envoy.json`) asks for both and subscribes to the event.
+Without the event, a changed rule reaches the next decision that the window makes for another reason, and the readiness census reads each candidate's facts again within its 5-minute interval.
+The listener of the release before this one (legion-envoy-v67.4.1) sends that delivery with the kind `policy`, and this build's Dispatch takes it as the same wake, so a ruleset change reaches this build while the two releases run.
+Each `repository_ruleset` delivery records the repository's wake in `merge_window_readiness_policy_fences`, with the ruleset id 9223372036854775807 and the witness `{"action":"deleted","id":9223372036854775807}`; this build reads only the time of that row.
+A release before this one (legion-envoy-v67.4.1) reads each row of that table as a ruleset that GitHub delivered, and reads the row of a wake as a deleted ruleset that no effective rule names, so after a roll back it reads each pull request's facts over that row as it does where no wake was recorded.
+That release also stores a row of its own for each ruleset delivered to it, under the ruleset's id and with the ruleset's rules, and fails each read of the repository where those rules are not the rules GitHub applies now: after a roll back, a rule changed since such a row was stored leaves every pull request of the repository unread.
+So each wake also deletes every other row of the repositories it wakes, in its own transaction.
+In production that covers the row of ruleset 30826390 that the release before recorded at 2026-12-31 01:34:44Z, the table's only row when read at 10:50:55Z.
+
+A rule can change with no wake after it: a delivery can be lost, and a change can come from where no delivery reports it.
+So before you roll back to that release after a ruleset edit, read the time of each window repository's last wake:
+
+```sql
+select recorded_at from merge_window_readiness_policy_fences where repo = '<owner/name>' and ruleset_id = 9223372036854775807;
+```
+
+Where it answers no row, or a time before the edit, no wake has run since the edit: delete every row of that repository, before the roll back.
+
+```sql
+delete from merge_window_readiness_policy_fences where repo = '<owner/name>';
+```
+
+The delete takes every row of the repository, not only a wake's, since that release refuses the row of any ruleset whose rules changed after it stored them.
+If you did not run it before the roll back, and that release logs `a pull request's facts are left unread` with `effective branch rules do not show the delivered policy of ruleset <id>`, run it for the repository in the log line.
+Run it once only: if the error comes back after the delete, do not delete again, and roll forward to a build that has the fix.
 
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
@@ -161,7 +193,7 @@ Earlier workers can still publish their original conclusions until they exit dur
 
 Readiness uses GitHub's `reviewDecision` at the current head: `APPROVED` passes, `REVIEW_REQUIRED` and `CHANGES_REQUESTED` do not, and an explicit null passes only where the effective rule requires no general approval.
 A required `Dispatch verification` counts only from Dispatch's own App (`DISPATCH_APP_ID`, or else the App its key authenticates as), beside any App the effective rule pins; a run from another App or a commit status of that name does not pass it.
-If Dispatch cannot interpret a branch pattern in an active ruleset, it keeps the rules unread rather than assuming the ruleset does not apply.
+GitHub answers which rules apply to the branch, so Dispatch interprets no ruleset's branch pattern itself, and a ruleset in `evaluate` or `disabled` enforcement applies no rule.
 To have priority outside the queue, a pull request must be ready and belong to no issue in Backlog.
 
 A queued entry on the default branch can hold a pull request outside the merge queue and outside its stack that would conflict with it, whatever the entry's rank.

@@ -58,6 +58,11 @@ func seedObservedWindowPulls(t *testing.T, r *WindowReconcile, fake *windowTestG
 		pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 		pulls[number] = pull
 	}
+	base := fake.base
+	if base == "" {
+		base = "base"
+	}
+	seedWindowRepositoryRow(t, t.Context(), r.pool, base, r.clock.Now())
 	prior := fake.direct
 	fake.direct = pulls
 	fake.readinessRepos = map[string]bool{"acme/widgets": true}

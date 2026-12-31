@@ -17,16 +17,16 @@ import (
 
 const windowDeadlockPullRequest = `{"kind":"pr","repo":"acme/widgets","action":"synchronize","number":"7","head_sha":"h2","base_ref":"main","draft":"false"}`
 
-// TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithAPolicyEvent holds a checks
-// event at h1, whose sha misses #7's facts row at h2, at its commit, after it took the
-// repository's event position. A policy event locks that facts row and then waits for
-// the position: the checks event's commit-time lock of the row must not close a cycle.
-func TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithAPolicyEvent(t *testing.T) {
+// TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithARulesetWake holds a checks event
+// at h1, whose sha misses #7's facts row at h2, at its commit, after it took the repository's
+// event position. A ruleset delivery's wake-up (windowRulesetSource) then waits for that
+// position: it locks no facts row, so it waits and records its position after the checks event.
+func TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithARulesetWake(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h2")
-	policy := windowSource{repo: "acme/widgets", p: map[string]string{"kind": "policy", "repo": "acme/widgets", "action": "edited", "ruleset_id": "1"}}
-	raceWindowEventsWithChecksCommit(t, ctx, pool, nil, policy)
+	wake := windowSource{repo: "acme/widgets", p: map[string]string{"kind": "ruleset"}, wakes: []string{"acme/widgets"}}
+	raceWindowEventsWithChecksCommit(t, ctx, pool, nil, wake)
 }
 
 // TestAChecksEventDoesNotDeadlockOverAFactsRowCreatedAfterItsWrites starts a checks

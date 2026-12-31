@@ -114,7 +114,7 @@ func stagingResumeRun(t *testing.T, boundary string) stagingResumeSnapshot {
 	wrapped := &stoppingStagingStore{StagingStore: r.s, stop: gate}
 	builder := stoppingStagingBuilder{StagingBuilder: r.builder, stop: gate}
 	fresh := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: wrapped, StagingGitHub: r.g, Builder: builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
+		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: wrapped, StagingGitHub: r.g, Builder: builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log, Rules: r.b.Rules}
 	}
 	b := fresh()
 	r.evaluate(t, b)
@@ -181,7 +181,7 @@ func TestMergeBotStagingTwoOverlappingPodsStartOneGroup(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
+			b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Rules: r.b.Rules}
 			r.evaluate(t, b)
 			mergebot.StagingStepForTest(t.Context(), b, stagingRepo)
 		})
@@ -252,7 +252,7 @@ func TestMergeBotStagingTwoOverlappingPodsEndOnce(t *testing.T) {
 		}
 	}
 	newPod := func() *mergebot.Bot {
-		b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
+		b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Rules: r.b.Rules}
 		r.evaluate(t, b)
 		return b
 	}
