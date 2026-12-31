@@ -223,12 +223,6 @@ func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *release
 	for {
 		asked, err := r.askOnce(ctx, run, pod, hold)
 		if err == nil {
-			if asked && !r.now().Before(run.bound) {
-				r.atBound(run, pod)
-				r.log.Error("project release: enqueue the ask to the pod's roles; it was written only at the bound, which left its roles no time to answer, so the release leaves the pod",
-					"release", run.id, "sandbox", pod.sandbox.Name, "bound", run.bound.Format(time.RFC3339))
-				return false, errors.New(releaseAskAtBound)
-			}
 			return asked, nil
 		}
 		if ctx.Err() != nil {
