@@ -21,7 +21,10 @@ type BeforeWrite func(ctx context.Context) (committed func(), err error)
 
 // WithBeforeWrite runs check before each storing transaction opened under ctx; a read-only
 // transaction does not run it. A request's change is stored in a transaction of the pool, since
-// nothing checks a statement that the pool commits by itself.
+// nothing checks a statement that the pool commits by itself. A write that takes its turn
+// (Pool.BeginInTurn) runs check once, before it waits: check can ask another service, and a write
+// whose turn is up holds up each later write of its owner. What ends during the wait is for the step
+// of WithBeforeWriteCommit to find.
 // A nil check clears the callback, and the step of WithBeforeWriteCommit, from derived work that
 // has no request.
 func WithBeforeWrite(ctx context.Context, check BeforeWrite) context.Context {
@@ -35,6 +38,15 @@ func WithBeforeWrite(ctx context.Context, check BeforeWrite) context.Context {
 func WithBeforeWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	check := writeCheckOf(ctx)
 	check.commit = chainBeforeCommit(check.commit, step)
+	return context.WithValue(ctx, beforeWriteKey{}, check)
+}
+
+func withWriteChecked(ctx context.Context, committed func()) context.Context {
+	check := writeCheckOf(ctx)
+	if check.begin == nil {
+		return ctx
+	}
+	check.begin = func(context.Context) (func(), error) { return committed, nil }
 	return context.WithValue(ctx, beforeWriteKey{}, check)
 }
 

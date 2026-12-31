@@ -250,12 +250,16 @@ type turnWriter struct {
 	opening   func(ctx context.Context, tx pgx.Tx) error
 	options   pgx.TxOptions
 	step      *stepWait
+	committed func()
 	turn      *turn
 	started   time.Time
 	firstHeld time.Time
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
+	if w.committed, err = beforeWrite(ctx); err != nil {
+		return nil, err
+	}
 	w.started = time.Now()
 	if w.step != nil {
 		w.turn = w.joinStep(ctx)
@@ -391,7 +395,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	if w.load != nil && len(known) == 1 && !inLine {
 		known = nil
 	}
-	opened, err := w.pool.conn.BeginTx(ctx, w.options)
+	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), w.options)
 	if err != nil {
 		return nil, turnLock{}, err
 	}
