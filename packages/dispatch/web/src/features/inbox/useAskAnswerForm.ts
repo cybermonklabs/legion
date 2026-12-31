@@ -280,6 +280,7 @@ export function useAskAnswerForm({
     readonly error: Error;
   } | null>(null);
   const [askChanged, setAskChanged] = useState(false);
+  const [listMissed, setListMissed] = useState(false);
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
@@ -381,7 +382,12 @@ export function useAskAnswerForm({
         }));
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
-      void queryClient.invalidateQueries({ queryKey: inboxKey });
+      const asked = Date.now();
+      setListMissed(false);
+      void queryClient.invalidateQueries({ queryKey: inboxKey }).then(() => {
+        const lists = queryClient.getQueryCache().findAll({ queryKey: inboxKey });
+        if (lists.some(({ state }) => state.errorUpdatedAt >= asked)) setListMissed(true);
+      });
       settlePress(at);
     }
     if (
@@ -774,7 +780,7 @@ export function useAskAnswerForm({
     : holdsDraftQuestionBack
       ? refused.question_back_no_retry
       : null;
-  const askedNow = askChanged ? (threadAsk ?? displayedAsk) : displayedAsk;
+  const askedNow = askChanged && !listMissed ? (threadAsk ?? displayedAsk) : displayedAsk;
   const versionHold =
     heldForVersion(askedNow.approval, versionsRead) ?? heldForVersion(ask.approval, versionsRead);
   const answerRefusal =
