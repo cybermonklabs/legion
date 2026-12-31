@@ -28,10 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -803,7 +805,7 @@ type issueRecordWrite struct {
 
 func issueRecordWrites() []issueRecordWrite {
 	step, retro, drawn, committed, plan := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	holders := []api.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}
+	holders := []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}}
 	return []issueRecordWrite{
 		{
 			name: "a step", refusal: apicode.StepWriter.V1Name(),
@@ -1067,6 +1069,7 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 	private := rig.Issue(t, apitest.PrivateTestProject, "A private step run", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "A public step run", nil)
 	rig.MakePrivate(t)
+	recordSightDaemons(t, rig)
 	path := "/api/v2/issues/" + private
 	apitest.RequireTaken(t, "the full member's token names only the allowed project", rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusNotFound)
 	apitest.RequireTaken(t, "the token naming the private project sees the original issue", rig.Send(t, apitest.NamingToken, http.MethodGet, path, nil), http.StatusOK)
@@ -1179,6 +1182,13 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 	}
 }
 
+func recordSightDaemons(t *testing.T, rig *testserver.PrivateProjectRig) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "each daemon recorded in the project it serves", `
+		insert into session_projects (session_id, project_key) select $1::text || served.key, served.key from unnest($2::text[]) as served(key)
+	`, core.LegionDaemonSessionPrefixForTest, []string{apitest.PrivateTestProject, apitest.BrokerTestProject})
+}
+
 func writeSignedSightStep(t *testing.T, rig *testserver.PrivateProjectRig, project, issue string) apitest.RecordedEvent[model.StepRecordedEventPayload] {
 	t.Helper()
 	id := uuid.NewString()
@@ -1284,6 +1294,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 			private := rig.Issue(t, apitest.PrivateTestProject, "A step whose grant will be revoked", nil)
 			public := rig.Issue(t, apitest.BrokerTestProject, "A public step control", nil)
 			rig.MakePrivate(t)
+			recordSightDaemons(t, rig)
 			by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 			apitest.AccessWrite(t, rig.Database, "grant the second full member access to the private project", func(tx pgx.Tx) error {
 				_, _, err := access.AddPrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, recordRevokedReader, by)
@@ -1385,9 +1396,9 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 				ends := 0
 				for range 64 {
 					arrived := testserver.EventFeedFrame(t, socket, "an event or the end of the revoked reader's view")
-					if ended, over := arrived.(api.LiveEnded); over {
-						if ends++; ended.Reason != api.LiveEndedBehindForTest {
-							t.Fatalf("the revoked reader's view ended as %q, want %q", ended.Reason, api.LiveEndedBehindForTest)
+					if ended, over := arrived.(apiMoveAccess.LiveEnded); over {
+						if ends++; ended.Reason != apiMoveAccess.LiveEndedBehindForTest {
+							t.Fatalf("the revoked reader's view ended as %q, want %q", ended.Reason, apiMoveAccess.LiveEndedBehindForTest)
 						}
 						if start := testserver.SubscribeEventsStart(t, socket, "events", &last); start.ReplayComplete {
 							t.Fatalf("the revoked reader's view began again with %+v, want it told to read again", start)
