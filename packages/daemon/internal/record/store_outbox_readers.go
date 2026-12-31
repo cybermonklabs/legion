@@ -64,9 +64,12 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 	return queued, nil
 }
 
+// outboxDueArgs are the parameters $1 to $7 that outboxClaimable names, then own from $8: the time,
+// the kinds outboxInOrder orders (dispatch_status, supervise, the state lane's kinds, worker_event
+// and attestation_record) and the lifecycle lane's kinds that outboxLaneFree reads.
 func outboxDueArgs(now time.Time, own ...any) []any {
 	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise),
-		lifecycleKindNames, stateKindNames}, own...)
+		lifecycleKindNames, stateKindNames, string(OutboxKindWorkerEvent), string(OutboxKindAttestationRecord)}, own...)
 }
 
 func kindNames(kinds []OutboxKind) []string {

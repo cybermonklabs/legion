@@ -76,6 +76,18 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	if got, ok := On(absBin, "tool"); !ok || got != filepath.Join(absBin, "tool") {
 		t.Errorf("On(%s) = %q, %t, want %s", absBin, got, ok, filepath.Join(absBin, "tool"))
 	}
+	for _, given := range []string{searchPath, "", relBin, absBin} {
+		for _, name := range []string{"tool", "notes", "dir", "sh"} {
+			dir, dirFound := Dir(given, name)
+			path, found := On(given, name)
+			if dirFound != found || (found && filepath.Join(dir, name) != path) || (!found && dir != "") {
+				t.Errorf("Dir(%q, %s) = %q, %t; want the directory of On's %q, %t", given, name, dir, dirFound, path, found)
+			}
+		}
+	}
+	if dir, ok := Dir(searchPath, "tool"); !ok || dir != bin {
+		t.Errorf("Dir(tool) = %q, %t, want %s", dir, ok, bin)
+	}
 }
 
 func TestOnPrefersTheFirstMatchingElement(t *testing.T) {

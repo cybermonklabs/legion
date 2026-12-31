@@ -152,7 +152,10 @@ func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	if dataType != "integer" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, "alter table "+pgx.Identifier{schema, "schema_version"}.Sanitize()+" alter column version type bigint"); err != nil {
+	// The unqualified name resolves to the table schemaVersionSchema found: the first schema of
+	// current_schemas(true), the search path as the server reads it, that holds a schema_version.
+	// So the statement names no schema read back from the catalog.
+	if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
 		return fmt.Errorf("widen schema_version.version to bigint: %w", err)
 	}
 	return nil

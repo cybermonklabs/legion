@@ -965,9 +965,9 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
 		and not (outbox.kind = any($5::text[]) and exists (select 1 from outbox earlier
 			where earlier.project = outbox.project and earlier.kind = any($5::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
-		and not (outbox.kind = ` + sqlText(string(OutboxKindWorkerEvent)) + ` and exists (select 1 from outbox earlier
-			where earlier.project = outbox.project and earlier.kind = ` + sqlText(string(OutboxKindWorkerEvent)) + ` and earlier.issue = outbox.issue and earlier.id < outbox.id))
-		and not (outbox.kind = ` + sqlText(string(OutboxKindAttestationRecord)) + ` and exists (select 1 from outbox attested
+		and not (outbox.kind = $6 and exists (select 1 from outbox earlier
+			where earlier.project = outbox.project and earlier.kind = $6 and earlier.issue = outbox.issue and earlier.id < outbox.id))
+		and not (outbox.kind = $7 and exists (select 1 from outbox attested
 			where attested.project = outbox.project and attested.kind = outbox.kind and attested.issue = outbox.issue
 			and attested.payload->'generation' = outbox.payload->'generation' and attested.payload->>'task' = outbox.payload->>'task'
 			and attested.payload->>'attester' = outbox.payload->>'attester' and attested.payload->'place' = outbox.payload->'place'
@@ -1008,13 +1008,13 @@ func pauseFreeClause(holds []pauseHold) string {
 // has. A plain '…' literal with its quotes doubled does not: with the setting off a backslash
 // escapes, so a backslash before a quote ends the literal early and the rest of s runs as SQL.
 //
-// Each value is an outbox kind or op of this package, and it stays a literal, not a bound
-// parameter. The lifecycle kind list and the pause clause must match the predicates of the
-// partial indexes outbox_project_kind_due and outbox_pause_due, which a parameter cannot prove in
-// the generic plans these statements reuse. And outboxInOrder and the pause clause are parts of
-// statements whose parameters are numbered differently (outboxDueArgs gives the due, claim and
-// held statements $1 to $5, and the pause statements take $1 to $3), so a parameter of a part
-// would renumber the parameters of each statement it is in.
+// Each value is an outbox kind or op of this package. The pause clause and the lifecycle kind list
+// write them as literals, not bound parameters, because the statements they are in must use the
+// partial indexes outbox_pause_due and outbox_project_kind_due: the planner uses a partial index
+// only where it can prove that the statement's WHERE clause implies the index's predicate, and in
+// a generic plan a parameter has no value to prove it with
+// (TestThePartialOutboxIndexesServeTheirKindsOnlyAsLiterals plans both forms). Every other kind
+// these statements name is a bound parameter (outboxDueArgs).
 func sqlText(s string) string { return supervise.SQLLiteral(s) }
 
 var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree
@@ -1037,27 +1037,27 @@ var lifecycleKindInList = builtSQL(func() string {
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 
-var dueRowsWhere builtSQL = ` where outbox.project = $6
-		and (cardinality($7::text[]) = 0 or outbox.kind = any($7::text[]))
+var dueRowsWhere builtSQL = ` where outbox.project = $8
+		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
 		and ` + outboxClaimable
 
 var dueRowsSQL = `select ` + outboxColumns + ` from outbox` + dueRowsWhere + ` order by next_at, id`
 
 var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
-		(select * from outbox where issue = $8::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
+		(select * from outbox where issue = $10::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
 
 var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from outbox head
 		where head.issue = $3::text and head.kind = any($5::text[]) and head.state_seq is not null
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8
-		where outbox.id = $6 and ` + outboxClaimable + `
+var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
+		where outbox.id = $8 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
 			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
-		from outbox where outbox.project = $6 and ($7::text = '' or outbox.issue = $7::text)
+		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
 		and outbox.kind in ` + lifecycleKindInList + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`

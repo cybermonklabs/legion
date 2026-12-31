@@ -9,14 +9,26 @@ import (
 	"syscall"
 )
 
+// On is the path of the executable regular file name in the first absolute directory of
+// searchPath that holds one.
 func On(searchPath, name string) (string, bool) {
+	dir, ok := Dir(searchPath, name)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(dir, name), true
+}
+
+// Dir is the directory where On finds name. A check that only reports whether a name is on a PATH
+// takes Dir, not On, so that a name it only checks, such as psql in the image's toolchain check,
+// never becomes a path that code could run.
+func Dir(searchPath, name string) (string, bool) {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
-		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-			return candidate, true
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return dir, true
 		}
 	}
 	return "", false
