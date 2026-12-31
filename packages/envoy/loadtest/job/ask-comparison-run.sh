@@ -342,10 +342,14 @@ measure_block() {
   start_dispatch_within "$start_seconds" "$settings" "$dir/$name.log"
   say "$part: block $name, $creates questions at $part_rate a minute"
   sample_waits "$dir/$name.waits"
+  sql_dispatch -c 'alter system set log_min_duration_statement = 0' -c 'alter system set log_parameter_max_length = 0' \
+    -c 'select pg_reload_conf()' >/dev/null || fail 'could not log every statement'
   stack loadgen ask-comparison block -side "$side" -build "$commit" -pair "$pair" -creates "$creates" -of "$of" -rate "$part_rate" \
     -url "http://127.0.0.1:$(jq -er .ports.dispatch "$LOADTEST_ROOT/stack.json")" -pg-file "$work/pg-url" -token-file "$work/token" \
     -log "$dir/$name.log" -embedder "$embedder" -model-url "http://$model_address" -out "$dir/$name.json" >"$dir/$name.txt" 2>&1 || status=$?
   stop_sampling
+  sql_dispatch -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_parameter_max_length' \
+    -c 'select pg_reload_conf()' >/dev/null || fail 'could not end the log of every statement'
   logged stack stop dispatch
   gzip -f -- "$dir/$name.log" "$dir/$name.waits"
   where=$run_url/$part/$name
