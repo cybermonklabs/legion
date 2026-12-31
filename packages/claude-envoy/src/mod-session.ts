@@ -338,6 +338,20 @@ export function modSession(options: ModSessionOptions): ModSession {
     return token
   }
 
+  const saveRow = async (row: RowAttribution, uuid: string): Promise<ModRowAttributionAnswer> => {
+    if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
+    row.uuid = uuid
+    row.saving ??= row.save(uuid)
+    try {
+      await row.saving
+    } catch (error) {
+      delete row.saving
+      warn(`could not save which message a person's row carries — ${messageFor(error)}`)
+      return { saved: false }
+    }
+    return { saved: true }
+  }
+
   const open = new Set<OpenMessage>()
   const endedRows = new Map<string, "taken" | "let go">()
 
@@ -523,36 +537,28 @@ export function modSession(options: ModSessionOptions): ModSession {
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
       if (row === undefined) return { saved: false }
-      if (arrived.phase === "before-write") {
-        if (row.saveAttempt === undefined) return { saved: false }
-        if (row.uuid !== undefined) {
-          delete row.uuid
-          delete row.attempting
-          delete row.saving
-        }
-        try {
-          await row.mayWrite?.()
+      if (arrived.phase === "after-write") return await saveRow(row, arrived.uuid)
+      try {
+        await row.mayWrite?.()
+        if (arrived.phase === "before-write") {
+          if (row.saveAttempt === undefined) return { saved: false }
+          if (row.uuid !== undefined) {
+            delete row.uuid
+            delete row.attempting
+            delete row.saving
+          }
           row.attempting ??= row.saveAttempt()
           await row.attempting
-        } catch (error) {
-          row.ended(error)
-          warn(`a person's message is not written — ${messageFor(error)}`)
-          return { saved: false, ended: true }
+          return { saved: true }
         }
-        return { saved: true }
-      }
-      const { uuid } = arrived
-      if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
-      row.uuid = uuid
-      row.saving ??= row.save(uuid)
-      try {
-        await row.saving
+        const answer = await saveRow(row, arrived.uuid)
+        await row.mayWrite?.()
+        return answer
       } catch (error) {
-        delete row.saving
-        warn(`could not save which message a person's row carries — ${messageFor(error)}`)
-        return { saved: false }
+        row.ended(error)
+        warn(`a message is not written — ${messageFor(error)}`)
+        return { saved: false, ended: true }
       }
-      return { saved: true }
     },
     async recordedRow(eventId) {
       return (await link.request("session.recorded", { eventId })).uuid

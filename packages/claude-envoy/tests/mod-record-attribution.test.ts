@@ -305,44 +305,99 @@ test.each([
   expect(warned).toEqual(save === "fails" ? [expect.stringContaining("no space left")] : [])
 })
 
+async function handedOver(
+  kind: "card" | "person's message",
+  attribute: () => Promise<void> = async () => undefined,
+) {
+  const sent = Promise.withResolvers<string | undefined>()
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, args) {
+        sent.resolve((args as ModCallArguments["session.message"]).attributionToken)
+        return { as: "row", uuid: "held-1", waits: true } as never
+      },
+    },
+    warn: () => undefined,
+  })
+  let isStopped = false
+  const input = {
+    content: [],
+    mayWrite: async () => {
+      if (isStopped) throw new Error("a Stop ended this message")
+    },
+    text: cardOf("mark"),
+  }
+  const { end } =
+    kind === "card"
+      ? await session.show(input)
+      : await session.deliver({
+          ...input,
+          attribute,
+          messageId: "message-1",
+          saveAttempt: async () => undefined,
+        })
+  const token = await sent.promise
+  if (token === undefined) throw new Error("the message went out without its token")
+  return {
+    end,
+    session,
+    stop: () => {
+      isStopped = true
+    },
+    token,
+  }
+}
+
+const promptOf = (token: string) =>
+  ({ token, uuid: "row-1", door: "prompt", submitted: true, phase: "before-next" }) as const
+
+const REFUSED = { saved: false, ended: true }
+
 test.each(["card", "person's message"] as const)(
   "a %s whose append was refused is not written again once a Stop has ended it",
   async (kind) => {
-    const sent = Promise.withResolvers<string | undefined>()
-    const session = modSession({
-      link: {
-        connected: () => true,
-        async request(_call, args) {
-          sent.resolve((args as ModCallArguments["session.message"]).attributionToken)
-          return { as: "row", uuid: "held-1", waits: true } as never
-        },
-      },
-      warn: () => undefined,
-    })
-    let isStopped = false
-    const saves = async (): Promise<void> => undefined
-    const input = {
-      content: [],
-      mayWrite: async () => {
-        if (isStopped) throw new Error("a Stop ended this message")
-      },
-      text: cardOf("mark"),
-    }
-    const { end } =
-      kind === "card"
-        ? await session.show(input)
-        : await session.deliver({
-            ...input,
-            attribute: saves,
-            messageId: "message-1",
-            saveAttempt: saves,
-          })
-    const token = await sent.promise
-    if (token === undefined) throw new Error("the message went out without its token")
+    const { end, session, stop, token } = await handedOver(kind)
     const ask = noteOf(token)["before-write"]
     expect(await session.attributeRow(ask)).toEqual({ saved: true })
-    isStopped = true
-    expect(await session.attributeRow(ask)).toEqual({ saved: false, ended: true })
+    stop()
+    expect(await session.attributeRow(ask)).toEqual(REFUSED)
     await expect(end).rejects.toThrow("a Stop ended this message")
+  },
+)
+
+test.each(["card", "person's message"] as const)(
+  "a %s that Claude Code lets in after its Stop gets no line, also where its row was saved before",
+  async (kind) => {
+    const late = await handedOver(kind)
+    late.stop()
+    expect(await late.session.attributeRow(promptOf(late.token))).toEqual(REFUSED)
+    await expect(late.end).rejects.toThrow("a Stop ended this message")
+
+    const again = await handedOver(kind)
+    expect(await again.session.attributeRow(promptOf(again.token))).toEqual({ saved: true })
+    again.stop()
+    expect(await again.session.attributeRow(promptOf(again.token))).toEqual(REFUSED)
+  },
+)
+
+test("a prompt whose Stop ends while its row is being saved gets no line", async () => {
+  const release = Promise.withResolvers<void>()
+  const late = await handedOver("person's message", () => release.promise)
+  const answer = late.session.attributeRow(promptOf(late.token))
+  await settled()
+  late.stop()
+  release.resolve()
+  expect(await answer).toEqual(REFUSED)
+})
+
+test.each(["card", "person's message"] as const)(
+  "the line of a %s that stands before its Stop keeps its row",
+  async (kind) => {
+    const { session, stop, token } = await handedOver(kind)
+    const { "after-write": written, "before-write": ask } = noteOf(token)
+    expect(await session.attributeRow(ask)).toEqual({ saved: true })
+    stop()
+    expect(await session.attributeRow(written)).toEqual({ saved: true })
   },
 )

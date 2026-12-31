@@ -370,6 +370,10 @@ export function createRecordedUserTurns<Effort>(
             let named: string | undefined
             const unsaved = Promise.withResolvers<never>()
             unsaved.promise.catch(() => undefined)
+            let isStopped = false
+            void stopped.then(() => {
+              isStopped = true
+            })
             if (options.inbox !== undefined) {
               await runtime.attribute(identity, uuid, said)
             } else if (losesRow && !isHeld) await runtime.attempt(identity, said)
@@ -394,6 +398,10 @@ export function createRecordedUserTurns<Effort>(
                 return "taken"
               }
               let attempted = false
+              const mayWrite = async (): Promise<void> => {
+                checked()
+                if (isStopped) throw new Error("a Stop ended this message")
+              }
               try {
                 const delivered = await mod.deliver({
                   text: said,
@@ -401,12 +409,15 @@ export function createRecordedUserTurns<Effort>(
                   attempt: delivery.attempt,
                   content: blocks,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
+                  mayWrite,
                   saveAttempt: async () => {
                     attempted = false
                     try {
+                      await mayWrite()
                       inTime()
                       await runtime.attempt(identity, said)
                       attempted = true
+                      await mayWrite()
                       inTime()
                     } catch (error) {
                       if (attempted) await runtime.attemptRefused(identity)
@@ -440,6 +451,10 @@ export function createRecordedUserTurns<Effort>(
                   return "refused"
                 }
                 if (error instanceof StartupDeferral) throw error
+                if (isStopped) {
+                  admit()
+                  return "taken"
+                }
                 if (!attempted) throw error
                 if (error instanceof NoteRefused) {
                   await runtime.attemptRefused(identity)

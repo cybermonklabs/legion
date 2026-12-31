@@ -451,7 +451,28 @@ test("a person's message and a Stop do not wait for a card's prompt that is stil
   expect(arm("typed at the terminal")).toBe(true)
 })
 
-test("a prompt that Claude Code drops only after the Stop's deadline gets its row", async () => {
+test("a prompt that Claude Code drops only after the Stop's deadline gets no row once its record has ended", async () => {
+  let isEnded = false
+  const { appends, arm, frame, pass, submits, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    async () => (isEnded ? { saved: false, ended: true } : { saved: true }),
+  )
+  writer.turnStarted("turn")
+  await frame("evt-1", "m1", "Not that file.")
+  arm("turn")
+  const stop = writer.turnEnded("turn", "aborted")
+  await pass()
+  expect(await stop).toEqual({ token: "turn", withdrawn: [] })
+
+  isEnded = true
+  submits[0]?.answer({ drop: DROPPED })
+  await settled()
+  await writer.promptEnters()
+  expect(appends).toEqual([])
+  expect(writer.unread()).toEqual([])
+})
+
+test("a prompt without a record that Claude Code drops only after the Stop's deadline gets its row", async () => {
   const { appends, arm, pass, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   writer.turnStarted("turn")
   await person("m1", "Not that file.")
