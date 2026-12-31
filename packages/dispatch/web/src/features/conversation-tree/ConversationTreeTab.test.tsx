@@ -839,6 +839,28 @@ const menuActs = () =>
     each.getAttribute("data-tree-menu-act")
   );
 
+test("Escape in the dialog that declines an open question closes that dialog at once, and the question keeps its answer field", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  await withTree(given, async ({ row, user }) => {
+    const question = () => row(`ask/${IDS.q2}`);
+    const dialog = () => screen.queryByRole("dialog", { name: "Decline to answer" });
+    await waitFor(() => expect(question().querySelector("[data-ask-menu-button]")).not.toBeNull());
+    await user.click(
+      question().querySelector<HTMLElement>("[data-ask-menu-button]") as HTMLElement
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await waitFor(() =>
+      expect(dialog()?.querySelector("textarea")).toBe(
+        document.activeElement as HTMLTextAreaElement
+      )
+    );
+    await user.keyboard("Not ours.{Escape}");
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(question().querySelector("[data-ask-answer]")).not.toBeNull();
+  });
+});
+
 test("the row's menu stands in the page itself, where the pane that holds the outline cannot cut it off", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
