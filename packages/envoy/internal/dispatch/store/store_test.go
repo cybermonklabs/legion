@@ -1705,7 +1705,7 @@ func RunTestsForTest(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
+	pgmigratetest.PanicOnZeroDeadlineCuts(testwait.MainGiveUpAt())
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
 		return 1
 	}

@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -3772,9 +3771,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil && !passing
 	})
 	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
-		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
-	}
+	commitUnownedEvent(testwait.Context(t), t, pair.database)
 	nextA := storetest.WaitForSessionBehind(t, pair.database, next, pairApplicationA, suggestionOutcomeCursorLock)
 	nextB := storetest.WaitForSessionBehind(t, pair.database, next, pairApplicationB, suggestionOutcomeCursorLock)
 	storetest.WaitForEachQueuedBehind(t, next, nextA, nextB)

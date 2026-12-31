@@ -809,6 +809,7 @@ An item edited again after a batch read its text pairs with a later batch, thoug
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
 
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
+The loops that read the queue listen for neither: the process's own read finds the row and wakes them (`events.LogWaker`).
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
 

@@ -864,7 +864,7 @@ func backfillScopes(ctx context.Context, database *store.Store) ([]KindBackfill,
 }
 
 // writeScopeBatch fills one batch's scopes in one transaction. A block node is written under the
-// revision fence (refs.IndexBlocks), so the fill of a block's node takes the fence of each
+// revision fence (refs.PlanBlocks), so the fill of a block's node takes the fence of each
 // document it fills first, as every other writer of a block's node does (lockBlockDocuments); a
 // comment's node is written under no fence, and its fill takes the node rows alone.
 func writeScopeBatch(ctx context.Context, database *store.Store, kind string, scopes []graphstore.Scope) (int64, error) {
