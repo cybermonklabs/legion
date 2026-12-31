@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var clockTimes = regexp.MustCompile(`"(from|to|computed_at|made_at)":"[^"]*"`)
@@ -180,6 +183,73 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	for target, body := range read(bob) {
 		if strings.HasSuffix(target, "/settings/delivery") && !strings.Contains(body, `"last_error":null`) {
 			t.Errorf("GET %s answers bob an error where there is none: %s", target, body)
+		}
+	}
+}
+
+// TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent: an agent that works
+// for VAULT was the last to change the delivery settings. Alice, whom VAULT's list names, reads the title,
+// the folder, the machine and the terminal of its session there, before and after VAULT is private. Once it
+// is, bob, whom the list does not name, and an agent of alice's whose token names HUB alone read the same
+// settings without any of the four. While VAULT is public all read the same.
+func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent(t *testing.T) {
+	t.Parallel()
+	const agentToken, writer = "a-token-of-alices-agent", "ses_0123456789ab"
+	origin := model.ActorOrigin{SessionTitle: "Okapi notes", Cwd: "/srv/numbat", Machine: "civet-box", Tmux: "genet-pane"}
+	words := []string{origin.SessionTitle, origin.Cwd, origin.Machine, origin.Tmux}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	apitest.SeedHubSettings(t, rig.Database)
+	apitest.SeedPeople(t, rig.Database, "alice", "bob")
+	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
+	caller := testserver.NewBrokerCaller(t)
+	scoped := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	scoped.Projects = []string{"HUB"}
+	rig.Broker.Says(agentToken, scoped)
+	apitest.SeedExec(t, rig.Database, "the project that the writing session works for", `insert into session_projects (session_id, project_key) values ($1, 'VAULT')`, writer)
+	apitest.SeedExec(t, rig.Database, "the mark that every session's projects are recorded", `insert into session_projects_filled default values on conflict do nothing`)
+	settings, err := delivery.GetSettings(t.Context(), rig.Database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := delivery.PutSettings(t.Context(), rig.Database.Pool, settings,
+		model.Actor{Kind: "session", ID: writer, Origin: &origin}); err != nil {
+		t.Fatalf("change the delivery settings as VAULT's agent: %v", err)
+	}
+
+	read := func(request *http.Request) string {
+		t.Helper()
+		response := rig.Serve(request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", request.URL, response.Code, response.Body)
+		}
+		return response.Body.String()
+	}
+	for _, visibility := range []string{"public", "private", "public"} {
+		apitest.SeedExec(t, rig.Database, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
+		for _, target := range []string{"/api/v1/settings/delivery", "/api/v2/settings/delivery"} {
+			member := read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice"))
+			for _, word := range words {
+				if !strings.Contains(member, word) {
+					t.Errorf("GET %s with VAULT %s shows alice no %q of the agent that changed the settings: %s", target, visibility, word, member)
+				}
+			}
+			for name, outside := range map[string]string{
+				"bob":           read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")),
+				"alice's agent": read(caller.Presenting(t, http.MethodGet, target, agentToken, nil)),
+			} {
+				if visibility == "public" {
+					if outside != member {
+						t.Errorf("GET %s with VAULT public answers %s\n%s\nand alice\n%s", target, name, outside, member)
+					}
+					continue
+				}
+				if fields := apitest.LeakedFields(outside, append(slices.Clone(words), "VAULT"), apitest.SightCall{}); len(fields) > 0 {
+					t.Errorf("GET %s shows %s the origin or project of VAULT's agent in %s", target, name, strings.Join(fields, ", "))
+				}
+				if !strings.Contains(outside, `"deploy_repo":"acme/widgets"`) || !strings.Contains(outside, writer) {
+					t.Errorf("GET %s no longer answers %s the settings and who changed them: %s", target, name, outside)
+				}
+			}
 		}
 	}
 }
