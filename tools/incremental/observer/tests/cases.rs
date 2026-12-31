@@ -343,6 +343,71 @@ fn cases() -> Vec<Case> {
             .setup(old())
             .change(new()),
         odd("a path below /proc/self/cwd", &["read", "/proc/self/cwd/a"], changed("file a")).setup(old()).change(new()),
+        odd(
+            "its own directory, by the root and then the directory",
+            &["read", "/proc/self/root/proc/self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, by the root, twice",
+            &["read", "/proc/self/root/proc/self/root/proc/self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, from another directory of /proc",
+            &["read", "/proc/sys/../self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, from the descriptors of a process",
+            &["read", "/proc/self/fd/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd("its own directory, from /dev/fd", &["read", "/dev/fd/../cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd(
+            "its own directory, from the threads of a process",
+            &["read", "/proc/self/task/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd("its own directory, from the process itself", &["read", "/proc/self/../self/cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd("its own directory, from its thread", &["read", "/proc/thread-self/../../cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd(
+            "its own directory, by the root and then /dev/fd",
+            &["read", "/proc/self/root/dev/fd/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        case(
+            "standard input, by the root",
+            &["/bin/sh", "-c", "exec <{d}/a; read x </proc/self/root/dev/stdin; echo $x"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        case(
+            "a descriptor, by the root",
+            &["/bin/sh", "-c", "exec 7<{d}/a; read x </proc/self/root/dev/fd/7; echo $x"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
         case("a path below /dev/fd", &["/bin/sh", "-c", "exec 7<{d}/a; read x </dev/fd/7; echo $x"], changed("file a"))
             .setup(old())
             .change(new()),

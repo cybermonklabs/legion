@@ -10,6 +10,7 @@ use crate::own::split;
 use crate::{Ask, Got, mem};
 use libc::*;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io::Read;
@@ -352,11 +353,13 @@ fn open_by(path: &[u8], flags: c_int, resolve: u64) -> Result<File, i32> {
 /// there, and miss the link.
 fn leads_through_proc(path: &[u8], follows: bool, said: Result<(), i32>) -> bool {
     let is_plain = |dir: File| {
-        let mut there: stat64 = unsafe { std::mem::zeroed() };
-        unsafe { fstat64(dir.as_raw_fd(), &raw mut there) == 0 && !is_in_proc(&there) }
+        let mut on: statfs = unsafe { std::mem::zeroed() };
+        unsafe { fstatfs(dir.as_raw_fd(), &raw mut on) == 0 && on.f_type as i64 != PROC }
     };
     match said {
         Ok(()) => false,
+        // No circle of links, since it leads somewhere once such a link counts.
+        Err(ELOOP) if stat(path, follows).err() != Some(ELOOP) => true,
         // Most looks that fail do so in a directory that is there. No link leads on from there.
         Err(ENOENT) if stat(path, false).is_err() && open_plainly(split(path).0, O_DIRECTORY).is_ok_and(is_plain) => {
             false
@@ -365,13 +368,49 @@ fn leads_through_proc(path: &[u8], follows: bool, said: Result<(), i32>) -> bool
     }
 }
 
-fn is_in_proc(there: &stat64) -> bool {
-    static PROC: std::sync::LazyLock<Option<u64>> =
-        std::sync::LazyLock::new(|| stat(b"/proc", true).ok().map(|there| there.st_dev));
-    *PROC == Some(there.st_dev)
+const PROC: i64 = 0x9fa0;
+
+/// Whether this directory is `/proc`, by whatever name: it can be mounted at more than one place.
+pub fn is_proc(dir: &[u8]) -> bool {
+    let is_it = |dir: File| {
+        let (mut there, mut on): (stat64, statfs) = unsafe { std::mem::zeroed() };
+        let is_told = unsafe { fstat64(dir.as_raw_fd(), &raw mut there) | fstatfs(dir.as_raw_fd(), &raw mut on) } == 0;
+        is_told && there.st_ino == 1 && on.f_type as i64 == PROC
+    };
+    dir == b"/proc" || open_by(dir, O_NOFOLLOW | O_DIRECTORY, 0).is_ok_and(is_it)
 }
 
-/// Where a path comes to `/proc`, by its names and by the links on its way: the rest of it, from `/proc` on.
+/// A path in `/proc` with no `..` before the first link that leads out of there (`cwd`, `root`, `exe`, a descriptor, a mapped file). Up to
+/// that all is a directory of the kernel's own, or a link into the directory of the process that asks, so the names alone say the way.
+pub fn straight_in_proc(path: &[u8]) -> Cow<'_, [u8]> {
+    let Some(names) = path.strip_prefix(b"/proc/") else { return Cow::Borrowed(path) };
+    if !names.split(|byte| *byte == b'/').any(|name| name == b"..") {
+        return Cow::Borrowed(path);
+    }
+    let (mut at, mut names): (Vec<&[u8]>, _) = (Vec::new(), names.split(|byte| *byte == b'/'));
+    let leads_out = |at: &[&[u8]]| {
+        let of_it = at.get(1..).unwrap_or_default();
+        let of_it = if let [b"task", _, of_the_thread @ ..] = of_it { of_the_thread } else { of_it };
+        matches!(of_it, [b"cwd" | b"root" | b"exe"] | [b"fd" | b"map_files", _])
+    };
+    while !leads_out(&at) {
+        match names.next() {
+            None => break,
+            Some(b"" | b".") => {}
+            Some(b"..") if at.is_empty() => {
+                return Cow::Owned(names.fold(Vec::new(), |way, name| [&way[..], name].join(&b'/')));
+            }
+            Some(b"..") => _ = at.pop(),
+            Some(b"thread-self") if at.is_empty() => at.extend([&b"self"[..], b"task", b"self"]),
+            Some(name @ (b"net" | b"mounts")) if at.is_empty() => at.extend([b"self", name]),
+            Some(name) => at.push(name),
+        }
+    }
+    Cow::Owned(at.into_iter().chain(names).fold(b"/proc".to_vec(), |way, name| [&way[..], name].join(&b'/')))
+}
+
+/// Where a path comes to `/proc`, by its names and by the links on its way: the rest of it, from `/proc` on, also where that is mounted
+/// at another place.
 pub fn way_into_proc(path: &[u8], follows: bool) -> Option<Vec<u8>> {
     let names = |path: &[u8]| -> Vec<Vec<u8>> {
         path.split(|byte| *byte == b'/').rev().filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
@@ -389,8 +428,8 @@ pub fn way_into_proc(path: &[u8], follows: bool) -> Option<Vec<u8>> {
         let dir = at.len();
         at.push(b'/');
         at.extend_from_slice(&name);
-        if at == b"/proc" {
-            return Some(rest.iter().rev().fold(at, |way, name| [&way[..], name].join(&b'/')));
+        if is_proc(&at) {
+            return Some(rest.iter().rev().fold(b"/proc".to_vec(), |way, name| [&way[..], name].join(&b'/')));
         }
         if rest.is_empty() && !follows {
             return None;
@@ -851,6 +890,28 @@ pub(crate) mod tests {
     thread_local! {
         /// The error with which the kernel tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn a_way_in_proc_is_straight_up_to_what_leads_out_of_it() {
+        for (path, way) in [
+            ("/proc/self/cwd/../a", "/proc/self/cwd/../a"),
+            ("/proc/sys/../self/cwd/a", "/proc/self/cwd/a"),
+            ("/proc/sys/../self/cwd/../a", "/proc/self/cwd/../a"),
+            ("/proc/self/fd/../cwd/a", "/proc/self/cwd/a"),
+            ("/proc/self/fd/7/../a", "/proc/self/fd/7/../a"),
+            ("/proc/self/task/../cwd/..", "/proc/self/cwd/.."),
+            ("/proc/self/task/7/fd/../cwd/a", "/proc/self/task/7/cwd/a"),
+            ("/proc/thread-self/../../cwd/a", "/proc/self/cwd/a"),
+            ("/proc/net/../cwd/a", "/proc/self/cwd/a"),
+            ("/proc/self/../7/root/../a", "/proc/7/root/../a"),
+            ("/proc/self/../../a/../b", "/a/../b"),
+            ("/proc/../../a", "/../a"),
+            ("/proc/self/..", "/proc"),
+            ("/a/../proc/self/cwd/a", "/a/../proc/self/cwd/a"),
+        ] {
+            assert_eq!(OsStr::from_bytes(&straight_in_proc(path.as_bytes())), way, "{path}");
+        }
     }
 
     #[test]

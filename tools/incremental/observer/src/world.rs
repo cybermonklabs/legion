@@ -1785,6 +1785,13 @@ impl World {
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
+        // Below `/dev/fd` is what is below `/proc/self/fd`, also behind a `..`.
+        if let Some(rest) = path.strip_prefix(b"/dev/fd/").filter(|rest| rest.starts_with(b"..")) {
+            return self.own_view(tid, &[b"/proc/self/fd/", rest].concat());
+        }
+        if let Cow::Owned(straight) = answer::straight_in_proc(path) {
+            return self.own_view(tid, &straight);
+        }
         if let Some(fact) = answer::of_the_moment(path) {
             if let Some(fact) = fact {
                 self.host(tid, fact);
@@ -1871,7 +1878,9 @@ impl World {
         if !to.starts_with(b"/") {
             return None; // a pipe, a socket: how it came to be was seen
         }
-        self.opened(tid, &to, names.next().unwrap_or_default())
+        let to = self.opened(tid, &to, names.next().unwrap_or_default())?;
+        // From the root of a process it can go to its directory, and so on. Each time less of the path is left.
+        if to.starts_with(b"/proc/") || to.starts_with(b"/dev/") { self.own_view(tid, &to) } else { Some(to) }
     }
 
     /// A path from a directory that a process is in or has open, by the name that the kernel has for that now. It is the one
@@ -3466,10 +3475,11 @@ fn is_by_way_of_proc(path: &[u8], there: &There, follows: bool) -> bool {
         return true;
     }
     let Ok(found) = there else { return false };
-    let me = format!("/proc/{}/", std::process::id());
+    let me = format!("/{}/", std::process::id());
     let about_me = |real: Vec<u8>| {
-        let what = real.strip_prefix(me.as_bytes())?;
-        Some(![&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&what))
+        let at = real.windows(me.len()).position(|names| names == me.as_bytes())?;
+        let what = &real[at + me.len()..];
+        Some(answer::is_proc(&real[..at]) && ![&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&what))
     };
     let real = || {
         let (dir, name) = split(path);
