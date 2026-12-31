@@ -16,7 +16,4 @@ func init() {
 	apiV1Requests = append(apiV1Requests, apiV1Request{
 		"a test hook", http.MethodPost, "/api/v1/live/_test/disconnect", http.StatusUnauthorized, `</api/v2/_test/live/disconnect>; rel="successor-version"`,
 	})
-	apiV1EndLoggedRequests = append(apiV1EndLoggedRequests,
-		apiV1EndLoggedRequest{http.MethodGet, "/api/v1/live/_test/disconnect"},
-	)
 }

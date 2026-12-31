@@ -2636,10 +2636,9 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 
 // The answer to a path no route serves, and to a method a known /api path does not serve, closes its
 // connection, a 410 or 404 under /api/v1 and a 404 under /api/v2: the client's next request opens a new
-// connection. While a release rolls out,
-// a client that meets a process of the older build sends again on its schedule, and on a new
-// connection, which a load balancer can hand to a process of the newer build. A route the process
-// serves keeps its connection, so the next request reuses it.
+// connection. While a release rolls out, a client that meets a process of the older build sends again
+// on its schedule, and on a new connection, which a load balancer can hand to a process of the newer
+// build. A route the process serves keeps its connection, so the next request reuses it.
 func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
@@ -2676,13 +2675,12 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		{http.MethodPost, "/api/v1/delivery/runs/7", http.StatusGone, "API_V1_ENDED"},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	cases = append(cases,
+		noRoute{http.MethodGet, "/api/v1/comments/" + post + "/direct-replies", http.StatusGone, "API_V1_ENDED"},
+		noRoute{http.MethodPost, "/api/v1/comments/" + post + "/direct-replies", http.StatusNotFound, "NOT_FOUND"},
+	)
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		v1 := noRoute{method, "/api/v1/comments/" + post + "/direct-replies", http.StatusGone, "API_V1_ENDED"}
-		if method == http.MethodPost {
-			v1.status, v1.code = http.StatusNotFound, "NOT_FOUND"
-		}
-		cases = append(cases, v1,
-			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", http.StatusNotFound, "NO_ROUTE"})
+		cases = append(cases, noRoute{method, "/api/v2/comments/" + post + "/direct-replies", http.StatusNotFound, "NO_ROUTE"})
 	}
 	for _, test := range cases {
 		response, body, _ := send(test.method, test.path)

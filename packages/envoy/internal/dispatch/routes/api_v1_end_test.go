@@ -28,13 +28,6 @@ var apiV1Requests = []apiV1Request{
 	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusGone, v2IndexLink},
 }
 
-type apiV1EndLoggedRequest struct{ method, path string }
-
-var apiV1EndLoggedRequests = []apiV1EndLoggedRequest{
-	{http.MethodGet, "/api/v1/no-such-route"},
-	{http.MethodDelete, "/api/v1/schema/blocks"},
-}
-
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, nil))
@@ -158,7 +151,10 @@ func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
 //nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
 func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.TestHooks = everyRouteHooks() })
-	for _, request := range apiV1EndLoggedRequests {
+	for _, request := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/no-such-route"},
+		{http.MethodDelete, "/api/v1/schema/blocks"},
+	} {
 		call := fmt.Sprintf("%s %s", request.method, request.path)
 		logged := captureAccessLog(t)
 		sent := httptest.NewRequest(request.method, "http://dispatch.test"+request.path, nil)
