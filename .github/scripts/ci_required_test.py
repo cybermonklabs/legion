@@ -1962,27 +1962,54 @@ sh_test rule //pkg/new:moved
         self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS))
         self.assertNotIn('Omitted from required check', stderr)
 
+    def test_a_change_that_only_lists_another_test_still_runs_it(self):
+        labels, stderr = self.select_in_workflow(edit_migration=False, head_failures=('//:unit',),
+                                                 test_rows='sh_test rule //:unit\n')
+        self.assert_runs(labels, ('//:unit', *self.MIGRATION_CHECKS))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_a_change_that_also_removes_a_listed_check_keeps_the_bases_list(self):
+        old, new = self.MIGRATION_CHECKS
+        labels, stderr = self.select_in_workflow(edit_migration=False, base_failures=(old,),
+                                                 head_selector=selector_text('//scripts:known_failure', new,
+                                                                             always_required=True))
+        self.assert_runs(labels, (new,), skips=(old,))
+        self.assertIn(f'Omitted from required check (fails on main): {old}\n', stderr)
+        self.assertNotIn('this change only adds', stderr)
+
     def test_a_changed_list_that_the_selector_cannot_read_stops_the_selection(self):
-        selector, count = re.subn(r"(?m)^KNOWN_FAILURES = \{\n(?:    '//.*',\n)*}\n",
-                                  "KNOWN_FAILURES = set(['//docs/site:build'])\n", SCRIPT.read_text())
-        self.assertEqual(1, count)
+        selector = assigned(selector_text('//scripts:known_failure', always_required=True), 'KNOWN_FAILURES',
+                            "set(['//scripts:known_failure', '//docs/site:build'])")
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector)
+        self.assertIsNone(labels)
+        self.assertIn('KNOWN_FAILURES', stderr)
+
+    def test_a_changed_list_with_values_stops_the_selection(self):
+        selector = assigned(selector_text('//scripts:known_failure', always_required=True), 'KNOWN_FAILURES',
+                            "{'//scripts:known_failure': 'fails', '//docs/site:build': 'fails on main'}")
         labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
                                                  head_selector=selector)
         self.assertIsNone(labels)
         self.assertIn('KNOWN_FAILURES', stderr)
 
     def test_a_selector_change_beyond_known_failures_needs_no_literal_list(self):
-        selector, count = re.subn(r"(?m)^KNOWN_FAILURES = \{\n(?:    '//.*',\n)*}\n",
-                                  "KNOWN_FAILURES = frozenset({'//docs/site:build'})\n", SCRIPT.read_text())
-        self.assertEqual(1, count)
+        selector = assigned(selector_text('//scripts:known_failure', always_required=True), 'KNOWN_FAILURES',
+                            "frozenset({'//scripts:known_failure', '//docs/site:build'})")
         labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
                                                  head_selector=selector + 'BEYOND_KNOWN_FAILURES = True\n')
         self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS))
         self.assertNotIn('Omitted from required check', stderr)
 
     def test_the_selectors_own_known_failures_stay_readable_without_running_it(self):
-        listed = runpy.run_path(str(SCRIPT))['listed_failures']
-        self.assertIsInstance(listed(ast.parse(SCRIPT.read_bytes())), set)
+        selector = runpy.run_path(str(SCRIPT))
+        self.assertEqual(set(selector['KNOWN_FAILURES']), selector['listed_failures'](ast.parse(SCRIPT.read_bytes())))
+
+    def test_a_scripts_check_that_related_tests_does_not_name_stops_the_selection(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        with self.assertRaises(SystemExit) as stop:
+            related(set(), {'scripts': '100644'}, {'dispatch_broker_role_test', 'unnamed_test'})
+        self.assertIn('unnamed_test', str(stop.exception.code))
 
     def test_the_known_failures_reader_reads_the_selectors_own_form_without_running_it(self):
         listed = runpy.run_path(str(SCRIPT))['listed_failures']
@@ -2004,7 +2031,7 @@ sh_test rule //pkg/new:moved
             self.assertNotIn(label, labels)
 
     def select_in_workflow(self, *, change_envoy=False, edit_migration=True, secret='', token=False, base_failures=(),
-                           head_failures=None, head_selector=None):
+                           head_failures=None, head_selector=None, test_rows=''):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
         base_selector = selector_text('//scripts:known_failure', *base_failures, always_required=True)
         self.write('.github/scripts/ci-required.py', base_selector)
@@ -2029,6 +2056,7 @@ sh_test rule //pkg/new:moved
             rows += ('source file //packages/envoy:BUILD.bazel\n'
                      'sh_test rule //packages/envoy:edited_migrations\n'
                      'sh_test rule //packages/envoy:squawk_migrations\n')
+        rows += test_rows
         head = self.commit()
         self.write('.github/scripts/ci-required.py', base_selector)
         self.comparison(rows)
