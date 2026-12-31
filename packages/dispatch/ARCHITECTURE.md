@@ -48,10 +48,12 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Lists read whole in `api/client.ts`: `api/every-row.ts`, which reads every page of the projects, a person's agent tokens, the people who can sign in and an issue's comments (`api/comment-pages.ts`).
   Neighbouring pages share one row, and a walk in which they do not share it starts again, because a concurrent change can shift offset pages.
-  The third walk asks for one page after another, so that a row which moves between two pages is in one of them.
+  The third walk asks for one page after another, so that a row which moves down to the next page is not missed.
+  A row that moves up, because two or more rows in front of it went away during that walk, can still be missing from the three other lists until their next read.
   After three walks the read of the comments fails, and the three other lists give the rows of the last walk.
   No walk checks the total, so a comment written meanwhile starts no second walk.
   Each of these lists has four page slots of its own.
+  These four lists stay on this reader because its last walk asks for one page after another, which `api/whole-list.ts` never does; a new list takes `api/whole-list.ts`.
 
 - Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
   It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
