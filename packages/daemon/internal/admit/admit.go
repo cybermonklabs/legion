@@ -2317,6 +2317,7 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 		listing.summary.OrdinaryRead = false
 		if listing.summary.Seq > held.summary.Seq ||
 			listing.summary.Seq == held.summary.Seq && listing.stamp > held.stamp && !reflect.DeepEqual(listing.summary, held.summary) {
+			listing.withdrewTodo = held.withdrawnBy(listing.summary)
 			a.pending[key] = listing
 			a.holds++
 		}
@@ -3283,8 +3284,13 @@ func (a *Admission) Retarget(version uint64, barrier, next intake.RecoveryBarrie
 }
 
 type heldSummary struct {
-	summary intake.DispatchIssue
-	stamp   uint64
+	summary      intake.DispatchIssue
+	stamp        uint64
+	withdrewTodo bool
+}
+
+func (h heldSummary) withdrawnBy(next intake.DispatchIssue) bool {
+	return (h.withdrewTodo || next.Seq > h.summary.Seq && h.summary.AdmissionBound()) && !next.AdmissionBound()
 }
 
 func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target intake.RecoveryBarrier) {
@@ -3293,12 +3299,13 @@ func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, targe
 	barrier := a.barrier.Join(target)
 	updated := false
 	for key, summary := range deferred {
-		if held, ok := a.pending[key]; ok && (held.summary.Seq > summary.Seq ||
+		held, ok := a.pending[key]
+		if ok && (held.summary.Seq > summary.Seq ||
 			barrier == a.barrier && reflect.DeepEqual(held.summary, summary)) {
 			continue
 		}
 		a.stamps++
-		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps}
+		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps, withdrewTodo: held.withdrawnBy(summary)}
 		updated = true
 	}
 	if updated {
@@ -3343,8 +3350,8 @@ func (a *Admission) replaceHeldSummary(hold heldSummary, observation intake.Disp
 	a.pending[observation.Key] = heldSummary{summary: intake.DispatchIssue{
 		Key: observation.Key, CreatedAt: createdAt, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
-		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
-	}, stamp: a.stamps}
+		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry, CancelledCloseSeq: observation.CancelledCloseSeq,
+	}, stamp: a.stamps, withdrewTodo: hold.withdrawnBy(observation)}
 }
 
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) error {
@@ -3368,17 +3375,21 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		}
 		live := record.LiveRoots(issues, facts)
 		held := make([]intake.DispatchIssue, 0, len(releasing))
+		var hasWithdrawals bool
 		for _, hold := range releasing {
 			held = append(held, hold.summary)
+			hasWithdrawals = hasWithdrawals || hold.withdrewTodo
 		}
 		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
 		withoutAdmission, err := a.heldListingSequences(ctx, tx, held)
 		if err != nil {
 			return err
 		}
+		var withdrawn []record.DispatchReading
 		for _, summary := range parentsFirst(held) {
 			var outcome summaryOutcome
-			if applied, found := withoutAdmission[summary.Key]; found {
+			applied, unrecorded := withoutAdmission[summary.Key]
+			if unrecorded {
 				if a.summaryOutdated(summary, applied) {
 					outcome = summaryStale
 				}
@@ -3394,6 +3405,27 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 					a.log.Info("admission: a held summary is older than an issue fact of the issue the daemon applied after it was held, so its release records nothing; that fact decided the issue",
 						"issue", key, "listed", listed)
 				})
+				continue
+			}
+			if hasWithdrawals && applied < summary.Seq && releasing[summary.Key].withdrewTodo {
+				if !unrecorded {
+					stored, err := a.store.Issue(ctx, tx, summary.Key)
+					if err != nil {
+						return fmt.Errorf("check whether the withdrawn Todo of %s was recorded: %w", summary.Key, err)
+					}
+					unrecorded = stored == nil
+				}
+				if unrecorded {
+					withdrawn = append(withdrawn, record.DispatchReading{
+						Key: summary.Key, Project: a.project, Seq: summary.Seq, Status: record.Carry(summary.Status),
+						CancelledCloseSeq: summary.CancelledCloseSeq, Applied: true,
+					})
+				}
+			}
+		}
+		if len(withdrawn) > 0 {
+			if err := a.store.PutDispatchIssues(ctx, tx, withdrawn); err != nil {
+				return fmt.Errorf("remember the withdrawals of held Todos: %w", err)
 			}
 		}
 	}
