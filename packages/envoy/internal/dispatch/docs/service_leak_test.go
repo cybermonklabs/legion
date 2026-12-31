@@ -246,6 +246,7 @@ func stoppedTimerHolds(service *Service) func() {
 	held := weak.Make(service)
 	procs := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(procs)
+	runtime.GC()
 	running := make([]*time.Timer, 100)
 	for i := range running {
 		running[i] = time.AfterFunc(time.Hour, func() {})
