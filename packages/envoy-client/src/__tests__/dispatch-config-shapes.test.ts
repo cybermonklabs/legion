@@ -218,8 +218,11 @@ describe("config setting shapes through the CLI", () => {
       value: "correct@example.com",
     });
     expect(
-      requests.filter(({ path }) => path === "/api/v2/projects").map(({ query }) => query)
-    ).toEqual(["?limit=200&offset=0", "?include=default_assignee&limit=200&offset=0"]);
+      requests
+        .filter(({ path }) => path === "/api/v2/projects")
+        .map(({ query }) => query)
+        .sort()
+    ).toEqual(["?include=default_assignee&limit=200&offset=0", "?limit=200&offset=0"]);
 
     const missing = await run("get", "default-repository", "--project", "ABSENT");
     expect(missing.code).toBe(1);

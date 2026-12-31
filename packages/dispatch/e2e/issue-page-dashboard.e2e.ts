@@ -43,20 +43,24 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
+  createMessage,
   createProject,
   deleteComment,
   getComment,
   getIssue,
+  getMessage,
   patchIssue,
 } from "./api";
 import {
   ASK_TODAY,
+  awaitDashboardCheckEvents,
   type DashboardSeed,
   type ItemKind,
   READER,
   type RoundIds,
   SEEDED_LEGION,
   seedDashboard,
+  seedDashboardThreadIssue,
   seedPhaseIssue,
   type WaitingItem,
   writeRounds,
@@ -123,7 +127,7 @@ import {
   threadsPath,
 } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const PART_M_DETAILS = existsSync(
@@ -564,9 +568,31 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   });
 });
 
-// SLOW(>=2s): the whole Dashboard seed, then two loads of Dashboard, each followed by a thread's
+// SLOW(>=2s): two loads of Dashboard, each followed by opening an unread thread.
 test("a thread item's link opens the thread", async ({ browser }) => {
-  await phase(browser, seeded, async (page, seed) => {
+  const seed = await seedDashboardThreadIssue();
+  const utc = "2026-03-08T06:30:00Z";
+  const body = `The window opens at ${utc}.`;
+  const { message } = await getMessage(seed.key, seed.threads.message);
+  const sessionReply = await createMessage(
+    seed.key,
+    { body, in_reply_to: message.id },
+    { actor: message.author, as: "agent" }
+  );
+  const humanReply = await createMessage(
+    seed.key,
+    { body, in_reply_to: message.id },
+    { login: "bob" }
+  );
+
+  const context = await asUser(browser, READER, {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     for (const id of [seed.threads.message, seed.threads.comment]) {
       const thread = {
         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
@@ -574,9 +600,19 @@ test("a thread item's link opens the thread", async ({ browser }) => {
       };
       await gotoIssue(page, presetPath(seed.key, "dashboard"));
       await expectDashboard(page, "/dashboard");
-      const link = itemOf(waitingOf(issuePage(page)), { id: thread.id, kind: "thread" }).locator(
-        `a[href$="${thread.address}"]`
-      );
+      const item = itemOf(waitingOf(issuePage(page)), { id: thread.id, kind: "thread" });
+      if (id === message.id) {
+        const sessionBody = item.locator(
+          `[data-thread-entry="${sessionReply.id}"] .dispatch-markdown`
+        );
+        await expect(sessionBody).toBeVisible();
+        await expect(sessionBody).toHaveText("The window opens at 3/8/2026, 1:30:00 AM EST.");
+        await expect(sessionBody.locator("time")).toHaveAttribute("datetime", utc);
+        const humanBody = item.locator(`[data-thread-entry="${humanReply.id}"] .dispatch-markdown`);
+        await expect(humanBody).toBeVisible();
+        await expect(humanBody).toHaveText(body);
+      }
+      const link = item.locator(`a[href$="${thread.address}"]`);
       await expect(link, `the thread item draws no link to ${thread.address}`).not.toHaveCount(0);
       await link.first().click();
       await expect(page).toHaveURL(new RegExp(`${literal(thread.address)}$`));
@@ -586,7 +622,9 @@ test("a thread item's link opens the thread", async ({ browser }) => {
         `${thread.address}, followed from Dashboard, does not open the thread's record`
       ).toHaveAttribute("data-thread-record", thread.id);
     }
-  });
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard, every item drawn, and Details
@@ -696,8 +734,16 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
+    await awaitDashboardCheckEvents(page, seed.key);
+    const issuePath = `/api/v1/issues/${seed.key}`;
+    const issueReads = (traffic: ApiRequests) =>
+      traffic.requests
+        .filter((sent) => sent.method === "GET" && sent.path.split("?")[0] === issuePath)
+        .map((sent) => sent.path);
     const reads = await watchLoad(page);
     await expectNothingLater(page, reads, () => gotoIssue(page, presetPath(seed.key, "spec")));
+    const specIssueReads = issueReads(reads);
+    expect(specIssueReads, "Spec reads the issue once").toHaveLength(1);
     const control = await page.context().newPage();
     await control.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const shell = await watchLoad(control);
@@ -715,6 +761,7 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     await expectNothingLater(page, reads, () =>
       expect(itemsOf(waitingOf(issuePage(page)))).toHaveCount(5)
     );
+    expect(issueReads(reads), "Dashboard reuses the issue read from Spec").toEqual([]);
     expect(
       reads.requests
         .filter((sent) => sent.method === "GET")
@@ -743,6 +790,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     await expectDashboard(cold, "a cold load of /dashboard");
     await expectNothingLater(cold, coldReads, () =>
       expect(itemsOf(waitingOf(issuePage(cold)))).toHaveCount(5)
+    );
+    expect(issueReads(coldReads), "cold Dashboard uses the same issue read as Spec").toEqual(
+      specIssueReads
     );
     expect(
       coldReads.total(),

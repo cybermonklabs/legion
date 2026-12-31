@@ -6,8 +6,8 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -16,6 +16,9 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 type conversation struct {
@@ -92,11 +95,10 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 }
 
 func (c *Claude) path(id string) (string, error) {
-	found, err := filepath.Glob(filepath.Join(c.settings.ConfigDir, "projects", "*", id+".jsonl"))
-	if err != nil || len(found) == 0 {
-		return "", err
+	if !claudelaunch.IsSessionID(id) {
+		return "", fmt.Errorf("%q is no ID of a Claude Code conversation", id)
 	}
-	return found[0], nil
+	return rolefile.FindBelow(filepath.Join(c.settings.ConfigDir, "projects"), id+".jsonl")
 }
 
 func (c *Claude) took(path, id string) (bool, error) {
@@ -224,7 +226,7 @@ func link(uri string) string {
 var kinds = [][]byte{[]byte(`"type":"user"`), []byte(`"type":"attachment"`), []byte(`"type":"cost-state"`), []byte(`"subtype":"compact_boundary"`)}
 
 func readRows(path string, from int64, visit func(row) bool) (int64, error) {
-	file, err := os.Open(path)
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
 	if err != nil {
 		return from, err
 	}
