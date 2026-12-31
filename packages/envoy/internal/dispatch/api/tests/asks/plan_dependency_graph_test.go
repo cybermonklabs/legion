@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -250,7 +251,7 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 						select count(*) from events e join delivery_intents d on d.event_id = e.id
 						where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2
 						  and e.payload->>'body' like '%' || $3 || '%'
-					`, waiting.Issue.Key, "role:"+api.LegionRoleTokenOfForTest(waiting.Issue.Key, "architect"), producer.Need("target")).Scan(&notices); err != nil {
+					`, waiting.Issue.Key, "role:"+core.LegionRoleTokenOfForTest(waiting.Issue.Key, "architect"), producer.Need("target")).Scan(&notices); err != nil {
 						t.Fatal(err)
 					}
 					if notices != 1 {
@@ -297,7 +298,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 				apitest.GraphTask("one", ref), apitest.GraphTask("two", ref))), http.StatusOK)
 			testserver.SetDefaultRepository(t, handler, core.LegionProjectOfForTest(waiter.Issue.Key), "acme/source")
 			apitest.SetIssueStatus(t, handler, waiter.Issue.Key, "backlog")
-			before := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiting issue’s plan task",
+			before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiting issue’s plan task",
 				waiter.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 			if before.PlanCustody == nil || !before.PlanCustody.Ready {
 				t.Fatalf("missing open plan custody on the waiting issue: %+v", before.PlanCustody)
@@ -311,7 +312,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 			apitest.WantStatus(t, "record the taking team’s replacement architect", taker.Call(t, http.MethodPut,
 				"/role-holder-session-set", taker.Daemon,
 				map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect}}}), http.StatusOK)
-			role := api.LegionRoleTokenOfForTest(taker.Issue.Key, "architect")
+			role := core.LegionRoleTokenOfForTest(taker.Issue.Key, "architect")
 			listener.Claim(role, architect, true)
 			current := taker.Worker(t, architect)
 			if test.privateDependency {
@@ -441,7 +442,7 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 				t.Fatalf("got %d removal notices for the same dependency after replay, want one", len(notices))
 			}
 			notice := notices[0]
-			if role := "role:" + api.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"); len(notice.Mentions) != 1 || notice.Mentions[0].Target != role {
+			if role := "role:" + core.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"); len(notice.Mentions) != 1 || notice.Mentions[0].Target != role {
 				t.Fatalf("got mentions %+v, want the waiting issue's own architect %s", notice.Mentions, role)
 			}
 			if example.makePrivate {
@@ -682,10 +683,14 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	blocked := testserver.NewDependencyPlanIssue(t, tour, "work")
 	parentIssue := tour.Issue(t)
 	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parentIssue.Key), nil).As}
-	apitest.WantStatus(t, "attach the existing child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
-	apitest.WantStatus(t, "save an actual issue-level blocker", blocked.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]any{"blocked_by": []string{child.Issue.Key}}), http.StatusOK)
+	contract := testserver.NewTourContract(t)
+	issuePatch, workflowRead := tour.RequireMounted(t, http.MethodPatch, "/issues/{key}"), tour.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow")
+	patch := func(what string, rig testserver.DependencyPlanIssue, change any) {
+		t.Helper()
+		contract.Hold(t, issuePatch, apitest.WantStatus(t, what, rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), change), http.StatusOK))
+	}
+	patch("attach the existing child", child, map[string]string{"parent": parentIssue.Key})
+	patch("save an actual issue-level blocker", blocked, map[string]any{"blocked_by": []string{child.Issue.Key}})
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
 	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"), apitest.GraphTask("independent"))
@@ -696,7 +701,10 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 			rig  testserver.TaskWorkflowRig
 			task string
 		}{{parent, "wait"}, {blocked.TaskWorkflowRig, "work"}} {
-			current := testserver.ReadDependencyWorkflow(t, test.rig)
+			read := apitest.WantStatus(t, "read current task dependency evidence",
+				test.rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+			contract.Hold(t, workflowRead, read)
+			current := apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, read)
 			var found bool
 			for _, slot := range current.Tasks {
 				if slot.ID != test.task {
@@ -723,8 +731,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 		return evidence
 	}
 	check(false)
-	apitest.WantStatus(t, "close administratively", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "done"}), http.StatusOK)
+	patch("close administratively", child, map[string]string{"status": "done"})
 	check(false)
 	t.Log("The reader control supplies close dispositions on Dispatch's recorded close event.")
 	mark := func(disposition string, requestID *string) {
@@ -770,17 +777,13 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	if got := check(true); got != old {
 		t.Fatalf("a matching replay changed the close evidence from %s to %s", old, got)
 	}
-	apitest.WantStatus(t, "reopen the original child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "todo"}), http.StatusOK)
+	patch("reopen the original child", child, map[string]string{"status": "todo"})
 	check(false)
-	apitest.WantStatus(t, "close the original child again", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "done"}), http.StatusOK)
+	patch("close the original child again", child, map[string]string{"status": "done"})
 	replay(old)
 	check(false)
-	apitest.WantStatus(t, "reopen after the ordinary close", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "todo"}), http.StatusOK)
-	apitest.WantStatus(t, "close the original child a third time", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "done"}), http.StatusOK)
+	patch("reopen after the ordinary close", child, map[string]string{"status": "todo"})
+	patch("close the original child a third time", child, map[string]string{"status": "done"})
 	mark("verified", new(uuid.NewString()))
 	current := check(true)
 	replay(old)
@@ -1156,9 +1159,9 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 			apitest.WantStatus(t, "read the containing issue", apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
 				"/api/v2/issues/"+containing, nil, "bob"), want)
 		}
-		readWorkflow := func(caller testserver.TourCaller) api.IssueWorkflowSnapshotForTest {
+		readWorkflow := func(caller testserver.TourCaller) core.IssueWorkflowSnapshotForTest {
 			t.Helper()
-			snapshot := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiter as a limited reader",
+			snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiter as a limited reader",
 				w.qualified.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 			if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].ID != "work" {
 				t.Fatalf("the public workflow omitted its waiting task: %+v", snapshot.Tasks)
@@ -1183,7 +1186,7 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 		take["dependency_inputs"] = slot.DependencyInputs
 		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the waiting task while the containing issue is public",
 			w.qualified.Call(t, http.MethodPost, "/tasks/"+task+"/take", w.qualified.Daemon, take), http.StatusOK))
-		storedInputs := func(snapshot api.IssueWorkflowSnapshotForTest) []workflowstore.TaskDependencyResult {
+		storedInputs := func(snapshot core.IssueWorkflowSnapshotForTest) []workflowstore.TaskDependencyResult {
 			t.Helper()
 			attempt := apitest.TaskAttemptIn(t, *snapshot.TaskWorkflow, grant.Attempt)
 			return attempt.Definition.DependencyInputs

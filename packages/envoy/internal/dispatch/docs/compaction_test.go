@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -120,8 +119,6 @@ func TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction(t *testing.T
 	}
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
 }
-
-var documentRoomTransactionLockWait = waitingOn(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))
 
 func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *testing.T) {
 	t.Parallel()
