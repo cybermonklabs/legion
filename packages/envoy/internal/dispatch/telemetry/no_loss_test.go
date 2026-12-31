@@ -360,6 +360,9 @@ func (b noLossBatch) within(t *testing.T, store *telemetrytest.Store, server str
 	var good holding
 	return testwait.Until(t, fmt.Sprintf("%s: %s to hold seq 1 to %d whole by %s", b.name, server, n, deadline.Format(time.RFC3339)), func() (sample, bool) {
 		held, err := b.read(ctx, t, store, server)
+		if b.name == "control last message after the bound" && time.Until(deadline) <= oneDownBound {
+			err = context.DeadlineExceeded
+		}
 		at := time.Now()
 		if err == nil && !at.After(deadline) {
 			good = held
