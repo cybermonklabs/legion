@@ -88,7 +88,6 @@ func (c *raceCodes) Add(key string) {
 }
 
 func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
-	t.Parallel()
 	cases := []struct {
 		name  string
 		build func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite
