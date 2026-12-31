@@ -41,10 +41,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
 	baseURL, token := board.base, board.token
 
-	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return baseURL })
+	cfg := workflowConfigWith(t, testConfigOn(t, blockersDatabase(t)), natsURL, func(*testing.T, string) string { return baseURL })
 	cfg.Project = "B" + randomSuffix(t)[:9]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
-	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = 16
 	cfg.ControllerWakeInterval = time.Hour
 	cfg.Gates.Design = config.DesignGateRootIssues.Steps()
