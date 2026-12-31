@@ -173,6 +173,9 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 	return block.Text != nil || block.Image != nil || block.Resource != nil && block.Resource.Resource.TextResourceContents != nil
 }
 
+// Keeps is true: after a stop, Oh My Pi 18 still has the message, and puts it before the next prompt.
+func (o *OhMyPi) Keeps() bool { return true }
+
 // Update has nothing to say, because no turn begins or ends with an update.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
 
