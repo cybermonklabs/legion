@@ -1455,9 +1455,13 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
 	}
 	if passed {
+		status := observation.Status
+		if stored.Status == record.DoneStatus {
+			status = stored.Status
+		}
 		o = observed{
 			Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved,
-			Status: stored.Status, Shown: stored.DispatchStatus, Ancestry: stored.Ancestry, HandedOver: stored.HandedOver, Seq: observation.Seq,
+			Status: status, Shown: stored.DispatchStatus, Ancestry: stored.Ancestry, HandedOver: stored.HandedOver, Seq: observation.Seq,
 			ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
 		}
 	}
@@ -1465,10 +1469,11 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		o.Status = stored.Status
 		return a.recordObservation(ctx, tx, stored, o)
 	}
-	if a.engine.NeedsTaskRootReopen(stored, observation) {
-		if observation.Status != "todo" || !handed || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
-			return nil
-		}
+	needsReopen := a.engine.NeedsTaskRootReopen(stored, observation)
+	if needsReopen && (observation.Status != "todo" || !handed || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq)) {
+		return nil
+	}
+	if needsReopen || observation.TaskBound && handed && observation.Status == "todo" && stored.VerifiedClosedRoot() {
 		if !proven {
 			return a.leaveUnproven(ctx, stored, observation)
 		}

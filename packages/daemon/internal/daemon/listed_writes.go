@@ -322,7 +322,7 @@ func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake
 	if w.taskIssues == nil {
 		return
 	}
-	w.log.Info("workflow: a listing takes no issue whose event log holds a stop notice after its record that the listing would pass; the issue worker applies each event at its own sequence",
+	w.log.Info("workflow: a listing takes no issue whose event log holds a stop after its record that the listing would pass; the issue worker applies each event at its own sequence",
 		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
 	w.offerListedEvents(ctx, events, listed, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, listed) })
 }
@@ -378,6 +378,79 @@ func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded rec
 		}
 		if notice {
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
+		}
+	}
+	return w.untakenEvents(ctx, events)
+}
+
+type eventPageRead = func(context.Context, string, int64) (dispatch.EventPage, error)
+
+func (w *workflowRuntime) rootLogReadOnce(recorded *record.Issue) eventPageRead {
+	if recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return w.dispatch.EventsPage
+	}
+	from := rootLogUnread(*recorded)
+	var first *dispatch.EventPage
+	return func(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if after >= from {
+			if first == nil {
+				page, err := w.dispatch.EventsPage(ctx, key, from)
+				if err != nil {
+					return dispatch.EventPage{}, err
+				}
+				first = &page
+			}
+			if !first.More || after < first.Last {
+				return eventsOfPageAfter(*first, after)
+			}
+		}
+		return w.dispatch.EventsPage(ctx, key, after)
+	}
+}
+
+func rootLogUnread(recorded record.Issue) int64 {
+	if recorded.Parent != nil && recorded.ReadmittedSeq > 0 {
+		return min(recorded.LastDispatchSeq, recorded.ReadmittedSeq)
+	}
+	return recorded.LastDispatchSeq
+}
+
+func eventsOfPageAfter(page dispatch.EventPage, after int64) (dispatch.EventPage, error) {
+	for i, raw := range page.Events {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return dispatch.EventPage{}, fmt.Errorf("read the sequence of an event after %d: %w", after, err)
+		}
+		if event.Seq > after {
+			return dispatch.EventPage{Events: page.Events[i:], Last: page.Last, More: page.More}, nil
+		}
+	}
+	return dispatch.EventPage{Last: max(page.Last, after), More: page.More}, nil
+}
+
+func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read eventPageRead, recorded record.Issue, listed intake.DispatchIssue) ([]intake.IssueHint, error) {
+	linked := recorded.Parent != nil && recorded.ReadmittedSeq > 0
+	atTodo := listed.Status == "todo" && recorded.Phase != phase.Done
+	if recorded.StoppedBy != "" || !linked && !atTodo {
+		return nil, nil
+	}
+	missed, err := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq)
+	if err != nil {
+		return nil, fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), err)
+	}
+	var events []intake.IssueHint
+	for _, event := range missed {
+		if notice := event.Notice; notice != nil {
+			if notice.Fact.Seq > recorded.ReadmittedSeq {
+				events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq})
+			}
+			continue
+		}
+		life := event.Lifecycle
+		if atTodo && life.Hint.Revision > recorded.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel || len(events) > 0) {
+			events = append(events, life.Hint)
 		}
 	}
 	return w.untakenEvents(ctx, events)

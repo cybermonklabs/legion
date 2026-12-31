@@ -135,7 +135,8 @@ type TaskCloseRetro struct {
 	Session string
 }
 
-// TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
+// TaskRootHistoryRead bounds a read of a root's history that leaves the status after it to apply as it stands: the
+// history shows no verified close, or the status is a stop and the history before it does not settle.
 type TaskRootHistoryRead struct {
 	After   int64
 	Through int64

@@ -125,12 +125,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	leaves := taskStopMarked(ctx, issue.Key) && record.OutOfWorkflow(fact.Status)
-	removal, removed := fact, false
-	if leaves {
-		removal.Status = issue.Status
-	}
-	if left, err := e.labelRemoved(ctx, tx, *issue, removal); err != nil || left && !leaves {
+	removed := false
+	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left && !(taskStopMarked(ctx, issue.Key) && record.OutOfWorkflow(fact.Status)) {
 		return intake.Result{}, err
 	} else if left {
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
@@ -296,17 +292,19 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 	return e.enqueue(ctx, tx, issue, record.MessagePost{Body: body.String()})
 }
 
-// labelRemoved stops an issue whose legion label a person or its controller removed. Dispatch sends the issue with
-// handed_over false where it stood handed over, and the issue is still in the workflow, so the
-// removal is a stop of the same shape as a backlog move: it takes the leave of the labelRemovedLeave
-// status, which reaches the members and the trees beneath and releases each agent's process.
+// labelRemoved stops an issue whose legion label a person or its controller removed, or one whose
+// stop the task custody write of the same fact marked. Dispatch sends the issue with handed_over
+// false where it stood handed over, and the issue is still in the workflow, so the removal is a stop
+// of the same shape as a backlog move: it takes the leave of the labelRemovedLeave status, which
+// reaches the members and the trees beneath and releases each agent's process.
 //
 // A tree root the admission still has in its waiting line is left to the admission, which drops an
-// unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
-// one to the admission would leave its running agents going, which is what the stop exists to end.
+// unlabelled root from the line by itself; a stop that already holds such a root still ends the runs
+// beneath it here. A root whose tree has run is stopped here: leaving that one to the admission would
+// leave its running agents going, which is what the stop exists to end.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	proven := fact.PersonActor != "" || controllerStatusWrite(fact) || fact.LabelSetter == string(claim.RoleController) ||
-		taskStopMarked(ctx, issue.Key) && !record.OutOfWorkflow(fact.Status)
+		taskStopMarked(ctx, issue.Key) && !record.OutOfWorkflow(issue.Status)
 	if !proven {
 		return false, nil
 	}
@@ -360,6 +358,11 @@ func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
 		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+}
+
+// ControllerMovesToTodo reports whether the project's controller moved the issue to todo.
+func ControllerMovesToTodo(fact intake.DispatchIssue) bool {
+	return fact.Status == "todo" && fact.StatusChanged && controllerStatusWrite(fact)
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
