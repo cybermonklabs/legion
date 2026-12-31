@@ -32,6 +32,24 @@ test("one call opens a session's mail and its roles: messages, a gap, a lost cop
   expect(bench.hub.connected).toBe(1);
 });
 
+for (const verb of ["close", "end"] as const)
+  test(`a host that waits for the first list goes on where the session's ${verb} comes before it`, async () => {
+    const bench = new Bench();
+    bench.service.plan("list", { answer: "lost" });
+    const mail = bench.session();
+    let isReady = false;
+    void mail.ready.then(() => {
+      isReady = true;
+    });
+    await bench.run(100);
+    expect(isReady).toBe(false);
+    const over = mail[verb](1_000);
+    await bench.run(1_000);
+    await over;
+    await bench.run(0);
+    expect(isReady).toBe(true);
+  });
+
 test("an id that no native session can have is refused before anything is opened", () => {
   const bench = new Bench();
   for (const session of ["", "has.a.dot", "has space", "*"])

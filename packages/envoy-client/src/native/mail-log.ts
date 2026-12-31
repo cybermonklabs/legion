@@ -1,3 +1,4 @@
+import { natsFailureReason } from "../errors";
 import type { NativeMailOptions } from "./mail-options";
 import type { SessionAct } from "./session";
 
@@ -13,6 +14,14 @@ const WAITS_FOR: Readonly<Record<string, string>> = {
   connection: "a connection",
   host: "its host",
 };
+
+export function failureText(error: unknown, say = natsFailureReason): string {
+  try {
+    return say(error);
+  } catch {
+    return "a failure that cannot be read";
+  }
+}
 
 export function logLine(
   log: NativeMailOptions["log"],

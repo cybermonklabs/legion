@@ -91,7 +91,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 			return st, nil
 		}
-		st, err := stored()
+		st, err := s.storedState(key, entry, rev, stored)
 		if err != nil {
 			return err
 		}
@@ -108,7 +108,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
 		checks = len(st.Checks)
+		applied := appliedRecord{state: st, hash: beforeHash, generation: generation}
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
+		written := &st
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.fitHeadEvidence {
@@ -117,7 +119,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				cutoff := now.Add(end.Sub(now) / 2)
 				bounded, err = s.atHeadEvidenceBounds(ctx, cutoff, key, stored, rev != 0, b)
 			} else {
-				bounded, err = s.atBounds(key, stored, rev != 0, b, true)
+				bounded, err = s.atBounds(key, stored, rev != 0, b, true, &applied)
 			}
 			if err != nil {
 				return err
@@ -126,7 +128,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				bounded.warn(s.logger, identity)
 				return bounded.refused
 			}
-			buf = bounded.buf
+			buf, written = bounded.buf, bounded.state
 		} else if err != nil {
 			return err
 		}
@@ -139,7 +141,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 		}
 		s.beforeSwap(key)
-		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
+		var revision uint64
+		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -147,6 +150,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
+			if written != nil {
+				s.written.wrote(key, revision, buf, *written, s.verdictApp)
+			} else {
+				s.written.forget(key)
+			}
 			b.created = rev == 0 || createUnanswered
 			b.written = true
 			bounded.warn(s.logger, identity)
@@ -165,6 +173,22 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			retryErr = err
 		}
 	}
+}
+
+// storedState is the record the write read, entry at revision rev, as stored decodes it. Where the
+// store's own last write of key put entry (writtenRecords), it is the state that write encoded.
+func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, error) {
+	if rev == 0 {
+		return stored()
+	}
+	st, held := s.written.take(key, rev, entry.Value())
+	if !held {
+		return stored()
+	}
+	if checkWritten != nil {
+		checkWritten(key, st, func() (any, error) { return stored() })
+	}
+	return st, nil
 }
 
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
@@ -202,6 +226,7 @@ type evidenceRefusal struct {
 
 type boundWrite struct {
 	buf              []byte
+	state            *State // the state buf encodes, where the path that sealed buf reports it
 	refused          error
 	evidenceRefusals []evidenceRefusal
 	refusedStatuses  []string
@@ -244,23 +269,49 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	}
 }
 
-func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, markOverflow bool) (boundWrite, error) {
+// appliedRecord is the stored record with the batch already applied to it, as the write built it
+// before it sealed it and found it past its bound, beside the hash and the generation the stored
+// record carried before the batch. atBounds trims that state rather than decoding the stored record
+// and applying the batch to it a second time: the two give the same state, so the second decode of
+// a record at its 384 KiB bound, and the apply after it, are work the write has already done. It is
+// taken before the write's own sealRecord, which clears SettledHash, moves Generation and sets
+// Schema in place, so atBounds seals it exactly as it sealed a fresh decode.
+type appliedRecord struct {
+	state      State
+	hash       string
+	generation uint64
+}
+
+func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, markOverflow bool, applied *appliedRecord) (boundWrite, error) {
 	var bounded boundWrite
 	fit := func(statuses, drop bool) ([]byte, error) {
 		bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
-		st, err := stored()
-		if err != nil {
-			return nil, err
-		}
-		hash, generation := st.Hash(), st.Generation
-		if drop {
-			st.Statuses = nil
-		}
-		if !b.apply(&st, statuses, existing) {
-			return nil, nil
+		var st State
+		var hash string
+		var generation uint64
+		if applied != nil && statuses && !drop {
+			st, hash, generation = applied.state, applied.hash, applied.generation
+			applied = nil
+		} else {
+			var err error
+			st, err = stored()
+			if err != nil {
+				return nil, err
+			}
+			hash, generation = st.Hash(), st.Generation
+			if drop {
+				st.Statuses = nil
+			}
+			if !b.apply(&st, statuses, existing) {
+				return nil, nil
+			}
 		}
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
-		return sealRecord(key, &st, existing, hash, generation)
+		buf, err := sealRecord(key, &st, existing, hash, generation)
+		if err == nil {
+			bounded.state = &st
+		}
+		return buf, err
 	}
 	buf, err := fit(true, false)
 	if err == nil {
@@ -304,6 +355,9 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
 	bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
 	if markOverflow {
+		// The overflowed record encodes a copy of st that this path does not report, so the write
+		// keeps no state of it (boundWrite.state stays nil) and the next write decodes the record.
+		bounded.state = nil
 		bounded.buf, err = encodeOverflowedRecord(st)
 	}
 	return bounded, err

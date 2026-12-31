@@ -69,7 +69,9 @@ export interface Slept {
   readonly from: number | undefined;
   /** @internal A page of a read from after `from` has come. */
   readonly isShown: boolean;
-  readonly gaps: ReadonlyMap<string, "may" | "has to" | "told">;
+  /** @internal Whether the item of each such gap says that they slept. `if given` is a gap that the library may drop with its page, up to
+   * the next page that brings it. */
+  readonly gaps: ReadonlyMap<string, "may" | "if given" | "has to" | "told">;
 }
 
 export interface Sent {

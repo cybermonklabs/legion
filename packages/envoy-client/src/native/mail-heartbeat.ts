@@ -9,6 +9,7 @@ import {
   newHeartbeat,
 } from "./heartbeat";
 import type { SessionNotice } from "./host";
+import { failureText } from "./mail-log";
 import type { MailWire } from "./mail-options";
 import type { HeartbeatFence } from "./session";
 
@@ -81,7 +82,7 @@ export class MailHeartbeat {
       if (isAwaited(this.state, beat)) this.#beats.set(beat, drop);
       else drop();
     } catch (error) {
-      this.options.log("error", `the session's heartbeat failed: ${String(error)}`);
+      this.options.log("error", `the session's heartbeat failed: ${failureText(error)}`);
     }
   }
 

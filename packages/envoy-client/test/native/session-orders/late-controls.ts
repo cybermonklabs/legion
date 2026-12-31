@@ -150,4 +150,79 @@ export const LATE_CONTROLS: readonly Control[] = [
     ],
     expects: /^calls: a read that has found no list twice goes again before its pause/,
   },
+  {
+    name: "292 a call that the service has called malformed rests until the regular heartbeat is answered",
+    edits: [
+      ["session.ts", "      regularBeat(turn);", ""],
+      [
+        "session.ts",
+        "  if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;",
+        "  if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;\n  regularBeat(turn);",
+      ],
+    ],
+    expects: /^1: mail that the library heard of is not read before a heartbeat helps/,
+  },
+  {
+    name: "293 a list that states the program's new rights leaves no pause where other programs overtake it",
+    edits: [
+      [
+        "session-answers.ts",
+        '  if (result.status === "changed" && !isQuestion(list) && !isPassive(follows, turn.now)) {',
+        '  const isForeign = result.status === "changed" && result.context_id !== follows.under.own?.context_id;\n  const isForRights =\n    list.debts.rights !== undefined && !list.start && list.changes.length === 0 && !isForeign;\n  if (\n    result.status === "changed" &&\n    !isQuestion(list) &&\n    !isForRights &&\n    !isPassive(follows, turn.now)\n  ) {',
+      ],
+    ],
+    expects: /^calls: a list that another program has overtaken again goes before its pause/,
+    isAlone: true,
+  },
+  {
+    name: "294 the end does not wait for a refusal by the library itself",
+    edits: [
+      [
+        "session-refusals.ts",
+        "}\n\nexport function refusalOf(",
+        "  readonly own?: ReadonlySet<string>;\n}\n\nexport function refusalOf(",
+      ],
+      [
+        "session-refusals.ts",
+        "  return { pending, reasons, closed };",
+        "  return { ...state, pending, reasons, closed };",
+      ],
+      [
+        "session-delivery.ts",
+        "  const { row } = turn.state;\n  update(turn, {",
+        "  const { row, refusals } = turn.state;\n  update(turn, {\n    refusals: { ...refusals, own: new Set([...(refusals.own ?? []), mail.message_id]) },",
+      ],
+      [
+        "session-calls.ts",
+        "        (canShow(id) && isRefusalInTime(state, refusal)) ||",
+        "        (canShow(id) && !refusals.own?.has(id) && isRefusalInTime(state, refusal)) ||",
+      ],
+    ],
+    expects: /^end: the end goes out before a receipt or a refusal that can still go/,
+    isAlone: true,
+  },
+  {
+    name: "295 the end waits for a new place whose receipt has to wait beyond the bound",
+    edits: [
+      [
+        "session-calls.ts",
+        '      ((!isHeld && (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||',
+        '      ((!isHeld && (goes(lanes.receipt) || isPlaceNew(mailbox) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||',
+      ],
+    ],
+    expects: /^end: the end of the list waits for something else than a sign-in that is out/,
+    isAlone: true,
+  },
+  {
+    name: "296 a gap of a full record says nothing of the follows that slept where a sign-in is newer than its read",
+    edits: [
+      [
+        "session-answers.ts",
+        '      ...(isRecoveryOpen(turn.state.follows) && gap.kind === "lost" && gap.session === name\n',
+        '      ...(isRecoveryOpen(turn.state.follows) && gap.kind === "lost" && gap.session === name &&\n      !(page.gaps_full === true && turn.state.attempts.some((one) => one.kind === "list" && one.list.start && one.call > call))\n',
+      ],
+    ],
+    expects: /^follows: a gap that a page of the recovery has brought does not say that they slept/,
+    isAlone: true,
+  },
 ];

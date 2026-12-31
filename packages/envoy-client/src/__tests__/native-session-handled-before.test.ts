@@ -62,7 +62,16 @@ test("where the ids fail to come the list goes without them, and nothing is left
   const mail = bench.session();
   await bench.run(1_000);
   expect(bench.seen).toEqual(["m1", "m2", "m3"]);
-  expect(bench.logs.filter((line) => line.includes("the old end failed"))).toHaveLength(1);
+  expect(bench.logs).toEqual(["session mail: handledBefore failed: Error (message withheld)"]);
+  await mail.close(0);
+});
+
+test("ids that fail with an error of no text do not hold the first list back", async () => {
+  const bench = await stopped();
+  bench.saved = { isNew: false, handledBefore: Promise.reject(Object.create(null)) };
+  const mail = bench.session();
+  await bench.run(1_000);
+  expect(bench.seen).toEqual(["m1", "m2", "m3"]);
   await mail.close(0);
 });
 

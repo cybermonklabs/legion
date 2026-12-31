@@ -31,15 +31,15 @@ export class MailAgentStream {
     if (link === undefined || link === this.#heard || this.#take === undefined) return;
     this.#heard = link;
     link.listen(agentStreamControlSubject(this.#session), (message) => {
-      if (this.#link() === link) this.#hear(message);
+      if (this.#link() === link) void this.#hear(message);
     });
   }
 
-  #hear({ data, reply = "" }: Msg): void {
+  async #hear({ data, reply = "" }: Msg): Promise<void> {
     try {
       if (admitsReply(this.#session, reply))
-        this.#take?.(data, (answer) => this.#send(reply, answer));
-      else this.#take?.(data);
+        await this.#take?.(data, (answer) => this.#send(reply, answer));
+      else await this.#take?.(data);
     } catch (error) {
       this.#failed(error);
     }
@@ -51,6 +51,7 @@ export class MailAgentStream {
 }
 
 function admitsReply(session: string, subject: string): boolean {
-  const [root, , owner, ...rest] = subject.split(".");
-  return root === "_INBOX" && owner === session && rest.length > 0;
+  const parts = subject.split(".");
+  const [root, , owner, ...rest] = parts;
+  return root === "_INBOX" && owner === session && rest.length > 0 && !parts.includes("");
 }

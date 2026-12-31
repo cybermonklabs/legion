@@ -12,7 +12,9 @@ import {
 } from "../../test/native/session-judge/cases";
 import { confirmingAfter, confirmingFaults } from "../../test/native/session-judge/confirming";
 import { SESSION } from "../../test/native/session-judge/context";
+import { deliveryFacts } from "../../test/native/session-judge/delivery";
 import { fullPageFacts } from "../../test/native/session-judge/full-page";
+import { EMPTY_HOST } from "../../test/native/session-judge/host";
 import { NOTHING } from "../../test/native/session-judge/nothing";
 import type { SessionItem, SessionRequest } from "../../test/native/session-judge/types";
 
@@ -180,7 +182,7 @@ test("an end of one second leaves out no refusal, but for one that the present r
   }
 });
 
-test("a gap of a full record has to say that they slept, but for one whose page the library may have dropped", () => {
+test("a gap of a full record has to say that they slept, but where the library may have dropped its page and another one brings it", () => {
   const gap = {
     gap_id: "1".padStart(32, "0"),
     kind: "lost" as const,
@@ -188,14 +190,22 @@ test("a gap of a full record has to say that they slept, but for one whose page 
     mailbox_id: "mailbox-1",
     since: 1,
   };
-  for (const [listResetThrough, word] of [
-    [4, "has to"],
-    [5, "may"],
+  for (const [listResetThrough, word, again] of [
+    [4, "has to", "has to"],
+    [5, "if given", "may"],
   ] as const) {
     const facts = { ...NOTHING, listResetThrough, slept: { ...NOTHING.slept, from: 1 } };
     const full = { ...page(), gaps: [gap], gaps_full: true as const };
     const at = { host: { isAsked: false }, isLate: false, now: 1 };
-    expect([...fullPageFacts(facts, 5, full, at).slept.gaps.values()]).toEqual([word]);
+    const brought = fullPageFacts(facts, 5, full, at);
+    expect([...brought.slept.gaps.values()]).toEqual([word]);
+    expect([...fullPageFacts(brought, 6, full, at).slept.gaps.values()]).toEqual([again]);
+    const isTold = (followsSlept: boolean) => {
+      const item = { kind: "gap", gap, ...(followsSlept ? { followsSlept } : {}) } as const;
+      const seen = { ...new Bench().seen, host: { ...EMPTY_HOST, isAsked: true } };
+      return deliveryFacts(brought, item, seen, 2).faults.length === 0;
+    };
+    expect([isTold(true), isTold(false)]).toEqual([true, false]);
   }
 });
 

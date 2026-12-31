@@ -167,7 +167,7 @@ test("a receipt called malformed goes again at once after the regular heartbeat,
     const call = b.send(confirms(gap(20)));
     if (isMalformed) b.refuse(call, "bad_request");
     else b.answer(call, answer);
-    b.judge.beaten(undefined, undefined, b.now);
+    b.judge.regular(b.now);
     const again = b.send(confirms(gap(20)));
     if (isLower) {
       b.answer(again, answer);

@@ -267,6 +267,21 @@ describe("a host", () => {
     expect(rig.since()).toEqual(["give m1", "give m2"]);
   });
 
+  test("whose give fails with an error of no text has not got the item, and gets it again", async () => {
+    const rig = new Rig();
+    rig.onGive = () => {
+      throw Object.create(null);
+    };
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.answer("claim", HELD);
+    expect(() => rig.answer("catchup", page([1]))).not.toThrow();
+    rig.onGive = () => {};
+    rig.since();
+    await rig.wait(5 * SECOND);
+    expect(rig.since()).toContain("give m1");
+  });
+
   test("whose rights end beside a connection that stands gets nothing more, and no role is claimed", async () => {
     const rig = new Rig().holds(...Array.from({ length: 17 }, (_, i) => i + 1));
     rig.mail.noRights();

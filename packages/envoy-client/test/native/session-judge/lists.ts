@@ -169,7 +169,7 @@ export function listedFacts(
   if (!slept.isLost) return next;
   const from = "new_session" in request && request.new_session ? undefined : (slept.from ?? newest);
   const gaps = new Map(
-    [...slept.gaps].map(([gap, word]) => [gap, word === "has to" ? "may" : word] as const)
+    [...slept.gaps].map(([gap, word]) => [gap, word === "told" ? word : "may"] as const)
   );
   return {
     ...next,

@@ -3,7 +3,7 @@ import { LoggableError } from "../errors";
 import { type NativeClock, systemClock } from "./clock";
 import type { MailStatus, RoleName, SessionMailNotice, SessionNotice, TopicChange } from "./host";
 import { MailHeartbeat } from "./mail-heartbeat";
-import { logLine } from "./mail-log";
+import { failureText, logLine } from "./mail-log";
 import type { Ended, NativeMailOptions, RoleHolder } from "./mail-options";
 import { MailRoles } from "./mail-roles";
 import { MailWaiters } from "./mail-waiters";
@@ -95,7 +95,7 @@ export class NativeMail {
         },
         line: (line) => logLine(this.#log, line),
         failed: (what, error) =>
-          this.#log("error", `session mail: ${what} failed: ${String(error)}`),
+          this.#log("error", `session mail: ${what} failed: ${failureText(error)}`),
       });
     } else this.#readiness.resolve();
   }
@@ -141,7 +141,7 @@ export class NativeMail {
   }
 
   heartbeatUp(): void {
-    this.#heartbeat.on({ kind: "up" });
+    this.#heartbeat.take({ kind: "up" });
   }
 
   down(): void {
@@ -173,7 +173,7 @@ export class NativeMail {
       if (kind === "rights") this.#session?.hear({ kind, under });
       this.#session?.hear({ kind: "up", under });
     }
-    this.#heartbeat.on({ kind: "up" });
+    this.#heartbeat.take({ kind: "up" });
     for (const actor of actors) actor.act();
     this.#session?.act();
   }
@@ -246,6 +246,7 @@ export class NativeMail {
     for (const drop of this.#session?.end() ?? []) drop();
     this.#heartbeat.stop();
     this.#roles.up = false;
+    this.#readiness.resolve();
     this.#waiters.look();
     this.#options.wire.close();
   }
@@ -269,7 +270,7 @@ export class NativeMail {
       else if (notice.kind.startsWith("presence-") || notice.kind === "no-rights")
         this.#options.host.tellSession(notice as SessionNotice);
     } catch (error) {
-      this.#log("error", `a word to the host failed: ${String(error)}`);
+      this.#log("error", `a word to the host failed: ${failureText(error)}`);
     }
   }
 }

@@ -24,16 +24,18 @@ export interface SessionMailOpening {
   readonly random?: NativeMailOptions["random"];
 }
 
+export type RoleMail = Pick<SessionMail, "want" | "take" | "release" | "holder" | "close">;
+
 type Opening = Pick<MailLinksOptions, "signIn" | "presence"> &
   Pick<NativeMailOptions, "session" | "process" | "log" | "clock" | "random">;
 
 export function openRoleMail(
   options: Opening & Pick<Extract<NativeMailOptions, { sessionMail?: undefined }>, "host">
-): NativeMail {
+): RoleMail {
   const links = linksOf(options);
   const mail = new NativeMail({ ...options, wire: links, capabilities: links.capabilities });
   links.start(mail);
-  return mail;
+  return { ...rolesOf(mail), close: (withinMs) => mail.close(withinMs) };
 }
 
 export function openSessionMail({ start, ...options }: SessionMailOpening): SessionMail {
@@ -53,12 +55,16 @@ export function openSessionMail({ start, ...options }: SessionMailOpening): Sess
     end: (withinMs) => mail.end(withinMs),
     sendFrame: links.sendFrame,
     onOrder: links.onOrder,
-    want: (role, previous) => mail.want(role, previous),
-    take: (role, seen) => mail.take(role, seen),
-    release: (role, mode) => mail.release(role, mode),
-    holder: (role) => mail.holder(role),
+    ...rolesOf(mail),
   };
 }
+
+const rolesOf = (mail: NativeMail): Omit<RoleMail, "close"> => ({
+  want: (role, previous) => mail.want(role, previous),
+  take: (role, seen) => mail.take(role, seen),
+  release: (role, mode) => mail.release(role, mode),
+  holder: (role) => mail.holder(role),
+});
 
 function linksOf(options: Opening): MailLinks {
   if (!isNativeSessionId(options.session))

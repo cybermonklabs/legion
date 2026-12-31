@@ -457,7 +457,8 @@ test("rule 7: the pause of a change that was overtaken goes on where the service
   saveAll(rig);
   const { length } = rig.calls("list");
   const fence = heartbeatFence(rig.state, rig.now);
-  rig.event({ kind: "heartbeat", regular: true, fence, mail: { ...known(), list_seq: 9n } }).run();
+  rig.event({ kind: "beat" }).run();
+  rig.event({ kind: "heartbeat", fence, mail: { ...known(), list_seq: 9n } }).run();
   expect(rig.advance(19_999).calls("list")).toHaveLength(length);
   expect(rig.advance(20_000).calls("list")).toHaveLength(length + 1);
 });

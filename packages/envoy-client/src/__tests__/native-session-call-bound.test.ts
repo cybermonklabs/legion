@@ -23,7 +23,7 @@ const U = "notifications.dispatch.ACME-2.>";
 
 type Call = Extract<SessionAct, { kind: "call" }>;
 type Answer = Parameters<typeof answerTo>[2];
-type Service = (call: Call) => Answer;
+type Service = (call: Call) => Answer | undefined;
 
 const off = (...topics: readonly string[]) => ({ taken_off: new Map([["not_allowed", topics]]) });
 
@@ -80,7 +80,8 @@ function play(
       out.shift();
       rig.advance(at);
       answered += 1;
-      answerTo(rig, next.call, service(next.call));
+      const answer = service(next.call);
+      if (answer !== undefined) answerTo(rig, next.call, answer);
     } else rig.advance(at);
     look();
     if (at === until) return { calls, answered };
@@ -137,22 +138,29 @@ const ROUNDS: readonly (readonly [string, () => Service, (rig: Rig) => Rig])[] =
 ];
 
 describe("calls whose answers settle nothing", () => {
-  test.each(ROUNDS)("go at most 304 times in ten minutes: %s", (_name, service, begin) => {
-    const rig = idle();
-    saveAll(rig);
-    begin(rig);
-    const { calls } = play(rig, service(), 10 * MINUTE);
-    expect(calls.length).toBeLessThanOrEqual(304);
-    rig.event({ kind: "changes", changes: [{ id: "later", topic: U, kind: "follow" }] }).run();
-    beat(rig, known(7n));
-    play(
-      rig,
-      right(() => ({ result: page([copy(7)]) })),
-      rig.now + 40_000
-    );
-    expect(rig.state.follows.changes.size).toBe(0);
-    expect(messages(rig)).toContain("m7");
-  });
+  test.each(ROUNDS)(
+    "go at most 304 times in ten minutes, each kind: %s",
+    (_name, service, begin) => {
+      const rig = idle();
+      saveAll(rig);
+      begin(rig);
+      const { calls } = play(rig, service(), 10 * MINUTE);
+      for (const kind of ["list", "mail", "receipt", "refuse"])
+        expect(
+          calls.filter(({ request }) => request.verb === kind).length,
+          kind
+        ).toBeLessThanOrEqual(304);
+      rig.event({ kind: "changes", changes: [{ id: "later", topic: U, kind: "follow" }] }).run();
+      beat(rig, known(7n));
+      play(
+        rig,
+        right(() => ({ result: page([copy(7)]) })),
+        rig.now + 40_000
+      );
+      expect(rig.state.follows.changes.size).toBe(0);
+      expect(messages(rig)).toContain("m7");
+    }
+  );
 
   test("the log says once for each connection that they go slower", () => {
     const rig = idle();
@@ -166,6 +174,83 @@ describe("calls whose answers settle nothing", () => {
     takenOff(rig);
     play(rig, twoAnswers(), rig.now + 10 * MINUTE);
     expect(lines()).toHaveLength(2);
+  });
+});
+
+const higher =
+  (copies: (n: number) => readonly ReturnType<typeof copy>[], more: boolean) => (): Service => {
+    let n = 5;
+    return right(() => ({ result: page(copies(++n), BigInt(n), { more }) }));
+  };
+
+test.each([
+  ["no copy, and none says more", higher(() => [], false)],
+  ["one known message", higher((n) => [copy(n, { message_id: "known" })], true)],
+])(
+  "pages with a higher number each time are asked for at most 88 times in a minute: %s",
+  (_name, service) => {
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, known(9_999n));
+    const { calls } = play(rig, service(), rig.now + MINUTE);
+    const reads = calls.filter(({ request }) => request.verb === "mail");
+    expect(reads.length).toBeLessThanOrEqual(88);
+  }
+);
+
+test("a page without a copy settles something where its mailbox had a page before, with a lower number", () => {
+  const rig = idle();
+  saveAll(rig);
+  const spent = () => rig.state.bound.spentTo.mail ?? 0;
+  const bound = { ...rig.state.bound, spentTo: { mail: MINUTE } };
+  rig.state = { ...rig.state, bound };
+  beat(rig, known(9n));
+  const isFree = (through: bigint, mailbox_id = "m1") => {
+    while (!rig.state.attempts.some(({ kind }) => kind === "mail")) rig.advance(rig.at ?? 0);
+    const [before, calls] = [spent(), rig.calls("mail").length];
+    rig.answer("mail", page([], through, { mailbox_id, more: true })).run();
+    const sent = rig.calls("mail").length - calls;
+    return spent() - before < sent * (MINUTE / 24);
+  };
+  expect(isFree(3n)).toBe(true);
+  expect(isFree(3n)).toBe(false);
+  expect(isFree(5n, "m2")).toBe(false);
+  expect(isFree(4n)).toBe(true);
+});
+
+describe("calls that go slower hold back no other kind of call", () => {
+  test("a topic that has to wait again and again: a message without a live copy is read at the next heartbeat", () => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event({ kind: "changes", changes: [{ id: "f", topic: T, kind: "follow" }] }).run();
+    let stored: ReturnType<typeof copy>[] = [];
+    const other = right(() => ({ result: page(stored) }));
+    const later = { topics: [T], retry_after_ms: 1_000 };
+    const service: Service = (call) =>
+      call.request.verb === "list" ? { result: { ...STORED, later } } : other(call);
+    play(rig, service, 5 * MINUTE);
+    expect(isHeld(rig)).toBe(true);
+    stored = [copy(1)];
+    beat(rig, known(1n));
+    play(rig, service, rig.now + 2 * ANSWER_MS);
+    expect(messages(rig)).toEqual(["m1"]);
+  });
+
+  test("a page that names a wait again and again: a receipt without an answer goes again after its own pause", () => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } }).run();
+    beat(rig, known(2n));
+    const waits = right(() => ({ result: page([copy(1)], 1n, { retry_after_ms: 1_000 }) }));
+    play(rig, waits, 5 * MINUTE);
+    expect(isHeld(rig)).toBe(true);
+    rig.word("m1", "handled");
+    let receipts = 0;
+    const loses: Service = (call) =>
+      call.request.verb === "receipt" && ++receipts === 1 ? undefined : waits(call);
+    play(rig, loses, rig.now + 6_250 + ANSWER_MS);
+    expect(receipts).toBe(2);
+    expect(rig.state.mailbox.answered?.seq).toBe(1n);
   });
 });
 
@@ -231,6 +316,33 @@ describe("a right service is never held back", () => {
     expectFree(rig, 0, played);
   });
 
+  test("a message behind 20,000 copies that the rights hide is read as fast as the pages come", () => {
+    const hidden = 20_000;
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, known(BigInt(hidden + 1)));
+    const played = play(
+      rig,
+      right(({ request }) => {
+        if (request.verb !== "mail") throw new Error("no read");
+        const from = Number(request.request.after.get(session) ?? 0n);
+        return {
+          result:
+            from < hidden
+              ? page([], BigInt(Math.min(from + 100, hidden)), { more: true })
+              : page([copy(hidden + 1)]),
+        };
+      })
+    );
+    expect(messages(rig)).toEqual([`m${hidden + 1}`]);
+    expect(rig.state.mailbox.answered?.seq).toBe(BigInt(hidden + 1));
+    const count = (verb: string) =>
+      played.calls.filter(({ request }) => request.verb === verb).length;
+    expect(count("mail")).toBe(201);
+    expect(count("receipt")).toBeGreaterThan(64);
+    expectFree(rig, 0, played);
+  });
+
   test("256 messages in a mode that the host does not take are refused at once", () => {
     const rig = idle();
     saveAll(rig);
@@ -275,15 +387,15 @@ describe("a right service is never held back", () => {
     expect(rig.now - from).toBeLessThanOrEqual(answered * ANSWER_MS);
   });
 
-  test("the end of the program waits for none of it, also after such a round", () => {
+  test("the end of the program waits for none of it, also where the refusals go slower", () => {
     const rig = idle();
     saveAll(rig);
-    takenOff(rig);
-    play(rig, otherTopicsLater(), 2 * MINUTE);
-    expect(isHeld(rig)).toBe(true);
+    const bound = { ...rig.state.bound, spentTo: { refuse: 10 * MINUTE } };
+    rig.state = { ...rig.state, bound };
     const from = rig.now;
     const live = { mailbox_id: "m1", copy: copy(1, OTHER_MODE) };
     rig.event({ kind: "live", own: true, live }).run();
+    expect(isHeld(rig)).toBe(true);
     expect(rig.calls("refuse")).toHaveLength(0);
     rig.event({ kind: "end", withinMs: 5_000 }).run();
     play(rig, right(), from + 1_000);

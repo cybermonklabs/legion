@@ -48,6 +48,7 @@ export function startsAnew(world: World): void {
   world.program = "program-2";
   world.unanswered = new Map();
   world.beatBy = undefined;
+  world.regularAt = undefined;
   world.heardStore = "";
   world.leftStores = new Set();
   world.refusalLinks = new Map();
