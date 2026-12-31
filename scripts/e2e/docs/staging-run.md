@@ -50,6 +50,15 @@ Use a different private directory for each issue; `create` refuses to reuse an e
   It does not delete Dispatch issues or touch the default branch.
   It writes `cleanup.json`.
 
+In staging, `create` and `cleanup` accept `--recovery-hook ABSOLUTE_PATH`.
+The runner passes one phase argument and one JavaScript Object Notation (JSON) object on standard input to the executable.
+It continues only if the executable exits zero and keeps the hook's output out of the runner's result.
+`before-create` receives `label`, `title`, `target` and `session` before issue creation and requires `DISPATCH_SESSION_ID` to be set.
+`before-stop` receives the owned `issue` and stop `kind` before a status write.
+`before-refs` receives the stopped `issue` before ref changes or before a receipt if cleanup has no refs to change.
+Triage cleanup also passes the stopped read from its status write to `before-refs`.
+With the hook enabled, `cleanup.json` includes `last_seq` from the authorized issue.
+
 The capture index lists saved files and errors by name.
 The run's branches and pull requests are discovered whole or not at all: a read that fails leaves the manifest as it was, records the error under `inventory.json`, and writes no `prs.json`, so a judge never takes part of the run's pull requests for the whole.
 `issue.json`, `events.json`, `steps.json`, `role-holders.json`, `board.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.

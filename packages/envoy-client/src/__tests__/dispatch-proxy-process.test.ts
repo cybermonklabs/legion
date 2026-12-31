@@ -301,6 +301,62 @@ function bearerFile(): { readonly path: string; readonly bearer: string } {
 const LONG_ROW_GUARD_MS = 120_000;
 
 test(
+  "routes native recovery reads through the authenticated Unix proxy",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const asked: { method: string; route: string; authorization: string }[] = [];
+    const dispatch = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (request) => {
+        const url = new URL(request.url);
+        asked.push({
+          method: request.method,
+          route: url.pathname + url.search,
+          authorization: request.headers.get("Authorization") ?? "",
+        });
+        return Response.json({});
+      },
+    });
+    servers.push(dispatch);
+    const env = podProxyEnvironment(broker.url, `http://127.0.0.1:${dispatch.port}`);
+    const routes = [
+      "/api/v2/issues/DSP-1/workflow",
+      "/api/v2/projects/DSP/issues?limit=100&continuation=true",
+    ];
+    for (const route of routes) {
+      const direct = Bun.spawn([process.execPath, ENTRY, "api", "--path", route, "--dry-run"], {
+        env: { ...env, ...bunCacheOff },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, stdout, stderr] = await Promise.all([
+        direct.exited,
+        new Response(direct.stdout).text(),
+        new Response(direct.stderr).text(),
+      ]);
+      expect(code, route).toBe(2);
+      expect(stdout + stderr, route).toContain("is no route under /api/v1");
+    }
+    expect(asked).toEqual([]);
+
+    const viaProxy = spawnProxy(env);
+    await untilAccepting(viaProxy);
+    for (const route of routes) expect(await viaSocket(viaProxy.socket, route), route).toBe(200);
+    expect(asked).toEqual(
+      routes.map((route) => ({
+        method: "GET",
+        route,
+        authorization: `DPoP ${broker.trades[0]?.token}`,
+      }))
+    );
+    expect((await finish(viaProxy)).code).toBe(0);
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+test(
   "opens no TCP listener",
   async () => {
     useRowGuard(TEST_MAIN_GUARD_MS);

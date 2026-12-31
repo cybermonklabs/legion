@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-exec python3 - "$0" "$@" <<'PY'
+exec python3 - "$0" "$@" 3<&0 <<'PY'
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -87,16 +90,42 @@ def read_json(path):
         raise Unknown(f"missing or invalid {path.name} observation") from None
 
 
-def call(argv, operation, timeout, log=None, env=None, nonzero=Unknown, isolate=False, reap_children=False):
+def call_scoped(argv, timeout, env):
+    signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    handlers = {sig: signal.getsignal(sig) for sig in signals}
+    pending = None
+    proc = None
+
+    def defer(signum, _frame):
+        nonlocal pending
+        if pending is None:
+            pending = signum
+
+    def deliver():
+        nonlocal pending
+        if pending is not None:
+            signum = pending
+            pending = None
+            handlers[signum](signum, None)
+
     try:
-        if reap_children:
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, env=env, start_new_session=True)
+        set_interrupt_handler(defer)
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, start_new_session=True)
+        deadline = time.monotonic() + timeout
+        while True:
+            deliver()
+            remaining = deadline - time.monotonic()
             try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            finally:
-                # This process group belongs only to the current invocation.
-                # Killing a client cannot cancel a detached Dispatch write.
+                stdout, stderr = proc.communicate(timeout=max(0, min(0.25, remaining)))
+            except subprocess.TimeoutExpired:
+                if remaining <= 0.25:
+                    raise
+            else:
+                return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+    finally:
+        try:
+            if proc is not None:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -104,11 +133,23 @@ def call(argv, operation, timeout, log=None, env=None, nonzero=Unknown, isolate=
                 proc.stdout.close()
                 proc.stderr.close()
                 proc.wait(timeout=5)
-            result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+            deliver()
+
+
+def call(argv, operation, timeout, log=None, env=None, nonzero=Unknown, reap_children=False):
+    try:
+        if reap_children:
+            result = call_scoped(argv, timeout, env)
         else:
-            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
-                                    timeout=timeout, env=env, start_new_session=isolate)
-    except (OSError, subprocess.TimeoutExpired):
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired as error:
+        if log is not None:
+            log.write_bytes((error.stdout or b"") + (error.stderr or b""))
+        raise Unknown(f"{operation} unavailable or timed out") from None
+    except OSError:
         raise Unknown(f"{operation} unavailable or timed out") from None
     if log is not None:
         log.write_bytes(result.stdout + result.stderr)
@@ -149,6 +190,12 @@ def staging_origin(name):
     return f"https://{host}{suffix}"
 
 
+def adapter_environment():
+    env = os.environ.copy()
+    env.pop("STAGING_RUN_SCRATCH_TOKEN", None)
+    return env
+
+
 def preflight(args, cases):
     fault = executable("CODEX_RECOVERY_FAULT")
     controller = executable("STAGING_RUN_CONTROLLER_READER")
@@ -165,16 +212,22 @@ def preflight(args, cases):
     bun, lean = shutil.which("bun"), shutil.which("lean")
     require(bun and lean, "Bun and the selected Lean executable must be on PATH")
     require(RUNNER.is_file(), "staging-run.ts is missing")
+    require(named(os.getenv("DISPATCH_SESSION_ID")), "DISPATCH_SESSION_ID must name the staging session")
     settle = os.getenv("CODEX_RECOVERY_SETTLE_SECONDS", "120")
     require(re.fullmatch(r"[1-9][0-9]{0,3}", settle), "CODEX_RECOVERY_SETTLE_SECONDS must be positive")
     require(not os.path.lexists(args.run_dir) and args.run_dir.parent.is_dir(),
             "--run-dir must be a new path with an existing parent")
+    try:
+        with proxy_directory() as private, socket.socket(socket.AF_UNIX) as endpoint:
+            endpoint.bind(str(Path(private) / "d.sock"))
+    except OSError:
+        raise Unknown("could not bind a local socket for the staging Dispatch proxy") from None
     for case in cases:
         for label, command in (
             ("scoped fault preflight", [fault, "preflight", case, args.release]),
             ("native receipt preflight", [controller, "--preflight", "--release", args.release, "--case", case]),
         ):
-            data = adapter_json(call(command, label, 30), label)
+            data = adapter_json(call(command, label, 30, env=adapter_environment(), reap_children=True), label)
             require(data.get("protocol") == PROTOCOL and data.get("release") == args.release
                     and data.get("case") == case, f"{label} lacks {PROTOCOL} for {case} on the selected release")
     try:
@@ -609,40 +662,33 @@ def verify_lean(lean, work, filename, before, proof):
     path.write_bytes(proof)
     compile_lean(lean, path, "Lean proof verification", log=work / "lean.log", nonzero=Failure)
 
-CREATE_JOURNAL = r'''
-from datetime import datetime, timedelta, timezone
-import json
-import os
-from pathlib import Path
-import re
-import sys
-
-args = sys.argv[1:]
-label = os.environ.pop("CODEX_CREATE_LABEL")
-scope = json.loads(os.environ.pop("CODEX_CREATE_TARGET"))
-journal = Path(os.environ.pop("CODEX_CREATE_JOURNAL"))
-command = json.loads(os.environ.pop("CODEX_CREATE_COMMAND"))
-title = args[args.index("--title") + 1]
-if (args[0] != "issue" or not re.fullmatch(r"\[staging-run " + re.escape(label) + r" [0-9a-f-]{36}\]", title)
-        or args[args.index("--project") + 1] != scope["project"]
-        or args[args.index("--repo") + 1] != scope["repo"]):
-    sys.exit("refusing to journal an unexpected staging issue request")
-with journal.open("x", encoding="utf-8") as stream:
-    json.dump({"title": title, "label": label, "target": scope, "session": os.getenv("DISPATCH_SESSION_ID"),
-               "updated_from": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()}, stream)
-    stream.flush()
-    os.fsync(stream.fileno())
-os.execvpe(command[0], command + args, os.environ)
-'''
+def durable_json(path, value):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
-def create_environment(work, label, target, dispatch):
-    recorder = work / "record-create"
-    recorder.write_text(f"#!{sys.executable}\n" + CREATE_JOURNAL, encoding="utf-8")
-    recorder.chmod(0o700)
-    return dict(os.environ, STAGING_RUN_DISPATCH_BIN=str(recorder), CODEX_CREATE_LABEL=label,
-                CODEX_CREATE_TARGET=json.dumps(target), CODEX_CREATE_COMMAND=json.dumps(dispatch),
-                CODEX_CREATE_JOURNAL=str(work / "create-request.json"))
+def recovery_hook(work):
+    hook = work / "recovery-hook"
+    hook.write_text(f'#!/bin/sh\nexec {shlex.quote(str(SCRIPT))} --runner-hook "$@"\n', encoding="utf-8")
+    hook.chmod(0o700)
+    return str(hook)
+
+
+def hook_environment(request):
+    return dict(os.environ, CODEX_RECOVERY_HOOK_REQUEST=json.dumps(request))
+
+
+def journal_create(request, payload):
+    label = request["label"]
+    require(payload.get("label") == label and payload.get("target") == request["target"]
+            and named(payload.get("session")) and payload["session"] == os.getenv("DISPATCH_SESSION_ID")
+            and named(payload.get("title"))
+            and re.fullmatch(r"\[staging-run " + re.escape(label) + r" [0-9a-f-]{36}\]", payload["title"]),
+            "refusing to journal an unexpected staging issue request")
+    payload["updated_from"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    durable_json(Path(request["work"]) / "create-request.json", payload)
 
 
 def staging_read_environment(run_dir, target):
@@ -657,13 +703,17 @@ def staging_read_environment(run_dir, target):
     return env
 
 
-def staging_reader(run_dir, target, dispatch, operation):
+def staging_reader(run_dir, target, dispatch, operation, *, in_runner=False):
     env = staging_read_environment(run_dir, target)
 
     def read(path, *, timeout=STAGING_READ_TIMEOUT):
         try:
-            response = call([*dispatch, "api", "--path", path], operation, min(STAGING_READ_TIMEOUT, timeout),
-                            env=env, isolate=True)
+            limit = min(STAGING_READ_TIMEOUT, timeout)
+            if path.startswith("/api/v2/"):
+                response = proxy_read(env, dispatch, operation, limit, path)
+            else:
+                response = call([*dispatch, "api", "--path", path], operation, limit, env=env,
+                                reap_children=not in_runner)
         except Unknown as error:
             raise StagingReadUnavailable(str(error)) from None
         try:
@@ -674,7 +724,7 @@ def staging_reader(run_dir, target, dispatch, operation):
     return read
 
 
-CONTINUED_ISSUES = r'''
+PROXY_READ = r'''
 import http.client
 import json
 import os
@@ -690,6 +740,28 @@ class UnixHTTP(http.client.HTTPConnection):
         self.sock.settimeout(15)
         self.sock.connect(os.environ["DISPATCH_PROXY_SOCKET"])
 
+def get(path):
+    conn = UnixHTTP("dispatch")
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError(f"native read returned HTTP {response.status}")
+        links = [value for key, value in response.getheaders() if key.lower() == "link"]
+        return response.read(), links
+    finally:
+        conn.close()
+
+
+if len(sys.argv) == 2:
+    try:
+        data, _ = get(sys.argv[1])
+    except (OSError, ValueError, http.client.HTTPException):
+        sys.exit(1)
+    sys.stdout.buffer.write(data)
+    sys.exit(0)
+
+
 
 route, query = sys.argv[1:]
 filters = parse_qs(query, strict_parsing=True)
@@ -701,16 +773,8 @@ keys = set()
 total = None
 try:
     for _ in range(100):
-        conn = UnixHTTP("dispatch")
-        try:
-            conn.request("GET", path)
-            response = conn.getresponse()
-            if response.status != 200:
-                raise ValueError(f"candidate continuation returned HTTP {response.status}")
-            links = [value for key, value in response.getheaders() if key.lower() == "link"]
-            page = json.loads(response.read())
-        finally:
-            conn.close()
+        data, links = get(path)
+        page = json.loads(data)
         if not isinstance(page, dict) or type(page.get("total")) is not int:
             raise ValueError("invalid candidate continuation page")
         if total is None:
@@ -742,9 +806,25 @@ try:
         path = route + "?" + urlencode({**filters, "page_token": token}, doseq=True)
     else:
         raise ValueError("candidate continuation exceeded its page bound")
-except (OSError, ValueError, http.client.HTTPException) as error:
-    print(json.dumps({"error": str(error)}))
+except ValueError:
+    print(json.dumps({"error": "invalid candidate continuation"}))
+except (OSError, http.client.HTTPException):
+    sys.exit(1)
 '''
+
+
+def proxy_directory():
+    return tempfile.TemporaryDirectory(prefix="codex-page-", dir="/tmp")
+
+
+def proxy_read(env, dispatch, operation, timeout, *arguments):
+    environment = dict(env, DISPATCH_TOKEN_BROKER="1", DISPATCH_HOST="omp")
+    for name in ("LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_PANE_RECEIPT", "CODEX_THREAD_ID"):
+        environment.pop(name, None)
+    with proxy_directory() as private:
+        return call([*dispatch, "proxy", "--socket", str(Path(private) / "d.sock"), "--",
+                     sys.executable, "-c", PROXY_READ, *arguments],
+                    operation, timeout, env=environment, reap_children=True)
 
 
 def create_candidates(read, run_dir, target, dispatch, route, query, limit):
@@ -754,19 +834,10 @@ def create_candidates(read, run_dir, target, dispatch, route, query, limit):
             and len(rows) == min(limit, page["total"]),
             "create reconciliation could not read one complete candidate page")
     if page["total"] > len(rows):
-        # dispatch api prints the payload only. Its credential-bound Unix
-        # proxy exposes the native Link header without passing a token to us.
-        environment = dict(staging_read_environment(run_dir, target),
-                           DISPATCH_TOKEN_BROKER="1", DISPATCH_HOST="omp")
-        for name in ("LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_PANE_RECEIPT", "CODEX_THREAD_ID"):
-            environment.pop(name, None)
-        with tempfile.TemporaryDirectory(prefix="codex-page-", dir="/tmp") as private:
-            output = call([*dispatch, "proxy", "--socket", str(Path(private) / "d.sock"), "--",
-                           sys.executable, "-c", CONTINUED_ISSUES, route, query],
-                          "create candidate continuation", 70, env=environment, reap_children=True)
+        output = proxy_read(staging_read_environment(run_dir, target), dispatch,
+                            "create candidate continuation", 70, route, query)
         scanned = adapter_json(output, "create candidate continuation")
-        if "error" in scanned:
-            raise Unknown(f"create reconciliation {scanned['error']}")
+        require("error" not in scanned, "create reconciliation received invalid candidate continuation")
         rows = scanned.get("items")
     require(isinstance(rows, list) and all(isinstance(row, dict) and named(row.get("title"))
                                           and named(row.get("key")) for row in rows),
@@ -833,102 +904,6 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
     return key
 
 
-CLEANUP_JOURNAL = r'''
-import json
-import os
-from pathlib import Path
-import subprocess
-import sys
-
-args = sys.argv[1:]
-identity = json.loads(os.environ.pop("CODEX_CLEANUP_IDENTITY"))
-issue = identity["key"]
-stop = os.environ.pop("CODEX_STOP_COMMAND")
-dispatch = json.loads(os.environ.pop("CODEX_CLEANUP_DISPATCH"))
-allow_write = os.environ.pop("CODEX_STOP_ALLOW_WRITE") == "1"
-minimum = int(os.environ.pop("CODEX_STOP_MINIMUM"))
-exact_fence = os.environ.pop("CODEX_STOP_EXACT_FENCE") == "1"
-journal = Path(os.environ.pop("CODEX_STOP_JOURNAL"))
-confirmation = Path(os.environ.pop("CODEX_STOP_CONFIRMATION"))
-authority = json.loads(os.environ.pop("CODEX_CLEANUP_AUTHORITY"))
-os.environ["STAGING_RUN_STOP_COMMAND"] = stop
-custom_dispatch = os.environ.pop("CODEX_ORIGINAL_DISPATCH_BIN")
-if custom_dispatch:
-    os.environ["STAGING_RUN_DISPATCH_BIN"] = custom_dispatch
-else:
-    os.environ.pop("STAGING_RUN_DISPATCH_BIN", None)
-
-if Path(sys.argv[0]).name == "record-stop":
-    command, kind, fence = [stop], "admitted", args
-elif len(args) == 3 and args[:2] == ["api", "--path"]:
-    if args[2] != f"/api/v1/issues/{issue}":
-        os.execvpe(dispatch[0], dispatch + args, os.environ)
-    reply = subprocess.run(dispatch + args, stdout=subprocess.PIPE, check=False)
-    if reply.returncode:
-        sys.exit(reply.returncode)
-    try:
-        observed = json.loads(reply.stdout)
-    except (UnicodeError, ValueError):
-        sys.exit("invalid native issue reply during staging cleanup")
-    if (not isinstance(observed, dict) or any(observed.get(field) != value for field, value in identity.items())
-            or type(observed.get("last_seq")) is not int or observed["last_seq"] < minimum):
-        sys.exit("could not verify the owned issue and sequence during staging cleanup")
-    authorized = Path(authority["authorized"])
-    same_turn = json.loads(authorized.read_text(encoding="utf-8")) if authorized.is_file() else None
-    previous = same_turn if same_turn is not None else authority["checked_stop"]
-    if previous is not None:
-        recorded = previous["last_seq"]
-        if observed["last_seq"] < recorded:
-            sys.exit("native issue reply predates its authorized observation")
-        if observed["last_seq"] == recorded and observed.get("status") != previous["status"]:
-            problem = "native issue reply contradicts its authorized observation"
-            Path(authority["refusal"]).write_text(problem, encoding="utf-8")
-            sys.exit(problem)
-    if observed.get("status") in ("done", "backlog"):
-        if not confirmation.exists():
-            with confirmation.open("x", encoding="utf-8") as stream:
-                json.dump(observed, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-        if previous is None or observed["last_seq"] != previous["last_seq"]:
-            authority["checked_stop"] = previous
-            authority["observed"] = observed
-            authority["fence"] = json.loads(journal.read_text())["sequence"] if journal.is_file() else authority["fence"]
-            result = subprocess.run([authority["driver"], "--authorize-cleanup-read"],
-                                    env=dict(os.environ, CODEX_CLEANUP_REQUEST=json.dumps(authority)),
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            if result.returncode:
-                log = Path(authority["work"]) / f"cleanup-ref-authorization-{authority['turn']}.log"
-                log.write_bytes(result.stderr)
-                sys.exit(result.returncode)
-        if same_turn is None or observed["last_seq"] != same_turn["last_seq"]:
-            pending = authorized.with_suffix(".next")
-            with pending.open("x", encoding="utf-8") as stream:
-                json.dump(observed, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(pending, authorized)
-    sys.stdout.buffer.write(reply.stdout)
-    sys.exit(0)
-else:
-    if len(args) != 7 or args[0] != "issue-update" or args[-2:] != ["--status", "backlog"]:
-        sys.exit("refusing an unexpected staging cleanup Dispatch command")
-    command, kind, fence = dispatch, "triage", args[1:5]
-
-if (not allow_write or confirmation.exists() or len(fence) != 4 or fence[:3] != ["--issue", issue, "--expected-sequence"]
-        or not fence[3].isascii() or not fence[3].isdecimal()):
-    sys.exit("refusing a staging stop without an authorized fence")
-sequence = int(fence[3])
-if sequence < minimum or (exact_fence and sequence != minimum):
-    sys.exit("refusing a staging stop without an authorized fence")
-with journal.open("x", encoding="utf-8") as stream:
-    json.dump({"issue": issue, "sequence": sequence, "kind": kind}, stream)
-    stream.flush()
-    os.fsync(stream.fileno())
-os.execvpe(command[0], command + args, os.environ)
-'''
-
-
 def verify_cleanup_issue(issue, identity, minimum, checked_stop=None):
     require(isinstance(issue, dict) and all(issue.get(field) == value for field, value in identity.items())
             and positive(issue.get("last_seq")) and issue.get("status") in STOPPED + PENDING_STOP,
@@ -982,27 +957,33 @@ def check_cleanup_stop_history(read, work, identity, fence, latest, turn, deadli
     reopened = f"owned issue {key} reopened after its confirmed stop"
     after = stopped_at = checked_stop["last_seq"] if checked_stop is not None else 0
     stopped_status = checked_stop["status"] if checked_stop is not None else None
+    verify_cleanup_issue(latest, identity, max(fence, after), checked_stop)
     while after < latest["last_seq"]:
         page = read_cleanup_observation(read, f"{path}/events?after={after}&limit=200", unconfirmed, deadline)
         verify_event_page(page, key, "cleanup retry", after)
         require(page, f"incomplete cleanup retry event history for {key}")
         for event in page:
-            if event["seq"] <= fence or event["type"] not in ("issue.updated", "issue.closed"):
-                continue
-            payload = event.get("payload")
-            require(isinstance(payload, dict) and payload.get("status") in STOPPED + PENDING_STOP,
-                    f"missing native status in cleanup retry event history for {key}")
-            if stopped_at and payload["status"] not in STOPPED:
+            kind, payload = event["type"], event.get("payload")
+            if kind == "issue.reopened":
                 raise CleanupReopened(reopened)
-            if payload["status"] in STOPPED:
-                stopped_status = payload["status"]
-                if not stopped_at:
-                    stopped_at = event["seq"]
-                    (work / f"cleanup-stop-event-{turn}.json").write_text(json.dumps(event), encoding="utf-8")
-                    if stopped_at == latest["last_seq"] and latest["status"] not in STOPPED:
-                        raise CleanupContradiction("native issue reply contradicts its stop history")
-                    if stopped_at < latest["last_seq"] and latest["status"] not in STOPPED:
-                        raise CleanupReopened(reopened)
+            if kind == "issue.closed" or (kind == "issue.updated" and isinstance(payload, dict)
+                                          and isinstance(payload.get("changed"), list) and "status" in payload["changed"]):
+                require(isinstance(payload, dict) and payload.get("status") in STOPPED + PENDING_STOP,
+                        f"missing native status in cleanup retry event history for {key}")
+                status = payload["status"]
+                if stopped_at and status not in STOPPED:
+                    raise CleanupReopened(reopened)
+                if status in STOPPED:
+                    stopped_status = status
+                    if not stopped_at:
+                        stopped_at = event["seq"]
+                        (work / f"cleanup-stop-event-{turn}.json").write_text(json.dumps(event), encoding="utf-8")
+            if event["seq"] == latest["last_seq"] and latest["status"] in STOPPED:
+                require(stopped_at, f"missing native stop event for {key}")
+            if event["seq"] == latest["last_seq"] and stopped_at and latest["status"] != stopped_status:
+                if latest["status"] in PENDING_STOP and stopped_at < event["seq"]:
+                    raise CleanupReopened(reopened)
+                raise CleanupContradiction("native issue reply contradicts its stop history")
         after = page[-1]["seq"]
         if after > latest["last_seq"]:
             latest = read_cleanup_observation(read, path, f"cleanup could not confirm native issue state for {key}",
@@ -1018,24 +999,70 @@ def check_cleanup_stop_history(read, work, identity, fence, latest, turn, deadli
     return latest
 
 
-def authorize_cleanup_read():
-    request = json.loads(os.environ.pop("CODEX_CLEANUP_REQUEST", "null"))
-    require(isinstance(request, dict), "cleanup read authorization requires an owned runner request")
+def authorize_cleanup(request, phase, payload):
     work = Path(request["work"])
-    observed = request["observed"]
+    observed = payload.get("issue")
     identity = request["identity"]
-    require(observed["status"] in STOPPED, "cleanup ref authorization requires a stopped issue")
-    read = staging_reader(work / "staging", request["target"], request["dispatch"], "cleanup retry read")
+    turn, deadline = request["turn"], request["deadline"]
+    journal = Path(request["journal"])
+    confirmation = Path(request["confirmation"])
+    authorized = Path(request["authorized"])
+    checked_stop = read_json(authorized) if authorized.is_file() else request["checked_stop"]
+    read = staging_reader(work / "staging", request["target"], request["dispatch"], "cleanup retry read", in_runner=True)
     try:
-        checked_stop = request["checked_stop"]
-        minimum = checked_stop["last_seq"] if checked_stop is not None else 1
+        minimum = max(request["minimum"], checked_stop["last_seq"] if checked_stop is not None else 1)
         verify_cleanup_issue(observed, identity, minimum, checked_stop)
-        latest = check_cleanup_stop_history(read, work, identity, request["fence"], observed,
-                                            f"{request['turn']}-stock", request["deadline"], checked_stop)
-    except (CleanupReopened, CleanupContradiction) as error:
-        Path(request["refusal"]).write_text(str(error), encoding="utf-8")
+        if phase == "before-stop":
+            kind = payload.get("kind")
+            sequence = observed["last_seq"]
+            require(request["allow_write"] and not confirmation.exists()
+                    and (not request["exact_fence"] or sequence == minimum) and observed["status"] in PENDING_STOP
+                    and kind == ("triage" if observed["status"] == "triage" else "admitted"),
+                    "refusing a staging stop without an authorized fence")
+            latest = check_cleanup_stop_history(read, work, identity, sequence, observed, turn, deadline)
+            require(latest["last_seq"] == sequence, "owned issue advanced while verifying its stop fence")
+            durable_json(journal, dict(issue=identity["key"], sequence=sequence, kind=kind))
+            return
+        require(phase == "before-refs" and observed["status"] in STOPPED,
+                "cleanup ref authorization requires a stopped issue")
+        if not confirmation.exists():
+            durable_json(confirmation, observed)
+        fence = read_json(journal)["sequence"] if journal.is_file() else request["fence"]
+        latest = check_cleanup_stop_history(read, work, identity, fence, observed, f"{turn}-stock", deadline,
+                                            checked_stop)
+        if checked_stop is not None and observed["last_seq"] == checked_stop["last_seq"]:
+            key = identity["key"]
+            current = read_cleanup_observation(read, f"/api/v1/issues/{key}",
+                                               f"cleanup could not recheck the stopped issue for {key}", deadline)
+            verify_cleanup_issue(current, identity, latest["last_seq"], latest)
+            if current["status"] not in STOPPED:
+                raise CleanupReopened(f"owned issue {key} reopened after its confirmed stop")
+            check_cleanup_stop_history(read, work, identity, fence, current, f"{turn}-stock", deadline, latest)
+        if not authorized.is_file() or observed["last_seq"] != checked_stop["last_seq"]:
+            pending = authorized.with_suffix(".next")
+            durable_json(pending, observed)
+            os.replace(pending, authorized)
+    except Unknown as error:
+        (work / f"cleanup-ref-authorization-{turn}.log").write_text(str(error), encoding="utf-8")
+        if isinstance(error, (CleanupReopened, CleanupContradiction)):
+            Path(request["refusal"]).write_text(str(error), encoding="utf-8")
         raise
-    require(latest["last_seq"] == observed["last_seq"], "owned issue advanced while verifying staging cleanup refs")
+
+
+def handle_runner_hook(phase):
+    try:
+        request = json.loads(os.environ.pop("CODEX_RECOVERY_HOOK_REQUEST", "null"))
+        with os.fdopen(3, encoding="utf-8") as stream:
+            payload = json.load(stream)
+    except (OSError, ValueError):
+        raise Unknown("invalid staging runner hook request") from None
+    require(isinstance(request, dict) and isinstance(payload, dict), "invalid staging runner hook request")
+    if phase == "before-create" and request["operation"] == "create":
+        journal_create(request, payload)
+    elif phase in ("before-stop", "before-refs") and request["operation"] == "cleanup":
+        authorize_cleanup(request, phase, payload)
+    else:
+        raise Unknown("unexpected staging runner hook phase")
 
 
 def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, clean):
@@ -1047,10 +1074,14 @@ def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, c
             and named(title) and title.startswith(f"[staging-run {label} "),
             "cleanup manifest is not bound to the owned staging issue")
 
-    def cleanup_receipt():
+    def cleanup_receipt(authorized):
         receipt = read_json(receipt_path)
-        require(isinstance(receipt, dict) and receipt.get("issue") == key and receipt.get("status") in STOPPED,
-                "cleanup did not confirm the owned issue stopped")
+        observation = read_json(authorized) if authorized.is_file() else None
+        require(isinstance(receipt, dict) and receipt.get("issue") == key and isinstance(observation, dict)
+                and observation.get("key") == key and observation.get("status") in STOPPED
+                and receipt.get("status") == observation["status"] and positive(receipt.get("last_seq"))
+                and receipt["last_seq"] == observation.get("last_seq"),
+                "cleanup receipt does not match its authorized stopped observation")
         return receipt
 
     def clear_lock():
@@ -1062,17 +1093,8 @@ def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, c
         except OSError:
             raise Unknown("could not clear the owned staging-run lock for cleanup") from None
 
-    stop_recorder = work / "record-stop"
-    dispatch_recorder = work / "record-cleanup-dispatch"
-    for recorder in (stop_recorder, dispatch_recorder):
-        recorder.write_text(f"#!{sys.executable}\n" + CLEANUP_JOURNAL, encoding="utf-8")
-        recorder.chmod(0o700)
+    hook = str(work / "recovery-hook")
     identity = dict(key=key, title=title, project=target["project"], repo=target["repo"])
-    environment = dict(os.environ, STAGING_RUN_STOP_COMMAND=str(stop_recorder),
-                       STAGING_RUN_DISPATCH_BIN=str(dispatch_recorder), CODEX_CLEANUP_IDENTITY=json.dumps(identity),
-                       CODEX_STOP_COMMAND=os.environ["STAGING_RUN_STOP_COMMAND"],
-                       CODEX_CLEANUP_DISPATCH=json.dumps(dispatch),
-                       CODEX_ORIGINAL_DISPATCH_BIN=os.getenv("STAGING_RUN_DISPATCH_BIN", ""))
     options = () if clean else ("--abort",)
     fence = write_attempts = ref_attempts = 0
     checked_stop = None
@@ -1083,16 +1105,15 @@ def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, c
         confirmation = work / f"cleanup-stop-observed-{turn}.json"
         authorized = work / f"cleanup-stop-authorized-{turn}.json"
         refusal = work / f"cleanup-refusal-{turn}.txt"
-        authority = dict(driver=str(SCRIPT), work=str(work), target=target, dispatch=dispatch, identity=identity,
-                         fence=fence, checked_stop=checked_stop, authorized=str(authorized), refusal=str(refusal),
-                         turn=turn, deadline=time.monotonic() + STAGING_RUN_TIMEOUT)
-        env = dict(environment, CODEX_STOP_JOURNAL=str(journal), CODEX_STOP_MINIMUM=str(minimum),
-                   CODEX_STOP_EXACT_FENCE="1" if turn else "0", CODEX_STOP_CONFIRMATION=str(confirmation),
-                   CODEX_STOP_ALLOW_WRITE="0" if refs_only else "1", CODEX_CLEANUP_AUTHORITY=json.dumps(authority))
+        request = dict(operation="cleanup", work=str(work), target=target, dispatch=dispatch, identity=identity,
+                       fence=fence, checked_stop=checked_stop, authorized=str(authorized), refusal=str(refusal),
+                       minimum=minimum, exact_fence=bool(turn), allow_write=not refs_only, journal=str(journal),
+                       confirmation=str(confirmation), turn=turn, deadline=time.monotonic() + STAGING_RUN_TIMEOUT)
         clear_lock()
         try:
-            runner("cleanup", *options, env=env, label="cleanup" if turn == 0 else f"cleanup-retry-{turn}")
-            return cleanup_receipt()
+            runner("cleanup", "--recovery-hook", hook, *options, env=hook_environment(request),
+                   label="cleanup" if turn == 0 else f"cleanup-retry-{turn}")
+            return cleanup_receipt(authorized)
         except Unknown as error:
             if refusal.is_file():
                 raise Unknown(refusal.read_text(encoding="utf-8")) from None
@@ -1112,7 +1133,7 @@ def cleanup_owned(work, run_dir, runner, read, target, dispatch, issue, label, c
                 observed = read_json(confirmation)
                 minimum = max(minimum, observed["last_seq"])
                 refs_only = True
-            receipt = cleanup_receipt() if receipt_path.is_file() else None
+            receipt = cleanup_receipt(authorized) if receipt_path.is_file() else None
             deadline = time.monotonic() + WRITE_SETTLE_SECONDS
             latest = wait_for_cleanup(read, identity, fence, minimum, refs_only or receipt is not None, deadline,
                                       checked_stop)
@@ -1167,6 +1188,7 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
     issue = title = None
     fault_issue = None
     stop_signal = None
+    fault_calls = 0
 
     def remember_stop(signum, _frame):
         nonlocal stop_signal
@@ -1178,10 +1200,12 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
              f"staging-run {action}", STAGING_RUN_TIMEOUT, log=work / f"{label or action}.log", reap_children=True, env=env)
 
     def fault(action, *options):
+        nonlocal fault_calls
+        fault_calls += 1
         restoring = action == "off"
         return call([fault_bin, action, case, fault_issue, args.release, filename, *options],
                     f"scoped recovery {action}", FAULT_OFF_TIMEOUT if restoring else 900,
-                    reap_children=True)
+                    log=work / f"fault-{fault_calls}-{action}.log", env=adapter_environment(), reap_children=True)
 
     def capture(phase):
         session = adapter_json(fault("wait", phase), f"{phase} session lookup").get("session")
@@ -1197,9 +1221,10 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
 
     clean = False
     try:
-        environment = create_environment(work, case_label, staging_target, dispatch)
+        hook = recovery_hook(work)
+        environment = hook_environment(dict(operation="create", work=str(work), label=case_label, target=staging_target))
         try:
-            runner("create", "--case", case_label, "--spec-file", str(spec), env=environment)
+            runner("create", "--case", case_label, "--spec-file", str(spec), "--recovery-hook", hook, env=environment)
         finally:
             create_deadline = time.monotonic() + WRITE_SETTLE_SECONDS
         manifest = read_json(run_dir / "manifest.json")
@@ -1228,6 +1253,11 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
                     "missing independent worktree inventory before replacement")
             check(before_receipt["worktree_changes"] == [], "worktree has unpushed edits before planned replacement")
             file_bytes(before_receipt.get("scratch"), previous, filename + ".unpushed")
+        else:
+            changes = before_receipt.get("worktree_changes")
+            require(isinstance(changes, list) and all(named(path) for path in changes),
+                    "missing independent worktree inventory before the in-place restart")
+            check(filename in changes, "initial checkpoint is missing from the uncommitted worktree changes")
         action = adapter_json(fault("interrupt", *target(previous, before_gate)), "interruption action")["id"]
         require(named(action), "missing scoped interruption action identity")
         session, resumed = capture("resumed")
@@ -1242,6 +1272,10 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
         check(resumed_thread == before_thread, "conversation changed after interruption")
         check_history(before_entries, resumed_entries, "resumed")
         check(current["turn"] != previous["turn"], "no new native turn after interruption")
+        check(any(entry.get("type") == "event_msg" and entry["payload"].get("type") == "task_started"
+                  and entry["payload"].get("turn_id") == current["turn"]
+                  for entry in resumed_entries[len(before_entries):]),
+              "resumed native turn started before the interruption")
         resumed_ids = {attempt["id"] for attempt in resumed_runs}
         require(runs <= resumed_ids, "incomplete resumed recovery run history")
         check(not accepted_events(resumed_events, resumed_ids), "completion occurred before the first resumed read")
@@ -1341,12 +1375,15 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
 
 FIXTURE = r'''
 import base64
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
 import sys
 import signal
+from socketserver import UnixStreamServer
 import subprocess
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 program = Path(sys.argv[0]).name
@@ -1386,21 +1423,68 @@ def option(name):
     return args[args.index(name) + 1]
 
 
-if program == "dispatch":
-    assert args[0] == "api" and state["state"] == "cleaned"
-    path = urlsplit(option("--path"))
+def issue_read():
+    return dict(key=state["issue"], title=state["title"], project=project, repo=repo,
+                status=state["native_status"], last_seq=len(state["native_events"]), labels=[])
+
+
+def stopped_capture():
+    assert state["state"] == "cleaned"
     run_dir = Path(state["run_dir"])
     stopped = run_dir / "snapshots" / "stopped"
     if not stopped.exists():
         subprocess.check_call([str(Path(sys.argv[0]).with_name("bun")), "staging-run.ts", "capture",
                                "--run-dir", str(run_dir), "--label", "stopped"], stdout=subprocess.DEVNULL)
-    if path.path == f'/api/v2/issues/{state["issue"]}/workflow':
-        output(json.loads((stopped / "controller-receipts.json").read_text())["workflow"])
-    else:
-        assert path.path == f'/api/v1/issues/{state["issue"]}/events'
-        cursor = int(parse_qs(path.query)["after"][0])
-        output(json.loads((stopped / "events.json").read_text())[cursor:cursor + 200])
-    sys.exit(0)
+    return stopped
+
+
+if program == "dispatch":
+    assert "STAGING_RUN_SCRATCH_TOKEN" not in os.environ and "DISPATCH_TOKEN" not in os.environ
+    issue_path = f'/api/v1/issues/{state["issue"]}'
+    if args[0] == "api":
+        path = urlsplit(option("--path"))
+        assert path.path.startswith("/api/v1/")
+        if path.path == issue_path and not path.query:
+            output(issue_read())
+        else:
+            assert path.path == issue_path + "/events"
+            query = parse_qs(path.query)
+            cursor, limit = int(query["after"][0]), int(query["limit"][0])
+            events = state["native_events"]
+            if state["state"] == "cleaned" and state.get("census"):
+                events = json.loads((stopped_capture() / "events.json").read_text())
+            output(events[cursor:cursor + limit])
+        sys.exit(0)
+
+    assert args[0] == "proxy" and os.environ["DISPATCH_TOKEN_BROKER"] == "1"
+    assert os.environ["DISPATCH_URL"] == "https://dispatch.staging.example"
+    assert os.environ["AGENT_SECRETS_URL"] == "https://broker.staging.example"
+
+    class Reads(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert "Authorization" not in self.headers
+            path = urlsplit(self.path)
+            if path.path == f"/api/v2/projects/{project}/issues":
+                assert state["state"] == "created" and fault == "lost-create"
+                query = parse_qs(path.query)
+                assert set(query) == {"updated_from", "limit"} and query["limit"] == ["100"]
+                data = dict(items=[issue_read()], total=1, limit=100, offset=0)
+            else:
+                assert path.path == f'/api/v2/issues/{state["issue"]}/workflow' and not path.query
+                data = json.loads((stopped_capture() / "controller-receipts.json").read_text())["workflow"]
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    socket = option("--socket")
+    with UnixStreamServer(socket, Reads) as proxy:
+        Thread(target=proxy.serve_forever, daemon=True).start()
+        sys.exit(subprocess.call(args[args.index("--") + 1:], env=dict(os.environ, DISPATCH_PROXY_SOCKET=socket)))
 
 
 def runtime(stage):
@@ -1441,6 +1525,7 @@ if program == "lean":
     sys.exit(1 if fault == "lean-failure" else 0)
 
 if program in ("controller", "transcript", "stop"):
+    assert "STAGING_RUN_SCRATCH_TOKEN" not in os.environ
     assert program == "controller" and args[0] == "--preflight"
     assert option("--release") == release
     output(dict(protocol="unavailable" if fault == "adapter" else "codex-recovery-v2",
@@ -1448,6 +1533,7 @@ if program in ("controller", "transcript", "stop"):
     sys.exit(0)
 
 if program == "fault":
+    assert "STAGING_RUN_SCRATCH_TOKEN" not in os.environ
     op, case, *rest = args
     if op == "preflight":
         assert rest == [release]
@@ -1473,6 +1559,7 @@ if program == "fault":
         state["state"] = next_state
         if fault == "interrupt-failure" and op == "interrupt":
             save(state_file, state)
+            print("private fixture interruption diagnostic", file=sys.stderr)
             sys.exit(9)
         if op == "interrupt":
             output(dict(id="native-round-7" if case == "replacement" else "targeted-action-7"))
@@ -1485,6 +1572,13 @@ if program == "fault":
 assert program == "bun" and Path(args.pop(0)).name == "staging-run.ts"
 command = args[0]
 run_dir = Path(option("--run-dir"))
+
+
+def invoke_hook(phase, payload):
+    subprocess.run([option("--recovery-hook"), phase], input=json.dumps(payload).encode(), check=True,
+                   env={name: value for name, value in os.environ.items() if name != "STAGING_RUN_SCRATCH_TOKEN"})
+
+
 if command != "create":
     lock = run_dir / ".lock"
     lock.mkdir()
@@ -1494,12 +1588,20 @@ if command == "create":
     case = case_label.removeprefix("codex-recovery-").split("-", 1)[0]
     spec = Path(option("--spec-file")).read_text()
     issue = f"EXAMPLE-{state.get('serial', 0) + 1}"
-    title = f"[staging-run {case_label} fixture]"
-    state = dict(case=case, issue=issue, title=title, spec=spec, fault=fault,
-                 state="created", serial=state.get("serial", 0) + 1, run_dir=str(run_dir))
+    title = f"[staging-run {case_label} 00000000-0000-4000-8000-000000000001]"
+    session = os.environ["DISPATCH_SESSION_ID"]
+    created = dict(seq=1, issue_key=issue, type="issue.created",
+                   payload=dict(title=title, project=project, repo=repo, status="triage"),
+                   actor=dict(kind="session", id=session, proven=True))
+    state = dict(case=case, issue=issue, title=title, spec=spec, fault=fault, native_status="triage",
+                 native_events=[created], state="created", serial=state.get("serial", 0) + 1, run_dir=str(run_dir))
     run_dir.mkdir()
     manifest = dict(issue=issue, title=title, branches=[], pulls=[], captured=False,
                     target=dict(mode="staging", project=project, repo=repo, dispatch="https://dispatch.staging.example", github="https://api.github.com"))
+    invoke_hook("before-create", dict(label=case_label, title=title, target=manifest["target"], session=session))
+    if fault == "lost-create":
+        save(state_file, state)
+        sys.exit(9)
     save(run_dir / "manifest.json", manifest)
     output(dict(issue=issue, case=case_label))
     if fault == "partial-create":
@@ -1508,20 +1610,44 @@ if command == "create":
 elif command == "start":
     assert state["state"] == "armed"
     state["state"] = "started"
+    state["native_status"] = "in_progress"
     output(dict(key=state["issue"], status="todo"))
 elif command == "cleanup":
-    assert (state["state"] == "created" and fault == "partial-create") or state["restored"]
+    assert (state["state"] == "created" and fault in ("partial-create", "lost-create")) or state["restored"]
     clean = state["state"] == "later" and fault in (
         "none", "", "deferred-task-read", "default-elan", "stop-during-cleanup", "stop-append", "stop-duplicate",
         "native-slot-key", "stop-open-slot",
+        "newer-stopped-history", "earlier-reopen", "receipt-without-authorization",
     )
     assert ("--abort" in args) != clean
+    if clean:
+        state["native_events"] = json.loads((run_dir / "snapshots" / "later" / "events.json").read_text())
+    if fault == "earlier-reopen":
+        for status in ("backlog", "in_progress"):
+            state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
+                                               type="issue.updated", payload=dict(status=status, changed=["status"])))
+    save(state_file, state)
+    kind = "triage" if state["native_status"] == "triage" else "admitted"
+    invoke_hook("before-stop", dict(issue=issue_read(), kind=kind))
+    state["native_status"] = "backlog"
+    state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
+                                       type="issue.updated", payload=dict(status="backlog", changed=["status"])))
+    stopped = issue_read()
+    if fault == "newer-stopped-history":
+        state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
+                                           type="workflow.task.closed", payload={}))
+    save(state_file, state)
+    if kind == "triage":
+        invoke_hook("before-refs", dict(issue=stopped))
+    if fault != "receipt-without-authorization":
+        invoke_hook("before-refs", dict(issue=stopped))
     if fault == "stop-during-cleanup":
         driver = os.getppid()
         assert os.fsencode(str(run_dir.parents[1])) in (Path(f"/proc/{driver}/cmdline").read_bytes().split(b"\0"))
         os.kill(driver, signal.SIGTERM)
     state["state"] = "cleaned"
-    result = dict(issue=state["issue"], status="backlog", branches=[], pulls=[])
+    state["census"] = clean
+    result = dict(issue=state["issue"], status="backlog", last_seq=stopped["last_seq"], branches=[], pulls=[])
     save(run_dir / "cleanup.json", result)
     output(result)
 elif command == "capture" and option("--label") == "stopped":
@@ -1629,7 +1755,9 @@ else:
                             output="Process exited with code 0\nOutput:\n" + instructions,
                             internal_chat_message_metadata_passthrough=provenance)),
                     ])
-    if stage != "before" and (fault != "missing-turn" or stage != "resumed"):
+    if fault == "preexisting-resumed-turn":
+        entries.append(dict(type="event_msg", payload=dict(type="task_started", turn_id="turn-b")))
+    if stage != "before" and fault != "preexisting-resumed-turn" and (fault != "missing-turn" or stage != "resumed"):
         entries.append(dict(type="event_msg", payload=dict(type="task_started", turn_id=receipt_runtime["turn"])))
     if finished:
         end = dict(type="task_complete", turn_id=receipt_runtime["turn"])
@@ -1679,6 +1807,8 @@ else:
             receipt["phase"] = "before"
         if fault == "wrong-issue":
             receipt["issue"] = "EXAMPLE-99"
+    if state["case"] != "replacement" and fault != "missing-worktree":
+        receipt["worktree_changes"] = [] if fault == "early-commit" else [filename]
     if state["case"] == "replacement":
         commit = "a" * 40
         receipt["head"] = commit if fault != "wrong-head" or stage != "resumed" else "b" * 40
@@ -1712,8 +1842,37 @@ if command != "create":
 '''
 
 
+def test_signal_during_spawn():
+    popen = subprocess.Popen
+    child = None
+
+    def interrupted_spawn(*args, **kwargs):
+        nonlocal child
+        child = popen(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return child
+
+    subprocess.Popen = interrupted_spawn
+    try:
+        try:
+            call([sys.executable, "-c", "import time; time.sleep(30)"], "signal control", 2, reap_children=True)
+        except Unknown as error:
+            check(str(error) == f"interrupted by signal {signal.SIGTERM}", "self-test lost the startup signal")
+        else:
+            raise Failure("self-test startup signal allowed the operation to finish")
+        check(child is not None and child.poll() == -signal.SIGKILL,
+              "self-test startup interruption left the command running")
+    finally:
+        subprocess.Popen = popen
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    print("ok self-test signal during process creation", flush=True)
+
+
 def self_test():
-    with tempfile.TemporaryDirectory(prefix="codex-recovery-self-test-") as scratch:
+    test_signal_during_spawn()
+    with tempfile.TemporaryDirectory(prefix="codex-recovery-self-test-") as scratch, ThreadPoolExecutor(2) as workers:
         root = Path(scratch)
         fixture = root / "fixture"
         fixture.write_text(f"#!{sys.executable}\n" + FIXTURE, encoding="utf-8")
@@ -1731,9 +1890,12 @@ def self_test():
             "STAGING_RUN_TRANSCRIPT_READER": str(root / "transcript"),
             "STAGING_RUN_STOP_COMMAND": str(root / "stop"),
             "STAGING_RUN_DISPATCH_BIN": str(root / "dispatch"),
+            "DISPATCH_SESSION_ID": "fixture-proven-session",
+            "DISPATCH_TOKEN": "fixture-ambient-token",
+            "STAGING_RUN_SCRATCH_TOKEN": "fixture-scratch-token",
         }
 
-        def probe(case, fault, status, want, *, omit=None, clean="restored"):
+        def run_probe(case, fault, status, want, *, omit=None, clean="restored"):
             fixture_root = root / f"fixture-{case or 'all'}-{fault}"
             fixture_root.mkdir()
             if fault == "lean-unavailable":
@@ -1743,6 +1905,17 @@ def self_test():
                 (fixture_root / ".elan").mkdir()
                 (fixture_root / ".elan" / "toolchain-ready").touch()
             child_env = dict(env, HOME=str(fixture_root), FIXTURE_ROOT=str(fixture_root), FIXTURE_FAULT=fault)
+            if fault == "proxy-unavailable":
+                (fixture_root / "sitecustomize.py").write_text(
+                    "import socket\n"
+                    "class UnavailableUnix(socket.socket):\n"
+                    "    def bind(self, address):\n"
+                    "        if self.family == socket.AF_UNIX:\n"
+                    "            raise OSError('fixture Unix sockets unavailable')\n"
+                    "        return super().bind(address)\n"
+                    "socket.socket = UnavailableUnix\n",
+                    encoding="utf-8")
+                child_env["PYTHONPATH"] = str(fixture_root)
             if omit:
                 del child_env[omit]
             args = [str(SCRIPT), "--release", "example-release", "--run-dir", str(fixture_root / "run")]
@@ -1759,12 +1932,26 @@ def self_test():
                       and "lost unpushed scratch" not in output,
                       f"self-test {fault}: reported unverified scratch loss\n{output}")
             check(run.returncode == status and want in output, f"self-test {case or 'all'} {fault}: expected exit {status} and {want!r}, got {run.returncode}\n{output}")
+            work = fixture_root / "run" / case if case else None
+            if fault == "interrupt-failure":
+                log, = work.glob("fault-*-interrupt.log")
+                diagnostic = "private fixture interruption diagnostic"
+                check(diagnostic in log.read_text() and diagnostic not in output,
+                      "self-test interruption diagnostics escaped the private log or were lost")
+            if fault == "lost-create":
+                proof = read_json(work / "reconciled-create.json")
+                check(proof["event"]["actor"]["id"] == env["DISPATCH_SESSION_ID"] and proof["issue"]["last_seq"] == 1,
+                      "self-test lost-create did not reconcile the untouched issue")
             if status:
                 check(not any((fixture_root / "run").glob("*/result.json")),
                       f"self-test {fault}: refusal wrote a passing result")
             if clean == "uncreated":
                 check(not (fixture_root / "state.json").exists() and not (fixture_root / "run").exists(),
                       f"self-test {fault}: preflight allowed a staging side effect")
+            elif clean == "refused":
+                check(read_json(fixture_root / "state.json")["restored"]
+                      and not (work / "stop-request.json").exists() and not (work / "staging" / "cleanup.json").exists(),
+                      "self-test earlier reopen allowed the stop or cleanup receipt")
             else:
                 state = read_json(fixture_root / "state.json")
                 check(state.get("state") == "cleaned" and (clean == "partial" or state.get("restored") is True),
@@ -1778,8 +1965,31 @@ def self_test():
                     check(f"ok {label} " in output and result["case"] == label,
                           f"self-test all: missing passing {label} case")
                 check(state.get("serial") == 4, "self-test all: the cases did not use four independent issues")
-            print(f"ok self-test {case or 'all'} {fault}")
+            return f"ok self-test {case or 'all'} {fault}"
 
+        probes = []
+
+        def report_probes():
+            for result in probes:
+                print(result.result(), flush=True)
+            probes.clear()
+
+        def probe(case, *args, **options):
+            if case is None:
+                report_probes()
+                print(run_probe(case, *args, **options), flush=True)
+            else:
+                probes.append(workers.submit(run_probe, case, *args, **options))
+
+        probe("agent", "early-commit", 1, "initial checkpoint is missing from the uncommitted worktree changes")
+        probe("agent", "missing-worktree", 2, "missing independent worktree inventory")
+        probe("agent", "preexisting-resumed-turn", 1, "resumed native turn started before the interruption")
+        probe("agent", "lost-create", 2, "staging-run create exited 9", clean="partial")
+        probe("agent", "earlier-reopen", 2, "reopened after its confirmed stop", clean="refused")
+        probe("agent", "newer-stopped-history", 0, "ok agent EXAMPLE-1")
+        probe("agent", "receipt-without-authorization", 2, "receipt does not match its authorized stopped observation")
+        probe("agent", "proxy-unavailable", 2, "could not bind a local socket for the staging Dispatch proxy",
+              clean="uncreated")
         probe("agent", "missing-adapter", 2, "CODEX_RECOVERY_FAULT", omit="CODEX_RECOVERY_FAULT", clean="uncreated")
         probe("agent", "adapter", 2, "native receipt preflight lacks", clean="uncreated")
         probe("agent", "lean-unavailable", 2, "Lean preflight exited 1", clean="uncreated")
@@ -1836,19 +2046,21 @@ def self_test():
         probe("replacement", "scratch-unobserved", 2, "missing file bytes")
         probe("replacement", "scratch-survived", 1, "unpushed scratch edit survived")
         probe(None, "none", 0, "ok replacement EXAMPLE-4")
+        report_probes()
 
 
 def main():
-    if sys.argv[2:] == ["--authorize-cleanup-read"]:
-        authorize_cleanup_read()
+    if len(sys.argv) == 4 and sys.argv[2] == "--runner-hook":
+        handle_runner_hook(sys.argv[3])
         return
+    os.close(3)
     parser = argparse.ArgumentParser(description="Verify Codex recovery on a selected staging release.")
     parser.add_argument("--self-test", action="store_true", help="exercise the staging CLI flow with local stand-ins")
     parser.add_argument("--release", help="staging release selected for Codex acceptance")
     parser.add_argument("--run-dir", type=Path, help="new private evidence directory")
     parser.add_argument("--case", choices=CASES, help="run a single case (default: all four)")
     parser.epilog = """Requires the staging-run STAGING_RUN_* target and readers, Bun and Lean on PATH,
-    and CODEX_RECOVERY_FAULT. See the adapter contract at the end of this script."""
+    and CODEX_RECOVERY_FAULT. See scripts/e2e/docs/codex-recovery.md for the adapter contract."""
     args = parser.parse_args(sys.argv[2:])
     if args.self_test:
         require(not any((args.release, args.run_dir, args.case)), "--self-test takes no staging arguments")
@@ -1888,85 +2100,4 @@ except Unknown as error:
 except Failure as error:
     print(f"FAIL {error}", file=sys.stderr)
     sys.exit(1)
-
-# The staging operator supplies the fault executable and independent authenticated readers.
-# See scripts/e2e/docs/staging-run.md for the runner's target and reader settings.
-# Before issue creation, FAULT preflight CASE RELEASE and CONTROLLER --preflight --release RELEASE
-# --case CASE each return {protocol:"codex-recovery-v2",release,case} after checking the selected
-# staging release, reader access, issue-scoped fault and edit gate, and the case's disk contract.
-# The fault preflight also checks that off is safe to repeat for the assigned scope.
-# A missing capability must fail preflight. No staging executable is bundled here.
-#
-# FAULT arm|wait|interrupt|release|off CASE ISSUE RELEASE FILE [arguments] operates only on ISSUE.
-# Before admission, arm the issue and supply codex-recovery-checkpoint FILE to that worker.
-# At the initial checkpoint it blocks for an in-place restart, or records readiness and lets the
-# old turn end for the ordinary replacement round. In a resumed launch it blocks edits until
-# release after the first independent read. Wait takes before|resumed|completed|later and returns
-# {session} as a capture hint. Interrupt and release take POD GENERATION LAUNCH GATE_ID and fence
-# the action to those values. Interrupt returns {id} for the audited scoped action. Off is an
-# idempotent withdrawal of this exact CASE ISSUE RELEASE FILE fault and its gate. An already
-# absent or withdrawn fault is a no-op. Return zero only after the controller confirms the fault
-# is gone and no delayed request can re-arm it. Never interrupt from off, change another issue,
-# or discard the durable observations. Keep controller clients in each invocation's process
-# group. The driver kills that group on return. It tries off up to three times before stock
-# cleanup, with 5 s between attempts. If still unconfirmed, it tries once after stock cleanup
-# returns or raises. Each off allows 30 s for its client and up to 5 s to reap its leader.
-# The off attempts add up to 150 s of configured waits per case, separate from stock cleanup.
-# fault-restoration.json records the scoped attempts and final confirmation. An unavailable
-# controller leaves restoration unconfirmed, even if stock issue and ref cleanup completed.
-# Never send saved bytes to the agent, start a new conversation, or deliver another task.
-#
-# CONTROLLER --issue ISSUE --label PHASE emits one object with protocol, issue, case, release, phase,
-# runtime and workflow. Runtime comes from the launcher, process and Kubernetes reads: issue,
-# program, pod UID, disk PVC UID, disk_owner_pod (the PVC's owner UID), agent / launcher / container
-# identities, generation, workflow run, launch ordinal and native Codex turn ID.
-# The workflow is read from Dispatch, including all attempts and original task keys, native launch
-# bindings and report receipts. The id of the authored plan task is recover; its native task_key
-# is the slot key, such as b-recover or default/recover. No controller call is needed after cleanup.
-# The driver reads Dispatch v2 workflow itself, awaits native slot closure, and checks a dense
-# issue event feed between two reads of the same closed workflow revision.
-# The transcript reader returns {entries:[...]} of raw durable Codex rows for --session, including
-# session_meta, the dispatch start-task call and instructions returned in its response_item or
-# a matching write_stdin poll, and the native start and end events for each turn.
-# CommandExecution completion records process status. Each capture preserves the previous
-# rollout rows in order through the final observation.
-# File, gate, origin and scratch observations are independently bound by issue, pod, disk,
-# generation and launch. File has path and bytes_b64. A verified missing file uses present:false
-# and bytes_b64:null. A read error is unavailable, never evidence that a file is gone.
-# The gate's id and held_at ordinal identify a continuous hold predating the interruption. Its
-# read_at and resumed writer_at ordinals come from that same trusted gate, whose writer admission
-# is recorded before the resumed process could edit. Both read observations include zero writes
-# since checkpoint. Acquiring a new hold after a write, even after restoring the bytes, cannot pass.
-# The resumed record contains interruption with the action id, exact old target, old/new scopes,
-# observed outcome and reference to the independent native observation. Observe the intended
-# process exit or container restart directly. For replacement, additionally supply the daemon's
-# completed round operation and external_disruption from the old Pod's termination and audit
-# records. An open or abandoned round, or an unrelated eviction, cannot prove planned replacement.
-# Replacement additionally reads the worktree changes, checked-out head and the exact origin ref,
-# commit and file bytes from the remote before interruption. The worktree must be clean. Origin
-# adds repo, ref and commit to the file fields.
-# Scratch uses FILE.unpushed on the issue disk. Only present:false with a null
-# bytes_b64 establishes verified loss, and a presence marker must be boolean.
-# The completed and later captures must read the actual final Lean file and durable completion.
-# Keep DISPATCH_SESSION_ID bound to the staging broker's create credential. If a create reply is
-# lost, the private journal contains the exact title passed to Dispatch. The driver can reconcile
-# only one untouched issue whose first event proves that session created the journaled title.
-# A complete empty read may precede a late commit, so retry through Dispatch's keyed
-# write window. Unproven creation remains UNKNOWN without another create or guessed cleanup.
-# A continued issue list uses the stock Dispatch Unix socket proxy to read
-# native Link headers. Candidate ownership needs a complete list.
-# Cleanup journals both stock stop write paths. Each retry uses the exact native sequence
-# verified by the driver. Reusing an unchanged sequence needs a fresh owned issue read started
-# after the 660 s Dispatch write and lease window. Before retrying a stop at a newer active
-# sequence, the driver checks dense issue history for a stop that committed after the prior fence.
-# The cleanup proxy saves an owned stopped read before returning it to the stock runner.
-# Once stopped, cleanup may only finish owned refs. A saved cleanup receipt still counts after an
-# interrupted reply if a fresh read confirms its stopped state.
-# The stop adapter confines its effects to the supplied fenced backlog write.
-# It may read status and must keep all writer processes in the private runner
-# group. The driver kills the group and waits for its leader before reconciling detached writes.
-# Cleanup allows three write-capable turns and two ref-only turns per case.
-# Each runner has a 180 s client timeout and up to 5 s to wait for its leader.
-# Each failed turn can take 660 s plus the reads that cross and finish that
-# bound (30 s each). Teardown defers signals while it restores the issue.
 PY

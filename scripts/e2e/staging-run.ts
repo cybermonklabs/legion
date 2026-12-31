@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 type Wire = {
@@ -34,6 +34,11 @@ type Wire = {
   base: { repo: { full_name: string } };
 };
 type Target = { mode: string; dispatch: string; project: string; repo: string; github: string };
+type RecoveryHookRequests = {
+  "before-create": { label: string; title: string; target: Target; session: string };
+  "before-stop": { issue: Wire; kind: "triage" | "admitted" };
+  "before-refs": { issue: Wire };
+};
 type Manifest = {
   target: Target;
   issue: string;
@@ -131,14 +136,15 @@ async function command(
   argv: string[],
   childEnv = toolEnv,
   input?: string,
-  label = `${argv[0]} ${argv[1]}`
+  label = `${argv[0]} ${argv[1]}`,
+  timeout = 30_000
 ): Promise<string> {
   const proc = Bun.spawn(argv, {
     env: childEnv,
     stdin: input === undefined ? "ignore" : Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 30_000,
+    timeout,
   });
   const [status, stdout, stderr] = await Promise.all([
     proc.exited,
@@ -165,6 +171,24 @@ async function command(
     throw new Error(`${label} exited ${status}`);
   }
   return stdout;
+}
+
+async function runRecoveryHook<Phase extends keyof RecoveryHookRequests>(
+  hook: string,
+  phase: Phase,
+  request: RecoveryHookRequests[Phase]
+) {
+  try {
+    await command(
+      [hook, phase],
+      toolEnv,
+      JSON.stringify(request),
+      `recovery hook ${phase}`,
+      phase === "before-refs" ? 180_000 : undefined
+    );
+  } catch {
+    throw new Error(`recovery hook ${phase} failed`);
+  }
 }
 
 function cli(target: Target, dir: string, args: string[], input?: string) {
@@ -324,6 +348,7 @@ function validateIssue(target: Target, issue: Wire, run: Manifest) {
       issue.repo === target.repo,
     "issue no longer matches the run's identity, project and repository"
   );
+  requireInput(Number.isSafeInteger(issue.last_seq), "issue has no native last event sequence");
 }
 
 async function readEvents(
@@ -581,12 +606,13 @@ async function main() {
   const [action, ...args] = process.argv.slice(2);
   if (!action || action === "--help") {
     console.log(
-      "staging-run.ts create|start|watch|capture|track-branch|track-pr|cleanup --run-dir DIR"
+      "staging-run.ts create|start|watch|capture|track-branch|track-pr|cleanup --run-dir DIR\n" +
+        "create and cleanup on staging accept --recovery-hook ABSOLUTE_PATH"
     );
     return;
   }
   const accepted: Record<string, string[]> = {
-    create: ["case", "spec-file", "plan-file", "verification-file", "parent"],
+    create: ["case", "spec-file", "plan-file", "verification-file", "parent", "recovery-hook"],
     start: [],
     watch: [
       "until",
@@ -604,7 +630,7 @@ async function main() {
     capture: ["label", "session"],
     "track-pr": ["number"],
     "track-branch": ["name"],
-    cleanup: ["abort"],
+    cleanup: ["abort", "recovery-hook"],
   };
   requireInput(Object.hasOwn(accepted, action), "unknown staging runner command");
   const { values: v } = parseArgs({
@@ -632,6 +658,7 @@ async function main() {
       number: single,
       name: single,
       abort: boolean,
+      "recovery-hook": single,
     },
   });
   requireInput(
@@ -639,6 +666,11 @@ async function main() {
     `an option is not valid for ${action}`
   );
   const target = configuration();
+  const recoveryHook = v["recovery-hook"];
+  if (recoveryHook !== undefined) {
+    requireInput(target.mode === "staging", "--recovery-hook requires a staging target");
+    requireInput(isAbsolute(recoveryHook), "--recovery-hook requires an absolute path");
+  }
   requireInput(v["run-dir"], "--run-dir is required");
   const dir = resolve(v["run-dir"]);
   const manifestFile = join(dir, "manifest.json");
@@ -669,6 +701,16 @@ async function main() {
     } else if (target.mode === "single-node") await requireUnusedProject(target);
     await mkdir(dir, { mode: 0o700 });
     const title = `${titlePrefix}${v.case} ${randomUUID()}]`;
+    if (recoveryHook) {
+      const session = env.DISPATCH_SESSION_ID;
+      requireInput(session, "--recovery-hook on create requires DISPATCH_SESSION_ID");
+      await runRecoveryHook(recoveryHook, "before-create", {
+        label: v.case,
+        title,
+        target,
+        session,
+      });
+    }
     const created = await cli(
       target,
       dir,
@@ -726,7 +768,6 @@ async function main() {
     const path = `/api/v1/issues/${run.issue}`;
     const issue = await api(path);
     validateIssue(target, issue, run);
-    requireInput(Number.isSafeInteger(issue.last_seq), "issue has no native last event sequence");
     const setStatus = async (status: string, args: string[] = []) => {
       await cli(target, dir, [
         "issue-update",
@@ -881,7 +922,16 @@ async function main() {
       }
       case "cleanup": {
         requireInput(run.captured || v.abort, "cleanup needs a captured run or --abort");
-        if (!["done", "backlog"].includes(issue.status)) {
+        const stoppedStatuses = ["backlog", "done"];
+        const requireStopped = (candidate: Wire) => {
+          requireInput(
+            stoppedStatuses.includes(candidate.status),
+            "Dispatch did not stop the issue"
+          );
+          if (recoveryHook) validateIssue(target, candidate, run);
+        };
+        let stopped = issue;
+        if (!stoppedStatuses.includes(issue.status)) {
           if (localDispatch(target.mode)) {
             await localRequest(
               target.dispatch,
@@ -894,13 +944,21 @@ async function main() {
               { "X-Dispatch-User": "staging-run-probe" }
             );
           } else if (issue.status === "triage") {
-            await setStatus("backlog");
+            if (recoveryHook)
+              await runRecoveryHook(recoveryHook, "before-stop", { issue, kind: "triage" });
+            const updated = await setStatus("backlog");
+            if (recoveryHook) {
+              requireStopped(updated);
+              await runRecoveryHook(recoveryHook, "before-refs", { issue: updated });
+            }
           } else {
             const stop = env.STAGING_RUN_STOP_COMMAND ?? "";
             requireInput(
               stop.startsWith("/"),
               "an admitted issue needs STAGING_RUN_STOP_COMMAND with authority to stop it"
             );
+            if (recoveryHook)
+              await runRecoveryHook(recoveryHook, "before-stop", { issue, kind: "admitted" });
             await command([
               stop,
               "--issue",
@@ -909,15 +967,17 @@ async function main() {
               String(issue.last_seq),
             ]);
           }
-          const stopped = await api(path);
-          requireInput(
-            ["backlog", "done"].includes(stopped.status),
-            "Dispatch did not stop the issue"
-          );
-          issue.status = stopped.status;
+          stopped = await api(path);
+          requireStopped(stopped);
         }
         await discover(target, dir, run);
         await save(dir, "manifest.json", run);
+        let authorizeRefs: (() => Promise<void>) | undefined = recoveryHook
+          ? async () => {
+              await runRecoveryHook(recoveryHook, "before-refs", { issue: stopped });
+              authorizeRefs = undefined;
+            }
+          : undefined;
         for (const number of run.pulls) {
           const pull = await github(target, `${repo}/pulls/${number}`);
           requireInput(
@@ -928,6 +988,7 @@ async function main() {
             "refusing cleanup of a foreign pull request"
           );
           if (pull.state === "open") {
+            if (authorizeRefs) await authorizeRefs();
             const closed = await github(target, `${repo}/pulls/${number}`, "PATCH", {
               state: "closed",
             });
@@ -953,12 +1014,15 @@ async function main() {
               if (e instanceof HTTPError && e.status === 404) continue;
               throw e;
             }
+            if (authorizeRefs) await authorizeRefs();
             await github(target, `${repo}/git/refs/${suffix}`, "DELETE");
           }
         }
+        if (authorizeRefs) await authorizeRefs();
         result = {
           issue: run.issue,
-          status: issue.status === "done" ? "done" : "backlog",
+          status: stopped.status === "done" ? "done" : "backlog",
+          ...(recoveryHook ? { last_seq: stopped.last_seq } : {}),
           pulls: run.pulls,
           branches: run.branches,
           at: new Date().toISOString(),

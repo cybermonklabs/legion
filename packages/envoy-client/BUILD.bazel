@@ -330,6 +330,7 @@ envoy_bun_test_parts(
         ("sighup_credential", "(exits with its command's status, removes its socket|prints no credential)"),
         ("exit_line_missing_settings", "prints the exit line on every exit of a run: (no |DISPATCH_TOKEN_BROKER empty)"),
         ("exit_line", "prints the exit line on every exit of a run: "),
+        ("native_recovery_reads", "routes native recovery reads through the authenticated Unix proxy"),
     ],
     reads = _RUNTIME_READS,
     script = None,
