@@ -370,3 +370,48 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 		})
 	}
 }
+
+// TestTheLookOfASearchThatLostItsReaderDoesNotWaitBehindAMove holds that look to the lock limit of
+// the search's other reads: behind a move that holds the vectors it gives up and marks the page,
+// and does not hold a finished page back until the move ends.
+func TestTheLookOfASearchThatLostItsReaderDoesNotWaitBehindAMove(t *testing.T) {
+	t.Parallel()
+	f := testserver.SeedProjectAccess(t, true)
+	ctx := t.Context()
+	look := func(t *testing.T) []string {
+		t.Helper()
+		search, err := f.Database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the search's transaction: %v", err)
+		}
+		defer func() { _ = search.Rollback(context.WithoutCancel(ctx)) }()
+		return core.MeaningQueueMarkMovedForTest(ctx, f.Served, search, []string{"VAULT"}, time.Now().Add(time.Minute))
+	}
+	if causes := look(t); len(causes) != 0 {
+		t.Fatalf("control: with no move the look marks the page with %q, want no mark", causes)
+	}
+
+	move, err := f.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the move: %v", err)
+	}
+	if _, err := move.Exec(ctx, `lock table public.meaning_vectors in access exclusive mode`); err != nil {
+		t.Fatalf("lock the vectors as a move does: %v", err)
+	}
+	looked, ended := make(chan struct{}), make(chan error, 1)
+	go func() {
+		select {
+		case <-looked:
+		case <-time.After(5 * time.Second):
+		}
+		ended <- move.Rollback(context.WithoutCancel(ctx))
+	}()
+	causes := look(t)
+	close(looked)
+	if err := testwait.Receive(t, "the move to end", ended); err != nil {
+		t.Fatalf("end the move: %v", err)
+	}
+	if want := []string{core.SearchCauseReachFailed}; !slices.Equal(causes, want) {
+		t.Errorf("behind a move that holds the vectors the look marks the page with %q, want %q: it waited until the move ended", causes, want)
+	}
+}

@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -835,6 +837,15 @@ func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.h
 var MeaningQueueItemArgumentsForTest = (*meaningQueue).itemArguments
 
 var MeaningQueueJoinForTest = (*meaningQueue).join
+
+// MeaningQueueMarkMovedForTest runs the look of a search over projects that lost its first reader,
+// on the search's transaction tx, and returns the causes it marks the page with.
+func MeaningQueueMarkMovedForTest(ctx context.Context, s *Server, tx pgx.Tx, projects []string, deadline time.Time) []string {
+	q := s.newMeaningQueue(SearchParameters{}, nil, projects, deadline, "", nil)
+	q.reader, q.readerReleased = meaningFirstHelper, true
+	q.markMoved(ctx, tx)
+	return q.degraded()
+}
 
 var MeaningQueueMergeForTest = (*meaningQueue).merge
 
