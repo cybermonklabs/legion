@@ -214,7 +214,7 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 		return env.lookup(name)
 	}
 	for {
-		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger, io.Discard)
+		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger)
 		if err == nil {
 			return cfg
 		}

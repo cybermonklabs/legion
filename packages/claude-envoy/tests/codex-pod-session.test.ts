@@ -1,10 +1,23 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { span } from "@legion/test-fixtures/wait"
+import { codexHostRecordsFile } from "../src/codex/codex-host-records"
+import {
+  codexInboxDirectory,
+  hookTakes,
+  noteHookFinished,
+  noteHookTake,
+  putInbox,
+  takeInbox,
+} from "../src/codex/codex-inbox"
+import { readCodexSessionRecord, sharedCodexRecordFile } from "../src/codex/codex-session-record"
 import { roleStateFile } from "../src/session-identity"
+import { blockedPaths } from "./blocked-paths"
 import {
   codexConversations,
   hookContextRow,
@@ -35,13 +48,14 @@ type Conversation = ReturnType<typeof open>
 const openPod = (): Conversation =>
   open(FIRST, { podSession: POD_SESSION, follows: [ISSUE_MESSAGE_TOPIC] })
 
-async function show(run: Conversation, journal: Rollout, frame: RelayedFrame): Promise<void> {
+async function show(run: Conversation, journal: Rollout, frame: RelayedFrame): Promise<string> {
   const sent = run.send(frame)
   const queued = await run.nextRun()
   expect(queued.thread).toBe(journal.thread)
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  return queued.message
 }
 
 async function showBeforeAKill(
@@ -59,6 +73,18 @@ async function showBeforeAKill(
   await run.kill()
   journal.append(...rows)
 }
+
+test("a pod's session is told that the removal of a damaged record file loses the list of its earlier threads", async () => {
+  const run = openPod()
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.kill()
+  appendFileSync(codexHostRecordsFile(run.state, POD_SESSION), "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(journal, { preload: clock.preload })
+  clock.jump()
+  expect(await run.postToolUse()).toContain("earlier Codex threads")
+})
 
 test("a pod's session keeps what it handled over a restart of its thread", async () => {
   const run = openPod()
@@ -226,7 +252,9 @@ test.each([
       await run.start(next)
     } else await moveTo(run, next)
     if (state === "Codex has unloaded") await run.unload(FIRST)
-    for (const frame of Object.values(frames)) await show(run, next, frame)
+    const shown = []
+    for (const frame of Object.values(frames)) shown.push(await show(run, next, frame))
+    expect(shown.map((message) => message.includes(MAY_BE_A_REPEAT))).toEqual([false, false])
     expect(older.map((queued) => queued.waits())).toEqual([false, false])
     expect(await run.fates(frames)).toEqual({ card: "done", asked: "done" })
     expect(run.queuedRuns()).toBe(4)
@@ -247,8 +275,49 @@ test("a message whose turn a kill ended in the older thread shows once, in the n
 
   const next = run.rollout({ thread: NEXT, made: 2 })
   await run.start(next, { preload: run.clockAhead() })
-  await show(run, next, frame)
+  expect(await show(run, next, frame)).toBe(`${queued.message}\n${MAY_BE_A_REPEAT}`)
   expect(await run.relay(frame)).toBe("done")
+  expect(run.queuedRuns()).toBe(2)
+})
+
+test("a message that may be a repeat still says so once when it is taken out of an older thread's queue", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first, { preload: run.clockBehind() })
+  const frame = run.mail("evt-killed", "in the thread's turn at the kill")
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+  queued.take()
+  first.append(turnLeftOpen(), turnStarted, turnInterrupted)
+  await run.kill()
+
+  await run.start(first)
+  run.send(frame)
+  const again = await run.nextRun()
+  again.end()
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await moveTo(run, next)
+  const shown = await show(run, next, frame)
+  expect(again.waits()).toBe(false)
+  const asRepeat = `${queued.message}\n${MAY_BE_A_REPEAT}`
+  expect([again.message, shown]).toEqual([asRepeat, asRepeat])
+})
+
+test("a message that quotes what a possible repeat says comes out of an older thread's queue as it was sent", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  first.append(turnStarted, turnInterrupted)
+  const frame = run.mail("evt-quoting", `What does this mean? ${MAY_BE_A_REPEAT} I saw it twice.`)
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await moveTo(run, next)
+  expect(await show(run, next, frame)).toBe(queued.message)
+  expect(queued.waits()).toBe(false)
   expect(run.queuedRuns()).toBe(2)
 })
 
@@ -277,7 +346,7 @@ test("a message that an interrupted thread takes up just as it is taken out of i
   expect(run.queuedRuns()).toBe(1)
 })
 
-test("in the shared app server, the next thread gets what still waits as the older one unloads, and nothing that it handled", async () => {
+async function startSharedPod() {
   const run = await startSharedAppServer(1, { podSession: POD_SESSION })
   const home = join(run.root, "codex-home")
   const first = writeRollout(home, { thread: A, made: 1 })
@@ -289,8 +358,8 @@ test("in the shared app server, the next thread gets what still waits as the old
       .filter(({ text }) => text.includes(`words of ${reply}`))
   const send = (seq: number, reply: string, delivered: number): void =>
     run.send(POD_SESSION, seq, `words of ${reply}`, reply, delivered)
-  const answers = (reply: string): number =>
-    run.hub.published.filter(({ subject, payload }) => subject === reply && payload === "done")
+  const answers = (reply: string, answer = "done"): number =>
+    run.hub.published.filter(({ subject, payload }) => subject === reply && payload === answer)
       .length
   const queuedIn = async ({ thread }: Rollout, reply: string): Promise<string> => {
     const inThread = (each: { readonly thread: string }): boolean => each.thread === thread
@@ -303,16 +372,25 @@ test("in the shared app server, the next thread gets what still waits as the old
   send(1, "_INBOX.handled", 1)
   first.append(...inputRows(await queuedIn(first, "_INBOX.handled")))
   await run.until("the shown message's answer", () => answers("_INBOX.handled") > 0)
+
+  const relay = deliverSubject(POD_SESSION)
+  const goOn = async (leave: () => unknown): Promise<void> => {
+    const [older] = run.hub.openSubscribers(relay)
+    await run.record(B, "beta", "startup", next.path)
+    await leave()
+    await run.until("the next thread to take over the session's mail", () =>
+      run.hub.openSubscribers(relay).some((subscriber) => subscriber !== older),
+    )
+  }
+  return { run, first, next, relay, runsOf, send, answers, queuedIn, goOn }
+}
+
+test("in the shared app server, the next thread gets what still waits as the older one unloads, and nothing that it handled", async () => {
+  const { run, first, next, relay, runsOf, send, answers, queuedIn, goOn } = await startSharedPod()
   send(2, "_INBOX.waiting", 1)
   await queuedIn(first, "_INBOX.waiting")
 
-  const relay = deliverSubject(POD_SESSION)
-  const [older] = run.hub.openSubscribers(relay)
-  await run.record(B, "beta", "startup", next.path)
-  await run.end(A)
-  await run.until("the next thread to take over the session's mail", () =>
-    run.hub.openSubscribers(relay).some((subscriber) => subscriber !== older),
-  )
+  await goOn(() => run.end(A))
   expect(run.hub.mostSubscribers.get(relay)).toBe(1)
   expect(answers("_INBOX.waiting")).toBe(0)
 
@@ -328,6 +406,54 @@ test("in the shared app server, the next thread gets what still waits as the old
     () => answers("_INBOX.handled") > handled || runsOf("_INBOX.handled").length > 1,
   )
   expect(runsOf("_INBOX.handled").map(({ thread }) => thread)).toEqual([A])
+})
+
+test("in the shared app server, a damaged record of the older thread fails no message of the next one, and what a hook took there is looked up again", async () => {
+  const { run, next, runsOf, send, answers, queuedIn, goOn } = await startSharedPod()
+  const state = join(run.root, "state")
+  const ended = (reply: string) =>
+    completeLines(readFileSync(codexHostRecordsFile(state, POD_SESSION), "utf8"))
+      .map((line) => JSON.parse(line))
+      .flatMap(({ kind, payload }) =>
+        kind === "completion" && payload.identity.eventId === `evt-${reply}` ? [payload] : [],
+      )
+  const endOf = async (seq: number, reply: string): Promise<readonly string[]> => {
+    const isQueued = (): boolean => runsOf(reply).length > 0
+    for (let tries = 1; !isQueued() && answers(reply) === 0; tries += 1) {
+      send(seq, reply, tries)
+      await run.until(
+        `the end of try ${tries} of ${reply}`,
+        () => isQueued() || answers(reply) > 0 || answers(reply, "nak") >= tries,
+      )
+    }
+    if (answers(reply) === 0) next.append(...inputRows(await queuedIn(next, reply)))
+    await run.until("the answer of the message", () => answers(reply) > 0)
+    return ended(reply).map(({ outcome }) => outcome.kind)
+  }
+
+  const record = sharedCodexRecordFile(state, run.app.pid, A)
+  const load = await readCodexSessionRecord(record)
+  if (load?.generation === undefined) throw new Error("the older thread has no shared record")
+  await goOn(() => writeFileSync(record, "{"))
+  const inbox = codexInboxDirectory(state, A)
+  const [handled] = ended("_INBOX.handled")
+  const name = await putInbox(inbox, { content: "a card", cardIdentity: handled.identity })
+  const { pid } = run.app
+  const take = {
+    id: crypto.randomUUID(),
+    hook: { pid, started: "a hook that has ended" },
+    codex: { pid, started: load.codex_started ?? "", generation: load.generation },
+    turnId: null,
+    toolUseId: null,
+  }
+  await takeInbox(inbox, "hook", undefined, (taken) => noteHookTake(inbox, taken, take))
+  await noteHookFinished(inbox, take.id)
+
+  expect(await endOf(2, "_INBOX.damaged")).toEqual(["conversation"])
+  expect(await hookTakes(inbox, name)).toEqual([take])
+  rmSync(record)
+  expect(await endOf(3, "_INBOX.removed")).toEqual(["conversation"])
+  expect(await hookTakes(inbox, name)).toEqual([])
 })
 
 test("a pod's session takes mail after an older thread's rollout is deleted, and keeps what its record says is handled", async () => {
@@ -370,9 +496,8 @@ test("an older thread that is there and cannot be read holds its pod session's m
   await run.start(first)
   const unrecorded = run.mail("evt-unrecorded", "shown, with a kill before its record")
   await showBeforeAKill(run, first, [unrecorded])
-  const kept = join(run.root, "kept.jsonl")
-  renameSync(first.path, kept)
-  mkdirSync(first.path)
+  const disk = blockedPaths()
+  disk.block(first.path)
   const later = join(run.root, "two-minutes-later")
   const preload = join(run.root, "clock.ts")
   writeFileSync(
@@ -394,12 +519,15 @@ test("an older thread that is there and cannot be read holds its pod session's m
     subscribed: false,
   })
 
-  rmSync(first.path, { recursive: true })
-  renameSync(kept, first.path)
-  await run.until("the session to take mail once the older thread can be read", run.subscribed)
-  await show(run, next, run.mail("evt-after", "sent while the thread could not be read"))
-  expect(await run.relay(unrecorded)).toBe("done")
   const told = await run.postToolUse()
   expect(told.split("notice: Envoy inbound unavailable")).toHaveLength(2)
   expect(told).toContain(first.path)
+
+  disk.release()
+  await run.until("the session to take mail once the older thread can be read", run.subscribed)
+  await show(run, next, run.mail("evt-after", "sent while the thread could not be read"))
+  expect(await run.relay(unrecorded)).toBe("done")
+  const after = await run.postToolUse()
+  expect(after).toContain("notice: Envoy inbound restored")
+  expect(after).not.toContain("notice: Envoy inbound unavailable")
 })

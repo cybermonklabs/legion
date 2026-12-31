@@ -83,7 +83,7 @@ func (s *Server) versionAtTheCut(ctx context.Context, artifactID string, version
 	return stored, token, recorded, nil
 }
 
-func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks, kept bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
+func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID, place string, blocks, kept bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
 	statement := ""
 	if blocks {
 		statement = blockDigestsAtTheCutStatement
@@ -93,7 +93,7 @@ func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
 	if token == nil {
-		asof.LeaveOut(ctx, "/token")
+		asof.LeaveOut(ctx, place+"/token")
 	}
 	text, err := s.Deps.Docs.VersionAskedText(ctx, artifactID, stored, blocks, kept)
 	if err != nil {
@@ -107,7 +107,7 @@ func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 	if listed == nil {
 		listed = []model.ArtifactBlock{}
 	}
-	blocksAtTheCut(ctx, text.Markdown, listed, digests, "/blocks")
+	blocksAtTheCut(ctx, text.Markdown, listed, digests, place+"/blocks")
 	return text, &listed, nil
 }
 
