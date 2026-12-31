@@ -313,7 +313,24 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
-  if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
+  const linked = existingLinks.map((link) => link.url);
+  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
+  const sentLinks =
+    remainingLinks ??
+    (requestedLinks === undefined
+      ? undefined
+      : requestedLinks.length === 0
+        ? []
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
+  const closeBasis = {
+    ...defined("external_links", sentLinks),
+    ...defined("repo", repo === "" ? null : repo),
+    ...defined("parent", parent === "" ? null : parent),
+  };
+  // A fold posts no reason message ahead of its write, so only one that changes the status is checked.
+  if (reason !== undefined && (foldedInto === undefined || issuesBefore !== undefined)) {
+    await checkStatusChange(context, options, closeBasis);
+  }
   let closingNote: ClosingNote | undefined;
   if (reason !== undefined && foldedInto === undefined) {
     try {
@@ -341,15 +358,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (issuesBefore !== undefined) {
     return statusChangeCommand(context, before, options, issuesBefore, closingNote);
   }
-  const linked = existingLinks.map((link) => link.url);
-  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
-  const sentLinks =
-    remainingLinks ??
-    (requestedLinks === undefined
-      ? undefined
-      : requestedLinks.length === 0
-        ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   const rank =
     rankBefore === undefined && rankAfter === undefined
       ? undefined
@@ -369,12 +377,10 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
-      ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
+      ...closeBasis,
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
-      ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
-      ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
       ...defined("expected_sequence", fence),
       actor,
