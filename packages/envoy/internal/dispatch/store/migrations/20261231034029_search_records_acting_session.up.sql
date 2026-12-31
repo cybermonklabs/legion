@@ -1,0 +1,28 @@
+-- 20261231034029_search_records_acting_session.up.sql
+--
+-- A search record names the session its search was charged to:
+--   acting_session  the id of the session that the request's access line is charged to, cut as the
+--                   line cuts it (accesslog.ChargedSession): the session a broker token proved, or
+--                   the one a personal, service-account or shared token's request says it acts for.
+--                   Null for a search charged to no session.
+-- A search by a broker token is recorded under the person or the service the token acts for, which
+-- many sessions share, so caller_kind and caller_id cannot say which session searched. Once any
+-- project is private, a record that names no project is its person's own only at that person's own
+-- sign-in. It is another caller's own, an agent's or a personal token's, only where the record's
+-- session is that caller's session (api's searchRecordSeenSQL).
+--
+-- Every record stored before this migration holds null, and so does each one the release before this
+-- one stores beside it: its insert names its columns, and not this one. Such a record is no agent's
+-- own, unless its caller is that agent's session. No answer of the API holds the column, and
+-- dispatch_reader is not granted it (dispatch_reader_test.go, dispatchReaderNeverRead).
+--
+-- Locks: ACCESS EXCLUSIVE on search_records, for a write of the catalog alone: a nullable column
+-- with no default rewrites and reads no row. Every search inserts its record, and each insert queues
+-- behind the lock request while it waits, so the lock_timeout is short. Where it runs out, the
+-- attempt rolls back and lets go of its locks, and the runner tries the migration again after a pause
+-- of 2 to 10 s, until the run's attempts and pauses have spent its budget of 3 minutes
+-- (pgmigrate.LockTimeoutRetryBudget). Past that the migrate step fails with no version recorded, the
+-- release before goes on serving, and the next run tries again.
+-- Rollback: an image rollback alone; this file's .down.sql drops the column.
+set local lock_timeout = '500ms';
+alter table search_records add column acting_session text;
