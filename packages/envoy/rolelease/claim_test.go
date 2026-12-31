@@ -241,6 +241,46 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 	}
 }
 
+func TestAClaimThroughAListenerOfSomeProjectsCountsThereAlone(t *testing.T) {
+	through := func(id, principal string, projects ...string) rolelease.Caller {
+		by := session(id, "ACME")
+		by.Principal = principal
+		if len(projects) > 0 {
+			by.Ceiling = seeing(projects...)
+		}
+		return by
+	}
+	for _, row := range []struct {
+		what        string
+		first, next rolelease.Caller
+		won, link   bool
+	}{
+		{"one person on one listener", through("s1", "ann", "ACME"), through("s2", "ann", "ACME"), true, false},
+		{"on the listener, then at the service", through("s1", "ann", "ACME"), through("s2", "ann"), false, false},
+		{"at the service, then on the listener", through("s1", "ann"), through("s2", "ann", "ACME"), false, false},
+		{"on listeners of other projects", through("s1", "ann", "ACME"), through("s2", "ann", "ACME", "CORE"), false, false},
+		{"two persons on one listener", through("s1", "ann", "ACME"), through("s2", "bob", "ACME"), false, false},
+		{"two whom nobody verified on one listener", through("s1", "", "ACME"), through("s2", "", "ACME"), false, false},
+		{"one person at the service", through("s1", "ann"), through("s2", "ann"), true, true},
+	} {
+		first := claim(facts(leaseless()), row.first, "p1", soft).Next
+		if named := first.Holder.Principal; (named == "") != (row.first.Principal == "") {
+			t.Errorf("%s: the lease holds the principal %q for a caller of %q", row.what, named, row.first.Principal)
+		}
+		if again := claim(facts(*first, seen(0)), row.first, "p1", soft); again.Next != nil {
+			t.Errorf("%s: the holder's second claim writes %+v over %+v", row.what, again.Next.Holder, first.Holder)
+		}
+		d := claim(facts(*first, seen(0)), row.next, "p1", soft, replacing("s1"))
+		if (d.Answer.Result == native.RoleClaimResultHeld) != row.won || (d.Link != nil) != row.link {
+			t.Errorf("%s, a new session of the live holder's process: %+v with link %+v", row.what, d.Answer, d.Link)
+		}
+		taken := claim(facts(*first, seen(0)), row.next, "p2", hard, replacing("s1"))
+		if taken.Answer.Result != native.RoleClaimResultHeld || (taken.Link != nil) != row.link {
+			t.Errorf("%s, a hard claim: %+v with link %+v", row.what, taken.Answer, taken.Link)
+		}
+	}
+}
+
 func TestTheLeaseHoldsThePrincipalThatItsHolderNamedLast(t *testing.T) {
 	at := func(l *rolelease.Lease) rolelease.Facts { return facts(*l, seen(0)) }
 	as := func(id, principal string) rolelease.Caller {
