@@ -99,7 +99,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			return err
 		})
 	} else {
-		checkMovedTree := c.State == supervise.StateFailed || (c.State == supervise.StateQueued && c.Launched())
+		checkMovedTree := supervise.IsGone(c.State) || (c.State == supervise.StateQueued && c.Launched())
 		bind := func(ctx context.Context, tx pgx.Tx) error {
 			if checkMovedTree {
 				var tree string
