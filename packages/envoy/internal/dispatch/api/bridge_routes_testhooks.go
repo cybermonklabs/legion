@@ -13,6 +13,7 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
@@ -169,6 +170,10 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.Rout
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
+	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
