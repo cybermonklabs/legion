@@ -143,6 +143,9 @@ func validateNode(n *Node, depth int) error {
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
 	}
+	if n.unfilled() {
+		return fmt.Errorf("%w: an unread stand-in requires its top-level layout", ErrStandIn)
+	}
 	if err := treeDepthError(depth); err != nil {
 		return err
 	}
@@ -707,8 +710,14 @@ func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 }
 
 func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
+	if n == o {
+		return true
+	}
 	if n == nil || o == nil {
-		return n == o
+		return false
+	}
+	if slot := n.standIn(); slot != nil || o.unfilled() {
+		return slot != nil && slot.equal(o.Attrs.Core)
 	}
 	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
 		return false

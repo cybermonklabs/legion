@@ -163,6 +163,7 @@ go_test(
         "premortem_pointer_test.go",
         "rebuild_hooks_test.go",
         "rebuild_test.go",
+        "released_write_test.go",
         "removal_indexed_check_test.go",
         "review_event_time_hooks_test.go",
         "reviews_content_test.go",

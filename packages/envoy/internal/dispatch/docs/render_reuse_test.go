@@ -338,21 +338,26 @@ func (sh *renderShadow) forkRead() {
 		return
 	}
 	write := joinedLiveWrite(sh.opCtx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		sh.failf("a fork read left the write no fork")
+	if write == nil || !write.opened {
+		sh.failf("a fork read left the write no read point")
 		sh.mu.Unlock()
 		return
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied, copyErr := sh.service.writeStateDocument(write)
+	if copyErr != nil {
+		sh.failf("read the state the write's operations left: %v", copyErr)
+		sh.mu.Unlock()
+		return
+	}
 	markdown, _, renderErr := shadowRender(copied)
 	read := shadowRead{err: renderErr}
 	if markdown != nil {
 		read.markdown = *markdown
 	}
-	if write.forkRendering != nil {
+	if write.pointRendering != nil && len(write.updates) == 0 {
 		sh.forkRenderingChecks++
-		if markdown == nil || write.forkRendering.markdown != *markdown {
-			sh.failf("forkRendering (%d bytes) is not the fork's rendering (%s)", len(write.forkRendering.markdown), describeRendering(markdown))
+		if markdown == nil || write.pointRendering.markdown != *markdown {
+			sh.failf("the read point's rendering (%d bytes) is not the state's rendering (%s)", len(write.pointRendering.markdown), describeRendering(markdown))
 		}
 	}
 	if write.rendered != nil && (markdown == nil || write.rendered.Markdown != *markdown) {
@@ -380,8 +385,8 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 		t.Fatalf("operation: %v", err)
 	}
 	write := joinedLiveWrite(ctx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		t.Fatal("the operation left no write with a fork")
+	if write == nil || !write.opened {
+		t.Fatal("the operation left no write with a read point")
 	}
 	var before shadowRead
 	switch {
@@ -392,12 +397,15 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	default:
 		t.Fatal("the operation read no fork")
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied, err := sh.service.writeStateDocument(write)
+	if err != nil {
+		t.Fatalf("read the state the operation left: %v", err)
+	}
 	after, _, err := shadowRender(copied)
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
 	}
-	if !write.renderingStored {
+	if write.rendered == nil {
 		t.Error("the operation left the write no rendering")
 	} else if write.rendered.Markdown != *after {
 		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.rendered.Markdown), len(*after))
@@ -1067,9 +1075,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 24 opens", With: "Paragraph 24 now opens"}),
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 25 opens", With: "Paragraph 25 now opens"}),
 	)
-	if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.forkRendering != nil {
-		t.Errorf("the committed write kept fork=%t rendered=%t updates=%d renderings=%d forkRendering=%t",
-			write.fork != nil, write.rendered != nil, len(write.updates), len(write.renderings), write.forkRendering != nil)
+	if write.private != nil || write.storedState != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
+		t.Errorf("the committed write kept private=%t storedState=%t rendered=%t updates=%d renderings=%d pointRendering=%t",
+			write.private != nil, write.storedState != nil, write.rendered != nil, len(write.updates), len(write.renderings), write.pointRendering != nil)
 	}
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})
@@ -1543,4 +1551,45 @@ func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *room
 		t.Fatal("the room committed during its load")
 	}
 	return rendering
+}
+
+// A write stores a mark type once where the text carried it twice. The version and the room then
+// say what the edit stored, not the tree that it wrote.
+func TestAnEditOfATextUnderOneMarkTwiceShowsWhatItStored(t *testing.T) {
+	t.Parallel()
+	const struck = "Struck by two clients at once."
+	for _, test := range []struct {
+		name string
+		op   func(struckID string) model.EditOp
+	}{
+		{"its words change", func(string) model.EditOp { return model.EditOp{Op: "replace", Find: "at once", With: "together"} }},
+		{"its block moves", func(struckID string) model.EditOp { return model.EditOp{Op: "move", Block: struckID, After: "Last."} }},
+		{"another block changes", func(string) model.EditOp { return model.EditOp{Op: "replace", Find: "Last.", With: "The last."} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "First.\n\n~~"+struck+"~~\n\nMiddle.\n\nLast.")
+			peer := newRoomPeer(t, service, artifactID, 1, reuseAlice, nil)
+			text := peer.texts()[1]
+			again := crdt.Attributes{}
+			for name, value := range text.ToDelta()[0].Attributes {
+				again[name+"--AAAAAAAA"] = value
+			}
+			peer.send(func(txn *crdt.Transaction) { text.Format(txn, 0, len(struck), again) })
+			waitForLandedAppends(t, service, artifactID)
+			if before := liveMarkdownOf(t, service, artifactID); !strings.Contains(before, "~~~~"+struck+"~~~~") {
+				t.Fatalf("the room holds %q, want the text under its mark twice", before)
+			}
+			version := agentEditVersion(t, service, artifactID, reuseAgent, []model.EditOp{test.op(blockIDOfText(t, liveTree(t, service, artifactID), struck))})
+			stored := liveMarkdownOf(t, service, artifactID)
+			if got := storedVersionMarkdown(t, service.store, artifactID, version.Number); got != stored {
+				t.Errorf("the edit's version holds %q, want the document it stored %q", got, stored)
+			}
+			if got, _, err := service.TextWithBlocks(t.Context(), artifactID); err != nil || got != stored {
+				t.Errorf("after the edit the room reads as %q (%v), want the document it stored %q", got, err, stored)
+			}
+		})
+	}
 }

@@ -7,6 +7,78 @@ import (
 	"testing"
 )
 
+func (d *RenderedDocument) RunsTo(after *Node) []BlockRun {
+	partners := partnersOf(d.Tree.Children, after.Children)
+	var runs []BlockRun
+	next := 0
+	for old, block := range d.Tree.Children {
+		partner := partners[old]
+		if partner < 0 {
+			runs = AppendBlockRun(runs, BlockDeleted, 1)
+			continue
+		}
+		if partner > next {
+			runs = AppendBlockRun(runs, BlockInserted, partner-next)
+		}
+		edit := BlockChanged
+		if block.EqualWithBlockIDs(after.Children[partner]) {
+			edit = BlockKept
+		}
+		runs = AppendBlockRun(runs, edit, 1)
+		next = partner + 1
+	}
+	if next < len(after.Children) {
+		runs = AppendBlockRun(runs, BlockInserted, len(after.Children)-next)
+	}
+	return runs
+}
+
+func partnersOf(before, after []*Node) []int {
+	first, places := firstPlaces(before), firstPlaces(after)
+	partners, previous := make([]int, len(before)), make([]int, len(before))
+	var ends []int
+	for old, block := range before {
+		partners[old] = -1
+		place, found := places[block.ID()]
+		if !found || first[block.ID()] != old {
+			continue
+		}
+		partners[old] = place
+		shorter, _ := slices.BinarySearchFunc(ends, place, func(end, place int) int { return partners[end] - place })
+		previous[old] = -1
+		if shorter > 0 {
+			previous[old] = ends[shorter-1]
+		}
+		if shorter == len(ends) {
+			ends = append(ends, old)
+		} else {
+			ends[shorter] = old
+		}
+	}
+	last := -1
+	if len(ends) > 0 {
+		last = ends[len(ends)-1]
+	}
+	for old := len(before) - 1; old >= 0; old-- {
+		if old == last {
+			last = previous[old]
+		} else {
+			partners[old] = -1
+		}
+	}
+	return partners
+}
+
+func firstPlaces(blocks []*Node) map[string]int {
+	places := make(map[string]int, len(blocks))
+	for index, block := range blocks {
+		if _, found := places[block.ID()]; !found && block.ID() != "" {
+			places[block.ID()] = index
+		}
+	}
+	return places
+}
+
 type blockEditor struct {
 	t      *testing.T
 	random *rand.Rand

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -230,6 +231,64 @@ func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testin
 	}
 }
 
+// A rebuild whose record is refused leaves the write no loss claim of an earlier operation, since
+// the rebuilt history holds that operation's text under another client. The write joins with
+// joinAtOnce because RebuildTx takes the stored head alone, and under Join the earlier operation's
+// update is not stored before the commit. The operation ends directly after its rebuild, where a
+// record that the room's failure refuses ends it.
+func TestARebuildRefusedAtItsRecordKeepsNoLossClaimOnTheReplacedHistory(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		kind capRebuildKind
+	}{
+		{name: "an edit", kind: capRebuildEdit},
+		{name: "an upload", kind: capRebuildUpload},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID := newResidentReadService(t, lostEditDocument)
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the write's transaction: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := service.joinAtOnce(ctx, tx)
+			defer ledger.Discard()
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{
+				Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
+			}}, lostEditAgent, nil); err != nil {
+				t.Fatalf("apply the earlier operation: %v", err)
+			}
+			op, err := service.openLiveOperation(joined, artifactID)
+			if err != nil {
+				t.Fatalf("open the operation that rebuilds: %v", err)
+			}
+			if op.write.loss == nil {
+				t.Fatal("the earlier operation holds no loss claim, so the rebuild has none to drop")
+			}
+			valid, err := service.readForkTree(joined, op.write)
+			if err != nil {
+				t.Fatalf("read the write's document: %v", err)
+			}
+			op.capRebuild = row.kind
+			if _, _, err := service.rebuildUpload(joined, &op, valid.Node()); err != nil || !op.write.rebuilt {
+				t.Fatalf("rebuild the document's history (rebuilt %t): %v", op.write.rebuilt, err)
+			}
+			op.abandon()
+			if err := ledger.Commit(ctx); err != nil {
+				t.Fatalf("commit the write: %v", err)
+			}
+			if lost, known := ledger.LostOps(artifactID); !known || len(lost) != 0 {
+				t.Errorf("published verdict = %v (known %t), want none lost: the rebuilt history holds the earlier operation's text", lost, known)
+			}
+			if text := documentText(t, service, artifactID); !strings.Contains(text, "Alpha paragraph edited.") {
+				t.Errorf("the rebuilt document = %q, want the earlier operation's text in it", text)
+			}
+		})
+	}
+}
+
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {
 	err = joinedWrite(service, func(ctx context.Context) (err error) {
 		kept, err = rebuildJoined(ctx, service, artifactID, kind, meanwhile)
@@ -245,7 +304,7 @@ func rebuildJoined(ctx context.Context, service *Service, artifactID string, kin
 	}
 	defer op.abandon()
 	meanwhile()
-	valid, err := service.readForkTree(op.fork)
+	valid, err := service.readForkTree(ctx, op.write)
 	if err != nil {
 		return nil, err
 	}

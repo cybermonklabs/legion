@@ -48,6 +48,32 @@ func TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence(t *testing.T) {
 	}
 }
 
+func TestWithBlockIDsCopiesOnlyRepairedPaths(t *testing.T) {
+	t.Parallel()
+	first := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}}
+	duplicate := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}}
+	missing := &Node{Type: "paragraph"}
+	nested := &Node{Type: "blockquote", Attrs: Attrs{BlockID: Some("quote")}, Children: []*Node{duplicate, missing}}
+	kept := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}}
+	tree := &Node{Type: "doc", Children: []*Node{first, nested, kept}}
+	next := WithBlockIDs(tree)
+	if next == tree || next.Children[1] == nested || next.Children[1].Children[0] == duplicate || next.Children[1].Children[1] == missing {
+		t.Fatal("an id repair kept a mutated node or ancestor shared with the input")
+	}
+	if first.ID() != "same" || duplicate.ID() != "same" || missing.ID() != "" || BlockIDRepairCount(tree) != 2 {
+		t.Fatal("an id repair changed the input tree")
+	}
+	if next.Children[0] != first || next.Children[2] != kept || next.Children[1].ID() != "quote" {
+		t.Fatal("an id repair copied an untouched sibling or changed a kept id")
+	}
+	if repairs := BlockIDRepairCount(next); repairs != 0 {
+		t.Fatalf("the repaired tree needs %d further repairs, want none", repairs)
+	}
+	if WithBlockIDs(next) != next {
+		t.Fatal("an already repaired tree was copied")
+	}
+}
+
 func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

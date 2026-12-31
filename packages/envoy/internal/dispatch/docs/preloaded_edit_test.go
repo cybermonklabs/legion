@@ -946,10 +946,9 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 		t.Fatalf("commit before pausing publication: %v", err)
 	}
 	shadow := write.shadow
-	if shadow == nil || shadow.doc != write.fork {
-		t.Fatal("the committed cold fork was not installed as the page's shadow")
+	if shadow == nil || residentShadow(service, artifactID) != shadow {
+		t.Fatal("the committed cold edit installed no shadow for the page")
 	}
-	written := write.fork
 	var publication sync.WaitGroup
 	resume, reached := make(chan struct{}), make(chan struct{})
 	letPublish := sync.OnceFunc(func() { close(resume) })
@@ -984,7 +983,7 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 		if err := crdt.ApplyUpdateV1(page, continuation, nil); err != nil {
 			t.Fatalf("the stale page refused the text continuation: %v", err)
 		}
-		probe := written.Clone(documentCopyOptions(maxUpdateItems)...)
+		probe := write.private.Clone(documentCopyOptions(maxUpdateItems)...)
 		defer probe.Destroy()
 		if err := crdt.ApplyUpdateV1(probe, continuation, nil); !errors.Is(err, crdt.ErrInvalidUpdate) || !strings.Contains(err.Error(), "item continues its client's GC struct") {
 			t.Fatalf("the stored GC prefix refused the continuation with %v, want the pinned decoder's GC-continuation refusal", err)
@@ -1030,19 +1029,8 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 			t.Fatalf("the refused batch's remaining update returned stored=%t, err=%v, want unstored with the refusal handled by closing its room", stored, err)
 		}
 	}
-	shadow.mu.Lock()
-	doc, released := shadow.doc, shadow.released
-	removed, lossErr := write.loss.lost(written)
-	shadow.mu.Unlock()
-	if invalidated {
-		if doc != nil || released {
-			t.Fatal("the continuation did not invalidate the still-owned shadow")
-		}
-	} else if doc != written {
-		t.Fatal("the refused deletion no longer shares the cold edit's fork")
-	}
-	if lossErr != nil || !slices.Equal(removed, []int{0}) {
-		t.Fatalf("the refused flush left the shadow's lost operations %v (%v), want [0] so trusting it would report a false loss", removed, lossErr)
+	if lost, applyErr, readErr := lostInState(write.loss, write.private, write.priors()); applyErr != nil || readErr != nil || len(lost) != 0 {
+		t.Fatalf("the refused flush reached the cold edit's own copy: it shows lost operations %v (%v, %v), want none", lost, applyErr, readErr)
 	}
 	if now := historyCountOf(t, service, artifactID); now != history {
 		t.Fatalf("the refused flush changed the history from %+v to %+v", history, now)
@@ -1056,8 +1044,8 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	if lost, known := ledger.LostOps(artifactID); !known || len(lost) != 0 {
 		t.Fatalf("the cold edit published lost operations %v (known=%t), want none: the refused page deletion was never stored", lost, known)
 	}
-	if made := loads.loads.Load() - loadedAt; made != 1 {
-		t.Fatalf("the shared-fork loss check loaded the store %d times, want once instead of trusting the shadow", made)
+	if made := loads.loads.Load() - loadedAt; made != 0 {
+		t.Fatalf("the cold edit's loss check loaded the store %d times, want none: its own copy still stands at the stored head", made)
 	}
 	if now := historyCountOf(t, service, artifactID); now != history {
 		t.Fatalf("publication changed the history from %+v to %+v after the page's refusal", history, now)

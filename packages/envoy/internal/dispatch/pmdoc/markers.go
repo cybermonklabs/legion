@@ -206,8 +206,7 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	if target == nil {
 		return nil, fmt.Errorf("%w: heading at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	heading := nodeAtPath(out, target)
+	out, heading := pathCopy(doc, target)
 	attrs := attrsOf[HeadingAttrs](heading.Attrs.Core)
 	attrs.Level = Some(float64(level))
 	heading.Attrs.Core = attrs

@@ -51,7 +51,7 @@ func (e *ErrAskBlockUnrepresentable) Error() string {
 
 // precondition carries the count of deletes the caller made the edit at
 // (model.EditPrecondition.DeleteCount), and an edit made at another count than the document's is
-// refused (withCallerContent, forkLive). Its content tokens are not read.
+// refused (withCallerContent, writeDocument). Its content tokens are not read.
 func (s *Service) SetAskBlockText(
 	ctx context.Context,
 	artifactID, blockID string,
@@ -62,8 +62,8 @@ func (s *Service) SetAskBlockText(
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
 	stagedLinks := 0
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		valid, err := startTree(current, doc)
+	err := s.applyLive(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+		valid, err := startTree(current, txn)
 		if err != nil {
 			return err
 		}
@@ -145,12 +145,7 @@ func (s *Service) SetAskBlockText(
 		if next.EqualWithBlockIDs(tree) {
 			return nil
 		}
-		fragment := doc.GetXmlFragment(fragmentName)
-		var updateErr error
-		transact(func(transaction *crdt.Transaction) {
-			updateErr = pmdoc.Update(transaction, fragment, next)
-		})
-		return updateErr
+		return pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next)
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable

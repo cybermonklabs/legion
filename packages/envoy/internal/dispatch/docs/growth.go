@@ -82,31 +82,14 @@ const maxMarginRecordBytes = 256 << 10
 func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 type marginWatch struct {
-	marks *crdt.YMap
-	was   map[string]int
-}
-
-func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
-	watch = &marginWatch{marks: fork.GetMap(marksMapName)}
-	stop = watch.marks.Observe(func(event crdt.YMapEvent) {
-		for key, change := range event.Keys {
-			if _, seen := watch.was[key]; seen {
-				continue
-			}
-			if watch.was == nil {
-				watch.was = map[string]int{}
-			}
-			watch.was[key] = marginText(change.OldValue)
-		}
-	})
-	return watch, stop
+	was, now map[string]int
+	held     int
 }
 
 func (w *marginWatch) refusal() error {
 	grew := 0
 	for key, wasText := range w.was {
-		now, _ := w.marks.Get(key)
-		text := marginText(now)
+		text := w.now[key]
 		if text > maxMarginRecordBytes && text > wasText {
 			return fmt.Errorf("%w: a comment's margin record - its body, its replies and its suggestion's replacement - holds at most %s (%d bytes) of text, and this change would make one hold %d bytes (it held %d); shorten the comment or the suggestion, or start a new thread",
 				ErrDocumentTooLarge, binarySize(maxMarginRecordBytes), maxMarginRecordBytes, text, wasText)
@@ -116,11 +99,9 @@ func (w *marginWatch) refusal() error {
 	if grew <= 0 {
 		return nil
 	}
-	held := 0
-	w.marks.ForEach(func(_ string, record any) { held += marginText(record) })
-	if held > maxMarginBytes {
+	if w.held > maxMarginBytes {
 		return fmt.Errorf("%w: a document's margin holds at most %s (%d bytes) of comment and suggestion text, and this change would make it hold %d bytes (it held %d); shorten the comment or the suggestion. A document keeps every comment it has had, so one whose margin is full takes more once it is split",
-			ErrDocumentTooLarge, binarySize(maxMarginBytes), maxMarginBytes, held, held-grew)
+			ErrDocumentTooLarge, binarySize(maxMarginBytes), maxMarginBytes, w.held, w.held-grew)
 	}
 	return nil
 }
@@ -230,12 +211,6 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
-const parkedEncodeStructsPerItem = 2
-
-func needsDecodeCapCheck(fork *crdt.Doc) bool {
-	return fork.StructCount()+parkedEncodeStructsPerItem*fork.PendingStats().Items > maxUpdateItems
-}
-
 const itemCountAttempts = 3
 
 var errEditsOutranItemCount = errors.New("an edit landed after the last count of the document's items, before the server's own write")
@@ -280,14 +255,10 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 	return errEditsOutranItemCount
 }
 
-func refuseUndecodable(fork *crdt.Doc) error {
-	if !needsDecodeCapCheck(fork) {
+func refuseUndecodable(read speculation) error {
+	if read.structs <= maxUpdateItems {
 		return nil
 	}
-	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := decodeStoredState(newDocumentCopy(), state); err != nil {
-		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
-			ErrDocumentTooLarge, maxUpdateItems)
-	}
-	return nil
+	return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
+		ErrDocumentTooLarge, maxUpdateItems)
 }

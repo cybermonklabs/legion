@@ -162,7 +162,7 @@ func observeWrite(write *liveWrite) *observedWrite {
 		return nil
 	}
 	var stored renderedTree
-	if write.renderingStored {
+	if write.rendered != nil {
 		stored = write.storedRendering()
 	}
 	observed := &observedWrite{

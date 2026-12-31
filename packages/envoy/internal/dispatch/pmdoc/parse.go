@@ -297,11 +297,7 @@ func identifiedForWrite(doc, live, held *Node, found bool) (*Node, *StandIns, er
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	refuse := refuseUncreatable
-	if live != held {
-		refuse = refuseUncreatableFragment
-	}
-	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
+	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held); err != nil {
 		return nil, nil, err
 	}
 	doc = settledWithoutDefinitions(doc, found)
