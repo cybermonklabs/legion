@@ -45,8 +45,9 @@ func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 // the role ran in. An operator's stop holds across the restart that defineChecker makes: it writes the claim's stop
 // mark (supervise/end.go:191-194), and while that mark holds the boot starts no process for the claim
 // (supervise/end.go:237-247; daemon/task_launch.go:448-453; spec R36, "No older queued start, wait or retry starts
-// stopped work"), as TestAnOperatorsStopOfASlottedWorkerKeepsItsSlotForItsNextStart checks. So the operator retries
-// the role, which lifts the mark, and stops it again once it runs.
+// stopped work"), as TestAnOperatorsStopOfASlottedWorkerKeepsItsSlotForItsNextStart checks: no start after the
+// restart, and a start after the operator's retry. So the operator retries the role, which lifts the mark, and the rig
+// waits until the role runs before it stops the role again.
 func (r *idleWakeRig) defineCheckerOverAStoppedRole(issue idleRigIssue) {
 	r.t.Helper()
 	r.defineChecker(issue)
