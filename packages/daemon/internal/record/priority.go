@@ -75,15 +75,19 @@ type SlotHolders struct {
 
 func HoldersOf(issues []Issue, slots []Slot) SlotHolders {
 	startsNow := make(map[string]bool, len(issues))
+	treeOf := make(map[string]string, len(issues))
 	for i := range issues {
 		startsNow[issues[i].Key] = issues[i].StartsNow()
+		treeOf[issues[i].Key] = issues[i].Tree
 	}
 	var held SlotHolders
+	counted := make(map[string]bool)
 	for _, slot := range slots {
 		if p0, known := startsNow[slot.Issue]; known {
 			if p0 {
 				held.P0++
-			} else {
+			} else if tree := treeOf[slot.Issue]; !counted[tree] {
+				counted[tree] = true
 				held.Capped++
 			}
 		}
