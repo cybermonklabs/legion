@@ -26,7 +26,7 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 			return
 		}
 		r = core.RequestWithViewer(r, caller)
-		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored}
+		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored, byBlock: route.Read.HidesOriginsByBlock}
 		next(answer, r)
 		if answer.held != nil {
 			s.writeWithoutHiddenOrigins(answer, r)
@@ -79,21 +79,33 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 // can work in more projects than the one it names. Where the question fails, it hides all that it
 // asked for and answers the failure too.
 func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
-	own := func(agent contracts.DispatchWorkflowActor) bool { return agent.ID != "" && agent.ID == viewer.Session }
-	namesHidden := func(agent contracts.DispatchWorkflowActor) bool {
-		return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
-	}
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), agentsToAskFor(viewer, agents), viewer)
+	return agentsHiddenFrom(viewer, seen), err
+}
+
+func agentsToAskFor(viewer model.Viewer, agents []contracts.DispatchWorkflowActor) []string {
 	var asked []string
 	for _, agent := range agents {
-		if agent.ID != "" && !own(agent) && !namesHidden(agent) {
+		if agent.ID != "" && !isCaller(viewer, agent) && !namesHiddenProject(viewer, agent) {
 			asked = append(asked, agent.ID)
 		}
 	}
 	slices.Sort(asked)
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), slices.Compact(asked), viewer)
+	return slices.Compact(asked)
+}
+
+func agentsHiddenFrom(viewer model.Viewer, seen map[string]bool) func(contracts.DispatchWorkflowActor) bool {
 	return func(agent contracts.DispatchWorkflowActor) bool {
-		return !own(agent) && (namesHidden(agent) || !seen[agent.ID])
-	}, err
+		return !isCaller(viewer, agent) && (namesHiddenProject(viewer, agent) || !seen[agent.ID])
+	}
+}
+
+func isCaller(viewer model.Viewer, agent contracts.DispatchWorkflowActor) bool {
+	return agent.ID != "" && agent.ID == viewer.Session
+}
+
+func namesHiddenProject(viewer model.Viewer, agent contracts.DispatchWorkflowActor) bool {
+	return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
 }
 
 func (s *server) seenSessionTitles(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {
@@ -108,14 +120,16 @@ func (s *server) seenSessionTitles(ctx context.Context, q core.Queryer, ids []st
 }
 
 // originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
-// of a file, which every route that serves one sends as an attachment, and the answer of a route
-// that declares nothing but stored bytes.
+// of a file, which every route that serves one sends as an attachment, the answer of a route that
+// declares nothing but stored bytes, and a list whose stream hides the origins in each block.
 type originWriter struct {
 	http.ResponseWriter
-	ctx    context.Context
-	stored bool
-	status int
-	held   *bytes.Buffer
+	ctx     context.Context
+	stored  bool
+	byBlock bool
+	passes  bool
+	status  int
+	held    *bytes.Buffer
 }
 
 func (w *originWriter) decide(status int) {
@@ -127,7 +141,7 @@ func (w *originWriter) decide(status int) {
 	switch {
 	case read && access.SeesEveryRow(viewer), !compressibleAnswer(w.Header()):
 		return
-	case w.stored && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
+	case (w.stored || w.passes) && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
 		return
 	}
 	w.held = holdAnswer()
