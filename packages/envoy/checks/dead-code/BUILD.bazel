@@ -1,0 +1,167 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load(":defs.bzl", "dead_code_report")  # keep
+
+all_files()
+
+_PENDING = [
+    # keep: small-hooks
+    "internal/dispatch/access",
+    "internal/dispatch/rank",
+    # keep: dead-only-legion
+    "internal/dispatch/lanerepair",
+    "internal/dispatch/legion",
+    "internal/dispatch/legion/metrics",
+    "internal/dispatch/legion/statetoken",
+    "internal/dispatch/legionfacts",
+    "internal/dispatch/processes",
+    "internal/dispatch/roles",
+    "internal/dispatch/rolesend",
+    # keep: dead-only-search
+    "internal/dispatch/asof",
+    "internal/dispatch/embed",
+    "internal/dispatch/evals/independent",
+    "internal/dispatch/graphstore",
+    "internal/dispatch/prioritystore",
+    "internal/dispatch/searchorigin",
+    "internal/dispatch/specform/ste",
+    "internal/dispatch/specgraph",
+    "internal/dispatch/telemetry",
+    "internal/dispatch/text",
+    "internal/dispatch/text/mentions",
+    "internal/dispatch/versions",
+    # keep: dead-only-platform
+    "internal/dispatch/asks",
+    "internal/dispatch/envoy",
+    "internal/dispatch/goingplan",
+    "internal/dispatch/goingtools",
+    "internal/dispatch/subjectnames",
+    # keep: delivery
+    "internal/dispatch/delivery",
+    "internal/dispatch/delivery/measures",
+    # keep: embedqueue
+    "internal/dispatch/embedqueue",
+    "internal/dispatch/textversions",
+    # keep: outbox
+    "internal/dispatch/cievents",
+    "internal/dispatch/cireconcile",
+    "internal/dispatch/outbox",
+    # keep: store
+    "internal/dispatch/store",
+    "internal/dispatch/store/advisorystore",
+    "internal/dispatch/store/internal/sqlclass",
+    "internal/dispatch/store/sqlstate",
+    # keep: pmdoc
+    # keep: refs
+    "internal/dispatch/graphcensus",
+    "internal/dispatch/inbox",
+    "internal/dispatch/model",
+    "internal/dispatch/refs",
+    # keep: mergewindow
+    "internal/dispatch/mergebot",
+    "internal/dispatch/mergewindow",
+    "internal/dispatch/mergewindow/conflicts",
+    # keep: server-command
+    "cmd/dispatch",
+    "internal/dispatch/routes",
+    # keep: api
+    "internal/dispatch/api",
+    "internal/dispatch/api/access",
+    "internal/dispatch/api/checks",
+    "internal/dispatch/api/conversations",
+    "internal/dispatch/api/core",
+    "internal/dispatch/api/delivery",
+    "internal/dispatch/api/documents",
+    "internal/dispatch/api/going",
+    "internal/dispatch/api/graph",
+    "internal/dispatch/api/inbox",
+    "internal/dispatch/api/issues",
+    "internal/dispatch/api/legion",
+    "internal/dispatch/api/platform",
+    "internal/dispatch/api/search",
+    "internal/dispatch/api/usecases",
+    "internal/dispatch/changeplan",
+    # keep: apirefusal
+    "internal/dispatch/api/apicode",
+    "internal/dispatch/apirefusal",
+]
+
+_PROGRAMS = [
+    "cmd/architecture-check",
+    "cmd/ci-report",
+    "cmd/dispatch",
+    "cmd/event-jobs",
+    "cmd/merge-bot-check",
+    "cmd/merge-groups",
+    "cmd/merge-window",
+    "cmd/merge-window-replay",
+    "cmd/spec-check",
+    "internal/dispatch/evals/independent/cmd",
+    "internal/dispatch/store/cmd/sqlfunctions",
+]
+
+# keep
+go_srcs(
+    name = "program_srcs",
+    deps = ["//packages/envoy/" + program for program in _PROGRAMS],
+)
+
+# keep
+dead_code_report(
+    name = "deadcode",
+    srcs = [
+        ":program_srcs",
+        "//:go_work",
+    ],
+    flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
+            ["./" + program for program in _PROGRAMS],
+    memory = 7000,
+    pending = _PENDING,
+    tool = "@org_golang_x_tools//cmd/deadcode",
+)
+
+# keep
+build_test(
+    name = "deadcode_test",
+    size = "small",
+    targets = [":deadcode"],
+)
+
+# keep
+go_srcs(
+    name = "testonly_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/dispatch/api/apitest"],
+)
+
+# keep
+dead_code_report(
+    name = "unused",
+    testonly = True,
+    srcs = [
+        "unused.yml",
+        ":testonly_srcs",
+        "//:go_work",
+        "//packages/envoy/cmd/dispatch:go_tree",
+        "//packages/envoy/internal/dispatch:go_tree",
+    ],
+    flags = [
+        "run",
+        "--allow-parallel-runners",
+        "--config=checks/dead-code/unused.yml",
+        "--issues-exit-code=0",
+        "./cmd/dispatch/...",
+        "./internal/dispatch/...",
+    ],
+    memory = 5000,
+    pending = _PENDING,
+    tool = "//bazel/tools:golangci_lint",
+)
+
+# keep
+build_test(
+    name = "unused_test",
+    size = "small",
+    targets = [":unused"],
+)

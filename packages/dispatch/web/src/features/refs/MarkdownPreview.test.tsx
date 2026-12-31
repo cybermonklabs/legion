@@ -80,6 +80,41 @@ afterEach(() => {
   cleanup();
 });
 
+test("only the preview with a session author converts the message's UTC timestamp", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const markdown = `**Start** at ${utc}.`;
+  const selector = `time[datetime="${utc}"]`;
+  const identity = {
+    document: undefined,
+    id: "message-1",
+    issue: undefined,
+    kind: "message",
+  } as const;
+  const session = renderPreview({
+    lines: 1,
+    markdown,
+    source: { ...identity, authorKind: "session" },
+  });
+  const unknown = renderPreview({
+    lines: 1,
+    markdown,
+    source: { ...identity, authorKind: undefined },
+  });
+  try {
+    await waitFor(() => {
+      const time = session.preview().querySelector(selector);
+      expect(time?.textContent).toBeTruthy();
+      expect(time?.textContent).not.toBe(utc);
+      expect(unknown.preview().querySelector("strong")?.textContent).toBe("Start");
+      expect(words(unknown.preview())).toBe(`Start at ${utc}.`);
+      expect(unknown.preview().querySelector(selector)).toBeNull();
+    });
+  } finally {
+    session.view.unmount();
+    unknown.view.unmount();
+  }
+});
+
 test("a hit inside bold or code text is marked inside the formatting, with no syntax left", async () => {
   const hit = stored("marks-inside-formatting");
   const { preview, view } = renderPreview({

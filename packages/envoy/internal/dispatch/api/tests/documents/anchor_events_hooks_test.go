@@ -23,34 +23,39 @@ import (
 )
 
 type anchoredEventRow struct {
-	writer  string
-	event   string
-	options testserver.TestServerOptions
-	run     func(t *testing.T, rig *testserver.AnchorRig, world *testserver.AsOfThreadWorld) anchoredEventWrite
+	writer, event string
+	settles       bool
+	alone         *testserver.TestServerOptions
+	run           func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite
 }
 
-func (row anchoredEventRow) check(t *testing.T) {
+func (row anchoredEventRow) check(t *testing.T, peers, settling *testserver.AnchorServer) {
 	t.Run(row.writer+" ("+row.event+")", func(t *testing.T) {
-		rig, world := newAnchorEventRig(t, row.options, apitest.AnchorEventSpec)
-		write := row.run(t, rig, world)
+		server := peers
+		switch {
+		case row.alone != nil:
+			server = testserver.NewAnchorServer(t, *row.alone)
+		case row.settles:
+			server = settling
+		}
+		rig := server.Rig(t, apitest.AnchorEventSpec)
+		write := row.run(t, rig)
 		requireEventCarriesTheRowsAnchor(t, rig.Database, row.event, write)
 	})
 }
 
 func anchoredEventRows(t *testing.T) []anchoredEventRow {
-	peerOptions := testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true}
-	settling := testserver.TestServerOptions{Settle: 20 * time.Millisecond, DocumentSocket: true}
 	return []anchoredEventRow{
 		{
-			writer: "the comment create", event: "comment.created", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the comment create", event: "comment.created",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				return anchoredEventWrite{table: "comments", id: comment.ID}
 			},
 		},
 		{
-			writer: "a reply that reopens", event: "comment.reopened", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "a reply that reopens", event: "comment.reopened",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
@@ -61,8 +66,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 		},
 		{
 			writer: "the delivery reply", event: "comment.answered",
-			options: testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true, EnvoyURL: apitest.FailingSendListener(t, "anchor-answerer")},
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			alone: &testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true, EnvoyURL: apitest.FailingSendListener(t, "anchor-answerer")},
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Key+"/comments", map[string]any{
 					"body":     "Look at beta when you can.",
 					"anchor":   map[string]any{"artifact": "spec", "quote": "beta"},
@@ -83,8 +88,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the body edit", event: "comment.edited", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the body edit", event: "comment.edited",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/comments/"+comment.ID,
@@ -98,8 +103,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the reopen", event: "comment.reopened", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the reopen", event: "comment.reopened",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
@@ -108,8 +113,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the resolve", event: "comment.resolved", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the resolve", event: "comment.resolved",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
@@ -117,8 +122,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the accept", event: "suggestion.accepted", options: testserver.TestServerOptions{Settle: time.Hour},
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the accept", event: "suggestion.accepted",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				suggestion := rig.Suggestion(t, "Alpha beta.", apitest.CalloutHolding("written-callout", "Replaced."), nil)
 				rig.Post(t, "accept the suggestion over the whole block",
 					"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
@@ -126,8 +131,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the reject", event: "suggestion.rejected", options: testserver.TestServerOptions{Settle: time.Hour},
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the reject", event: "suggestion.rejected",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				suggestion := rig.Suggestion(t, "beta", "beta and more", nil)
 				rig.Post(t, "reject the suggestion",
 					"/api/v1/comments/"+suggestion.ID+"/reject", map[string]any{})
@@ -135,8 +140,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the delete", event: "comment.deleted", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the delete", event: "comment.deleted",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				answered := apitest.DeleteThreadComment(t, rig.Handler, comment.ID, "alice")
@@ -145,8 +150,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the route's refresh event", event: "comment.anchor_refreshed", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the route's refresh event", event: "comment.anchor_refreshed",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				rig.PostPatch(t, "edit the comment's body", "/api/v1/comments/"+comment.ID,
@@ -155,8 +160,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the refresh's own", event: "comment.anchor_refreshed", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the refresh's own", event: "comment.anchor_refreshed",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				rig.SettlePeerUpdates(t)
@@ -164,15 +169,15 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the ask create", event: "ask.opened", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the ask create", event: "ask.opened",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				return anchoredEventWrite{table: "asks", id: ask.ID}
 			},
 		},
 		{
-			writer: "the ask edit", event: "ask.edited", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the ask edit", event: "ask.edited",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
@@ -185,8 +190,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the answer", event: "ask.answered", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the answer", event: "ask.answered",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				rig.Post(t, "answer the ask", "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
@@ -196,8 +201,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the resolve of an ask", event: "ask.resolved", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the resolve of an ask", event: "ask.resolved",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				apitest.ResolveAskAs("resolved")(t, rig.Handler, rig.Key, ask.ID)
@@ -205,8 +210,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the decline of an ask", event: "ask.resolved", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the decline of an ask", event: "ask.resolved",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				declined := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/decline", map[string]any{
@@ -219,8 +224,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "asked-of", event: "ask.asked_of", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "asked-of", event: "ask.asked_of",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				handed := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/asks/"+ask.ID+"/asked-of", map[string]any{
@@ -233,8 +238,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the issue's close", event: "ask.resolved", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the issue's close", event: "ask.resolved",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				rig.PostPatch(t, "close the issue", "/api/v1/issues/"+rig.Key, map[string]any{"status": "done"})
@@ -242,8 +247,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the issue's reopen", event: "ask.opened", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the issue's reopen", event: "ask.opened",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				held := *ask.Anchor.BlockID
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
@@ -259,15 +264,16 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the issue's close, after a peer's edit its settlement missed", event: "ask.resolved", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, world *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the issue's close, after a peer's edit its settlement missed", event: "ask.resolved",
+			alone: &testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true},
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				rig.Edit(t, "write an ask block the close withdraws", map[string]any{"op": "insert", "after": "end", "markdown": closingDecisionBlock})
 				peer := rig.Peer(t)
-				gate := &settleGate{API: api.ServerDepsForTest(world.Served).Docs, settled: make(chan struct{}), release: make(chan struct{})}
+				gate := &settleGate{API: api.ServerDepsForTest(rig.Served).Docs, settled: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(gate.release) })
 				testcleanup.Add(t, release)
-				api.ServerDepsForTest(world.Served).Docs = gate
+				api.ServerDepsForTest(rig.Served).Docs = gate
 
 				closed := apitest.StartJSONRequest(t, testwait.Context(t), rig.Handler, http.MethodPatch,
 					"/api/v1/issues/"+rig.Key, map[string]any{"status": "done"})
@@ -282,8 +288,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the issue's reopen, after a peer's edit while it was closed", event: "ask.opened", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the issue's reopen, after a peer's edit while it was closed", event: "ask.opened",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				rig.Edit(t, "write an ask block the close withdraws and the reopen restores",
 					map[string]any{"op": "insert", "after": "end", "markdown": closingDecisionBlock})
@@ -297,8 +303,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the ask refresh's own", event: "ask.anchor_refreshed", options: peerOptions,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the ask refresh's own", event: "ask.anchor_refreshed",
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				ask := rig.Ask(t, "Is beta right?", "beta")
 				testserver.PeerDeletesTheAnchoredBlock(t, rig)
 				rig.SettlePeerUpdates(t)
@@ -306,19 +312,19 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the approval request", event: "ask.opened", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the approval request", event: "ask.opened", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				request := apitest.RequestApproval(t, rig.Handler, rig.Spec)
 				return anchoredEventWrite{table: "asks", id: request.ID}
 			},
 		},
 		{
-			writer: "the approval request's hand-back", event: "ask.handed_back", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the approval request's hand-back", event: "ask.handed_back", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				request := apitest.RequestApproval(t, rig.Handler, rig.Spec)
 				apitest.ReviseDocument(t, rig.Handler, rig.Spec, "Outro.", "Outro, revised.", 2)
 				handed := apitest.SessionRequest(t, rig.Handler, http.MethodPost,
-					"/api/v1/artifacts/"+rig.Spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+					"/api/v2/artifacts/"+rig.Spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 				if handed.Code != http.StatusCreated && handed.Code != http.StatusOK {
 					t.Fatalf("hand the approval request back: status=%d body=%s", handed.Code, handed.Body.String())
 				}
@@ -326,16 +332,16 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the approval ask's edit", event: "ask.edited", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the approval ask's edit", event: "ask.edited", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				request := apitest.RequestApproval(t, rig.Handler, rig.Spec)
 				apitest.ReviseDocument(t, rig.Handler, rig.Spec, "Outro.", "Outro, revised.", 2)
 				return anchoredEventWrite{table: "asks", id: request.ID}
 			},
 		},
 		{
-			writer: "the carry's answer", event: "ask.answered", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
+			writer: "the carry's answer", event: "ask.answered", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				apitest.ReviewDocument(t, rig.Handler, rig.Spec, "alice", "approved", "")
 				apitest.ReviseDocument(t, rig.Handler, rig.Spec, "Outro.", "Outro, revised.", 2)
 				request := apitest.RequestApproval(t, rig.Handler, rig.Spec)
@@ -344,62 +350,63 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			},
 		},
 		{
-			writer: "the ask block's settlement", event: "ask.opened", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
-				_, askID := apitest.SeedBlockAsk(t, rig.Handler, "A settled ask block", "decision", apitest.TransportAsk, "Which transport?")
+			writer: "the ask block's settlement", event: "ask.opened", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
+				askID := apitest.WriteBlockAsk(t, rig.Handler, rig.Key, rig.Spec, "decision", apitest.TransportAsk, "Which transport?")
 				return anchoredEventWrite{table: "asks", id: askID}
 			},
 		},
 		{
-			writer: "the ask block's restoration", event: "ask.opened", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
-				issue, askID := apitest.SeedBlockAsk(t, rig.Handler, "A retracted ask block", "decision", apitest.TransportAsk, "Which transport?")
-				apitest.RemoveBlockAsABrowserDoes(t, rig.Documents, issue.PrimaryArtifactID, "decision")
-				apitest.SettleDocument(t, rig.Handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
+			writer: "the ask block's restoration", event: "ask.opened", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
+				askID := apitest.WriteBlockAsk(t, rig.Handler, rig.Key, rig.Spec, "decision", apitest.TransportAsk, "Which transport?")
+				apitest.RemoveBlockAsABrowserDoes(t, rig.Documents, rig.Spec, "decision")
+				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-delete")
 				after := apitest.LastEventID(t, rig.Database)
-				restoreAskBlock(t, rig.Handler, issue.PrimaryArtifactID)
-				apitest.SettleDocument(t, rig.Handler, issue.PrimaryArtifactID, issue.Key, "after-restore")
+				restoreAskBlock(t, rig.Handler, rig.Spec)
+				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-restore")
 				return anchoredEventWrite{table: "asks", id: askID, after: after}
 			},
 		},
 		{
-			writer: "the ask block's edit", event: "ask.edited", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
-				issue, askID := apitest.SeedBlockAsk(t, rig.Handler, "An edited ask block", "decision", apitest.TransportAsk, "Which transport?")
-				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			writer: "the ask block's edit", event: "ask.edited", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
+				askID := apitest.WriteBlockAsk(t, rig.Handler, rig.Key, rig.Spec, "decision", apitest.TransportAsk, "Which transport?")
+				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+rig.Spec+"/edits", map[string]any{
 					"ops": []map[string]string{{"op": "replace", "find": "Which transport?", "with": "Which transport ships first?"}},
 				}, "alice")
 				if edited.Code != http.StatusOK {
 					t.Fatalf("edit the ask block's question: status=%d body=%s", edited.Code, edited.Body.String())
 				}
-				apitest.SettleDocument(t, rig.Handler, issue.PrimaryArtifactID, issue.Key, "after-edit")
+				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-edit")
 				return anchoredEventWrite{table: "asks", id: askID}
 			},
 		},
 		{
-			writer: "the ask block's retraction", event: "ask.resolved", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
-				issue, askID := apitest.SeedBlockAsk(t, rig.Handler, "A deleted ask block", "decision", apitest.TransportAsk, "Which transport?")
-				apitest.RemoveBlockAsABrowserDoes(t, rig.Documents, issue.PrimaryArtifactID, "decision")
-				apitest.SettleDocument(t, rig.Handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
+			writer: "the ask block's retraction", event: "ask.resolved", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
+				askID := apitest.WriteBlockAsk(t, rig.Handler, rig.Key, rig.Spec, "decision", apitest.TransportAsk, "Which transport?")
+				apitest.RemoveBlockAsABrowserDoes(t, rig.Documents, rig.Spec, "decision")
+				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-delete")
 				return anchoredEventWrite{table: "asks", id: askID}
 			},
 		},
 		{
-			writer: "the ask block's restored answer", event: "ask.answered", options: settling,
-			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
-				issue, askID := apitest.SeedBlockAsk(t, rig.Handler, "A restored answer", "decision", apitest.TransportAsk, "Which transport?")
+			writer: "the ask block's restored answer", event: "ask.answered", settles: true,
+			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
+				askID := apitest.WriteBlockAsk(t, rig.Handler, rig.Key, rig.Spec, "decision", apitest.TransportAsk, "Which transport?")
 				before := testserver.ReadBlockAsk(t, rig.Handler, askID)
 				rig.Post(t, "answer the block ask", "/api/v1/asks/"+askID+"/answer", map[string]any{
 					"selected": []string{"REST"}, "expected_edited_at": before.EditedAt,
 				})
-				deleted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-					"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+				deleted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+rig.Spec+"/edits", map[string]any{
+					"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+					"precondition": apitest.UploadBase(t, rig.Handler, rig.Spec),
 				}, "bob")
 				if deleted.Code != http.StatusOK {
 					t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 				}
-				apitest.SettleDocument(t, rig.Handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
+				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-delete")
 				if _, err := rig.Database.Pool.Exec(context.Background(), `
 					update asks
 					set state = 'resolved', answer = null,
@@ -411,8 +418,8 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 					t.Fatalf("seed the legacy settlement retraction: %v", err)
 				}
 				after := apitest.LastEventID(t, rig.Database)
-				restoreAskBlock(t, rig.Handler, issue.PrimaryArtifactID)
-				apitest.SettleDocument(t, rig.Handler, issue.PrimaryArtifactID, issue.Key, "after-restore")
+				restoreAskBlock(t, rig.Handler, rig.Spec)
+				apitest.SettleDocument(t, rig.Handler, rig.Spec, rig.Key, "after-restore")
 				return anchoredEventWrite{table: "asks", id: askID, after: after}
 			},
 		},
@@ -421,7 +428,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 
 func restoreAskBlock(t *testing.T, handler http.Handler, artifactID string) {
 	t.Helper()
-	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 	}, "alice")
 	if restored.Code != http.StatusOK {
@@ -448,9 +455,11 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 		}
 	}
 
+	peers := testserver.NewPeerAnchorServer(t)
+	settling := testserver.NewAnchorServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond, DocumentSocket: true})
 	for _, row := range rows {
 		if strings.HasPrefix(row.event, "ask.") {
-			row.check(t)
+			row.check(t, peers, settling)
 		}
 	}
 
@@ -496,9 +505,10 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 
 func TestEveryWriterOfAnAnchoredCommentEventCarriesTheAnchorTheWriteLeft(t *testing.T) {
 	t.Parallel()
+	peers := testserver.NewPeerAnchorServer(t)
 	for _, row := range anchoredEventRows(t) {
 		if !strings.HasPrefix(row.event, "ask.") {
-			row.check(t)
+			row.check(t, peers, peers)
 		}
 	}
 
@@ -507,7 +517,8 @@ func TestEveryWriterOfAnAnchoredCommentEventCarriesTheAnchorTheWriteLeft(t *test
 		{name: "the reject's orphaning", route: "reject"},
 	} {
 		t.Run(refusal.name+" (comment.anchor_refreshed)", func(t *testing.T) {
-			rig, world := newAnchorEventRig(t, testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true}, apitest.AnchorEventSpec)
+			rig := peers.Rig(t, apitest.AnchorEventSpec)
+			world := rig.World()
 			apitest.WriteBrowserMark(t, rig.Database, rig.Documents, rig.Spec, docs.MarkSpec{
 				Kind: docs.MarkSuggestion, ID: "m-orphaned",
 				Attrs: apitest.BrowserSuggestionAttrs("m-orphaned", "user:alice", "replace"),

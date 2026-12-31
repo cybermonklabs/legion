@@ -21,7 +21,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/id"
@@ -155,7 +154,7 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 	store.Migrate(t)
 	store.GrantReaders(t)
 	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
+	listener := startListenerProcess(t, aloneListenerBinary(t), store.NATSURL, "event-store-route-"+id.New(), env...)
 	listener.waitHealthy(t)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -777,8 +776,8 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 
 func (l *listenerSender) requireUncapturedRefused(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	topic := "notifications.envoy.refused_message_end.ses_" + id.New()
-	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "refused message end", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
+	topic := "notifications.uncaptured." + id.New()
+	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "a message no stream subject captures", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
 	status, answer := l.postPublish(t, publishRequest(t, publish, ""))
 	t.Logf("POST /v1/messages/publish to %s answered %d %s", topic, status, strings.TrimSpace(answer))
 	if status != http.StatusBadRequest || !strings.Contains(answer, "no stream subject captures") {

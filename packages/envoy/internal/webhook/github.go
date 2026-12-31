@@ -384,11 +384,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					input.BodyProjection = string(body)
 				} else {
 					projection, err := githubbody.Project(event, body)
+					var slim string
+					if err == nil {
+						slim, err = githubbody.ProjectSlim(event, body)
+					}
 					if err != nil {
 						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
 						return
 					}
-					input.BodyProjection = projection
+					input.BodyProjection, input.SlimBody = projection, slim
 				}
 			}
 		}
@@ -470,11 +474,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// The body copy is the delivery's last record, after the CI copy's and the CI lane's, so a
 		// reader that takes it has every other record of the delivery before it. It is the envelope
-		// the stream holds for the delivery on the body subject, its body or omitted marker included,
-		// so a retry's copy repeats the attempt that stored the delivery and not its own; an original
-		// stored with no body has no copy. Its write is required work: a write that fails for any
-		// cause but its size fails the delivery, and GitHub's redelivery can store the copy, which is
-		// its readers' one source of the body. A copy past the hub's limit now (the limit fell since
+		// the stream holds for the delivery on the body subject, under its identity, so a retry's copy
+		// repeats the attempt that stored the delivery and not its own: where that envelope carries
+		// the cut body, the copy carries the whole one (a marker where it is past the hub's limit);
+		// where it carries the marker, the copy repeats it; an original stored with no body has no
+		// copy. Its write is required work: a write that fails for any cause but its size fails the
+		// delivery, and GitHub's redelivery can store the copy, which is its readers' one source of
+		// the whole body. A copy the hub refuses for its size even as the marker (the limit fell since
 		// the attempt that stored the delivery) no redelivery can store: it is left out, and the
 		// delivery goes. What its refusal leads to (leftOut) is the delivery's optional step, which
 		// runs after the required work.
@@ -483,12 +489,23 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if bodyCopy != nil && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
 			held := original
 			held.Topic = bodyCopy.Topic
+			if held.GithubBody != "" {
+				held.GithubBody = bodyCopy.GithubBody
+				held = carried.prepare(answer, publisher, held)
+			}
 			stored := false
-			line := publishedLine(held.DedupeKey, carried.fields(held))
-			err := publisher.PublishEachWithin(answer, held, func(topic string, duplicate, resent bool) {
-				stored = stored || topic == held.Topic && !duplicate
-				line(topic, duplicate, resent)
-			})
+			send := func(copied contracts.Envelope) error {
+				line := publishedLine(copied.DedupeKey, carried.fields(copied))
+				return publisher.PublishEachWithin(answer, copied, func(topic string, duplicate, resent bool) {
+					stored = stored || topic == copied.Topic && !duplicate
+					line(topic, duplicate, resent)
+				})
+			}
+			err := send(held)
+			if errors.Is(err, bus.ErrTooLarge) && held.GithubBody != "" {
+				held = carried.omit(held, err.Error())
+				err = send(held)
+			}
 			switch {
 			case errors.Is(err, bus.ErrTooLarge):
 				leftOut, leftCopy = err, held
@@ -926,13 +943,13 @@ var errCopyReadSkipped = fmt.Errorf("not read: the required work left less than 
 // its size. It runs in the delivery's optional step, after the required work, with ctx the
 // delivery's work deadline: its read takes at most the time left on ctx less
 // githubCopyAnswerReserve, and never more than githubCopyReadBound; with no time left it reads
-// nothing (failed is passed errCopyReadSkipped). The copy it can find is the one the attempt that
-// stored the delivery's envelope stored: that attempt stored it within its own time, from the
+// nothing (failed is passed errCopyReadSkipped). It finds a copy by its message id among those the
+// stream stored within the time of the attempt that stored the delivery's envelope, from the
 // envelope's issue time to githubHandleDeadline after, which the read widens by
-// githubCopyClockSlack on each side and reads the body subject over. A copy a later attempt stored
-// (the attempt that stored the envelope failed before its copy, and a retry stored it), a publisher
-// that cannot read the stream, a read skipped and a read that fails (passed to failed) all read as
-// no copy.
+// githubCopyClockSlack on each side and reads the body subject over. A copy stored outside that
+// window (a retry may store it there, when the attempt that stored the envelope failed before its
+// copy), a publisher that cannot read the stream, a read skipped and a read that fails (passed to
+// failed) all read as no copy.
 func copyHeld(ctx context.Context, publisher Publisher, copied contracts.Envelope, failed func(error)) bool {
 	reader, ok := publisher.(heldCopies)
 	if !ok {

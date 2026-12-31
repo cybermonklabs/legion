@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -98,15 +99,20 @@ func Run(m *testing.M) int {
 		panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", current, err))
 	}
 	if current = timeout.(flag.Getter).Get().(time.Duration); current > 0 {
-		alarm = time.Now().Add(current)
+		at := time.Now().Add(current)
+		alarm.Store(&at)
 	}
 	return m.Run()
 }
 
-var alarm time.Time
+var alarm atomic.Pointer[time.Time]
 
 func AlarmDeadline() (time.Time, bool) {
-	return alarm, !alarm.IsZero()
+	at := alarm.Load()
+	if at == nil {
+		return time.Time{}, false
+	}
+	return *at, true
 }
 
 func alarmSpan(current, left time.Duration) (time.Duration, bool) {

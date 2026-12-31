@@ -27,6 +27,7 @@ type NotificationStreamState struct {
 	Now                 time.Time
 	MaxAge              time.Duration
 	Replicas            int
+	FromLeader          bool
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -34,24 +35,30 @@ func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 // StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation
 // time, or 0 where the stream does not exist. A replica that is behind can still hold a stream
 // that was deleted and created again, and nats-server lets it answer STREAM.INFO while its group
-// has no leader, with the old creation time. So only the leader's answer gives an epoch.
-func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (int64, error) {
+// has no leader, with the old creation time. So only the leader's answer gives an epoch. Where
+// another server answers first, the leader is asked again for up to a second (LeaderAsks). asked is the
+// time just before the question that the epoch answers was sent.
+func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (epoch int64, asked time.Time, err error) {
 	subject := jsAPI("STREAM.INFO", stream)
 	reads := refusalReads{owner: clientOwning(conn), conn: conn}
-	reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
-		return refusedByContext(reads.owner, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
-			return conn.RequestWithContext(ctx, subject, nil)
+	epoch, err = askLeader(ctx, reads.owner, leadersAnswer[int64], func(ctx context.Context) (int64, error) {
+		asked = time.Now()
+		reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
+			return refusedByContext(reads.owner, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+				return conn.RequestWithContext(ctx, subject, nil)
+			})
 		})
+		if err != nil {
+			return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+		}
+		epoch, err := streamEpochAnswer(stream, reply.Data)
+		eventline.APIError("StreamEpochFromLeader", "STREAM.INFO", err)
+		return epoch, err
 	})
-	if err != nil {
-		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
-	}
-	epoch, err := streamEpochAnswer(stream, reply.Data)
-	eventline.APIError("StreamEpochFromLeader", "STREAM.INFO", err)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return 0, nil
+		return 0, asked, nil
 	}
-	return epoch, err
+	return epoch, asked, err
 }
 
 func streamEpochAnswer(stream string, data []byte) (int64, error) {
@@ -124,7 +131,8 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 			LastSeq   uint64    `json:"last_seq"`
 			LastTime  time.Time `json:"last_ts"`
 		} `json:"state"`
-		Error *jetstream.APIError `json:"error"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
@@ -140,7 +148,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
-		Replicas: response.Config.Replicas,
+		Replicas: response.Config.Replicas, FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
 	}, nil
 }
 
@@ -202,7 +210,7 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		}
 		switch {
-		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+		case response.Error != nil && LeaderReturnedNoMessage(response.Error):
 		case response.Error != nil:
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
 		case response.Message == nil || response.Message.Time.IsZero():

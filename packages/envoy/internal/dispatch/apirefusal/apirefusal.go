@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -61,6 +62,13 @@ func (f Form) String() string {
 
 // ProblemContentType is the Content-Type of a refusal written in the form V2Problem.
 const ProblemContentType = "application/problem+json"
+
+// IsProblem reports whether header names the Content-Type of the form V2Problem, with or without
+// parameters after it.
+func IsProblem(header http.Header) bool {
+	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	return err == nil && mediaType == ProblemContentType
+}
 
 // InvocationStepsMember is the member under which the refusal of a keyed /api/v2 write in form f
 // carries the steps of the request's invocation: invocation_steps in a problem, whose own steps

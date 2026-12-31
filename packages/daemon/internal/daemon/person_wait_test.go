@@ -295,6 +295,7 @@ func TestArchitectPersonWait(t *testing.T) {
 		}
 		t.Logf("refused wait %s ask=%s revision=%d status=%d", id, invalid.ID, invalid.Revision, status)
 	}
+	side := openForOrdinaryWake()
 	standing := open()
 	old := declare(standing, uuid.NewString(), deadline)
 	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil), 1)
@@ -305,6 +306,25 @@ func TestArchitectPersonWait(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("premature acknowledgement = %d %s", status, raw)
 	}
+	unresolved := func(after string) {
+		t.Helper()
+		var marks, starts int
+		if err := r.pool.QueryRow(ctx, `select (select count(*) from processed_events where source='person-wait-reconciliation' and event_id like $1),
+			(select count(*) from outbox_written where issue=$2 and kind='supervise' and payload->>'waitId' like $3)`,
+			issue+"/person/"+old.ID+"/%", issue, "person/"+old.ID+"/%").Scan(&marks, &starts); err != nil {
+			t.Fatal(err)
+		}
+		if got := readWait(old.ID); marks != 0 || starts != 0 || !got.Current || got.Answered != nil || got.Acknowledged != nil {
+			t.Fatalf("%s resolved wait %s: resolutions=%d architect tasks=%d wait=%+v", after, old.ID, marks, starts, got)
+		}
+	}
+	moved := r.setStatus(other, "todo")
+	sideAnswer := answer(side)
+	acknowledged(sideAnswer, 2)
+	unresolved(fmt.Sprintf("the status move of %s and the answer %d to ask %s", other, sideAnswer.ID, side.ID))
+	takeOrdinaryWake(side)
+	unresolved("the ordinary wake for ask " + side.ID)
+	t.Logf("wait %s stayed unresolved after %s moved to %s at %d and ask %s's answer %d woke architect %s", old.ID, other, moved.Status, moved.LastSeq, side.ID, sideAnswer.ID, owner.session)
 	if status, raw := asOwner(http.MethodPatch, "/api/v1/asks/"+standing.ID, map[string]any{"question": "Which revised release should ship?"}); status != http.StatusOK {
 		t.Fatalf("edit the open ask = %d %s", status, raw)
 	}

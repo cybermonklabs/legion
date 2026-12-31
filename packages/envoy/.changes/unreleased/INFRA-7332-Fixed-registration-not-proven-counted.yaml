@@ -1,0 +1,9 @@
+kind: Fixed
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-7332
+body: |-
+  The listener now counts a registration that it refuses with 403 because the caller presents neither
+  the current key nor the current proof of the session's registration, nor a token of the person it
+  names, in `envoy_registrations_refused_total` under the cause `registration_not_proven`. Before, such
+  a refusal counted nowhere.

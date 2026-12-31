@@ -99,6 +99,8 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
+	ParkSeq int64
+
 	StatusChanged     bool
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
@@ -108,6 +110,8 @@ type DispatchIssue struct {
 	FoldedCloseSeq int64
 
 	Listed bool
+
+	Recorded bool `json:"-"`
 
 	TodoMoveSeq int64
 
@@ -122,6 +126,8 @@ type DispatchIssue struct {
 	// (status_role "managing_parent"). Dispatch writes that role only on the park it permits the
 	// current managing architect's proven session: its active child's move to backlog (R35).
 	ManagingParentPark bool
+
+	ExplicitStop bool
 
 	OutdatedBy int64
 }
@@ -1559,6 +1565,9 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+			return err
+		}
 
 		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
 			return err

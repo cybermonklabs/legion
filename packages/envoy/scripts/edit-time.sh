@@ -13,12 +13,20 @@ usage() {
   cat >&2 <<USAGE
 usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   processor   a part of the processor's model name, such as 8481C, or any for a trial
-  shapes      with commas: table, blocks, prose (these three by default), history,
+  shapes      with commas: table, blocks, prose (these three by default), each with -spec for
+              the spec of an issue, and then with -no-statistics for a database that has none,
+              history,
               or the name of an archive of stored states in \$RT_INPUTS
-  runs        3 by default
+  runs        3 by default. An edit counts when the control writes right before and right after it
+              are quiet; the run takes up to four more to have that many that count, and else
+              prints the row as NOT-JUDGED
   operations  with commas: $default_operations
               (these by default), fresh
   profile     also writes a CPU profile of each run to $out
+
+It fails when a median is over its limit, and exits with 3 when none is and a row is NOT-JUDGED.
+The limits are those of the processor 8481C, so on another one a pass or a failure says nothing
+about them.
 USAGE
 }
 
@@ -30,6 +38,11 @@ refuse() {
 
 is_one_of() {
   [[ " ${2//,/ } " == *" $1 "* ]]
+}
+
+is_built_in() {
+  local kind=${1%-no-statistics}
+  is_one_of "${kind%-spec}" "$built_in_shapes"
 }
 
 arguments=("$@")
@@ -60,10 +73,10 @@ for shape in "${named_shapes[@]}"; do
   if [[ $shape == history ]]; then
     grep -rqs "^func $history_test(" "$edit_tests" || refuse "the shape history needs $history_test, which this checkout has not"
     tests+=("$history_test")
-  elif is_one_of "$shape" "$built_in_shapes"; then
+  elif is_built_in "$shape"; then
     timed+=("$shape")
   elif [[ -n ${RT_INPUTS:-} && $shape =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -f $RT_INPUTS/$shape ]]; then
-    is_one_of "${shape%%.*}" "$built_in_shapes history" && refuse "the archive '$shape' has the name of a shape that is built in"
+    { is_built_in "${shape%%.*}" || [[ ${shape%%.*} == history ]]; } && refuse "the archive '$shape' has the name of a shape that is built in"
     archives+=("$shape")
     timed+=("${shape%%.*}")
   else
@@ -74,6 +87,7 @@ done
 
 model=$(sed -n '/^model name/{s/^[^:]*: *//p;q}' /proc/cpuinfo)
 echo "processor = $model"
+echo "processors of the machine = $(grep -c '^processor' /proc/cpuinfo)"
 if [[ $processor != any && $model != *"$processor"* ]]; then
   echo "edit-time.sh: this processor is no $processor" >&2
   exit 4
@@ -94,7 +108,7 @@ for archive in "${archives[@]}"; do
   tar -xf "$RT_INPUTS/$archive" -C "$directory" --transform='s#^.*/##' --wildcards '*.bin'
 done
 
-log=/dev/null
+log="$states/edit-time.log"
 [[ ! -d $out ]] || log="$out/edit-time.log"
 pattern=$(IFS='|'; echo "${tests[*]}")
 set +e
@@ -103,4 +117,9 @@ EDIT_TIME_SHAPES=$(IFS=,; echo "${timed[*]}") EDIT_TIME_OPERATIONS=$operations E
   go test $(scripts/nats-server-stamp.sh) -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
+unjudged=$(sed -n 's/^ROWS-NOT-JUDGED //p' "$log")
+if ((status == 0 && ${unjudged:-0} > 0)); then
+  echo "edit-time.sh: no median is over its limit, and $unjudged rows are not judged" >&2
+  exit 3
+fi
 exit "$status"

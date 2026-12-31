@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -94,8 +95,8 @@ func RequireFactKeys(t *testing.T, what string, node map[string]json.RawMessage)
 		var stored string
 		switch key {
 		case "state":
-			if err := json.Unmarshal(value, &stored); err != nil || !slices.Contains(graphstore.NodeStates(), stored) {
-				t.Fatalf("%s node's state = %s, want one of %v", what, value, graphstore.NodeStates())
+			if err := json.Unmarshal(value, &stored); err != nil || !slices.Contains(graphstoretest.NodeStates(), stored) {
+				t.Fatalf("%s node's state = %s, want one of %v", what, value, graphstoretest.NodeStates())
 			}
 		case "visibility":
 			if err := json.Unmarshal(value, &stored); err != nil || (stored != graphstore.VisibilityProject && stored != graphstore.VisibilityAuthor) {
@@ -172,6 +173,6 @@ func CreateChildIssue(t *testing.T, handler http.Handler, project, parent, spec 
 		"project": project, "title": "Child", "spec": spec, "parent": parent,
 		"force": true,
 	})))
-	Succeeded(t, "rename the child issue as bob", DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"title": "Renamed child"}, "bob"))
+	Succeeded(t, "rename the child issue as bob", DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"title": "Renamed child"}, "bob"))
 	return child
 }

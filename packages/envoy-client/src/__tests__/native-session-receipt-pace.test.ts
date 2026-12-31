@@ -1,0 +1,174 @@
+import { describe, expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
+import {
+  ack,
+  copy,
+  currentReceipt,
+  gap,
+  giveGap,
+  messages,
+  page,
+  Rig,
+  reconnect,
+  session,
+} from "../../test/native/session-bench";
+
+const copies = [copy(1), copy(2), copy(3), copy(4)];
+const started = (): Rig => new Rig().start().answer("mail", page(copies));
+const at = (seq: number) =>
+  seq === 0
+    ? new Map()
+    : new Map([[session, { seq: BigInt(seq), log_seq: BigInt(seq * 10), log_id: "l1" }]]);
+const say = (rig: Rig, seq: number): Rig =>
+  rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: at(seq) });
+const refuse = (rig: Rig, refusal: object): Rig =>
+  rig
+    .event({
+      kind: "answer",
+      call: rig.last("receipt").call,
+      answer: { request_id: "x", refusal } as never,
+    })
+    .run();
+const finish = (rig: Rig, ...numbers: readonly number[]): Rig => {
+  for (const number of numbers) rig.word(`m${number}`, "handled");
+  return rig;
+};
+const sent = (rig: Rig) => rig.calls("receipt").length;
+const placed = (rig: Rig): number => Number(currentReceipt(rig).places.get(session)?.seq ?? 0n);
+
+function expectAfter(rig: Rig, ms: number, nth: number, place: number): void {
+  const from = rig.now;
+  rig.advance(from + ms - 1);
+  expect(sent(rig)).toBe(nth - 1);
+  rig.advance(from + ms);
+  expect([sent(rig), placed(rig)]).toEqual([nth, place]);
+}
+
+describe("HB12: a place that no receipt has named yet goes at once, and one that goes again waits", () => {
+  test("the place that was sent is confirmed, and the newer one goes at once", () => {
+    const rig = finish(started(), 1, 2, 3, 4);
+    expect([sent(rig), placed(rig)]).toEqual([1, 1]);
+    say(rig, 1);
+    expect([sent(rig), placed(rig)]).toEqual([2, 4]);
+  });
+
+  test("it goes at once during the pause of a repeated place, and the pauses then begin anew", () => {
+    const rig = say(finish(started(), 1), 0);
+    expectAfter(rig, 5_000, 2, 1);
+    say(rig, 0);
+    rig.advance(rig.now + 1_000);
+    expect(sent(rig)).toBe(2);
+    finish(rig, 2);
+    expect([sent(rig), placed(rig)]).toEqual([3, 2]);
+    say(rig, 0);
+    expectAfter(rig, 5_000, 4, 2);
+    say(rig, 0);
+    expectAfter(rig, 10_000, 5, 2);
+  });
+
+  test("so does the place behind a refused message, which brings no newer handled message", () => {
+    const rig = say(finish(started(), 1), 0);
+    rig.word("m2", "never").answer("refuse", { status: "refused" });
+    expect([sent(rig), placed(rig)]).toEqual([2, 2]);
+    expect(currentReceipt(rig).handled).toBeNull();
+  });
+
+  test("so it does when the host was faster than the low answer, and the pauses begin with that place", () => {
+    const rig = say(finish(started(), 1, 2, 3), 0);
+    expect([sent(rig), placed(rig)]).toEqual([2, 3]);
+    say(rig, 0);
+    expectAfter(rig, 5_000, 3, 3);
+  });
+
+  test("a higher answered place brings no receipt", () => {
+    const rig = say(finish(started(), 1), 3);
+    rig.advance(60_000);
+    expect(sent(rig)).toBe(1);
+  });
+
+  test("nor does it finish a copy that the host has put off: it comes again, and the own place stays before it", () => {
+    const rig = finish(new Rig().start().answer("mail", page(copies.slice(0, 3))), 1);
+    rig.word("m2", "not-now");
+    say(finish(rig, 3), 3);
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
+    rig.advance(rig.now + 5_000);
+    expect(messages(rig)).toEqual(["m1", "m2", "m3", "m2"]);
+  });
+
+  test("nor copies of a page that wait for a free call", () => {
+    const rig = finish(new Rig(2).start().answer("mail", page(copies)), 1);
+    say(rig, 4);
+    expect(messages(rig)).toEqual(["m1", "m2", "m3"]);
+    finish(rig, 3);
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
+    expect(messages(rig)).toEqual(["m1", "m2", "m3", "m4"]);
+  });
+
+  test("nor a live copy that was dropped: the next read brings it, with the one that is missing before it", () => {
+    const rig = finish(new Rig().start().answer("mail", page([copy(1)])), 1);
+    rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(3) } }).run();
+    say(rig, 3).answer("mail", page([copy(2), copy(3)]));
+    expect(messages(rig)).toEqual(["m1", "m2", "m3"]);
+    finish(rig, 3);
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
+  });
+
+  test("it hides no message that the host has handled since: one receipt goes that names it", () => {
+    const rig = say(finish(started(), 1, 2, 3), 4);
+    expect([sent(rig), currentReceipt(rig).handled?.message_id]).toEqual([2, "m3"]);
+    say(rig, 4);
+    rig.advance(rig.now + 60_000);
+    expect(sent(rig)).toBe(2);
+  });
+
+  test("a gap that the host has saved goes at once during such a pause, and so does a newer handled message", () => {
+    const rig = new Rig().start().answer("mail", page(copies, 4n, { gaps: [gap()] }));
+    say(finish(rig, 1), 0);
+    expect(sent(rig)).toBe(1);
+    giveGap(rig, "handled");
+    expect(sent(rig)).toBe(2);
+    expect(currentReceipt(rig)).toEqual(
+      expect.objectContaining({ places: at(1), gaps: [gapIdOf(gap())] })
+    );
+    say(rig, 0);
+    finish(rig, 3);
+    expect(sent(rig)).toBe(3);
+    expect(currentReceipt(rig)).toMatchObject({ handled: { message_id: "m3" }, gaps: [] });
+    say(rig, 0);
+    expectAfter(rig, 20_000, 4, 1);
+  });
+
+  test("a receipt without an answer holds the newer place back, also after an answer that cannot be read", () => {
+    const silent = finish(started(), 1);
+    finish(silent, 2);
+    expectAfter(silent, 5_000, 2, 2);
+
+    const rig = finish(started(), 1);
+    rig.event({ kind: "malformed", call: rig.last("receipt").call }).run();
+    finish(rig, 2);
+    expectAfter(rig, 5_000, 2, 2);
+  });
+
+  test("a wait that the service names holds each receipt back", () => {
+    const rig = finish(started(), 1);
+    refuse(rig, { code: "unavailable", retry_after_ms: 8_000 });
+    finish(rig, 2);
+    expectAfter(rig, 8_000, 2, 2);
+  });
+
+  test("a place whose receipt was lost with the connection waits after an answer to a receipt that did not name it", () => {
+    const rig = finish(started(), 1, 2);
+    ack(rig);
+    expect([sent(rig), placed(rig)]).toEqual([2, 2]);
+    reconnect(rig).answer("mail", page([copy(1, { message_id: "x" }), copy(2), copy(3)]));
+    expect(sent(rig)).toBe(3);
+    expect(currentReceipt(rig)).toEqual(
+      expect.objectContaining({
+        places: at(0),
+        handled: expect.objectContaining({ message_id: "m2" }),
+      })
+    );
+    say(rig, 0).word("x", "handled");
+    expectAfter(rig, 5_000, 4, 2);
+  });
+});

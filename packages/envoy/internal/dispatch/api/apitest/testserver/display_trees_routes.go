@@ -171,7 +171,7 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
-	if strings.Contains(route.Pattern, "{session_id}") {
+	if strings.Contains(route.Pattern, "{session_id}") || ReadRowDrives[route.Method+" "+route.Pattern].ProvenSession {
 		request = w.Caller.Presenting(t, route.Method, target, w.Writer, body)
 	} else {
 		request = apitest.NewDispatchRequest(t, route.Method, target, body, apitest.DrivePerson)
@@ -285,7 +285,9 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 
 func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[string]json.RawMessage {
 	t.Helper()
-	tree := func(text string) json.RawMessage { return apitest.SameShape(t, pmdoc.DisplayJSON(text, mode)) }
+	tree := func(text string) json.RawMessage {
+		return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
 		return map[string]json.RawMessage{"": tree(body)}

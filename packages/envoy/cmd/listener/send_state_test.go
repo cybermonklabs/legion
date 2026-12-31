@@ -83,7 +83,7 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 	}
 	t.Cleanup(client.Close)
 	rig := newKnownSessionRigWith(t, client, url, deliveryOptions)
-	held := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
+	held := kvwatch.WithStreamProbeEvery(backgroundReadsHeld)
 	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.registry, "roleWatcher", "role claims", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, held)
@@ -269,6 +269,16 @@ func secondListenerBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
 		Flags: []string{"-ldflags", "-X main.storeRequestWaitBuild=" + processStoreRequestWait.String()},
+	})
+}
+
+func heldSessionWaitsListenerBinary(t *testing.T) string {
+	t.Helper()
+	wait := processStoreRequestWait.String()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.sessionAckWaitBuild=" + wait + " -X main.sessionPullStallBuild=" + wait +
+			" -X main.relayReceiptWaitBuild=" + wait + " -X main.storeRequestWaitBuild=" + wait},
 	})
 }
 

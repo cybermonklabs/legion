@@ -1,6 +1,7 @@
 import { normalizeSubscriptionTopic } from "@legion/contracts";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
+import { rememberedTopics } from "../stream-topics";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
@@ -34,6 +35,32 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
     next.unfollowed.delete(normalizeSubscriptionTopic(topic));
   }
   return next;
+}
+
+export function unfollowChange(topics: readonly string[]): FollowPayload {
+  const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
+  return {
+    operation: "change",
+    added: { unfollowed: [...unfollowed] },
+    removed: { topics: [...topics] },
+  };
+}
+
+export function followsAfter(state: LedgerState | undefined, change: FollowPayload): LedgerState {
+  return stateOf(changed(setsOf(state), change));
+}
+
+export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: () => void): Saved {
+  let isLeftOut = false;
+  const named: Saved = JSON.parse(JSON.stringify(saved), (key, value: unknown) => {
+    const isTimeOfEmpty = key === "" && typeof value === "number";
+    const isListWithEmpty = Array.isArray(value) && value.includes("");
+    isLeftOut ||= isTimeOfEmpty || isListWithEmpty;
+    if (isTimeOfEmpty) return undefined;
+    return isListWithEmpty ? value.filter((topic) => topic !== "") : value;
+  });
+  if (isLeftOut) leftOut();
+  return named;
 }
 
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {

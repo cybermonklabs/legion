@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -27,7 +29,7 @@ import (
 
 func failingCommits(r *ciRig) {
 	outage := func() error { return errors.New("the injected outage") }
-	r.tuning.beforeCommit.Store(&outage)
+	setBeforeCommit(r.t, r.tuning, &outage)
 }
 
 func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
@@ -95,7 +97,7 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 		}
 		return nil
 	}
-	r.tuning.beforeCreate.Store(&refuse)
+	setBeforeCreate(t, r.tuning, &refuse)
 	r.startWith(r.registry, holder)
 	testwait.Until(t, "three refused creates", func() (int32, bool) { n := tries.Load(); return n, n >= 3 })
 	atCreate.Range(func(try, got any) bool {
@@ -416,14 +418,25 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
-	r.start()
+	const label = "test"
+	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
 	release, reached := r.blockCommits(nil)
 	t.Cleanup(release)
-	r.publishDelivery(ciTestKind, "blocked", `{}`)
+	blocked := r.publishDelivery(ciTestKind, "blocked", `{}`)
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	watched := r.watches.Load()
-	testwait.Span(t, 2*time.Second, "expiration with no fetch")
+	testwait.Until(t, "the blocked message to expire", func() (error, bool) {
+		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, blocked)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
+	running := goroutinetest.Labelled(label, t.Name(), "delivery.(*CIIntake).")
+	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })
+	watching := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).deliver.func") })
+	if len(running) != 2 || !held || !watching {
+		t.Fatalf("while its commit is held the intake runs %d goroutines, want two, its delivery loop in the commit and the watch on its hold: a gap check on a timer would be one more\n%s",
+			len(running), strings.Join(running, "\n\n"))
+	}
 	if gaps := r.gapRows(); len(gaps) != 0 || r.watches.Load() != watched {
 		t.Fatalf("checks while blocked: %d; gaps %+v", r.watches.Load()-watched, gaps)
 	}

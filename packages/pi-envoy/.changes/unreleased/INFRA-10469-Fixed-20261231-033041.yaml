@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch read --ref` and the commands that act on a comment or a message say which ask, comment,
+  message or issue Dispatch does not hold also when the server answers with the codes of `/api/v2`,
+  such as `ASK_NOT_FOUND`. Before, they said it only for the code `NOT_FOUND` of `/api/v1`.
+time: 2026-12-31T03:30:41Z
+custom:
+  Issue: INFRA-10469
