@@ -695,6 +695,62 @@ const CASES: readonly {
     what: "words written over an edit of a new row whose answers were lost go out at the revision of the read that shows that edit stored, and no note says that somebody changed the row",
   },
   {
+    kind: "post",
+    row: { text: "T1" },
+    sent: [{ body: "T2" }, { body: "T1" }, { body: "T1" }],
+    steps: [
+      "type:T2",
+      "leave",
+      "answer",
+      "reopen",
+      "type:T1",
+      "leave",
+      "read",
+      "cut",
+      "wait",
+      "answer",
+    ],
+    what: "a saved post opened again from a read made before the person's own edit was stored takes the words written then over that edit, and no note says that somebody changed the row",
+  },
+  {
+    kind: "question",
+    row: { text: "T1" },
+    sent: [{ question: "T2" }, { question: "T1" }, { question: "T1" }],
+    steps: [
+      "type:T2",
+      "leave",
+      "answer",
+      "reopen",
+      "type:T1",
+      "leave",
+      "read",
+      "cut",
+      "wait",
+      "answer",
+    ],
+    what: "a saved question opened again from a read made before the person's own edit was stored takes the words written then over that edit, and no note says that somebody changed the row",
+  },
+  {
+    kind: "requirement",
+    row: { text: "T1" },
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T1" }] },
+    ],
+    steps: ["type:T2", "leave", "answer", "reopen", "type:T1", "leave", "answer"],
+    what: "a saved requirement opened again before a read shows the person's own stored edit takes the next words at the revision that edit gave, and no note says that somebody changed the row",
+  },
+  {
+    kind: "check",
+    row: { text: "T1" },
+    sent: [
+      { ops: [{ node: "dispatch://check/n0", op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: "dispatch://check/n0", op: "text", revision: "2", text: "T1" }] },
+    ],
+    steps: ["type:T2", "leave", "answer", "reopen", "type:T1", "leave", "answer"],
+    what: "a saved check opened again before a read shows the person's own stored edit takes the next words at the revision that edit gave, and no note says that somebody changed the row",
+  },
+  {
     kind: "requirement",
     line: undefined,
     row: { text: "T1" },
@@ -752,13 +808,14 @@ for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {
 }
 
 const WALKS = Number(process.env.TREE_WALKS ?? 1_500);
+const FIRST_SEED = Number(process.env.TREE_WALK_SEED ?? 1);
 const LENGTH = 18;
 
 for (const start of ["saved", "new", "opened"] as const) {
   for (const kind of KINDS) {
     test(`whatever the order of typing, leaving, answers and other people's changes, the words of ${start === "opened" ? "an" : "a"} ${start} ${kind} are not lost, repeated or put over another person's`, async () => {
       const shortest = new Map<string, string>();
-      for (let seed = 1; seed <= WALKS; seed += 1) {
+      for (let seed = FIRST_SEED; seed < FIRST_SEED + WALKS; seed += 1) {
         const roll = dice(seed * 7_919);
         const steps = Array.from({ length: LENGTH }, () => STEPS[roll(STEPS.length)] as Step);
         const { fault, said } = await play(kind, start, steps);

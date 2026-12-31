@@ -180,6 +180,8 @@ function createStore(login: string, issueKey: string): HeldStore {
   const pauses = new Map<string, number>();
   const retries = new Map<string, { readonly timer: number; readonly tries: number }>();
   const waits = new Map<string, ReadWait>();
+  const storedAt = new Map<string, number>();
+  const leaving = new Map<string, ReadonlySet<unknown>>();
 
   const lines = () => shown.lines;
   const lineOf = (key: string) => shown.lines.find((line) => line.key === key);
@@ -198,6 +200,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   const treeOf = () => page()?.treeNow.current ?? lastTree ?? NO_TREE;
   const isLive = (key: string) =>
     pages.size === 0 ? lastLive === key : [...pages].some((each) => each.current.live === key);
+  const liveIn = (key: string) => new Set([...pages].filter((each) => each.current.live === key));
 
   const stopTimers = () => {
     for (const timer of pauses.values()) window.clearTimeout(timer);
@@ -211,6 +214,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     stopTimers();
     again.clear();
     waits.clear();
+    storedAt.clear();
+    leaving.clear();
     show({ ...shown, lines: [] });
   };
 
@@ -345,8 +350,28 @@ function createStore(login: string, issueKey: string): HeldStore {
     return edit;
   };
 
-  const drop = (keys: readonly string[]) => {
+  const tookAsStored = (key: string) => {
+    storedAt.set(key, page()?.readAt ?? 0);
+  };
+
+  const unread = (line: Line): boolean => {
+    const at = storedAt.get(line.key);
+    if (at === undefined || at !== page()?.readAt || line.stored === undefined) return false;
+    const { stored } = line;
+    const row = treeOf().rows.get(storedRowId(stored));
+    if (row === undefined) return false;
+    const saved = { negative: line.savedNegative, text: line.savedText ?? line.text };
+    const revised =
+      isPosted(stored) || (stored.revision !== undefined && row.node.revision === stored.revision);
+    return !(revised && rowHolds(row, saved));
+  };
+
+  const dropNow = (keys: readonly string[]) => {
     if (keys.length === 0) return;
+    for (const key of keys) {
+      storedAt.delete(key);
+      leaving.delete(key);
+    }
     commit((before) => {
       const moved = new Map<string, string>();
       for (const line of before) {
@@ -363,10 +388,28 @@ function createStore(login: string, issueKey: string): HeldStore {
     });
   };
 
+  const drop = (keys: readonly string[]) => {
+    const kept = keys.filter((key) => {
+      const line = lineOf(key);
+      return line !== undefined && unread(line);
+    });
+    for (const key of kept) leaving.set(key, liveIn(key));
+    dropNow(keys.filter((key) => !kept.includes(key)));
+  };
+
+  const stillAtRest = (line: Line, liveThen: ReadonlySet<unknown>) =>
+    [...liveIn(line.key)].every((each) => liveThen.has(each)) &&
+    line.create === undefined &&
+    line.edit === undefined &&
+    line.failed === undefined &&
+    !unsaved(line) &&
+    !flying.has(line.key);
+
   const stillOver = (line: Line, edit: FrozenEdit): boolean => {
     const row = line.stored === undefined ? undefined : treeOf().rows.get(storedRowId(line.stored));
     if (row === undefined || edit.over.some((words) => rowHolds(row, words))) return true;
     if (rowHolds(row, edit)) {
+      tookAsStored(line.key);
       patch(line.key, (now) => ({
         ...storedWith(now, edit),
         ...(now.stored === undefined
@@ -464,6 +507,7 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const created = (key: string, frozen: FrozenWrite, made: StoredNode | undefined) => {
     retries.delete(key);
+    tookAsStored(key);
     patch(key, { failed: undefined, stored: made, ...savedAs(frozen) });
     if (made !== undefined) page()?.onCreated?.(key, made);
     page()?.readAgain();
@@ -529,6 +573,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       }
       if (creating || (line?.stored !== undefined && !isPosted(line.stored))) {
         retries.delete(key);
+        if (!creating) tookAsStored(key);
         waits.set(key, { again: askedAgain, readAt: page()?.readAt ?? 0 });
         patch(key, (now) =>
           now.stored === undefined
@@ -546,6 +591,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (creating) created(key, frozen, "made" in answer ? answer.made : undefined);
     else {
       retries.delete(key);
+      tookAsStored(key);
       const revision = "made" in answer ? answer.made?.revision : undefined;
       patch(key, (now) => ({
         ...storedWith(now, frozen),
@@ -560,6 +606,8 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const remove = (key: string) => {
+    storedAt.delete(key);
+    leaving.delete(key);
     window.clearTimeout(pauses.get(key));
     window.clearTimeout(retries.get(key)?.timer);
     commit((before) => withoutLine(before, key));
@@ -567,6 +615,12 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const treeRead = (readAt: number) => {
     if (pages.size === 0 || ended) return;
+    for (const [key, liveThen] of leaving) {
+      const line = lineOf(key);
+      if (line !== undefined && unread(line)) continue;
+      leaving.delete(key);
+      if (line !== undefined && stillAtRest(line, liveThen)) dropNow([key]);
+    }
     for (const [key, wait] of waits) {
       if (wait.readAt === readAt) continue;
       waits.delete(key);
