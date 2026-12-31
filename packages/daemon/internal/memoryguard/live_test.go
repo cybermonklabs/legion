@@ -100,7 +100,7 @@ while True:
 `
 
 // TestMemoryGuardLiveSandbox drives the guard on the memory of its dedicated container.
-// memoryguard_test leaves it out.
+// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
 func TestMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(liveHolderEnv) == "1" {
 		holdMemory()

@@ -201,6 +201,7 @@
 ["TestMemoryGuardLeavesOutAtTheMarkAProcessWhoseNewParentItDidNotRead"]	300
 ["TestMemoryGuardLetsGoOfALargeSmapsBufferOnAPanic"]	300
 ["TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument"]	300
+["TestMemoryGuardLiveSandbox"]	300
 ["TestMemoryGuardMeasuresFromNothingAForkThatRunsAnotherProgramAfterTheKillsReading"]	300
 ["TestMemoryGuardMeasuresGrowthSinceAKillAcrossAReadingThatCouldNotReadTheProcess"]	300
 ["TestMemoryGuardMeasuresGrowthSinceAKillAllocatingNothingForAProcessReadBefore"]	300

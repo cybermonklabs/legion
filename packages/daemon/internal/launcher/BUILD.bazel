@@ -1,9 +1,8 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The live tests run the launcher's guard on the memory of the container whose first process they
-# are (memoryguard_live_test.go), so they run on demand alone: launcher_test leaves them out, and
-# launcher_live runs them.
+# The live cases need the launcher's guard to run as the first process of its own container.
+# Ordinary runs skip them unless the live-test opt-in is set.
 # keep
 LIVE_TESTS = [
     "TestControllerPodMemoryGuardLiveSandbox",
@@ -225,6 +224,7 @@ go_test(
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",
+        "rolespace_linux_test.go",
         "savedreport_test.go",
         "session_shutdown_test.go",
         "session_store_test.go",
@@ -257,7 +257,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POOL_WSS_TESTS + LIVE_TESTS + CONTROLLER_MEMORYGUARD_TESTS),
+        anchored(POOL_WSS_TESTS + CONTROLLER_MEMORYGUARD_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [

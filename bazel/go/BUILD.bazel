@@ -1,11 +1,15 @@
 load("@rules_go//go:def.bzl", "nogo")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
+load(":tidy_sources.bzl", "workspace_import_skeleton")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
+
+_TRACKED_GO_MOD_FILES = "@legion_workspace_packages//:tracked-go-mod-files"
 
 [
     config_setting(
@@ -114,6 +118,18 @@ harness_test(
 test_suite(
     name = "go_name_lists_test",
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
+)
+
+exports_files(
+    ["nats_server_stamp.bzl"],
+    visibility = [
+        "//bazel/images/nats-hub:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//tests/models:__pkg__",
+    ],
 )
 
 nogo(
@@ -256,13 +272,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-go_import_skeleton(
+workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",
     ],
+    outside_modules = TIDY_MODULES_OUTSIDE_WORK,
     visibility = ["//visibility:public"],
 )
 
@@ -282,7 +299,7 @@ harness_test(
     args = [
         "$(rootpath @go_module_proxy_graph//:proxy)",
         "$(rootpath :worker_workspace_drops)",
-    ],
+    ] + TIDY_MODULES_OUTSIDE_WORK,
     data = [
         ":worker_workspace_drops",
         "//:go_work",
@@ -290,4 +307,82 @@ harness_test(
     ],
     env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
     tags = ["block-network"],
+)
+
+tree_files(
+    name = "go_mod_files",
+    srcs = ["//:tree"],
+    names = ["go.mod"],
+)
+
+tool_harness_test(
+    name = "check_go_modules_listed",
+    size = "small",
+    src = "check-go-modules-listed.sh",
+    args = ["$(rlocationpath %s)" % _TRACKED_GO_MOD_FILES] + TIDY_MODULES_OUTSIDE_WORK + [
+        "--",
+        "$(rootpaths :go_mod_files)",
+    ],
+    data = [
+        _TRACKED_GO_MOD_FILES,
+        ":go_mod_files",
+        "//:go.work",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "jq",
+    ],
+)
+
+tool_harness_test(
+    name = "check_go_modules_listed_test",
+    size = "small",
+    src = "check-go-modules-listed.test.sh",
+    args = [
+        "$(rlocationpath %s)" % _TRACKED_GO_MOD_FILES,
+        "$(rootpaths :go_mod_files)",
+    ],
+    data = [
+        _TRACKED_GO_MOD_FILES,
+        "check-go-modules-listed.sh",
+        "testdata/node_modules/hidden/go.mod",
+        ":go_mod_files",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "jq",
+    ],
+)
+
+_HELD_FIXTURE = "bazel/go/testdata/work-sum/held"
+
+workspace_import_skeleton(
+    name = "held_fixture_import_skeleton",
+    srcs = [],
+    outside_modules = [_HELD_FIXTURE],
+)
+
+tool_harness_test(
+    name = "check_go_work_sum_held_module_test",
+    size = "small",
+    src = "check-go-work-sum-held-module.test.sh",
+    args = [
+        "$(rootpath :held_fixture_import_skeleton)",
+        _HELD_FIXTURE,
+        "$(rootpaths //%s:module_files)" % _HELD_FIXTURE,
+    ],
+    data = [
+        "check-go-work-sum.sh",
+        "module-proxy.sh",
+        ":held_fixture_import_skeleton",
+        "//bazel/tools:go-module-pinned.sh",
+        "//%s:module_files" % _HELD_FIXTURE,
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "jq",
+    ],
 )

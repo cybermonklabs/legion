@@ -2,7 +2,7 @@ load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The live test drives the guard on the memory of its own container (live_test.go).
-# memoryguard_test leaves it out.
+# Ordinary runs skip it unless the live-test opt-in is set.
 # keep
 LIVE_TESTS = ["TestMemoryGuardLiveSandbox"]
 
@@ -59,7 +59,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(LIVE_TESTS + LIVE_SCENARIO_TESTS),
+        anchored(LIVE_SCENARIO_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),

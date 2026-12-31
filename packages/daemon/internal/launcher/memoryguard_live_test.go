@@ -269,7 +269,7 @@ print("probe: done", flush=True)
 
 // TestControllerPodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs
 // the controller pod's guard on this machine's own memory, as the container's first process.
-// launcher_test leaves it out.
+// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
 //
 //nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
@@ -2181,8 +2181,8 @@ const (
 )
 
 // TestIssuePodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs an
-// issue pod's guard on this machine's own memory, as the container's first process. launcher_test
-// leaves it out.
+// issue pod's guard on this machine's own memory, as the container's first process.
+// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
 //
 //nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
