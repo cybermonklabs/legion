@@ -646,7 +646,7 @@ export function DataTableCells<Row>({
             key={cell.id}
             style={{
               width: cell.column.getSize(),
-              left: pinned ? cell.column.getStart("left") : undefined,
+              left: pinned ? cell.column.getStart("left") + 36 : undefined,
             }}
           >
             {flexRender(cell.column.columnDef.cell, cell.getContext())}
