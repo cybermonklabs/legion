@@ -110,6 +110,7 @@ func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+access.IssueKeyHiddenClause("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
@@ -128,6 +129,7 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	if !held || access.SeesEveryRow(viewer) {
 		return true, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var sees bool
 	err := q.QueryRow(ctx, `select a.sees from `+askrows.Sight("$2")+` a where a.id::text = $1`,
 		id, access.VisibilityArgument(viewer)).Scan(&sees)
@@ -145,6 +147,7 @@ func AsksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []s
 	if len(ids) == 0 {
 		return seen, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join `+askrows.Sight("$2")+` a on a.id = `+store.CastableUUID("named.id")+`
 		where a.sees`, ids, access.VisibilityArgument(reader))
 	if err != nil {
@@ -176,6 +179,7 @@ func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (b
 	if access.SeesEveryRow(reader) {
 		return false, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var every bool
 	if err := q.QueryRow(ctx, `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(reader)).Scan(&every); err != nil {
 		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
@@ -230,6 +234,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if len(ids) == 0 {
 		return root, findings, list, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	viewer, _ := ViewerFrom(ctx)
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
@@ -267,6 +272,7 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
 		return descendants, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `
 		with recursive seen as (
 			select c.key, 1 as depth from issues c where c.parent_key = $1 and `+access.IssueProjectClause("c.key", "$3")+`
@@ -422,6 +428,7 @@ func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 }
 
 func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	read, held := SightRows[of]
 	if !held {
 		return false, false, fmt.Errorf("api: no sight rule for row kind %d", of)

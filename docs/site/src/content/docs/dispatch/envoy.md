@@ -296,8 +296,8 @@ An unread error returned while recording a CI observation makes the delivery ans
 and publishes no envelope, but its CI copy is stored.
 Other readable records of the commit still take the observation.
 This read error takes precedence over a record-bound refusal, regardless of their order.
-A refusal at an overflow-marked record's own bound permits the delivery to continue; a bare
-size refusal answers `422`, and a storage-size refusal answers retryable `503`.
+A refusal at an overflow-marked record's own bound permits the delivery to continue; a
+storage-size refusal answers retryable `503`.
 A new record is not created while its pending attempts are listed but unread.
 Existing records still take updates without that creation-time read.
 The precheck and post-create application of pending attempts are separate.
@@ -1494,9 +1494,12 @@ request. In this case, `legion state` still shows the waiting count and reports 
 unavailable. With scoped intake, the daemon reports the age only when it holds the message.
 
 For repository recovery and admission holds, the daemon uses short-lived consumers to ask the
-stream leader about matching Dispatch events. These requests use `CONSUMER.CREATE`. If shared
-intake cannot confirm the last matching event, recovery waits for the stream's last sequence.
+stream leader about matching Dispatch events. These requests use `CONSUMER.CREATE`. While the last
+matching event is not confirmed, recovery changes nothing and tries again.
 An unanswered probe cannot establish that a quiet consumer reached a hold's target.
+
+The daemon does not ask for the stream's info: `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` is in the
+grant, and no part of the daemon uses it.
 
 Once its consumers are open, the daemon requests deletion of its project's retired
 `legion-go-<project>-dispatch-server` consumer.

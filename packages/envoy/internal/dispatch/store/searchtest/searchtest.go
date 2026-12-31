@@ -42,6 +42,18 @@ var ExpectedItemsQuery = `
 	     order by v.number desc limit 1) latest
 	 where a.kind = 'doc' and a.project_key is not null
 	union all
+	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
+	       a.name, a.slug,
+	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(f.text),
+	       search_vector('', search_document_text(f.text))::text
+	  from artifacts a
+	  cross join lateral (
+	    select v.number, v.created_at from artifact_versions v
+	     where v.artifact_id = a.id
+	     order by v.number desc limit 1) latest
+	  join file_text f on f.artifact_id = a.id and f.number = latest.number and f.state = 'text'
+	 where a.kind = 'file' and a.project_key is not null
+	union all
 	select 'comment', c.id::text,
 	       coalesce((select i.project_key from issues i where i.key = c.issue_key),
 	                (select a.project_key from artifacts a where a.id = c.artifact_id)),

@@ -215,7 +215,10 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if err := core.HydrateCommentReplyBlocks(ctx, c.s.Deps.Store.Pool, core.EveryReader, &comment); err != nil {
 		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
 	}
-	event := mentionFrameEvent(created, comment)
+	event, err := mentionFrameEvent(created, comment)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	direct := comment.IssueKey == nil && comment.ArtifactID == nil
 	if direct {
 		sides := []model.Comment{comment}

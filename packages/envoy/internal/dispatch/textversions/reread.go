@@ -154,7 +154,7 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 				priors = append(priors, priorKey{event: e.ID, post: post.key, seq: e.Seq})
 			}
 		} else if p, _, ok, err := decodePost(e); err == nil && ok {
-			post = rereadPost{key: item{kindComment, *p.ID}, named: true}
+			post = rereadPost{key: item{kindComment, p.ID}, named: true}
 		}
 		if !post.named {
 			continue

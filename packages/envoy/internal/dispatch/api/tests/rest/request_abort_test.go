@@ -355,7 +355,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the statement that finished during its cancel's flight answered %d %s, want 200 with its state", answer.Code, answer.Body.String())
 		}
-		read := apitest.DecodeBody[map[string]core.UserIssueState](t, answer)
+		read := apitest.DecodeBody[map[string]model.UserIssueState](t, answer)
 		if got := read[issue.Key]; !got.Pinned || got.LastReadSeq != 7 {
 			t.Errorf("the closed read returned %+v for %s, want pinned with last_read_seq 7", got, issue.Key)
 		}

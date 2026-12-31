@@ -234,14 +234,13 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 }
 
 type keptDeliveryAttempts struct {
-	owner       model.Event
-	receiptType string
-	fail        func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
+	owner model.Event
+	fail  func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
 }
 
 type settledAttempt struct {
 	attempt int
-	payload any
+	receipt model.Event
 }
 
 func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
@@ -258,8 +257,7 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 		return keptDeliveryAttempts{}, false, err
 	}
 	return keptDeliveryAttempts{
-		owner:       owner,
-		receiptType: "comment.delivery",
+		owner: owner,
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
@@ -274,7 +272,7 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
 				}
 				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
+				return settledAttempt{attempt: payload.Attempt, receipt: model.CommentDeliveryEvent.New(owner, graphWriter, payload)}, err
 			})
 		},
 	}, true, nil
@@ -313,11 +311,9 @@ func (attempts keptDeliveryAttempts) failCarried(
 		Role: end.Role, Known: rolesend.TellExpiry(forwardUnconfirmed), Post: listenerwire.DispatchPost{Kind: end.PostKind, ID: end.PostID},
 	}
 	for _, one := range failed {
-		receipt := attempts.owner
-		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
-		appended, err := deps.Broker.Append(ctx, tx, receipt)
+		appended, err := deps.Broker.Append(ctx, tx, one.receipt)
 		if err != nil {
-			return 0, holderWrite{}, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, end.PostKind, end.PostID, one.attempt, err)
+			return 0, holderWrite{}, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", one.receipt.Type, end.PostKind, end.PostID, one.attempt, err)
 		}
 		written.appended = append(written.appended, appended)
 		undelivered.Attempts = append(undelivered.Attempts, one.attempt)

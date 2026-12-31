@@ -21570,6 +21570,19 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
+    const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+    const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const changedNode = (act: string, kind: string, address: string) => ({
+      address,
+      kind,
+      text: "Writes keep their order.",
+      text_cut: false,
+      under: "dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+      state_before: "proposed",
+      state_after: act === "rejected" ? "gone" : "settled",
+      act,
+      author: { kind: "session", id: "s1" },
+    });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -21667,6 +21680,25 @@ describe("executeDispatchTool", () => {
             created_at: "2026-09-09T00:11:00Z",
             payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
           },
+          {
+            seq: 12,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:12:00Z",
+            payload: { nodes: [changedNode("accepted", "requirement", requirementNode)] },
+          },
+          {
+            seq: 13,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:13:00Z",
+            payload: {
+              nodes: [
+                changedNode("rejected", "check", checkNode),
+                changedNode("edited", "requirement", requirementNode),
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -21697,6 +21729,8 @@ describe("executeDispatchTool", () => {
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
         "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
+        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
+        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
@@ -21977,6 +22011,66 @@ describe("executeDispatchTool", () => {
         `- #3 comment.created dispatch://DSP-42/comment/${commentId} · user alice · 2026-09-09T00:03:00Z · Fix this.`,
         `- #5 message.created dispatch://DSP-42/message/${editedMessageId} · user alice · 2026-09-09T00:05:00Z · Ship it on Monday. · edited 2026-09-10T00:00:00Z`,
         `- #4 ask.opened dispatch://DSP-42/ask/${askId} · session s1 · 2026-09-09T00:04:00Z · Which store?`,
+      ].join("\n")
+    );
+  });
+
+  test("names the node of the conversation tree an ask or a comment was written under on the log", async () => {
+    const commentId = "0f050a24-7f30-47f7-953c-8dd0597615c8";
+    const askId = "f44e6e26-794f-44db-a64f-2d1847da392f";
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "open",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          {
+            seq: 2,
+            type: "ask.opened",
+            issue_key: "DSP-42",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:02:00Z",
+            payload: { id: askId, question: "Which store?", under: "dispatch://DSP-42" },
+          },
+          {
+            seq: 3,
+            type: "comment.created",
+            issue_key: "DSP-42",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-09-09T00:03:00Z",
+            payload: { id: commentId, body: "Postgres.", under: "dispatch://DSP-42" },
+          },
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(result.text).toBe(
+      [
+        "Key: DSP-42",
+        "Events:",
+        `- #2 ask.opened dispatch://DSP-42/ask/${askId} under dispatch://DSP-42 · session s1 · 2026-09-09T00:02:00Z · Which store?`,
+        `- #3 comment.created dispatch://DSP-42/comment/${commentId} under dispatch://DSP-42 · user alice · 2026-09-09T00:03:00Z · Postgres.`,
       ].join("\n")
     );
   });

@@ -425,8 +425,8 @@ func TestAnIssueEventBeforeAnyVersionOfItsIssueIsWarnedOfOnce(t *testing.T) {
 	t.Run("an issue the database does not hold", func(t *testing.T) {
 		created := createIssue(t, database, broker, 3, "Retire the old keys", "# Retirement\n\nRetire each key the rotation replaced.")
 		project, missing := textversionstest.Project, textversionstest.Project+"-4"
-		retitled := textversionstest.CommitEvents(t, database, broker, model.Event{ProjectKey: &project, Type: "issue.updated",
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"key": missing, "title": "Audit the verifiers again"}})[0]
+		retitled := textversionstest.CommitEvents(t, database, broker, model.IssueUpdated.New(model.Event{ProjectKey: &project},
+			model.Actor{Kind: "user", ID: "alice"}, model.IssueEventPayload{Issue: model.Issue{Key: missing, Title: "Audit the verifiers again"}}))[0]
 
 		got, _ := requireWarnedOnceByItsBatch(t, database, readLoggedEvents(t, database, created, retitled),
 			"names an issue the log never created and the database does not hold", missing, retitled)

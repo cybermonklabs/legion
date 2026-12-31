@@ -277,7 +277,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	appended, err := s.AppendEvent(ctx, tx, core.CommentOwner(comment).Event("comment.accepted", actor, model.CommentAcceptedEventPayload{
+	appended, err := s.AppendEvent(ctx, tx, model.CommentAccepted.New(core.CommentOwner(comment).Event("", actor, nil), actor, model.CommentAcceptedEventPayload{
 		CommentID: comment.ID, Attempt: number, SessionID: actor.ID, AcceptedAs: acceptedAsUserTurn,
 		Target: attempt.Target, DirectSessionID: core.Deref(comment.DirectSessionID),
 	}))

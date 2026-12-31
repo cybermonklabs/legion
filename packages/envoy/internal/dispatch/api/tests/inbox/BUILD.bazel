@@ -27,7 +27,6 @@ go_test(
         "thread_page_etag_test.go",
         "thread_page_walk_test.go",
         "thread_pages_test.go",
-        "thread_recipient_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/inbox/inbox_test.tsv",  # keep

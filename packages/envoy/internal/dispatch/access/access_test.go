@@ -52,6 +52,23 @@ func seedAccess(t *testing.T) *store.Store {
 	return database
 }
 
+func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return nil
+}
+
 type seededCaller struct {
 	name  string
 	actor model.Actor
@@ -163,12 +180,12 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Resolve: %v", caller.name, err)
 		}
-		credential := Credential{Browser: !readsAsAgent(caller.actor)}
+		credential := callerCredential{browser: !readsAsAgent(caller.actor)}
 		if caller.actor.Credential != nil {
 			credential.Listed = caller.actor.Credential.Projects
 		}
 		if viewer.Person != "" {
-			credential.Person = true
+			credential.person = true
 			person, err := Resolve(ctx, database.Pool, cookie(viewer.Person))
 			if err != nil {
 				t.Fatalf("%s: Resolve its person: %v", caller.name, err)
@@ -176,7 +193,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 			if caller.actor.Credential != nil && caller.actor.Credential.Session != "" {
 				person = viewer
 			}
-			credential.PersonSees = person.Sees
+			credential.personSees = person.Sees
 			credential.Restricted = person.Restricted
 		}
 		for project, isPrivate := range private {
@@ -227,14 +244,12 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
-		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"CommentClause":              CommentClause("c", "true", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                 ItemClause("c", "$1"),
-		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),

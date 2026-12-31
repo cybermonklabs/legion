@@ -13,6 +13,7 @@ import {
   replyToCommentDelivery,
   replyToDirectPost,
 } from "./api";
+import { pickFromList } from "./filters";
 import { frontLiveView } from "./live-views";
 import {
   expectReadsReferences,
@@ -258,9 +259,9 @@ test("session-switch-answer: the header's line after a model switch draws every 
   await replaySettings();
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const model = page.getByRole("combobox", { name: "Model" });
-  await expect(model).toHaveValue(MODEL);
+  await expect(model).toHaveText(MODEL);
 
-  await model.selectOption(SWITCHED_MODEL);
+  await pickFromList(model, SWITCHED_MODEL);
   const status = page.getByRole("status").and(page.getByTestId("agent-switch-status"));
   await expect(status).toHaveText(`Switching model to ${SWITCHED_MODEL}…`);
   const delivery = await sentDelivery(`/model ${SWITCHED_MODEL}`);

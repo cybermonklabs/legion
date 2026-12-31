@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 97,
     "production_recordings": 249,
-    "additional_recordings": 176,
-    "total_recordings": 425
+    "additional_recordings": 181,
+    "total_recordings": 430
   },
   "copied_recordings": [
     {
@@ -1948,7 +1948,7 @@
       "construction": "manually_constructed_from_struct",
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "AskEventPayload",
-      "notes": "quiet is declared and read by events.quietAskResolution, but no current production writer assigns AskEventPayload.Quiet at base. This required optional-member example is not claimed as observed writer output."
+      "notes": "quiet is declared and read by events.Quiet, but no current production writer assigns AskEventPayload.Quiet at base. This required optional-member example is not claimed as observed writer output."
     },
     {
       "file": "ask.resolved-writer-reference-changes.json",
@@ -2027,6 +2027,21 @@
         {
           "path": "packages/envoy/internal/dispatch/docs/ask_blocks.go",
           "symbol": "settlementReconciliation.nameVersion"
+        }
+      ]
+    },
+    {
+      "file": "check.state_changed-struct-result-sources.json",
+      "event_type": "check.state_changed",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "CheckStateChangedEventPayload",
+      "source_commit": "760162c64a2dc3c885d8b8cb15b1735891b20265",
+      "notes": "result_sources is declared, and the listener reads it, but no production writer sets it at source_commit. This required optional-member example is not claimed as observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/contracts/dispatch_check_state.go",
+          "symbol": "DispatchCheckResultSource"
         }
       ]
     },
@@ -2875,6 +2890,13 @@
       "source_symbol": "server.appendRankRunEvents"
     },
     {
+      "file": "issue.updated-writer-status-reason.json",
+      "event_type": "issue.updated",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/core/issue_patch.go",
+      "source_symbol": "IssueWriteTransaction.explain"
+    },
+    {
       "file": "issue.updated-writer.json",
       "event_type": "issue.updated",
       "construction": "manually_constructed_from_writer",
@@ -3117,6 +3139,14 @@
       "source_commit": "f38974e0a60"
     },
     {
+      "file": "plan.recorded-struct-attempts.json",
+      "event_type": "plan.recorded",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/dispatchwire/report/workflow_records.go",
+      "source_symbol": "PlanRecord",
+      "notes": "PlanRecord.Attempts is read-only HTTP reply metadata that no production writer of this event sets. This optional-member example is not claimed as observed writer output."
+    },
+    {
       "file": "plan.recorded-writer-cancelled.json",
       "event_type": "plan.recorded",
       "construction": "manually_constructed_from_writer",
@@ -3303,6 +3333,15 @@
           ]
         }
       ]
+    },
+    {
+      "file": "project.updated-retired-shape.json",
+      "event_type": "project.updated",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/model/projects_model.go",
+      "source_symbol": "Project.RankOrder",
+      "notes": "No production writer remains at base. 47a8e01774c wrote the project's rank setting, a string, under rank_order; 889f9038870 removed it.",
+      "source_commit": "47a8e01774c"
     },
     {
       "file": "project.updated-writer.json",
@@ -3545,6 +3584,14 @@
         }
       ],
       "notes": "The event writer does not read a plan document; plan_document remains null. answers preserves null versus []."
+    },
+    {
+      "file": "subscription.remove_requested-struct-pending.json",
+      "event_type": "subscription.remove_requested",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/ask_event_payloads.go",
+      "source_symbol": "SubscriptionRemovedEventPayload",
+      "notes": "pending is declared and read by outbox.asPublished, but no writer sets it. This optional-member example is not claimed as observed writer output."
     },
     {
       "file": "subscription.remove_requested-writer.json",
@@ -4354,6 +4401,7 @@
     {
       "event_type": "check.state_changed",
       "files": [
+        "check.state_changed-struct-result-sources.json",
         "check.state_changed-writer-no-document.json",
         "check.state_changed-writer-set.json",
         "check.state_changed-writer.json"
@@ -4371,6 +4419,7 @@
         "quiet",
         "reason",
         "repo",
+        "result_sources",
         "results",
         "roles",
         "serial",
@@ -5210,6 +5259,7 @@
         "issue.updated-writer-cancelled-history.json",
         "issue.updated-writer-import-reference.json",
         "issue.updated-writer-rank-cause.json",
+        "issue.updated-writer-status-reason.json",
         "issue.updated-writer.json"
       ],
       "payload_members": [
@@ -5246,6 +5296,7 @@
         "project",
         "rank",
         "rank_revision",
+        "reason",
         "references_changed",
         "references_changed_truncated",
         "references_changed_truncated_kinds",
@@ -5484,6 +5535,7 @@
     {
       "event_type": "plan.recorded",
       "files": [
+        "plan.recorded-struct-attempts.json",
         "plan.recorded-writer-cancelled.json",
         "plan.recorded-writer-default.json",
         "plan.recorded-writer-imported-text.json",
@@ -5492,6 +5544,7 @@
       ],
       "payload_members": [
         "artifact_id",
+        "attempts",
         "changed",
         "generation",
         "id",
@@ -5562,6 +5615,7 @@
       "event_type": "project.updated",
       "files": [
         "project.updated-318415.json",
+        "project.updated-retired-shape.json",
         "project.updated-writer.json"
       ],
       "payload_members": [
@@ -5752,10 +5806,12 @@
     {
       "event_type": "subscription.remove_requested",
       "files": [
+        "subscription.remove_requested-struct-pending.json",
         "subscription.remove_requested-writer.json"
       ],
       "payload_members": [
         "by",
+        "pending",
         "session_id",
         "topics"
       ]
@@ -5963,7 +6019,14 @@
       "event_type": "ask.resolved",
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "AskEventPayload",
-      "detail": "quiet=true is explicitly constructed from the declared struct. No current production writer sets AskEventPayload.Quiet at the base. The reader events.quietAskResolution still reads it."
+      "detail": "quiet=true is explicitly constructed from the declared struct. No current production writer sets AskEventPayload.Quiet at the base. The reader events.Quiet still reads it."
+    },
+    {
+      "event_type": "check.state_changed",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "CheckStateChangedEventPayload",
+      "source_commit": "760162c64a2dc3c885d8b8cb15b1735891b20265",
+      "detail": "result_sources is explicitly constructed from the declared struct. No production writer sets it at source_commit. The reader contracts.KeepDispatchCheckResults takes it out of the frames that it lets through."
     },
     {
       "event_type": "controller.feed",
@@ -6034,8 +6097,8 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 165,
-    "retired_shape": 4,
-    "manually_constructed_from_struct": 7
+    "manually_constructed_from_writer": 166,
+    "retired_shape": 5,
+    "manually_constructed_from_struct": 10
   }
 }

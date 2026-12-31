@@ -185,6 +185,7 @@ func readDelegatedV1Body(r *http.Request, route core.ApiRoute) (any, error) {
 }
 
 func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery delegatedDelivery) error {
+	defer core.AuthTimeOf(r.Context()).Span()()
 	principal, err := s.CallerPrincipal(r)
 	if err != nil {
 		return err
@@ -237,6 +238,7 @@ type delegatedDelivery struct {
 }
 
 func (s *server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, body any) (*delegatedDelivery, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	switch route.Delegation {
 	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
 		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(core.CommentInput))

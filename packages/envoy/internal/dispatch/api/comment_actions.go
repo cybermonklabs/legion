@@ -201,10 +201,8 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.QueueEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(
-		"comment.reopened",
-		actor,
-		payload,
+	event, err := s.QueueEvent(ledger, model.CommentReopened.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -391,10 +389,8 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.QueueLoggedEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(
-		"comment.edited",
-		actor,
-		payload,
+	event, err := s.QueueLoggedEvent(ledger, model.CommentEdited.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -606,7 +602,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	projectionKind := ""
-	eventType := "comment.resolved"
+	declared := model.CommentResolved
 	resolvedBy, err := core.EncodeJSON(actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -707,9 +703,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		accepted := action == "accept"
 		if accepted {
-			eventType = "suggestion.accepted"
+			declared = model.SuggestionAccepted
 		} else {
-			eventType = "suggestion.rejected"
+			declared = model.SuggestionRejected
 		}
 		comment.Resolved = true
 		comment.Suggestion.Accepted = &accepted
@@ -785,10 +781,8 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.QueueEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(
-		eventType,
-		actor,
-		payload,
+	event, err := s.QueueEvent(ledger, declared.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -113,6 +113,7 @@ const tables = [
   "priority_members",
   "search_items",
   "search_items_queue",
+  "file_text_search_owed",
   "search_term_queue",
   "search_coverage_issues",
   "document_search",
@@ -400,6 +401,8 @@ const kept: Readonly<Record<string, string>> = {
     "the singleton that migration inserts to track the attempt key fill. Readiness requires this row to say the fill is done",
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
+  file_text_backlog_turn:
+    "the one turn the file text extractor's backlog lanes share, which its migration inserts and the server only updates: without it no lane takes a turn, so no file of the backlog is read (internal/dispatch/store/file_text.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   moved_posts_copy:

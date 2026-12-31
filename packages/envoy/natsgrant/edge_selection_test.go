@@ -21,7 +21,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 		edge   bool
 	}{
 		{name: "edge", grant: edge(t, machine, "PRIV"), prefix: natsgrant.EdgeInboxPrefix(machine), edge: true},
-		{name: "listener", grant: natsgrant.Listener(machine), prefix: "_INBOX"},
+		{name: "listener", grant: natsgrant.Listener(machine, storeWords), prefix: "_INBOX"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testnats.Context(t)

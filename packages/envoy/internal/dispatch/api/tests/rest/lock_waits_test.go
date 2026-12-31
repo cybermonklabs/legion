@@ -100,9 +100,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	agentArtifacts := func(ctx context.Context, tx pgx.Tx) error {
 		return core.LockAgentArtifactsForTest(ctx, tx, "ses_lock_waits")
 	}
-	projectDependencies := func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockProjectIssueDependenciesForTest(ctx, tx, "WAIT")
-	}
+	issueTree := func(ctx context.Context, tx pgx.Tx) error { return core.LockIssueTreeForTest(ctx, tx, "WAIT-1") }
 	specTerms := func(ctx context.Context, tx pgx.Tx) error { return core.LockSpecTermsForTest(ctx, tx, "WAIT-1") }
 	delivered := func(ctx context.Context, tx pgx.Tx) error { return core.LockDirectPostForTest(ctx, tx, post) }
 	withdrawn := func(ctx context.Context, tx pgx.Tx) error {
@@ -145,8 +143,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	goingWrites := func(ctx context.Context, tx pgx.Tx) error { return core.LockGoingWrites(ctx, tx, "WAIT-PLAN") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
-		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
-		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: core.LockDeploymentIssueDependenciesForTest, Wait: core.LockDeploymentIssueDependenciesForTest},
+		{Name: "an issue tree (LockDependencyTree)", Hold: issueTree, Wait: issueTree},
+		{Name: "the deployment's issue dependencies (LockDeploymentIssueDependencies)", Hold: core.LockDeploymentIssueDependenciesForTest, Wait: core.LockDeploymentIssueDependenciesForTest},
 		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(core.MarksAloneForTest), Wait: marks(core.MarksAloneForTest)},

@@ -430,6 +430,8 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
     const marker = within(await stateRow()).getByTestId("issue-route-unreachable");
     expect(marker).toHaveTextContent("role:sre:");
     expect(marker).toHaveTextContent("Nobody holds it right now");
+    expect(marker.querySelector('svg[data-icon="warning"]')).not.toBeNull();
+    expect(marker.textContent).not.toContain("⚠");
   } finally {
     unheldView.unmount();
     unheld();

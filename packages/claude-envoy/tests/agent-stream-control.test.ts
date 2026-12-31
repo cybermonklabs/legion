@@ -911,6 +911,67 @@ test("Claude renders native context and one compaction summary in live and repla
   }
 })
 
+test("a Claude Code teammate's message shows live under the teammate's name with its words, as a card, and the same after a replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const shown = [
+    { text: "Claude Code teammate researcher:", type: "text" as const },
+    { text: "The survey is done.", type: "text" as const },
+  ]
+  const drawn = (frames: readonly AgentStreamFrame[]) =>
+    conversation(frames).findLast((message) => message.id === "e:mailbox")
+  try {
+    live.mod.push({
+      at: 1_000,
+      door: "delivery",
+      kind: "append",
+      message: {
+        content: [
+          {
+            text: '<teammate-message teammate_id="researcher">The survey is done.',
+            type: "text",
+          },
+        ],
+        name: "teammate_mailbox",
+        type: "attachment",
+      },
+      origin: { kind: "engine" },
+      uuid: "mailbox",
+    })
+    await watchThenWrite(
+      live,
+      path,
+      journalLine(SESSION, "mailbox", 1_000, {
+        attachment: {
+          messages: [{ from: "researcher", text: "The survey is done." }],
+          type: "teammate_mailbox",
+        },
+        type: "attachment",
+      }),
+      "e:mailbox",
+    )
+    await waitFor(
+      async () => JSON.stringify(drawn(live.frames(SESSION))?.parts) === JSON.stringify(shown),
+      "the teammate's name and words",
+    )
+    expect(drawn(live.frames(SESSION))).not.toHaveProperty("eventKind")
+    await live.control(SESSION, replayRequest, "_INBOX.teammate")
+    await waitFor(async () => live.answered("_INBOX.teammate") !== undefined, "the replay")
+    const replayed = drawn(live.answered("_INBOX.teammate")?.frames ?? [])
+    expect(replayed?.parts).toEqual(shown)
+    expect(replayed).not.toHaveProperty("eventKind")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("Claude projects public attachment text once in live and replay order", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)

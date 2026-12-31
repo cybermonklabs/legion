@@ -304,11 +304,11 @@ func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issu
 	payloads map[string]model.IssueEventPayload) (string, string, error) {
 	if _, filed := r.legion.files(event); filed {
 		payload, err := issueCreatedPayload(payloads[r.plan.issues[event.index].Key], event)
-		return "issue.created", payload, err
+		return model.IssueCreated.Type(), payload, err
 	}
 	if update, planned := updates[position]; planned {
 		payload, err := issueUpdatePayload(payloads[r.plan.issues[event.index].Key], update, event)
-		return "issue.updated", payload, err
+		return model.IssueUpdated.Type(), payload, err
 	}
 	return eventTurns[fillerTurn(position)].eventType, `{"seeded":true}`, nil
 }

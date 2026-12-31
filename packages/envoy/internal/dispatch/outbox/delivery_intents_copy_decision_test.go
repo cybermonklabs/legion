@@ -129,15 +129,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			event := model.Event{
 				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{
-					"id":       comment,
-					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
-					// What the writer records for a mention of the route's own target
-					// (api/comment_create.go): the base's batch leaves the route out on it.
-					"suppress_route":   row.target == roleTarget,
-					"suppressed_route": roleTarget,
-				},
-				Notify: true, CreatedAt: fixtureTime,
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Mentions: []model.Mention{{Target: row.target, Delivery: "steer"}}}, SuppressRoute: row.target == roleTarget, SuppressedRoute: roleTarget},
+				Notify:  true, CreatedAt: fixtureTime,
 			}
 			item, err := envelope(event, "", nil)
 			if err != nil {

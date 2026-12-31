@@ -162,6 +162,7 @@ go_test(
         "document_windows_owed_test.go",
         "edges_block_ref_probe_test.go",
         "edges_six_readers_test.go",
+        "event_post_marks_test.go",
         "excerpt_marking_test.go",
         "excerpt_oracle_classes_test.go",
         "excerpt_oracle_test.go",

@@ -449,19 +449,6 @@ func heldProjects(ctx context.Context, q store.Queryer, kind string, ids []strin
 	return held, nil
 }
 
-// statedOf is how many base attributes the node write states for nodes it makes: visibility and
-// state for each, and its project or its parties.
-func statedOf(nodes []graphstore.Node) int64 {
-	var stated int64
-	for _, node := range nodes {
-		stated += 2
-		if node.Project != "" || len(node.Parties) > 0 {
-			stated++
-		}
-	}
-	return stated
-}
-
 // objectRow keeps the row's identity separate from its reusable graph address.
 type objectRow struct {
 	graphstore.Node

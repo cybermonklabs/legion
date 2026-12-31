@@ -105,6 +105,7 @@ const askWrite = /* @__PURE__ */ lazySchema("askWrite", () =>
     urgency: z.string(),
     waiting_on_person: z.string().optional(),
     advice: caughtAdvice,
+    under: z.string().optional(),
   })
 );
 
@@ -117,6 +118,7 @@ const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
   ...threadComment,
   ask_waiting_on: z.string().optional(),
   advice,
+  under: z.string().optional(),
 }));
 
 const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
@@ -546,6 +548,13 @@ export const WRITE_ROWS = {
       lens: z.string(),
       visibility: z.string(),
       prevented_by: z.array(z.string()).nullable(),
+    })
+  ),
+  conversationNodes: /* @__PURE__ */ lazySchema("WRITE_ROWS.conversationNodes", () =>
+    writeObject({
+      nodes: z.array(
+        z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
+      ),
     })
   ),
   writeConstraint: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeConstraint", () =>

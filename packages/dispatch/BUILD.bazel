@@ -2118,7 +2118,7 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "//packages/test-fixtures:srcs",
 ]
 
-_LAYOUT_SHARDS = 24
+_LAYOUT_SHARDS = 30
 
 [
     bun_script_test(

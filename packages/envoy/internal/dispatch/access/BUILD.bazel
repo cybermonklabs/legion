@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "access",
     srcs = [
@@ -7,12 +9,14 @@ go_library(
         "answer.go",
         "create.go",
         "credential.go",
+        "groups_testhooks.go",
         "hidden.go",
         "items.go",
         "listed.go",
         "losses.go",
         "members.go",
         "privacy.go",
+        "slack_channels_testhooks.go",
         "store.go",
         "tokens.go",
     ],
@@ -34,7 +38,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "access_test.go",
-        "broadcast_copies_test.go",
+        "caller_key_test.go",
         "check_constraints_test.go",
         "clause_answers_test.go",
         "credential_covers_test.go",

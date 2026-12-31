@@ -229,15 +229,8 @@ func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kin
 
 func appendPostEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, eventType, id, body string) int64 {
 	t.Helper()
-	issue := textversionstest.Issue
 	carried, truncated := model.EventBody(body)
-	payload := map[string]any{"id": id, "issue_key": issue, "body": carried}
-	if truncated {
-		payload["body_truncated"] = true
-	}
-	appended, err := broker.Append(t.Context(), tx, model.Event{
-		IssueKey: &issue, Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
-	})
+	appended, err := broker.Append(t.Context(), tx, textversionstest.PostEvent(textversionstest.Issue, eventType, id, carried, truncated))
 	if err != nil {
 		t.Fatalf("append %s: %v", eventType, err)
 	}
