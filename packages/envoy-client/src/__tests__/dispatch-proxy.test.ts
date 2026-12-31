@@ -2082,6 +2082,7 @@ interface RefusedRequest {
   readonly send: (socket: string) => Promise<Answer>;
   readonly names?: string;
   readonly bodiless?: boolean;
+  readonly says?: string;
 }
 
 function refusedRequests(): readonly RefusedRequest[] {
@@ -2163,6 +2164,17 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "delete-message",
     },
     {
+      what: "PUT /api/v1/projects/CORE/default-assignee",
+      send: sent("PUT", "/api/v1/projects/CORE/default-assignee", json, body),
+      names: "config",
+    },
+    {
+      what: "PATCH /api/v2/projects/CORE",
+      send: sent("PATCH", "/api/v2/projects/CORE", json, body),
+      names: "config",
+      says: "does not write gated_steps",
+    },
+    {
       what: "OPTIONS /api/v1/issues",
       send: sent("OPTIONS", "/api/v1/issues"),
       names: "api",
@@ -2237,7 +2249,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
 
-  for (const { what, send, names, bodiless } of refusedRequests()) {
+  for (const { what, send, names, bodiless, says } of refusedRequests()) {
     const answer = await send(run.socket);
     expect({ what, status: answer.status }).toEqual({ what, status: 405 });
     if (bodiless === true) continue;
@@ -2246,6 +2258,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
@@ -2300,7 +2313,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2370,15 +2383,15 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
-  acceptCommentDelivery: null,
-  reportWorkflowRun: null,
-  writePersonWait: null,
+  acceptCommentDelivery: "api",
+  reportWorkflowRun: "api",
+  writePersonWait: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2405,12 +2418,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands:
-        call === "applyConversationNodes"
-          ? ["requirement", "check"]
-          : command === null
-            ? []
-            : [command ?? ""],
+      commands: call === "applyConversationNodes" ? ["requirement", "check"] : [command],
       methodNamed: true,
     });
   }
