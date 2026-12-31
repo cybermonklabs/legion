@@ -381,7 +381,7 @@ function ToolTable({
         };
   const cell = "px-2 py-1 text-end tabular-nums";
   return (
-    <TableScroll label="Tool time by kind of call">
+    <TableScroll label="Table of tool time by kind of call">
       <table className="w-full min-w-[40rem] text-sm">
         <thead>
           <tr className={`text-xs ${textMutedOnSurface}`}>
@@ -788,7 +788,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           (delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
           ) : (
-            <TableScroll label={mergesHeading}>
+            <TableScroll label="Table of merges by day">
               <table className="w-full text-sm tabular-nums">
                 <thead>
                   <tr className={`text-xs ${textMutedOnSurface}`}>

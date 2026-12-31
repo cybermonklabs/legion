@@ -5,9 +5,10 @@ type Observer = { fire(): void; watches(element: Element): boolean };
 /**
  * Lays out each table's box for `run`, as happy-dom computes no layout: a box that holds a table
  * is `width` pixels wide and the table 100 pixels per header cell. Resize observers are kept, so
- * `resize` changes the box's width and tells them all, as a browser does when the screen changes,
- * and `resizeTables` changes each header cell's width and tells only the observers that watch a
- * table, as a browser does when a table's content grows inside a box of the same width.
+ * `resize` changes the box's width and tells only the observers that watch a box, as a browser
+ * does when the screen changes, and `resizeTables` changes each header cell's width and tells
+ * only the observers that watch a table, as a browser does when a table's content grows inside
+ * a box of the same width.
  */
 export function withBoxWidth<T>(
   width: number,
@@ -57,20 +58,21 @@ export function withBoxWidth<T>(
     },
   });
   globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+  // Each observer that watches one of `elements` is told once.
+  const tell = (elements: Element[]) =>
+    act(() => {
+      for (const observer of [...observers]) {
+        if (elements.some((element) => observer.watches(element))) observer.fire();
+      }
+    });
   const resize = (next: number) => {
     boxWidth = next;
-    act(() => {
-      for (const observer of [...observers]) observer.fire();
-    });
+    const boxes = [...document.querySelectorAll("table")].map((table) => table.parentElement);
+    tell(boxes.filter((box) => box !== null));
   };
   const resizeTables = (next: number) => {
     cellWidth = next;
-    const tables = [...document.querySelectorAll("table")];
-    act(() => {
-      for (const observer of [...observers]) {
-        if (tables.some((table) => observer.watches(table))) observer.fire();
-      }
-    });
+    tell([...document.querySelectorAll("table")]);
   };
   try {
     return run(resize, resizeTables);

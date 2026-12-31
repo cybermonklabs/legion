@@ -2151,8 +2151,8 @@ test("each table on the page scrolls sideways in its own box, under a line that 
   const recorded = experiment.record.runs.find((run) => run.readings.length > 0)?.experiment;
   expect(narrow.tables.map((table) => table.region)).toEqual([
     ["region", "Agents' time by role", "0"],
-    ["region", "Tool time by kind of call", "0"],
-    ["region", "Merges by day", "0"],
+    ["region", "Table of tool time by kind of call", "0"],
+    ["region", "Table of merges by day", "0"],
     ["region", `Readings of ${recorded}`, "0"],
     ["region", "Graded output of acme/oak-three", "0"],
   ]);
@@ -2166,6 +2166,70 @@ test("each table on the page scrolls sideways in its own box, under a line that 
   const wide = shownAt(4000);
   expect(wide.lines).toBe(0);
   for (const table of wide.tables) expect(table.region).toEqual([null, null, null]);
+});
+
+test("each scrolling table's region has a name of its own, apart from every other region's and its section's, and each grade measure names its baseline and its graded runs", () => {
+  const experiment = fixture();
+  const before = { ...gradeRun, runId: "grade-26", commit: "c3b2a1d0e9", functions: 7 };
+  const measure = (name: string, withBaseline: boolean) => ({
+    measure: name,
+    coverage: [],
+    before: withBaseline ? before : null,
+    runs: [{ ...gradeRun, runId: `grade-${name}` }],
+    added: null,
+    reason: null,
+  });
+  experiment.graded = {
+    scoped: true,
+    functionsAdded: null,
+    pointsAdded: null,
+    coversWindow: false,
+    repositories: [],
+    reason: null,
+    measures: [measure("boot", true), measure("safety", true), measure("liveness", false)],
+  };
+  const parsed = experimentSchema.parse(experiment);
+  const regions = withBoxWidth(390, () => {
+    const view = render(createElement(ExperimentPage, { experiment: parsed }));
+    const found = [...view.container.querySelectorAll("table")].map((table) => {
+      const box = table.parentElement;
+      const section = box?.parentElement?.closest("section");
+      const labelledBy = section?.getAttribute("aria-labelledby");
+      return {
+        role: box?.getAttribute("role") ?? null,
+        name: box?.getAttribute("aria-label") ?? null,
+        section:
+          section?.getAttribute("aria-label") ??
+          (labelledBy ? view.container.querySelector(`#${labelledBy}`)?.textContent?.trim() : null),
+        runs: [...table.querySelectorAll("tbody tr")].map(
+          (row) => row.textContent?.match(/Run (grade-\w+)/)?.[1]
+        ),
+      };
+    });
+    view.unmount();
+    return found;
+  });
+  // Roles, tools, merges by day, the record, and five grade measure tables.
+  expect(regions).toHaveLength(9);
+  for (const region of regions) {
+    expect(region.role).toBe("region");
+    expect(region.name?.trim()).toBeTruthy();
+    expect(region.section?.trim()).toBeTruthy();
+    expect(region.name?.toLowerCase()).not.toBe(region.section?.toLowerCase());
+  }
+  expect(new Set(regions.map((region) => region.name)).size).toBe(regions.length);
+  // Each grade measure's table is named for its measure and for the runs it holds.
+  expect(
+    regions
+      .filter((region) => region.section === "Graded output")
+      .map(({ name, runs }) => [name, runs])
+  ).toEqual([
+    ["boot: baseline", ["grade-26"]],
+    ["boot: graded runs", ["grade-boot"]],
+    ["safety: baseline", ["grade-26"]],
+    ["safety: graded runs", ["grade-safety"]],
+    ["liveness: graded runs", ["grade-liveness"]],
+  ]);
 });
 
 test("a record and a selected experiment that keeps none, under one name, each show as their own entry", () => {
