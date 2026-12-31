@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -128,7 +127,6 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedIdentityIssue(t, database, created, alice)
 	insertIdentityDocument(t, database, "alice", created)
-	facts.LetRowsDiffer(t, database.Pool)
 	var bad, badRef string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
