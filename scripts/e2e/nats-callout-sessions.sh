@@ -409,6 +409,10 @@ register_session() {
   [ "$code" = 200 ] || [ "$code" = 201 ] || [ "$code" = 204 ] ||
     refuse "registering the pod for $session answered $code: $(head -c 300 "$evidence/answers/register-$session.json")"
 }
+live_registration() {
+  printf 'Authorization: Bearer %s' "$ENVOY_TOKEN" |
+    curl -fs --max-time 5 -o /dev/null -H @- "$ENVOY_URL/v1/registry/$1"
+}
 [ -z "$omp_session" ] || register_session "$omp_session"
 register_session "$claude_session"
 for label in "${!codex_session[@]}"; do
@@ -572,8 +576,7 @@ else
     <"$claude_home/stdin" >"$claude_home/rpc.log" 2>"$claude_home/stderr.log" &
   scenario_pids+=($!)
   jq -cn '{type: "prompt", id: "ncs-first", message: "Reply with the one word: ready."}' >&"$claude_fd"
-  claude_registered() { printf 'Authorization: Bearer %s' "$ENVOY_TOKEN" | curl -fs --max-time 5 -o /dev/null -H @- "$ENVOY_URL/v1/registry/$claude_session"; }
-  wait_for 240 claude_registered ||
+  wait_for 240 live_registration "$claude_session" ||
     note "Claude Code's channel server has not registered $claude_session: $(tail -n 3 "$claude_home/stderr.log")"
   note "Claude Code session $claude_session"
 fi
@@ -602,6 +605,9 @@ hub_connections() {
 admitted_as() {
   local listed
   listed=$(hub_connections "$1") && [ "$listed" != '[]' ]
+}
+session_ready() {
+  admitted_as "$1" && live_registration "$1"
 }
 declare -A wss_looks=() wss_missed=()
 dials_wss() {
@@ -699,14 +705,31 @@ send_to() {
 
 message_each() {
   local step=$1 label session marker code floor sequence acked
+  local -A unready=()
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
+  if [[ $step = receives || $step = receives-after-switch ]]; then
+    for label in omp claude "${codex_labels[@]}"; do
+      wait_for 60 session_ready "$(session_of "$label")" || unready[$label]=1
+    done
+  fi
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
+    if [ -n "${unready[$label]:-}" ]; then
+      if admitted_as "$session"; then
+        failed "$step ($label)" "session/$session admitted, but not registered with the listener within 60 s"
+      else
+        failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session$(codex_manifest_gap "$label")"
+      fi
+      look_at_dial "$label" "$session" "$step"
+      continue
+    fi
     marker="nats-callout-sessions $step $label $run"
     floor=$(delivered_through "$session")
     code=$(send_to "$session" "$marker" "$step-$label-send")
     acked=false
-    wait_for 45 acked_past "$session" "$floor" >/dev/null && acked=true
+    if [[ $code == 2* ]] && wait_for 45 acked_past "$session" "$floor" >/dev/null; then
+      acked=true
+    fi
     look_at_dial "$label" "$session" "$step"
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
     if [ "$acked" = true ]; then
@@ -721,7 +744,7 @@ message_each() {
     elif received "$label" "$marker"; then
       failed "$step ($label)" "not acked: the host shows the message, but s-$session acked nothing past stream sequence $floor within 45 s"
     elif admitted_as "$session"; then
-      failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive within 45 s"
+      failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive"
     else
       failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session (send answered $code)$(codex_manifest_gap "$label")"
     fi
@@ -778,9 +801,9 @@ message_each_while_away() {
     marker="nats-callout-sessions $step $label $run"
     code=${codes[$label]}
     if [ "${away[$label]}" = unread ]; then
-      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent"
+      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent (send answered $code)"
     elif [ "${away[$label]}" != '[]' ]; then
-      failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent"
+      failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent (send answered $code)"
     elif [[ $code != 2* ]]; then
       failed "$step ($label)" "the send answered $code while the session was away"
     elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
@@ -810,9 +833,6 @@ renewed_since() {
     jq -en --argjson now "$now" --argjson before "$2" '[$now[].cid] - [$before[].cid] | length > 0' >/dev/null
 }
 
-for label in omp claude "${codex_labels[@]}"; do
-  wait_for 60 admitted_as "$(session_of "$label")" || true
-done
 message_each receives
 
 if [ "$packed" = true ]; then
@@ -856,9 +876,6 @@ if [ "$hosts" = plugins ]; then
     codex_session[$label]=$(cat /proc/sys/kernel/random/uuid)
     register_session "${codex_session[$label]}"
     send "$label" "$(jq -cn --arg s "${codex_session[$label]}" '{op: "new", session: $s}')"
-  done
-  for label in omp claude "${codex_labels[@]}"; do
-    wait_for 60 admitted_as "$(session_of "$label")" || true
   done
   message_each receives-after-switch
   for label in "${over_wss[@]}"; do
