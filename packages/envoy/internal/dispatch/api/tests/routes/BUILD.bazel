@@ -13,6 +13,7 @@ go_test(
         "api_version_test.go",
         "as_of_answer_hooks_test.go",
         "as_of_answer_test.go",
+        "as_of_asks_v2_test.go",
         "as_of_detached_writes_test.go",
         "as_of_documents_hooks_test.go",
         "as_of_documents_test.go",

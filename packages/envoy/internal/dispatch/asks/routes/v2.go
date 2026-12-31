@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -65,10 +66,16 @@ type IssueAsksV2Query struct {
 type including struct {
 	threads bool
 	marks   string
+	trees   bool
+	at      func(index int) string
 }
 
-func (h *Routes) including(w http.ResponseWriter, r *http.Request, include []string) (including, bool) {
-	read := including{threads: slices.Contains(include, "thread")}
+var inPage = asof.ElementsOf("/items")
+
+func alone(int) string { return "" }
+
+func (h *Routes) including(w http.ResponseWriter, r *http.Request, include []string, at func(index int) string) (including, bool) {
+	read := including{threads: slices.Contains(include, "thread"), trees: texttrees.Wanted(r), at: at}
 	if slices.Contains(include, marked) {
 		person, ok := h.personWithCredential(w, r)
 		if !ok {
@@ -85,7 +92,12 @@ func (i including) reader(who model.Actor) asks.Reader {
 	return asks.Reader{Who: who, Snoozes: i.marks}
 }
 
-func (i including) showing() asking.Showing { return asking.Showing{Threads: i.threads, Answers: true} }
+func (i including) showing() asking.Showing {
+	return asking.Showing{
+		Threads: i.threads, Answers: true, Trees: i.trees,
+		AskAt: i.at, ThreadAt: func(index int) string { return i.at(index) + "/thread" },
+	}
+}
 
 func (h *Routes) heldAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
@@ -122,7 +134,7 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 	if !ok {
 		return
 	}
-	include, ok := h.including(w, r, query.Include)
+	include, ok := h.including(w, r, query.Include, inPage)
 	if !ok {
 		return
 	}
@@ -242,7 +254,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 			return
 		}
 	}
-	include, ok := h.including(w, r, query.Include)
+	include, ok := h.including(w, r, query.Include, alone)
 	if !ok {
 		return
 	}
@@ -259,7 +271,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	}
 	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err == nil {
-		err = h.anchor(r.Context(), rows)
+		err = h.anchor(r.Context(), rows, found.UndatedBlocks)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -282,7 +294,7 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 		}
 		held = nil
 	}
-	include, ok := h.including(w, r, query.Include)
+	include, ok := h.including(w, r, query.Include, inPage)
 	if !ok {
 		return
 	}
@@ -313,6 +325,11 @@ func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, tr
 
 func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {
 	rows := rowsV2(shown.Asks, include.marks != "")
+	if include.marks != "" {
+		for index := range rows {
+			asof.LeaveOut(ctx, include.at(index)+"/mark/snoozed_until")
+		}
+	}
 	if include.threads {
 		for index := range rows {
 			rows[index].Thread = new(shapedThreadOf(ctx, shown.Threads, rows[index].ID, reader))
@@ -321,9 +338,9 @@ func finishedV2(ctx context.Context, shown asking.Shown, include including, read
 	return rows, finishV2(rows, reader)
 }
 
-func (h *Routes) anchor(ctx context.Context, rows []displaymodel.AskV2) error {
+func (h *Routes) anchor(ctx context.Context, rows []displaymodel.AskV2, undated map[string]bool) error {
 	for index := range rows {
-		position, err := h.Asks.PositionOf(ctx, rows[index].Anchor, "", false)
+		position, err := h.Asks.PositionOf(ctx, rows[index].Anchor, "", undated[rows[index].ID])
 		if err != nil {
 			return err
 		}
@@ -408,7 +425,7 @@ func (written *Written) ReadBack(ctx context.Context, reads *asks.Reads, id stri
 
 // Row is the ask as /api/v2 shows it to its writer.
 func (written *Written) Row(r *http.Request) (displaymodel.AskWriteV2, error) {
-	if err := written.routes.anchor(r.Context(), written.rows); err != nil {
+	if err := written.routes.anchor(r.Context(), written.rows, nil); err != nil {
 		return displaymodel.AskWriteV2{}, err
 	}
 	if err := finishV2(written.rows, written.routes.Kit.Trees(r.Context(), texttrees.Wanted(r))); err != nil {
