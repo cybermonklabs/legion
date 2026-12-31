@@ -214,7 +214,7 @@ var (
 	//carry:part architecture_codes.go
 
 	//carry:part documents_codes.go
-	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it, or a plan-document write could not lock the plan holder's changing issue in time. A stale-mark answer carries the current state.")
+	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part github_codes.go

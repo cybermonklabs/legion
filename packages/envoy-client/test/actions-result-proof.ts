@@ -760,8 +760,8 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     };
     receipt.stage = "fixture project seed";
     await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: "Result proof fixture" });
-    await asPerson("PUT", `/api/v1/projects/${PROJECT}/default-repository`, {
-      repo: options.repository,
+    await asPerson("PATCH", `/api/v2/projects/${PROJECT}`, {
+      default_repository: options.repository,
     });
     receipt.stage = "job identity";
     const identity = await (options.localForged
