@@ -42,7 +42,13 @@ func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *ro
 		if err != nil {
 			return bus.KeyValue{}, err
 		}
-		return bus.OpenKeyValue(ctx, conn, js, bucket)
+		return bus.AskTwice(func() (bus.KeyValue, error) {
+			kv, err := bus.OpenKeyValue(ctx, conn, js, bucket)
+			if err != nil {
+				return bus.KeyValue{}, err
+			}
+			return kv, bus.RefuseCrossed(bucket, kv.Bucket(), kv.WatchHandle().Bucket())
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open bucket %s: %w", bucket, err)
