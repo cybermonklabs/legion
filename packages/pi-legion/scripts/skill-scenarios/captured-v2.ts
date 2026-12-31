@@ -1,66 +1,125 @@
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import type { z } from "zod";
 import { declaredAt, isV2 } from "./dispatch-v2";
-import { included, MOVED_READS, NO_V1_FORM, renamed, v1At } from "./dispatch-v2-reads";
+import {
+  documentsAtV1,
+  included,
+  latestHandoffAtV1,
+  MOVED_READS,
+  NO_V1_FORM,
+  renamed,
+  v1At,
+} from "./dispatch-v2-reads";
 
-const PAGED_AT_V1: ReadonlySet<string> = new Set(["/issues", "/projects/{key}/plans"]);
+interface V1Form {
+  readonly routes: readonly string[];
+  readonly unnamed?: string;
+}
 
-export function v1Routes(route: string): string[] {
+const V1_PLANS_MOST = 100;
+
+function v1Form(route: string): V1Form {
   const url = new URL(route, "http://localhost");
   const found = declaredAt("GET", url.pathname);
   const template = found?.route[1].slice("/api/v2".length) ?? "";
-  if (found === undefined || NO_V1_FORM.has(template)) return [];
+  if (found === undefined || NO_V1_FORM.has(template)) return { routes: [] };
   const { params } = found;
   const { v1 = template, query: names } = MOVED_READS[template] ?? {};
   const include = included(url, found.route[2]);
   const query = renamed(url.searchParams, names);
   for (const name of ["include", "limit", "offset"]) query.delete(name);
   const own = v1At(v1, params, query);
+  const issue = v1At("/issues/{key}", params);
   const contents = (base: string) => [
     base,
     ...(include.has("text") ? [`${base}/text`] : []),
     ...(include.has("blocks") ? [`${base}/blocks`] : []),
     ...(include.has("text") && include.has("blocks") ? [`${base}/text?blocks=true`] : []),
   ];
+  const paged = (most = Infinity): V1Form => {
+    if (Number(url.searchParams.get("offset") ?? 0) > 0) return { routes: [] };
+    const limit = found.route[2].query.get("limit")?.schema.default;
+    query.set("limit", String(Math.min(Number(url.searchParams.get("limit") ?? limit), most)));
+    return { routes: [v1At(v1, params, query)] };
+  };
   switch (template) {
+    case "/issues": {
+      const reference = query.get("ref");
+      if (reference === null) return paged();
+      const resolved = v1At("/issues/resolve", {}, new URLSearchParams({ ref: reference }));
+      return ISSUE_KEY_PATTERN.test(reference)
+        ? { routes: [resolved, v1At("/issues/{key}", { key: reference })] }
+        : { routes: [resolved], unnamed: "the issue" };
+    }
     case "/issues/{key}":
-      return [
-        v1At(template, params),
-        ...(include.has("legion") ? [v1At(`${template}/legion`, params)] : []),
-      ];
+      return { routes: [issue, ...(include.has("legion") ? [`${issue}/legion`] : [])] };
+    case "/issues/{key}/checks":
+    case "/issues/{key}/decisions":
+      return { routes: [own, issue] };
+    case "/issues/{key}/asks":
+    case "/artifacts/{id}/asks":
+      if (include.has("thread")) query.set("thread", "1");
+      return {
+        routes: [
+          v1At(v1, params, query),
+          template.startsWith("/issues/") ? issue : v1At("/artifacts/{id}", params),
+        ],
+      };
+    case "/issues/{key}/events":
+    case "/artifacts/{id}/events":
+      query.delete("sort");
+      return { routes: [...new Set([v1At(v1, params), v1At(v1, params, query)])] };
+    case "/issues/{key}/handoffs": {
+      const latest = latestHandoffAtV1(params, url.searchParams);
+      if (include.has("body") && latest !== undefined) return { routes: [latest] };
+      const listed = [v1At(template, params)];
+      return include.has("body")
+        ? { routes: listed, unnamed: "the body of each handoff" }
+        : { routes: listed };
+    }
     case "/artifacts/{id}":
-      return contents(own);
+      return { routes: contents(own) };
+    case "/artifacts/{id}/references":
+      return { routes: [v1At(template, params)] };
+    case "/artifacts/{id}/versions":
+      return { routes: [v1At("/artifacts/{id}", params)] };
     case "/artifacts/{id}/versions/{number}":
-      return [`${own}${include.has("blocks") ? "?blocks=true" : ""}`];
-    case "/me":
-      return ["/api/v1/whoami"];
+      return { routes: [`${own}${include.has("blocks") ? "?blocks=true" : ""}`] };
+    case "/comments/{id}":
+    case "/messages/{id}":
+      return { routes: [own, ...(include.has("blocks") ? [`${own}/blocks`] : [])] };
     case "/issues/{key}/artifacts":
     case "/agents/{session_id}/artifacts":
     case "/projects/{key}/artifacts": {
-      const slug = query.get("slug");
-      return slug === null
-        ? [own]
-        : contents(`${v1At(template, params)}/${encodeURIComponent(slug)}`);
+      const listed = documentsAtV1(template, query);
+      if (listed.suffix !== undefined)
+        return { routes: contents(`${v1At(template, params)}${listed.suffix}`) };
+      const routes = [v1At(template, params, listed.query)];
+      return include.has("text") || include.has("blocks")
+        ? { routes, unnamed: "the text of each document" }
+        : { routes };
     }
-    case "/artifacts/{id}/versions":
-      return [v1At("/artifacts/{id}", params)];
-    case "/issues/{key}/handoffs": {
-      const phase = query.get("phase");
-      const listed = v1At(template, params);
-      return phase !== null && query.get("sort") === "-version" && include.has("body")
-        ? [`${listed}/${encodeURIComponent(phase)}/latest`]
-        : [listed];
-    }
+    case "/me":
+      return { routes: ["/api/v1/whoami"] };
+    case "/projects":
+      return {
+        routes: [
+          own,
+          ...(include.has("default_assignee")
+            ? [v1At("/settings/project-default-assignees", {})]
+            : []),
+        ],
+      };
+    case "/projects/{key}/plans":
+      return paged(V1_PLANS_MOST);
     default:
+      query.delete("sort");
+      return { routes: [v1At(v1, params, query)] };
   }
-  if (query.has("sort")) {
-    query.delete("sort");
-    return [v1At(v1, params, query)];
-  }
-  if (!PAGED_AT_V1.has(template)) return [own];
-  if (Number(url.searchParams.get("offset") ?? 0) > 0) return [];
-  const limit = found.route[2].query.get("limit")?.schema.default;
-  query.set("limit", url.searchParams.get("limit") ?? String(limit));
-  return [v1At(v1, params, query)];
+}
+
+export function v1Routes(route: string): readonly string[] {
+  return v1Form(route).routes;
 }
 
 function readAt(path: string) {
@@ -68,17 +127,21 @@ function readAt(path: string) {
 }
 
 function capturedAsSent(route: string): boolean {
-  return !isV2(route) || readAt(route)?.route[2].query.has("as_of") === true;
+  if (!isV2(route)) return true;
+  const found = readAt(route)?.route;
+  return found?.[2].query.has("as_of") === true && NO_V1_FORM.has(found[1].slice("/api/v2".length));
 }
 
-export function capturedAtV1(route: string, context: z.RefinementCtx): string[] {
+export function capturedAtV1(route: string, context: z.RefinementCtx): readonly string[] {
   if (capturedAsSent(route)) return [route];
-  const routes = v1Routes(route);
+  const { routes, unnamed } = v1Form(route);
+  const refuse = (why: string) => context.addIssue({ code: "custom", message: `${route} ${why}` });
   if (routes.length === 0 || routes.some((path) => readAt(path) === undefined))
-    context.addIssue({
-      code: "custom",
-      message: `${route} has no /api/v1 read to capture at the case's time`,
-    });
+    refuse("has no /api/v1 read to capture at the case's time");
+  else if (unnamed !== undefined)
+    refuse(
+      `also needs ${unnamed}, which only its answer names; name the /api/v1 reads it is made of`
+    );
   return routes;
 }
 

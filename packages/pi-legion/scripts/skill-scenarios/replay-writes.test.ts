@@ -829,6 +829,7 @@ test("a write /api/v2 refuses is refused in its form, and one the stand-in does 
     await send(writes, "POST", "/api/v2/issues/DEMO-99/comments", { body: "Noted.", actor }),
     await send(writes, "POST", `${issue}/asks`, { question: "Why?", actor }),
     await send(writes, "PATCH", issue, { title: "Renamed", dry_run: true, actor }),
+    await send(writes, "PATCH", issue, { design_gates_open: [], actor }),
   ];
   expect(
     sent.map(({ status, body, answered, captured, reason }) => [
@@ -865,6 +866,13 @@ test("a write /api/v2 refuses is refused in its form, and one the stand-in does 
       false,
       true,
       "an issue update that gives dry_run is not answered",
+    ],
+    [
+      403,
+      "REBUILD_WRITE_RECORDED",
+      false,
+      true,
+      "an issue update that gives design_gates_open is not answered",
     ],
   ]);
   for (const { outcome, status, body } of sent) {

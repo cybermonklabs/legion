@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { STATUS_CODES } from "node:http";
 import { pathSegments, routes } from "./dispatch-routes";
 import { parsedJson } from "./json-text";
-import { goQuote, isJson, type Json } from "./replay-values";
+import { parseInstant } from "./production-dispatch";
+import { goQuote, isJson, type Json, text } from "./replay-values";
 
 export interface ApiAnswer {
   readonly status: number;
@@ -20,6 +21,7 @@ interface Schema {
   readonly additionalProperties?: boolean | Schema;
   readonly required?: readonly string[];
   readonly items?: Schema;
+  readonly format?: string;
   readonly default?: number;
   readonly minimum?: number;
   readonly maximum?: number;
@@ -53,6 +55,7 @@ interface OpenApi {
 export interface DeclaredRoute {
   readonly query: ReadonlyMap<string, Parameter>;
   readonly requestBody: RequestBody | undefined;
+  readonly bodyMembers: readonly string[] | undefined;
   readonly members: readonly string[] | undefined;
   readonly itemMembers: readonly string[] | undefined;
   readonly whole: (body: unknown) => boolean;
@@ -89,7 +92,10 @@ function declaredRoutes(version: Version): RouteMatch {
     const types = schema.type === undefined ? [kind] : [schema.type].flat();
     if (!types.includes(kind) && !(kind === "number" && types.includes("integer"))) return false;
     if (Array.isArray(value)) return value.every((item) => whole(schema.items, item));
-    if (!isJson(value)) return value !== undefined;
+    if (!isJson(value))
+      return (
+        value !== undefined && (typeof value !== "string" || schema.enum?.includes(value) !== false)
+      );
     const { properties = {}, additionalProperties: other, required = [] } = schema;
     return (
       required.every((member) => value[member] !== undefined) &&
@@ -110,6 +116,7 @@ function declaredRoutes(version: Version): RouteMatch {
       const route: DeclaredRoute = {
         query: new Map(query),
         requestBody,
+        bodyMembers: membersOf(requestBody?.content["application/json"]?.schema),
         members: membersOf(answer),
         itemMembers: membersOf(resolved(answer).properties?.items?.items),
         whole: (body) => whole(answer, body),
@@ -149,6 +156,39 @@ export function queryValues(url: URL, name: string, parameter?: Parameter): stri
   return parameter?.["x-comma-list"] === true ? given.flatMap((each) => each.split(",")) : given;
 }
 
+function integerRange({ minimum, maximum }: Schema): string {
+  if (minimum !== undefined && maximum !== undefined)
+    return `an integer from ${minimum} to ${maximum}`;
+  if (minimum !== undefined) return `an integer of ${minimum} or more`;
+  return maximum === undefined ? "an integer" : `an integer of ${maximum} or less`;
+}
+
+function malformed(url: URL, name: string, parameter: Parameter): string | undefined {
+  const values = queryValues(url, name, parameter);
+  const { items } = parameter.schema;
+  if (items === undefined && values.length > 1)
+    return `${name} is given ${values.length} times; it takes one value`;
+  const each = items ?? parameter.schema;
+  const { minimum = -Infinity, maximum = Infinity } = each;
+  if (
+    each.type === "integer" &&
+    values.some((value) => {
+      const number = wholeInteger(value);
+      return !(number >= minimum && number <= maximum);
+    })
+  )
+    return `${name} must be ${integerRange(each)}`;
+  if (each.type === "boolean" && values.some((value) => !["true", "false"].includes(value)))
+    return `${name} takes true or false`;
+  if (each.format === "date-time" && values.some((value) => parseInstant(value) === undefined))
+    return `${name} must be an RFC3339 time, such as 2026-11-17T09:00:00Z`;
+  return undefined;
+}
+
+export function wholeInteger(text: string): number {
+  return /^[+-]?\d+$/.test(text) ? Number(text) : Number.NaN;
+}
+
 export function undeclaredRequest(method: string, url: URL): ApiAnswer | undefined {
   const route = declaredAt(method, url.pathname)?.route[2];
   if (route === undefined)
@@ -167,6 +207,9 @@ export function undeclaredRequest(method: string, url: URL): ApiAnswer | undefin
       declared,
     });
   for (const [name, parameter] of route.query) {
+    if (name === "limit" || name === "offset") continue;
+    const error = malformed(url, name, parameter);
+    if (error !== undefined) return problem(400, { code: "INVALID_QUERY", error });
     const values = parameter.schema.enum ?? parameter.schema.items?.enum;
     const stray = queryValues(url, name, parameter).find((value) => !values?.includes(value));
     if (values === undefined || stray === undefined) continue;
@@ -210,9 +253,10 @@ export function refusalAtV2(pathname: string, answer: ApiAnswer): ApiAnswer {
   const body = parsedAnswer(answer);
   if (!isJson(body)) return answer;
   const missing = MISSING[pathname.split("/")[3] ?? ""];
-  return problem(answer.status, {
+  const noId = body.code === "COMMENT_ID_INPUT" || body.code === "MESSAGE_ID_INPUT";
+  return problem(noId ? 404 : answer.status, {
     ...body,
-    ...(body.code === "NOT_FOUND" && missing !== undefined ? { code: missing } : {}),
+    ...((noId || body.code === "NOT_FOUND") && missing !== undefined ? { code: missing } : {}),
     ...(typeof body.error === "string"
       ? { error: body.error.replaceAll("/api/v1/", "/api/v2/") }
       : {}),
@@ -282,6 +326,17 @@ export function artifactV2(artifact: Json, content: Json = {}): Json {
   };
 }
 
+function scopeDocument(ask: Json, issue: Json | undefined): Json {
+  const of = (holder: unknown, member: string) =>
+    isJson(holder) ? text(holder[member]) : undefined;
+  const id =
+    of(ask.block_artifact, "id") ??
+    of(ask.anchor, "artifact_id") ??
+    of(ask, "artifact_id") ??
+    of(issue, "primary_artifact_id");
+  return id === undefined || id === "" ? {} : { scope_artifact_id: id };
+}
+
 export function askV2(ask: Json, issue: Json | undefined, document?: Json): Json {
   const ofIssue = typeof ask.issue_key === "string";
   const place = ofIssue
@@ -293,5 +348,6 @@ export function askV2(ask: Json, issue: Json | undefined, document?: Json): Json
     issue: ofIssue ? issue && picked(issue, ["key", "title", "status", "assignee"]) : null,
     document: ofIssue ? null : document && picked(document, ["name", "project", "slug"]),
     priority: ofIssue ? issue?.priority : null,
+    ...scopeDocument(ask, issue),
   };
 }

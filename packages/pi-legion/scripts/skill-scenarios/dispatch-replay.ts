@@ -9,6 +9,7 @@ import { capturedArtifact } from "./captured-lookups";
 import {
   type ApiAnswer,
   answered,
+  declaredAt,
   isV2,
   parsedAnswer,
   refusedAtV2,
@@ -365,11 +366,12 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const [named] = asOf.values;
       const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
       if (isV2(pathname)) {
-        const asked = atCut ? asOf.route : route;
+        const dated = atCut && declaredAt("GET", pathname)?.route[2].query.has("as_of") === true;
+        const asked = dated ? asOf.route : route;
         const { answer, marks } = v2Answer(
           asked,
           new URL(asked, request.url),
-          atCut ? cut : standing
+          dated ? cut : standing
         );
         await recordRead(answer?.status ?? 404, answer !== undefined, marks);
         if (answer === undefined)
@@ -378,7 +380,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           status: answer.status,
           headers: {
             "content-type": answer.contentType,
-            ...(atCut && answer.status < 300 ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+            ...(dated && answer.status < 300 ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
           },
         });
       }

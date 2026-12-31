@@ -26,14 +26,6 @@ const V1_METHODS: Readonly<Partial<Record<string, string>>> = {
   "PUT /api/v2/issues/{key}/claim": "POST",
 };
 
-const PATCHED_AT_V2_ONLY = [
-  "design_gates",
-  "dry_run",
-  "include_children",
-  "include_parent",
-  "unlink_children",
-];
-
 export type V2Write =
   | { readonly request: WriteRequest }
   | { readonly refused: Response }
@@ -49,14 +41,19 @@ export function v1Write(request: WriteRequest): V2Write {
   const v1Method = V1_METHODS[`${method} ${template}`];
   if (v1Method === undefined)
     return { reason: `${method} ${url.pathname} is not a write the stand-in answers` };
+  const v1 = new URL(url);
+  v1.pathname = url.pathname.replace("/api/v2/", "/api/v1/");
   if (method === "PATCH") {
     const body = parsedJson(new TextDecoder().decode(bytes));
-    const member = PATCHED_AT_V2_ONLY.find((name) => isJson(body) && name in body);
+    const declared = ({ pathname }: URL) =>
+      declaredAt(method, pathname)?.route[2].bodyMembers ?? [];
+    const known = declared(v1);
+    const member = declared(url).find(
+      (name) => isJson(body) && name in body && !known.includes(name)
+    );
     if (member !== undefined)
       return { reason: `an issue update that gives ${member} is not answered` };
   }
-  const v1 = new URL(url);
-  v1.pathname = url.pathname.replace("/api/v2/", "/api/v1/");
   return { request: { method: v1Method, url: v1, headers, bytes } };
 }
 
