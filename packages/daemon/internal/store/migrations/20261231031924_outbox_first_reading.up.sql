@@ -8,9 +8,12 @@
 -- sequence, so the reading outlasts the record. The retry reads Dispatch's events after it: an
 -- event that shows the root at todo is a handover that took effect, so a person's later move of the
 -- root stands and the retry writes no second todo. The own-write record of the first attempt
--- (own_write_askers) cannot answer this: intake takes it when it applies the todo's event, which is
--- often before the retry. A finish that frees a row queued again during its run clears the column,
--- as the fresh row that enqueue stands for has none. It is null on every row the table holds now.
+-- (own_write_askers) cannot answer this alone: intake takes it when it applies the todo's event,
+-- which is often before the retry. So intake, as it takes records (record.Store.TakeOwnWriteAsker),
+-- keeps the lowest reading of the records that name a row, under either form of the row's key
+-- (legion:outbox:<id> or legion:outbox:<id>:<reading>), on that row of the same issue. A finish that
+-- frees a row queued again during its run clears the column, as the fresh row that enqueue stands
+-- for has none. It is null on every row the table holds now.
 --
 -- The release before this one names each column of outbox it reads and writes (record's
 -- outboxColumns and its statements), so it neither reads nor writes this one, and its retry of a
