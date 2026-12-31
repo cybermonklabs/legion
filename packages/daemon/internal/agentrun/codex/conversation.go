@@ -166,7 +166,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 				}
 			}
 			if row.Item.ID != "" {
-				ends[row.Item.ID] = end{row.Item.Process, time.UnixMilli(row.Began), time.UnixMilli(row.Ended)}
+				ends[row.Item.ID] = end{process: row.Item.Process, began: time.UnixMilli(row.Began), ended: time.UnixMilli(row.Ended)}
 			}
 			switch row.Type {
 			case "function_call", "custom_tool_call":
@@ -196,6 +196,13 @@ func (c *Codex) heard(agent string) map[string]bool {
 	}
 	heard := make(map[string]bool)
 	for id, e := range ends {
+		if _, direct := calls[id]; !direct {
+			for _, made := range calls {
+				if made.script.After(e.script) && !made.script.After(e.began) {
+					e.script = made.script
+				}
+			}
+		}
 		status := list[e.process]
 		heard[jobID(id)] = status == "Exited" ||
 			status == "" && slices.ContainsFunc(answers, func(a answer) bool { return a.tells(id, e) })
@@ -203,10 +210,11 @@ func (c *Codex) heard(agent string) map[string]bool {
 	return heard
 }
 
-// end is the end of a command.
+// end is the end of a command. Script is the time when the script that started it began: the last one before the
+// command. It is zero when the model started the command with a call of its own.
 type end struct {
-	process      string
-	began, ended time.Time
+	process              string
+	began, ended, script time.Time
 }
 
 // call is a call of the model. Script is the time when it began, if it is a script. Asks are the processes whose
@@ -229,8 +237,8 @@ type answer struct {
 // tells says whether this answer told the model of the end of a command. The answer to the command's own call says
 // that it runs on, that it ended, or that a person's stop took it from the model, which waited for it. The one to a call
 // that collects its output says that it ended, or that the call failed. Both can come some milliseconds before the end.
-// What a script answers are the model's own words. It had the end when it began before the command, or collected its
-// output, and answered after the end.
+// What a script answers are the model's own words. It had the end when it started the command, or collected its output,
+// and answered after the end.
 func (a answer) tells(id string, e end) bool {
 	asked := slices.Contains(a.asks, e.process)
 	switch {
@@ -239,7 +247,7 @@ func (a answer) tells(id string, e end) bool {
 	case a.script.IsZero():
 		return a.id == id || asked && a.exited
 	default:
-		return !a.at.Before(e.ended) && (asked || !a.script.After(e.began))
+		return !a.at.Before(e.ended) && (asked || a.script.Equal(e.script))
 	}
 }
 
