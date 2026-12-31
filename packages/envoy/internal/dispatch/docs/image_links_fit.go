@@ -90,9 +90,17 @@ func (op *liveOperation) dropImageLinks(ctx context.Context, s *Service, refused
 	return previous, fitted, nil
 }
 
-func (s *Service) logDroppedImageLinks(room string, links int) {
-	if links > 0 {
+func (s *Service) logDroppedImageLinks(room string, written renderedTree) {
+	if written.droppedLinks > 0 {
 		s.log().Warn("dispatch: a write stored its images without their links, since the document is too large with them and fits without",
+			"room", room, "links", written.droppedLinks)
+	}
+	s.logStagedImageLinks(room, written.stagedLinks)
+}
+
+func (s *Service) logStagedImageLinks(room string, links int) {
+	if links > 0 {
+		s.log().Info("dispatch: a write stored new images without their links, which this build reads and does not create yet",
 			"room", room, "links", links)
 	}
 }

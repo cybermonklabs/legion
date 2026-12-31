@@ -19,6 +19,7 @@ const acknowledgeCall = "acknowledge message"
 var handBackMessages = []string{
 	"dispatch delivery: the intake stopped before the event's handling finished; handing it back",
 	"dispatch delivery: a pull request's head row was not stored; handing the envelope back",
+	"dispatch delivery: a GitHub event was not applied; handing it back",
 	"dispatch delivery: " + acknowledgeCall,
 	"dispatch delivery: " + acknowledgeCall + ": the connection had closed",
 	"dispatch delivery: " + acknowledgeCall + ": the connection is reconnecting, so the message is left with the durable for its ack wait",

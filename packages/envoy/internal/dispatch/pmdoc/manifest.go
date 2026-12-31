@@ -215,8 +215,8 @@ func compileStoredManifest(value BlockSchema) (*compiledManifest, error) {
 // AsServed is value, the store's block schema, as this build serves it once Install has made it the
 // installed manifest: read at this build's version where value's is higher, with this build's own
 // nodes and marks, and with each typed block, attribute, enum choice and issue-tree reference
-// created from the later of value's version and the embedded manifest's. It changes nothing of
-// value.
+// created from the later of value's version and the embedded manifest's, but for the plan fields that
+// CreateHeldPlanFields opens, which are created from value's. It changes nothing of value.
 func AsServed(value BlockSchema) BlockSchema {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
@@ -233,7 +233,7 @@ func AsServed(value BlockSchema) BlockSchema {
 		typ.Attributes = slices.Clone(typ.Attributes)
 		for index := range typ.Attributes {
 			attribute := &typ.Attributes[index]
-			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared {
+			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared && !createsHeldPlanField(typ.Name, attribute.Name) {
 				holdBackAttribute(&attribute.BlockAttributeSchema, ownAttribute)
 			}
 		}
@@ -784,10 +784,20 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest).
+// one it stages while this test process creates what it stages (CreateStagedForTest), or a
+// picture's link alone (CreateImageLinksForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createsStaged()
+	return creatable(element) || createsStaged() || isImageLink(element) && createsImageLinks()
 }
+
+func isImageLink(element Element) bool {
+	return element == imageLinkElement || element == imageLinkTitleElement
+}
+
+var (
+	imageLinkElement      = Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}
+	imageLinkTitleElement = Element{Kind: NodeAttributeElement, Block: "image", Name: "linkTitle"}
+)
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
@@ -984,7 +994,7 @@ func refuseUncreatableElements(nodes []*Node, held func() *Node) error {
 	manifest.eachElement(nodes, func(element Element) bool {
 		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
 		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) && !(isImageLink(element) && createsImageLinks()) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -999,6 +1009,9 @@ func refuseUncreatableElements(nodes []*Node, held func() *Node) error {
 			manifest.eachElement([]*Node{source}, func(element Element) bool {
 				if seen[element] {
 					present[element] = true
+				}
+				if element == imageLinkElement {
+					present[imageLinkTitleElement] = true
 				}
 				return true
 			})
