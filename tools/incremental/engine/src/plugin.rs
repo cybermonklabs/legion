@@ -769,7 +769,7 @@ pub fn watched(
     ran.complete = match (ran.complete, seen.missing) {
         // The plug-in knows of something that nobody can see.
         (Complete::No(why), _) => Complete::No(why),
-        (_, Some(why)) => Complete::No(why.into()),
+        (_, Some(why)) => Complete::No(why),
         (_, None) => Complete::Yes,
     };
     // What was not seen can be another program that used the same files.

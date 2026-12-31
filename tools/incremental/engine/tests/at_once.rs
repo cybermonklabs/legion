@@ -155,6 +155,26 @@ fn a_unit_is_not_kept_where_a_link_on_its_way_was_turned_and_turned_back() {
     );
 }
 
+/// Both make a file and take it away while the other one is there. Side by side again they would race again, in each run. So the next run
+/// lets each of them run alone, and the one after it keeps them.
+#[test]
+fn two_units_that_raced_run_apart_in_the_next_run_and_are_kept_in_the_one_after_it() {
+    let looks = "both stat r/n|stat r/n";
+    let orders = format!("{looks}; a write r/n 1; a remove r/n; b write r/n 1; b remove r/n; both stat r/k|stat r/k");
+    let words = |runs: &BTreeMap<String, String>| runs.values().cloned().collect::<Vec<_>>();
+    let rests = |_| {
+        let scratch = project();
+        assert_eq!(words(&run(&scratch, &orders)), ["ran", "ran"]);
+        if words(&run(&scratch, &orders)) != ["ran", "ran"] {
+            println!("one of them came too late to race");
+            return false;
+        }
+        assert_eq!(words(&run(&scratch, &orders)), ["kept", "kept"], "they ran side by side again");
+        true
+    };
+    assert!((0..20).any(rests), "the two never raced, so this shows nothing");
+}
+
 /// The link leads elsewhere after the run, to where the unit makes its file behind its look.
 #[test]
 fn a_unit_is_not_kept_where_a_link_leads_now_to_what_it_makes_after_its_look() {
