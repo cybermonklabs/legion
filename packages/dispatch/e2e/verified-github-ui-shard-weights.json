@@ -49,6 +49,7 @@
         "a GitHub line link draws its lines in a document for a reader of a project that names its repository, and a link for another reader": 3.2,
         "a GitHub line link draws its lines in a message for a reader of a project that names its repository, and a link for another reader": 3.15,
         "a cold page of twenty line links to two files, half at a branch and half at its commit, reads GitHub at most once for each file and ref": 1.13,
+        "a link alone in a task item keeps its whole checkbox in the header": 1.62,
         "a linked reader whose stored token cannot be opened still reads public source": 1.06,
         "a page of twenty line links at a branch reads each of its two files from GitHub once, and the same files at the branch's commit read none": 1.8,
         "a page of twenty line links at a commit reads each of its two files from GitHub once, and a second draw reads none": 2.88,
