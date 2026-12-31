@@ -346,7 +346,7 @@ func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) 
 	key := [3]string{strings.ToLower(repo), branch, sha}
 	answer, asked, observed := s.Branches.StoreCommitOnBranch(
 		ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), f.answers,
-		f.branchCarry(ctx), repo, branch, sha, s.ResultsNow(), request.branches[key])
+		f.branchCarry(ctx), repo, branch, sha, s.ResultsNow(), request.branches[key], f.readOnly)
 	if asked != nil && ctx.Err() == nil {
 		keepAnswer(&request.branches, key, asked)
 	}

@@ -726,7 +726,7 @@ func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseChe
 		switch answer, stored := live.fillOnBranch(ctx, branch.Repo, branch.Branch, branch.Commit); {
 		case stored:
 			restate = true
-		case answer == delivery.BranchUnknown || answer == delivery.BranchUnseen:
+		case answer == delivery.BranchUnknown || answer == delivery.BranchUnseen || live.readOnly && answer == delivery.BranchDoesNotCarry:
 			keepAnswer(&copies.branches, pair, answer)
 			filled = true
 		}

@@ -83,8 +83,9 @@ type mergeRefresh struct {
 	pulls   delivery.CommitPulls
 }
 
-// WithCloseRequest gives the check reads under ctx one set of GitHub answers for each issue, so that
-// a close repeated after a schema install asks GitHub again only for an answer that was not whole.
+// WithCloseRequest gives the check reads under ctx one set of GitHub answers for each issue. A close
+// repeated after a schema install asks GitHub again only for an answer that was not whole, and each
+// other repeat starts them anew (startAttempt).
 // No issue takes the answers of another one: no decision over the stored facts asks for each of them
 // again.
 func WithCloseRequest(ctx context.Context, fenced ...string) context.Context {
@@ -131,38 +132,23 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 	return answer
 }
 
-// ForgetFailedCloseLookups drops, for each issue of the request, what each repeat of a close asks
-// GitHub for again: startAttempt says which answers.
-func ForgetFailedCloseLookups(ctx context.Context) {
+// ForgetCloseLookups starts the GitHub answers of each issue of the request anew (startAttempt).
+func ForgetCloseLookups(ctx context.Context) {
 	for _, answers := range closeSharedOf(ctx).answers {
 		answers.startAttempt()
 	}
 }
 
-// ForgetFailedCloseLookupsOf does what ForgetFailedCloseLookups does for one issue, whose checks a state
-// write reads again because its Verification document changed.
-func ForgetFailedCloseLookupsOf(ctx context.Context, issue string) {
+// ForgetCloseLookupsOf does what ForgetCloseLookups does for one issue, whose checks a state write
+// reads again because its Verification document changed.
+func ForgetCloseLookupsOf(ctx context.Context, issue string) {
 	closeSharedOf(ctx).answersOf(issue).startAttempt()
 }
 
-// ForgetCloseLookups drops every answer of the request, so that the attempt of a dry run after a
-// stale one asks GitHub again for all of it: a dry run stores none of its answers, and an older one
-// would hide what storage learned since.
-func ForgetCloseLookups(ctx context.Context) {
-	*closeSharedOf(ctx) = closeShared{}
-}
-
-// startAttempt drops each answer that was not whole and each merged pull request that the request
-// read and stored, so that every repeat of a close asks again for what storage does not hold. It
-// also drops the answers that a confirmation compares with a newer one, which would make each later
-// attempt stale again, the default branches of a read-only read, which no confirmation compares, the
-// check runs, which can turn while an attempt runs, and the commit lists, which hold failed reads
-// too. Every other answer GitHub gave stays.
+// startAttempt begins the answers anew, but for whether one commit holds another, which cannot change.
 func (a *closeAnswers) startAttempt() {
 	a.forgetFailures()
-	a.defaults, a.exact, a.confirmed, a.runs = nil, nil, nil, nil
-	a.messages, a.carried = delivery.CommitMessageReads{}, delivery.BranchCarry{}
-	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool { return refresh.outcome == mergeStored })
+	*a = closeAnswers{holds: a.holds}
 }
 
 // readUnder starts a check read of the issue under schema. A read that repeats one that a schema
@@ -222,12 +208,9 @@ func (r *closeRequest) ciAnswers() int {
 }
 
 func (r *closeRequest) wantWholeRead(read delivery.CIWholeRead) {
-	if slices.ContainsFunc(r.pendingWholeReads(), func(held delivery.CIWholeRead) bool {
-		return held.Number == read.Number && held.SHA == read.SHA && strings.EqualFold(held.Repo, read.Repo)
-	}) {
-		return
+	if !slices.Contains(r.pendingWholeReads(), read) {
+		r.wholeReads = append(r.wholeReads, read)
 	}
-	r.wholeReads = append(r.wholeReads, read)
 }
 
 func (r *closeRequest) pendingWholeReads() []delivery.CIWholeRead {

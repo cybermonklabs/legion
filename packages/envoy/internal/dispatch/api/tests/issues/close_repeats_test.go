@@ -5,6 +5,7 @@ package issues_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -213,5 +215,291 @@ func TestAVerifiedCloseRefusesItsRequestIDThatAnotherCloseTookWhileItRead(t *tes
 	}
 	if records := rig.CloseRecords(t); records != 1 || rig.Status(t) == "done" {
 		t.Errorf("the two closes left %d records and status %s, want the first answer alone and the issue open", records, rig.Status(t))
+	}
+}
+
+const (
+	closeTurnOlder  = "5f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+	closeTurnBranch = "5f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+	closeTurnLanded = "5f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f"
+	closeTurnMerge  = "5f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+)
+
+type turningCloseRig struct {
+	testserver.CloseRig
+	pulls  *atomic.Pointer[string]
+	landed *atomic.Bool
+}
+
+// newTurningCloseRig is an issue whose checks pass until GitHub answers otherwise. k1 passed at
+// the head of its merged pull request and, earlier, at closeTurnOlder, a commit of no pull request
+// until pulls names one. d1 passed on main and then failed at closeTurnLanded, a commit that holds
+// the merge and is not on main until landed.
+func newTurningCloseRig(t *testing.T, project string) turningCloseRig {
+	t.Helper()
+	rig := turningCloseRig{pulls: &atomic.Pointer[string]{}, landed: &atomic.Bool{}}
+	rig.CloseRig = testserver.NewCloseRig(t, project, closeCommitList,
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+			if pulls := rig.pulls.Load(); pulls != nil && r.PathValue("sha") == closeTurnOlder {
+				fmt.Fprint(w, *pulls)
+				return
+			}
+			fmt.Fprint(w, `[]`)
+		}},
+		apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseRepo + "/compare/{basehead}", Handler: func(w http.ResponseWriter, r *http.Request) {
+			status := "diverged"
+			switch r.PathValue("basehead") {
+			case "main..." + apitest.MergeCommit, closeTurnLanded + "..." + apitest.MergeCommit:
+				status = "behind"
+			case "main..." + closeTurnLanded:
+				if rig.landed.Load() {
+					status = "behind"
+				}
+			}
+			fmt.Fprintf(w, `{"status":%q}`, status)
+		}})
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	rig.ApproveVerification(t, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CloseDocumentCheck)
+	rig.ProtectedMerge(t, 70)
+	rig.Record(t, "k1", "pass", closeTurnOlder)
+	rig.Record(t, "k1", "pass", apitest.HeadCommit)
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	rig.Record(t, "d1", "fail", closeTurnLanded)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	apitest.SeedExec(t, rig.Database, "forget the branch answers the reads before the close stored", `delete from branch_commits`)
+	(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
+	testserver.ForgetCommitPullReads(t, rig.Served)
+	return rig
+}
+
+func (rig turningCloseRig) namesPulls(pulls ...string) {
+	answer := "[" + strings.Join(pulls, ",") + "]"
+	rig.pulls.Store(&answer)
+}
+
+func (rig turningCloseRig) openPull(number int, issue string) string {
+	return strings.Trim(apitest.OpenPullAt(number, issue)(apitest.CloseRepo, closeTurnBranch), "[]")
+}
+
+func (rig turningCloseRig) mergedPull(t *testing.T, number int, issue string) string {
+	t.Helper()
+	pull, err := json.Marshal(apitest.AfterMergePull(issue, number, closeTurnBranch, "legion/x", "main", closeTurnMerge, "2026-12-30T12:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pull)
+}
+
+func (rig turningCloseRig) retractsOlderPass(t *testing.T) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "another request retracts the older pass of d1", `
+		insert into check_result_retractions (result_id, reason, actor)
+		select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+		from check_results where issue_key = $1 and check_block_id = 'd1' order by created_at, id limit 1
+	`, rig.Issue)
+}
+
+func (rig turningCloseRig) storedNos(t *testing.T) int64 {
+	t.Helper()
+	return apitest.CountRows(t, rig.Database, `select count(*) from branch_commits where sha = $1 and not on_branch`, closeTurnLanded)
+}
+
+func TestARepeatOfAVerifiedCloseTakesWhatGitHubAnswersByThen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		before, turns func(t *testing.T, rig turningCloseRig, other string)
+		refused       apicode.Code
+		names         string
+	}{
+		{name: "a pull request opened where there was none", project: "VCHA", refused: apicode.CloseCheckPending, names: "k1",
+			turns: func(_ *testing.T, rig turningCloseRig, _ string) { rig.namesPulls(rig.openPull(91, rig.Issue)) }},
+		{name: "a pull request opened beside another issue's", project: "VCHB", refused: apicode.CloseCheckPending, names: "k1",
+			before: func(_ *testing.T, rig turningCloseRig, other string) { rig.namesPulls(rig.openPull(92, other)) },
+			turns: func(_ *testing.T, rig turningCloseRig, other string) {
+				rig.namesPulls(rig.openPull(92, other), rig.openPull(91, rig.Issue))
+			}},
+		{name: "a merged pull request credited to the issue", project: "VCHK", refused: apicode.CloseCheckPending, names: "k1",
+			before: func(t *testing.T, rig turningCloseRig, other string) { rig.namesPulls(rig.mergedPull(t, 93, other)) },
+			turns:  func(t *testing.T, rig turningCloseRig, _ string) { rig.namesPulls(rig.mergedPull(t, 93, rig.Issue)) }},
+		{name: "a commit landed", project: "VCHC", refused: apicode.CloseCheckFailed, names: "d1 (no, fail)",
+			turns: func(_ *testing.T, rig turningCloseRig, _ string) { rig.landed.Store(true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTurningCloseRig(t, tc.project)
+			other := apitest.CreateOutcomeIssue(t, rig.Handler, rig.Project, "The issue of another pull request at the commit")
+			if tc.before != nil {
+				tc.before(t, rig, other)
+			}
+			confirmations := countVerifiedCloseConfirmations(rig.CloseRig, func() {
+				tc.turns(t, rig, other)
+				rig.retractsOlderPass(t)
+			})
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), tc.refused, tc.names)
+			if confirmations.Load() == 0 {
+				t.Error("premise: the close confirmed no read, so none went stale")
+			}
+			if rig.Status(t) == "done" {
+				t.Errorf("the refused close closed %s", rig.Issue)
+			}
+		})
+	}
+}
+
+// A PATCH marks a commit as looked up when it stores what GitHub answered there, so its repeat asks
+// for that commit no more than a later close does.
+func TestARepeatOfAPatchTakesTheLookupThatItsFirstAttemptStored(t *testing.T) {
+	t.Parallel()
+	rig := newTurningCloseRig(t, "VCHL")
+	confirmations := countVerifiedCloseConfirmations(rig.CloseRig, func() {
+		rig.namesPulls(rig.openPull(91, rig.Issue))
+		rig.retractsOlderPass(t)
+	})
+	apitest.RequireTaken(t, "the PATCH whose first attempt was stale", closeRequestClose(t, rig.Handler, rig.Issue, closeRequestPaths[0]), http.StatusOK)
+	if got := confirmations.Load(); got < 2 {
+		t.Errorf("the close confirmed %d reads, want one that went stale and another", got)
+	}
+}
+
+func TestALaterCloseAsksWhetherACommitLandedSinceAVerifiedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		refused       func(t *testing.T, rig turningCloseRig)
+	}{
+		{name: "by a verified close", project: "VCHD", refused: func(t *testing.T, rig turningCloseRig) {
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed, "d1 (no, fail)")
+		}},
+		{name: "by a PATCH", project: "VCHE", refused: func(t *testing.T, rig turningCloseRig) {
+			answer := closeRequestClose(t, rig.Handler, rig.Issue, closeRequestPaths[0])
+			apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "d1 (no, fail)")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTurningCloseRig(t, tc.project)
+			var moved atomic.Bool
+			(*api.ServerResultsPrefetchedForTest(rig.Served)) = func() {
+				if moved.CompareAndSwap(false, true) {
+					apitest.SeedEvents(t, rig.Database, rig.Issue, 1, 0)
+				}
+			}
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseRevisionStale)
+			if !moved.Load() {
+				t.Fatal("premise: the first close read no checks")
+			}
+			if got := rig.storedNos(t); got != 0 {
+				t.Errorf("the verified close stored %d answers that main lacks %s, want none", got, closeTurnLanded)
+			}
+			rig.landed.Store(true)
+			tc.refused(t, rig)
+			if rig.Status(t) == "done" {
+				t.Errorf("the refused close closed %s", rig.Issue)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseCountsALandingThatIsStoredAfterItsRead(t *testing.T) {
+	t.Parallel()
+	rig := newTurningCloseRig(t, "VCHF")
+	confirmations := countVerifiedCloseConfirmations(rig.CloseRig, func() {
+		apitest.WriteBranchAnswer(t, rig.Database, apitest.CloseRepo, "main", closeTurnLanded, true)
+	})
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed, "d1 (no, fail)")
+	if confirmations.Load() == 0 {
+		t.Error("premise: the close confirmed no read, so no landing was stored after one")
+	}
+	if rig.Status(t) == "done" {
+		t.Errorf("the refused close closed %s", rig.Issue)
+	}
+}
+
+func TestOnlyAVerifiedCloseRestsOnACommitOffItsBranchThatStorageLacks(t *testing.T) {
+	t.Parallel()
+	refusing := func(t *testing.T, project string) turningCloseRig {
+		rig := newTurningCloseRig(t, project)
+		closeCheckRefuseWrites(t, rig.Database, "branch_commits", "not new.on_branch")
+		return rig
+	}
+	t.Run("verified", func(t *testing.T) {
+		t.Parallel()
+		rig := refusing(t, "VCHG")
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	})
+	for index, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			rig := refusing(t, []string{"VCHH", "VCHI", "VCHJ"}[index])
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, rig.Handler, rig.Issue, path), http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+			if rig.Status(t) == "done" {
+				t.Errorf("the refused close closed %s", rig.Issue)
+			}
+		})
+	}
+}
+
+func TestARepeatOfACloseTakesAMergeWhoseCreditMovedToItsIssue(t *testing.T) {
+	t.Parallel()
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := &apitest.MergedOrderPulls{Pulls: map[string]map[string]any{}}
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				closeRequestDiverged, closeCommitList, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: pulls.Serve}))
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A merge whose credit moves while the issue closes").Key
+			other := apitest.CreateOutcomeIssue(t, handler, "CLOSE", "The issue that the merge credits at first")
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+			pulls.Set(70, apitest.MergedPull(issue, 70, apitest.MergedOrderF70, apitest.MergedOrderM70, apitest.MergedOrderT1))
+			pulls.Set(71, apitest.MergedPull(other, 71, apitest.MergedOrderF71, apitest.MergedOrderM71, apitest.MergedOrderT2))
+			apitest.WriteMergeWithNoTime(t, database, 70, apitest.MergedOrderF70, issue)
+			apitest.WriteMergeWithNoTime(t, database, 71, apitest.MergedOrderF71, issue)
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.MergedOrderF70)
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.MergedOrderF70)
+			apitest.RefuseHeadWrites(t, database, 71)
+			var confirmations atomic.Int64
+			(*api.ServerCloseConfirmingForTest(served)) = func(context.Context, string) func() {
+				if confirmations.Add(1) == 1 {
+					pulls.Set(71, apitest.MergedPull(issue, 71, apitest.MergedOrderF71, apitest.MergedOrderM71, apitest.MergedOrderT2))
+					apitest.SeedExec(t, database, "storage takes pull request 71 again", `
+						create or replace function refuse_head_write() returns trigger language plpgsql as $$ begin return new; end $$
+					`)
+					apitest.SeedExec(t, database, "another request retracts the older pass", `
+						insert into check_result_retractions (result_id, reason, actor)
+						select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+						from check_results where issue_key = $1 order by created_at, id limit 1
+					`, issue)
+				}
+				return nil
+			}
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1")
+			if confirmations.Load() == 0 {
+				t.Fatal("premise: the close confirmed no read, so its credit never moved")
+			}
+			apitest.CloseCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestAStatusChangeWhoseEveryReadIsStaleAnswersItsNewestRefusal(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", closeRequestDiverged))
+	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Another write changes what refuses each read").Key
+	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary))
+	merged := apitest.CloseCheckStoredMerge(t, database, issue)
+	var confirmations atomic.Int64
+	(*api.ServerCloseConfirmingForTest(served)) = func(context.Context, string) func() {
+		if confirmations.Add(1) == 1 {
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", merged)
+		}
+		testserver.CloseCheckResult(t, handler, issue, "k2", "fail", merged)
+		return nil
+	}
+	answer := closeRequestClose(t, handler, issue, closeRequestPaths[1])
+	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k2 (no, fail)")
+	if body := answer.Body.String(); strings.Contains(body, "k1") {
+		t.Errorf("after %d stale reads the refusal still names k1, which passed since the first one: %s", confirmations.Load(), body)
 	}
 }

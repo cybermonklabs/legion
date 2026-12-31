@@ -215,11 +215,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			if err := docs.CheckTransactionSchema(ctx); err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
-			if run.change.DryRun {
-				core.ForgetCloseLookups(ctx)
-			} else {
-				core.ForgetFailedCloseLookups(ctx)
-			}
+			core.ForgetCloseLookups(ctx)
 			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, err
 		case err != nil && preparation.reading:
 			preparation.reading = false
@@ -239,7 +235,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
 			if preparation.checks[key].read != nil {
-				core.ForgetFailedCloseLookupsOf(ctx, key)
+				core.ForgetCloseLookupsOf(ctx, key)
 			}
 			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, (&apiissues.Server{Server: run.server.Server}).StepCloseAuthority(run.writer, key, run.change.DryRun), projection)
 			if err != nil {

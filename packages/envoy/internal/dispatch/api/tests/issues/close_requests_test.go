@@ -205,9 +205,9 @@ func TestARereadOfACloseComparesNoCommitsTheRequestCompared(t *testing.T) {
 	}
 }
 
-// A read a close request takes again asks GitHub for the pull requests of no commit the request
-// already asked about, even where storing that answer failed.
-func TestARereadOfACloseAsksForNoCommitsPullRequestsTheRequestAsked(t *testing.T) {
+// A close whose answer storage refuses asks GitHub for the pull requests of a commit once in each
+// of its attempts.
+func TestACloseAsksForACommitsPullRequestsOnceInEachAttempt(t *testing.T) {
 	t.Parallel()
 	const oldPass = "4f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
 	for _, path := range closeRequestPaths {
@@ -244,14 +244,14 @@ func TestARereadOfACloseAsksForNoCommitsPullRequestsTheRequestAsked(t *testing.T
 			if got := reads.Load(); got < 2 {
 				t.Fatalf("the close read %d times (answer %d %s), want a read again after a stale confirmation", got, answer.Code, answer.Body.String())
 			}
-			if got := fake.Asks(apitest.CloseCheckRepo) - before; got != 1 {
-				t.Errorf("the close asked GitHub for the pull requests of %s's commits %d times in one request, want once", apitest.CloseCheckRepo, got)
+			if got := int64(fake.Asks(apitest.CloseCheckRepo) - before); got != reads.Load() {
+				t.Errorf("the close asked GitHub for the pull requests of %s's commits %d times in %d reads, want once in each", apitest.CloseCheckRepo, got, reads.Load())
 			}
 		})
 	}
 }
 
-func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing.T) {
+func TestACloseComparesACommitWithABranchOnceInEachAttempt(t *testing.T) {
 	t.Parallel()
 	const (
 		merge      = "4a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
@@ -289,8 +289,8 @@ func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
-			if got := closeRequestGets(counter, compare) - before; got != 1 {
-				t.Errorf("the close compared %s with main %d times in one request, want once", descendant, got)
+			if got := int64(closeRequestGets(counter, compare) - before); got != reads.Load() {
+				t.Errorf("the close compared %s with main %d times in %d reads, want once in each", descendant, got, reads.Load())
 			}
 		})
 	}
@@ -678,15 +678,13 @@ func TestACloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
 					return http.StatusOK, "diverged"
 				}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
 					if r.PathValue("sha") == passed && fails("pull requests of a commit") {
-						w.WriteHeader(http.StatusBadGateway)
-						fmt.Fprint(w, `{"message":"bad gateway"}`)
+						fmt.Fprint(w, `[{`)
 						return
 					}
 					fmt.Fprint(w, `[]`)
 				}}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: func(w http.ResponseWriter, _ *http.Request) {
 					if fails("pull request") {
-						w.WriteHeader(http.StatusBadGateway)
-						fmt.Fprint(w, `{"message":"bad gateway"}`)
+						fmt.Fprint(w, `{`)
 						return
 					}
 					core.WriteJSON(w, http.StatusOK, apitest.AfterMergePull(issue, 12, head, "legion/"+strings.ToLower(issue), "main", merge, "2026-11-21T12:00:00Z"))

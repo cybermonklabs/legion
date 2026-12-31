@@ -1132,9 +1132,11 @@ The four share one module, which pins their dependency versions, and one image; 
   The second decision reaches no server, database or request, and a fact that its view should hold and lacks is a miss.
   From the live read it takes whether one commit holds another where storage has no answer, since that cannot change.
   What the checks of a close never read from the database comes from there too, such as the default branch and the listener's own CI records.
-  A refusal is also confirmed with the other answers that the request holds and storage lacks; of those, a pass rests only on the answer that GitHub knows no pull request at a result's commit.
+  A refusal is also confirmed with the other answers that the attempt holds and storage lacks.
+  Of those a pass rests on two: that GitHub knows no open or merged pull request at a result's commit beyond those that storage holds and, in the verified POST alone, that a commit is not on a branch.
+  The verified POST stores that a commit is on a branch and never that it is not, since every later read would take a stored no for five minutes; where the row gives an answer, the row counts.
   An issue takes no GitHub answer that was given for another member of its group.
-  Where a close starts again after a stale decision, a wait for a lock, a deadlock or a change of the board's order, it asks GitHub again for exact branches, check runs and each other answer that was not whole, with one exception.
+  Where a close starts again after a stale decision, a wait for a lock, a deadlock or a change of the board's order, it keeps only whether one commit holds another, and asks GitHub again for what else storage lacks.
   While this process holds a lookup of a commit's pull requests as failed, for at most five minutes from its start, no repeat asks for it.
   It takes a default branch as this process last read it, at most five minutes ago, and otherwise asks again.
   A state write does the same for an issue that it reads again because its Verification document changed.

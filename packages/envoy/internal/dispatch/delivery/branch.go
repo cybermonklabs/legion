@@ -171,13 +171,14 @@ func (c *Branches) ApplyCommitOnBranch(
 // StoreCommitOnBranch answers as ApplyCommitOnBranch does through carry, which keeps the
 // repository metadata it learns and records none of it, and stores the membership it took from
 // GitHub or from a merge in answers. Its observation says Stored only when that store succeeded.
+// With yesOnly it stores no answer that the branch does not hold the commit.
 func (c *Branches) StoreCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
-	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison, yesOnly bool,
 ) (answer BranchAnswer, asked *BranchComparison, observed BranchObservation) {
 	read := c.readCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
 	observed = read.observed
-	if read.asked || read.learned {
+	if (read.asked || read.learned) && (read.onBranch || !yesOnly) {
 		observed = storeBranchRead(ctx, pool, repoFull, sha, read, now)
 	}
 	return read.answer, read.compared, observed

@@ -692,11 +692,11 @@ func TestAStoredDecisionTakesWhatItsRequestLearnedAndMissesTheRest(t *testing.T)
 			func(f *core.ViewFactsForTest) string {
 				return f.OnBranch(ctx, apitest.CloseCheckRepo, branch, "expired").String()
 			}, delivery.BranchUnknown.String(), 1, 0},
-		{"an expired branch answer whose fill failed", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{FailedBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchUnknown}}),
+		{"an expired branch answer whose fill failed", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{UnstoredBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchUnknown}}),
 			func(f *core.ViewFactsForTest) string {
 				return f.OnBranch(ctx, apitest.CloseCheckRepo, branch, "expired").String()
 			}, delivery.BranchUnknown.String(), 0, 0},
-		{"a fresh branch answer beside a failed lookup", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{FailedBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "fresh"}: delivery.BranchUnknown}}),
+		{"a fresh branch answer beside a failed lookup", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{UnstoredBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "fresh"}: delivery.BranchUnknown}}),
 			func(f *core.ViewFactsForTest) string {
 				return f.OnBranch(ctx, apitest.CloseCheckRepo, branch, "fresh").String()
 			}, delivery.BranchDoesNotCarry.String(), 0, 0},

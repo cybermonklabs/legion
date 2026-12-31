@@ -198,16 +198,16 @@ func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *Clo
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
 type CloseRemoteFieldsForTest struct {
-	BranchRows     map[delivery.CloseBranchQuery]bool
-	FailedBranches map[[3]string]delivery.BranchAnswer
-	HoldRows       map[[3]string]delivery.HoldAnswer
-	Holds          map[[3]string]delivery.HoldAnswer
-	Observed       map[delivery.CloseBranchQuery]delivery.BranchAnswer
-	Predicates     map[[2]string]predicateAnswer
-	Records        map[ciRecordKey]ciRecordAnswer
-	Refreshed      map[mergeRow]bool
-	StorageOnly    bool
-	UnstoredMerges map[mergeRow]bool
+	BranchRows       map[delivery.CloseBranchQuery]bool
+	HoldRows         map[[3]string]delivery.HoldAnswer
+	Holds            map[[3]string]delivery.HoldAnswer
+	Observed         map[delivery.CloseBranchQuery]delivery.BranchAnswer
+	Predicates       map[[2]string]predicateAnswer
+	Records          map[ciRecordKey]ciRecordAnswer
+	Refreshed        map[mergeRow]bool
+	StorageOnly      bool
+	UnstoredBranches map[[3]string]delivery.BranchAnswer
+	UnstoredMerges   map[mergeRow]bool
 }
 
 type CloseRemoteForTest = closeRemote
@@ -543,7 +543,7 @@ func NewCloseMissesForTest(f CloseMissesFieldsForTest) *closeMisses {
 }
 
 func NewCloseRemoteForTest(f CloseRemoteFieldsForTest) *closeRemote {
-	return &closeRemote{branchRows: f.BranchRows, failedBranches: f.FailedBranches, holdRows: f.HoldRows, holds: f.Holds, observed: f.Observed, predicates: f.Predicates, records: f.Records, refreshed: f.Refreshed, storageOnly: f.StorageOnly, unstoredMerges: f.UnstoredMerges}
+	return &closeRemote{branchRows: f.BranchRows, holdRows: f.HoldRows, holds: f.Holds, observed: f.Observed, predicates: f.Predicates, records: f.Records, refreshed: f.Refreshed, storageOnly: f.StorageOnly, unstoredBranches: f.UnstoredBranches, unstoredMerges: f.UnstoredMerges}
 }
 
 func NewCloseRequestForTest(f CloseRequestFieldsForTest) *closeRequest {

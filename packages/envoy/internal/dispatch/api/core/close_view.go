@@ -123,34 +123,28 @@ func (st closeStatement) inputsOf(key string, verified bool) (closeCheckInputs, 
 }
 
 type closeRemote struct {
-	holds          map[[3]string]delivery.HoldAnswer
-	exact          map[[3]string]delivery.BranchAnswer
-	failedBranches map[[3]string]delivery.BranchAnswer
-	defaults       map[string]defaultBranchAnswer
-	predicates     map[[2]string]predicateAnswer
-	unstored       map[[2]string]bool
-	refreshed      map[mergeRow]bool
-	unstoredMerges map[mergeRow]bool
-	runs           map[ciHeadKey]ciListing
-	records        map[ciRecordKey]ciRecordAnswer
-	branchRows     map[delivery.CloseBranchQuery]bool
-	observed       map[delivery.CloseBranchQuery]delivery.BranchAnswer
-	holdRows       map[[3]string]delivery.HoldAnswer
-	storageOnly    bool
+	holds            map[[3]string]delivery.HoldAnswer
+	exact            map[[3]string]delivery.BranchAnswer
+	unstoredBranches map[[3]string]delivery.BranchAnswer
+	defaults         map[string]defaultBranchAnswer
+	predicates       map[[2]string]predicateAnswer
+	unstored         map[[2]string]bool
+	refreshed        map[mergeRow]bool
+	unstoredMerges   map[mergeRow]bool
+	runs             map[ciHeadKey]ciListing
+	records          map[ciRecordKey]ciRecordAnswer
+	branchRows       map[delivery.CloseBranchQuery]bool
+	observed         map[delivery.CloseBranchQuery]delivery.BranchAnswer
+	holdRows         map[[3]string]delivery.HoldAnswer
+	storageOnly      bool
 }
 
 func (read *CloseCheckRead) remote(ctx context.Context) *closeRemote {
 	live := read.run.live
 	request := live.requestOf(ctx)
-	failed := make(map[[3]string]delivery.BranchAnswer)
-	for key, answer := range read.copies.branches {
-		if answer == delivery.BranchUnknown || answer == delivery.BranchUnseen {
-			failed[key] = answer
-		}
-	}
 	settled, unstored := request.mergeOutcomes()
 	return &closeRemote{
-		holds: maps.Clone(read.copies.holds), exact: maps.Clone(read.copies.exact), failedBranches: failed,
+		holds: maps.Clone(read.copies.holds), exact: maps.Clone(read.copies.exact), unstoredBranches: maps.Clone(read.copies.branches),
 		defaults: maps.Clone(read.copies.defaults), predicates: maps.Clone(live.predicates), unstored: maps.Clone(live.unstored),
 		refreshed: settled, unstoredMerges: unstored, runs: maps.Clone(request.runs), records: maps.Clone(request.records),
 		branchRows: maps.Clone(live.branchRows), observed: maps.Clone(live.Observed), holdRows: maps.Clone(live.holdRows),
@@ -650,8 +644,8 @@ func (f *viewFacts) OnBranch(_ context.Context, repo, branch, sha string) delive
 			return answer
 		}
 	}
-	if failed, held := f.remote.failedBranches[[3]string{key.Repo, branch, sha}]; held {
-		return failed
+	if answer, held := f.remote.unstoredBranches[[3]string{key.Repo, branch, sha}]; held {
+		return answer
 	}
 	if _, observed := f.remote.observed[key]; observed && (f.remote.branchRows[key] || fact.OnBranch == nil) {
 		f.unstored.branches = append(f.unstored.branches, key)
