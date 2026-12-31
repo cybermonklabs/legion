@@ -1,4 +1,3 @@
-import { COPY_REF_SELECTOR } from "../features/refs/CopyRefButton";
 import type { KeyBinding, ShortcutEffect } from "../features/shell/keymap";
 import { loadWholePage } from "../lib/page-address";
 
@@ -15,6 +14,7 @@ export interface RowsBesidePane {
     readonly search: Act;
   };
   readonly backFromText: boolean;
+  readonly copyControl: string;
   readonly copyOpensRow: () => boolean;
   readonly focusInList: () => boolean;
   readonly focusedRow: () => HTMLElement | null;
@@ -97,7 +97,7 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
   const { acts, showsRow } = page;
   const acted = showsRow ? "selected" : "focused";
   const inHand = (selector: string) => page.hand()?.querySelector<HTMLElement>(selector) ?? null;
-  const copyOpens = () => page.copyOpensRow() && inHand(COPY_REF_SELECTOR) === null;
+  const copyOpens = () => page.copyOpensRow() && inHand(page.copyControl) === null;
   return {
     next: {
       effect: "moves the reader",
@@ -195,9 +195,9 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       label: `Copy the ${acted} row's reference`,
       run: (event) => {
         if (copyOpens()) page.openRow(event, "copy-ref");
-        else inHand(COPY_REF_SELECTOR)?.click();
+        else inHand(page.copyControl)?.click();
       },
-      when: () => inHand(COPY_REF_SELECTOR) !== null || page.copyOpensRow(),
+      when: () => inHand(page.copyControl) !== null || page.copyOpensRow(),
     },
     back: {
       effect: "moves the reader",

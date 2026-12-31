@@ -78,7 +78,7 @@ import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { CopyRefButton } from "../refs/CopyRefButton";
+import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
@@ -2963,6 +2963,7 @@ function InboxBody({
       },
     },
     backFromText: true,
+    copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => mode === "list" && handRow()?.kind === "ask",
     focusInList,
     focusedRow,

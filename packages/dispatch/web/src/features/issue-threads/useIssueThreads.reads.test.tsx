@@ -2765,13 +2765,26 @@ for (const press of [
   });
 }
 
-function KeyedThreads({ editLabels }: { readonly editLabels: () => void }): ReactNode {
+function KeyedThreads({
+  editLabels,
+  setPriority,
+}: {
+  readonly editLabels: () => void;
+  readonly setPriority: () => void;
+}): ReactNode {
   const { pathname } = useLocation();
   const route = parseIssuePath(pathname);
   useKeymapScope("issue");
   useKeymapScope("threads");
   useKeymap("issue", [
     { effect: "moves the reader", id: "labels", keys: "l", label: "Edit labels", run: editLabels },
+    {
+      effect: "moves nothing",
+      id: "priority",
+      keys: ["0", "1", "2", "3"],
+      label: "Set the priority",
+      run: setPriority,
+    },
   ]);
   return (
     <>
@@ -2835,6 +2848,7 @@ async function drawKeyedThreads(
     client.setQueryData(askThreadQuery(ask.id).queryKey, { ...ask.thread, ask });
   }
   const editLabels = jest.fn();
+  const setPriority = jest.fn();
   render(
     <MemoryRouter
       initialEntries={[
@@ -2844,7 +2858,7 @@ async function drawKeyedThreads(
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <PanelShown value={shown}>
-            <KeyedThreads editLabels={editLabels} />
+            <KeyedThreads editLabels={editLabels} setPriority={setPriority} />
           </PanelShown>
         </KeymapProvider>
       </QueryClientProvider>
@@ -2862,6 +2876,7 @@ async function drawKeyedThreads(
     restore: () => {
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
     },
+    setPriority,
     user: userEvent.setup(),
   };
 }
@@ -3084,6 +3099,92 @@ test.each([
     }
   }
 );
+
+test("a reply box that comes late leaves the caret of a reader who went to the search box and came back", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
+  try {
+    const row = await rowDrawn("reply:c-4");
+    act(() => row.focus());
+    await page.user.keyboard("r");
+    act(() => screen.getByRole("searchbox", { name: "Search threads" }).focus());
+    act(() => row.focus());
+    page.readThread("c-4");
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect(page.focused()).toBe("reply:c-4");
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test.each([
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+])(
+  "y on a question's row opens it and copies that question's address, $layout",
+  async ({ width }) => {
+    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 2)] });
+    try {
+      const row = await rowDrawn("ask-1");
+      act(() => row.focus());
+      await page.user.keyboard("y");
+      expect(page.opened()).toEqual(openThread("ask-1"));
+      await waitFor(async () => expect(await navigator.clipboard.readText()).toContain("ask-1"));
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each([
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+])(
+  "a digit on a question's row picks an answer and leaves the issue's priority alone, $layout",
+  async ({ width }) => {
+    const ask = othersAsk("ask-1", 6);
+    const options = [{ label: "Leave them out" }, { label: "Keep them" }];
+    const page = await drawKeyedThreads(width, {
+      asks: [{ ...ask, options, thread: { ...ask.thread, ask: { ...ask.thread.ask, options } } }],
+    });
+    try {
+      const row = await rowDrawn("ask-1");
+      act(() => row.focus());
+      await page.user.keyboard("7");
+      expect(page.opened(), "a digit past the last option").toEqual(openThread());
+      await page.user.keyboard("2");
+      expect(page.opened()).toEqual(openThread("ask-1"));
+      const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
+      await waitFor(() => expect(second().checked).toBe(true));
+      expect(page.setPriority).not.toHaveBeenCalled();
+      if (width < 1_000) return;
+      expect(page.focused()).toBe("ask-1");
+      await page.user.keyboard("1");
+      expect(second().checked).toBe(false);
+      expect(page.setPriority).not.toHaveBeenCalled();
+      act(() => screen.getByRole("button", { name: "New thread" }).focus());
+      await page.user.keyboard("1");
+      expect(page.setPriority).toHaveBeenCalledTimes(1);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("in the single-item layout, j from the Next button opens the next thread and leaves the focus on the button", async () => {
+  const page = await drawKeyedThreads(700, { record: "c-5" });
+  try {
+    const next = await screen.findByRole("button", { name: /^next/i });
+    act(() => next.focus());
+    await page.user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect(document.activeElement).toBe(next);
+  } finally {
+    page.restore();
+  }
+});
 
 test("once the open thread has left the list, j and k go on from the place where it stood", async () => {
   const page = await drawKeyedThreads(1_440);

@@ -29,6 +29,7 @@ import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { rowPaneKeys } from "../../components/row-pane-keys";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -43,7 +44,12 @@ import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { ROW_SELECTOR } from "../inbox/inbox-row";
 import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
-import { inOwnCard } from "../inbox/option-digits";
+import {
+  ASK_OPTION_KEYS,
+  type AskOptionDigit,
+  askOptionForKey,
+  inOwnCard,
+} from "../inbox/option-digits";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
@@ -67,6 +73,7 @@ import {
 } from "../inbox/useInboxLayout";
 import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
+import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
@@ -114,6 +121,8 @@ function useBox(): [
 const LIST_SCROLLER = "[data-issue-threads-scroller]";
 
 const LIST = "[data-issue-threads-list]";
+
+const PANE = "[data-issue-threads-pane]";
 
 const AWAY_PX = 48;
 
@@ -225,19 +234,16 @@ function useSingleView(
   >(undefined);
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
-  const landing = useRef<
-    | {
-        readonly from: Element | null;
-        readonly record: string;
-        readonly target: ReadingViewTarget;
-      }
-    | undefined
-  >(undefined);
+  const landing = useLeavingWatch<{
+    readonly record: string;
+    readonly target: ReadingViewTarget;
+    readonly waitsAt: (at: Node | null) => boolean;
+  }>();
   useLayoutEffect(() => {
     if (box === null) return;
     const was = left.current;
     left.current = record;
-    if (was !== record && landing.current?.record !== record) landing.current = undefined;
+    if (was !== record && landing.held()?.record !== record) landing.take();
     if (record === undefined) {
       placed.current = undefined;
       const back = listPlace.current;
@@ -276,21 +282,24 @@ function useSingleView(
       placed.current = record;
       box.scrollIntoView({ block: "start" });
     }
-  }, [box, phone, record, single]);
+  }, [box, landing, phone, record, single]);
   useLayoutEffect(() => {
-    const want = landing.current;
+    const want = landing.held();
     if (box === null || want === undefined) return;
     if (want.record !== record || !shown) return;
     const land = (): boolean => {
-      const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-      if (scroller === null) return false;
+      if (landing.held() !== want) return true;
+      const view = single ? box : box.querySelector<HTMLElement>(PANE);
+      const scroller = view?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+      if (view === null || scroller == null) return false;
       if (single && focusFell()) scroller.focus({ preventScroll: true });
-      const place = landingIn(box, want.record, want.target);
-      const waits =
-        document.activeElement === scroller || (!single && document.activeElement === want.from);
-      if (place === null && waits) return false;
-      landing.current = undefined;
-      if (!waits || place === null) return true;
+      if (!focusFell() && !want.waitsAt(document.activeElement)) {
+        landing.take();
+        return true;
+      }
+      const place = landingIn(view, want.record, want.target);
+      if (place === null) return false;
+      landing.take();
       if ("press" in place) place.press.click();
       else place.focus.focus({ preventScroll: true });
       return true;
@@ -301,10 +310,16 @@ function useSingleView(
     });
     observer.observe(box, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [box, record, shown, single]);
+  }, [box, landing, record, shown, single]);
   return {
     land: (threadId, target = READING_VIEW_SCROLLER) => {
-      landing.current = { from: document.activeElement, record: threadId, target };
+      const waitsAt = (at: Node | null) => {
+        if (!(at instanceof Element)) return false;
+        if (single && at.matches(PANE_SCROLLER_SELECTOR)) return true;
+        const row = closestMatching(at, ROW_SELECTOR);
+        return row !== null && row.getAttribute("data-inbox-row") === rowOfNow.current(threadId);
+      };
+      landing.start({ record: threadId, target, waitsAt }, waitsAt);
     },
     openedBy: (element) => {
       opener.current =
@@ -772,7 +787,7 @@ export default function ThreadsTab({
   const paneScroller = () => (reading ? inBox(PANE_SCROLLER_SELECTOR) : null);
   const openPane = () => {
     if (!reading) return null;
-    return columns ? inBox("[data-issue-threads-pane]") : box;
+    return columns ? inBox(PANE) : box;
   };
   const inOpenPane = () => openPane()?.contains(document.activeElement) === true;
   const focusRow = (id: string) => {
@@ -786,13 +801,11 @@ export default function ThreadsTab({
     return field?.checkVisibility?.() === false ? null : field;
   };
   const rowInFocus = () => entryOf.get(focusedRow()?.dataset.inboxRow ?? "")?.row;
-  const answerBox = () =>
+  const openCard = () =>
     reading && openedAsk !== undefined
-      ? inOwnCard(
-          openPane()?.querySelector(`[data-ask-card="${CSS.escape(openedAsk)}"]`) ?? null,
-          "[data-ask-answer]"
-        )
+      ? (openPane()?.querySelector(`[data-ask-card="${CSS.escape(openedAsk)}"]`) ?? null)
       : null;
+  const answerBox = () => inOwnCard(openCard(), "[data-ask-answer]");
   const keys = rowPaneKeys({
     acts: {
       back: {
@@ -839,6 +852,7 @@ export default function ThreadsTab({
       },
     },
     backFromText: true,
+    copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => !reading && rowInFocus()?.kind === "ask",
     focusInList,
     focusedRow,
@@ -931,11 +945,38 @@ export default function ThreadsTab({
         ? openPane()?.querySelector(ROW_SNOOZE_SELECTOR) != null && outsideAskCard()
         : snoozable(),
   };
+  const optionsToOpen = () => {
+    const row = keys.openRow.when?.() === true ? rowInFocus() : undefined;
+    return row?.kind === "ask" && row.ask.state === "open" && row.ask.kind !== "approval"
+      ? (row.ask.options?.length ?? 0)
+      : 0;
+  };
+  const option: KeyBinding = {
+    effect: "moves the reader",
+    id: "option",
+    keys: ASK_OPTION_KEYS,
+    label: `Pick an option of the ${reading ? "open" : "focused"} question`,
+    suppressRepeat: true,
+    run: (event) => {
+      const offered = optionsToOpen();
+      if (offered === 0) {
+        askOptionForKey(openCard(), event.key)?.click();
+        return;
+      }
+      const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
+      if (
+        threadId === undefined ||
+        ASK_OPTION_KEYS.indexOf(event.key as AskOptionDigit) > offered
+      ) {
+        return;
+      }
+      open(threadId, columns, { key: event.key, kind: "option" });
+    },
+    when: () =>
+      focusInList() && (optionsToOpen() > 0 || inOwnCard(openCard(), "[data-ask-option]") !== null),
+  };
   useAskCardKeys(
-    () =>
-      tabShown && reading && openedAsk !== undefined && (focusInList() || focusFell())
-        ? (openPane()?.querySelector(`[data-ask-card="${CSS.escape(openedAsk)}"]`) ?? null)
-        : null,
+    () => (tabShown && (focusInList() || focusFell()) ? openCard() : null),
     [],
     "threads"
   );
@@ -948,6 +989,7 @@ export default function ThreadsTab({
           keys.arrows,
           ...keys.scroll,
           keys.openRow,
+          option,
           answer,
           keys.reply,
           keys.open,
