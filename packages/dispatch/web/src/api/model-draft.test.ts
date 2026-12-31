@@ -1,8 +1,9 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { act, renderHook, waitFor } from "@testing-library/react";
 
+import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { api } from "./client";
+import { ApiError, api, NetworkError } from "./client";
 import { streamDraft, useModelDraft } from "./model-draft";
 
 interface Draft {
@@ -235,4 +236,91 @@ test("the second run keeps its own reader while the first run's read is still ou
   } finally {
     first.unmount();
   }
+});
+
+const rewritesPath = "/api/v2/asks/a/rewrites/stream";
+
+test("a stream that breaks while the run goes on is opened again and shows the run's draft until its end", async () => {
+  holdReads();
+  const told = mock(async () => undefined);
+  await onFakeClock(async () => {
+    const hook = renderHook(() => useModelDraft<Draft>(rewritesPath, told, undefined, told));
+    try {
+      await waitFor(() => expect(reads).toHaveLength(1));
+      act(() => reads[0]?.give(draftFrame("Ship")));
+      await waitFor(() => expect(hook.result.current).toEqual({ body: "Ship" }));
+      act(() => reads[0]?.close());
+      await waitFor(() => expect(told).toHaveBeenCalledTimes(1));
+      expect(hook.result.current).toBeUndefined();
+      expect(reads).toHaveLength(1);
+
+      await tick(5_000);
+      expect(reads.map((read) => read.path)).toEqual([rewritesPath, rewritesPath]);
+      act(() => reads[1]?.give(draftFrame("Ship it?")));
+      await waitFor(() => expect(hook.result.current).toEqual({ body: "Ship it?" }));
+      act(() => reads[1]?.give("event: end\ndata: {}\n\n"));
+      await waitFor(() => expect(told).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(hook.result.current).toBeUndefined());
+
+      await tick(60_000);
+      expect(reads).toHaveLength(2);
+      expect(told).toHaveBeenCalledTimes(2);
+    } finally {
+      hook.unmount();
+    }
+  });
+});
+
+const refusals: readonly (readonly [string, Error])[] = [
+  ["a route that is gone", new ApiError(410, { code: "GONE", error: "Reload the page." })],
+  ["a route that is not there", new ApiError(404, { code: "NOT_FOUND", error: "not found" })],
+  ["no connection", new NetworkError(rewritesPath, new TypeError("Failed to fetch"))],
+];
+
+for (const [refusal, error] of refusals) {
+  test(`a stream that breaks and then meets ${refusal} tells the caller at least every five seconds, until no reader is left`, async () => {
+    holdReads();
+    const told = mock(async () => undefined);
+    await onFakeClock(async () => {
+      const hook = renderHook(({ path }) => useModelDraft<Draft>(path, told, undefined, told), {
+        initialProps: { path: rewritesPath as string | null },
+      });
+      try {
+        await waitFor(() => expect(reads).toHaveLength(1));
+        readStream.mockRejectedValue(error);
+        act(() => reads[0]?.close());
+        await waitFor(() => expect(told).toHaveBeenCalledTimes(1));
+        for (let waited = 0; waited < 20_000; waited += 5_000) {
+          const before = told.mock.calls.length;
+          await tick(5_000);
+          expect(told.mock.calls.length).toBeGreaterThan(before);
+        }
+
+        hook.rerender({ path: null });
+        const [asked, tellings] = [readStream.mock.calls.length, told.mock.calls.length];
+        await tick(60_000);
+        expect(readStream).toHaveBeenCalledTimes(asked);
+        expect(told).toHaveBeenCalledTimes(tellings);
+      } finally {
+        hook.unmount();
+      }
+    });
+  });
+}
+
+test("a reader that leaves while the caller's read after a break is out opens no stream again", async () => {
+  holdReads();
+  const landing = Promise.withResolvers<void>();
+  const told = mock(() => landing.promise);
+  await onFakeClock(async () => {
+    const hook = renderHook(() => useModelDraft<Draft>(rewritesPath, told, undefined, told));
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => reads[0]?.close());
+    await waitFor(() => expect(told).toHaveBeenCalledTimes(1));
+    hook.unmount();
+    landing.resolve();
+    await tick(60_000);
+    expect(reads).toHaveLength(1);
+    expect(told).toHaveBeenCalledTimes(1);
+  });
 });

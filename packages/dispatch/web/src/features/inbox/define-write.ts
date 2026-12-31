@@ -9,7 +9,7 @@ import {
   RequestTimeoutError,
   type WriteBounds,
 } from "../../api/client";
-import { streamDraft } from "../../api/model-draft";
+import { pauseUntilAbort, streamDraft } from "../../api/model-draft";
 import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { defineWriteKind, signedInLogin, type Writes, writesOf } from "../writes/write-store";
@@ -85,17 +85,6 @@ export function useRunningDefineDraft(run: RunningDefine | undefined) {
   return useSyncExternalStore(drafts.subscribe, drafts.current, drafts.current);
 }
 
-async function pauseDefine(signal: AbortSignal, ms: number): Promise<void> {
-  if (signal.aborted) return;
-  const next = Promise.withResolvers<void>();
-  const wake = () => next.resolve();
-  const timer = setTimeout(wake, ms);
-  signal.addEventListener("abort", wake, { once: true });
-  await next.promise;
-  signal.removeEventListener("abort", wake);
-  clearTimeout(timer);
-}
-
 async function waitForDefinition(
   pending: Definition,
   drafts: WritableDefineDrafts,
@@ -142,7 +131,7 @@ async function waitForDefinition(
       if (outcome === "end") return;
       // The next connection does not send an initial null for a fresh attempt.
       if (!signal.aborted && drafts.current() !== undefined) drafts.show(null);
-      await pauseDefine(signal, backoff);
+      await pauseUntilAbort(signal, backoff);
       backoff = Math.min(backoff * 2, 5_000);
     }
   };
@@ -178,7 +167,7 @@ async function waitForDefinition(
         delay = backoff;
         backoff = Math.min(backoff * 2, 5_000);
       }
-      await pauseDefine(signal, Math.min(delay, Math.max(0, deadline - Date.now())));
+      await pauseUntilAbort(signal, Math.min(delay, Math.max(0, deadline - Date.now())));
     }
   } catch (error) {
     controller.signal.throwIfAborted();
