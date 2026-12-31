@@ -539,7 +539,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				Scan(&requester, &named, &operation); err != nil {
 				t.Fatalf("premise: the approved handover's first attempt recorded no own write at 3: %v", err)
 			}
-			if requester != string(record.RequesterPerson) || named != person || operation != fmt.Sprintf("legion:outbox:%d:3", row.ID) {
+			if requester != string(record.RequesterPerson) || named != person || operation != fmt.Sprintf("legion:outbox:%d", row.ID) {
 				t.Fatalf("premise: the approved handover's own write names requester %q, person %q and operation %q, want the person %s and the row's key",
 					requester, named, operation, person)
 			}
@@ -612,8 +612,8 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 // An edit can move the root past the outbox's reading before its keyed write of an approved handover
 // reaches Dispatch. Dispatch refuses that write as changed and keeps the refusal under the write's
 // key. The retry reads the root still parked with the approval standing, and sends the write at the
-// new reading under a key of its own, so Dispatch runs it rather than answering that the key was
-// used for another request.
+// new reading under a key that names that reading, so Dispatch runs it rather than answering that
+// the key was used for another request.
 func TestOutboxWritesAnApprovedHandoverUnderANewKeyAfterAnEditChangedTheIssue(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -632,11 +632,79 @@ func TestOutboxWritesAnApprovedHandoverUnderANewKeyAfterAnEditChangedTheIssue(t 
 	if !slices.Equal(client.statuses, []string{"todo"}) || client.issue.Status != "todo" {
 		t.Fatalf("status writes = %v with Dispatch at %s, want the approved todo written past the edit", client.statuses, client.issue.Status)
 	}
-	if want := []string{fmt.Sprintf("legion:outbox:%d:3 at 3", row.ID), fmt.Sprintf("legion:outbox:%d:4 at 4", row.ID)}; !slices.Equal(client.sends, want) {
-		t.Fatalf("the writes sent %v, want %v: a key of its own for the new reading", client.sends, want)
+	if want := []string{fmt.Sprintf("legion:outbox:%d at 3", row.ID), fmt.Sprintf("legion:outbox:%d:4 at 4", row.ID)}; !slices.Equal(client.sends, want) {
+		t.Fatalf("the writes sent %v, want %v: the row's key at its first reading, and a key of its own for the new reading", client.sends, want)
 	}
 	if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{4: 5}) {
 		t.Fatalf("the own writes of %s read and landed at %v, want the refused one dropped and the second read at 4 and landed at 5", key, landed)
+	}
+}
+
+// The release before this one finds a row's own-write records by the row's key alone and replays the
+// key a record names. A row's keyed write at its first reading goes out under that key, so after a
+// rollback that follows a lost reply, the release before finds the record and Dispatch answers its
+// replay with the write it took. Only a write at a later reading, after an edit, names that reading
+// in its key.
+func TestOutboxSendsAKeyedWriteAtTheRowsFirstReadingUnderTheKeyTheReleaseBeforeReplays(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	lost := errors.New("the reply to the status write was lost")
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	client := &keyedReplayDispatch{approvalStatusDispatch: approvalBoard(key, spec, spec, person, false), answers: map[string]dispatch.Issue{}, lose: lost}
+	write := record.PersonHandoverStatusWrite("todo", "backlog")
+	write.ApprovalSeq = 3
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(ctx, row); !errors.Is(err, lost) {
+		t.Fatalf("the first attempt returned %v, want the lost reply", err)
+	}
+	rowKey := fmt.Sprintf("legion:outbox:%d", row.ID)
+	var found []record.OwnWriteAsker
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		earlier, err := records.OwnWriteAskersBelow(ctx, tx, key, client.issue.LastSeq)
+		found = slices.DeleteFunc(earlier, func(asker record.OwnWriteAsker) bool { return asker.Operation != rowKey || asker.Status != "todo" })
+		return err
+	}); err != nil {
+		t.Fatalf("read the own writes of %s below sequence %d: %v", key, client.issue.LastSeq, err)
+	}
+	if len(found) != 1 || found[0].ReadingSeq != 3 || found[0].LandedSeq != 0 {
+		t.Fatalf("the release before finds the own writes %+v of %s under the row's key %s, want the one unlanded at 3", found, key, rowKey)
+	}
+	answer, err := client.SetStatusAtKeyed(ctx, dispatch.Issue{Key: key, LastSeq: found[0].ReadingSeq}, found[0].Status, found[0].Operation)
+	if err != nil || answer.LastSeq != 4 {
+		t.Fatalf("the release before's replay of %s at 3 answered %+v, %v; want Dispatch's stored answer at sequence 4", found[0].Operation, answer, err)
+	}
+}
+
+// The release before this one records an unkeyed status write under the row's key alone. After an
+// upgrade, a retry at the reading such a record holds is the same write: it goes out once more, and
+// no fence comment calls it another write.
+func TestOutboxRetakesAnUnkeyedWriteTheReleaseBeforeRecordedAtItsReading(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := records.RecordOwnWriteAsker(ctx, tx, record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 2, Status: "todo",
+			Operation: fmt.Sprintf("legion:outbox:%d", row.ID)})
+		return err
+	}); err != nil {
+		t.Fatalf("record the release before's own write of LEGION-208 at 2: %v", err)
+	}
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2}}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(client.messages) != 0 {
+		t.Fatalf("the retry posted %q, want no fence: the release before's record at its reading is the same write", client.messages)
+	}
+	if !slices.Equal(client.statuses, []string{"todo"}) {
+		t.Fatalf("status writes = %v, want one todo", client.statuses)
 	}
 }
 

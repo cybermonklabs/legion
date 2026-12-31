@@ -139,7 +139,7 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 				t.Fatalf("writes after %s = %v, want %v", tc.name, approvals.statuses, wantWrites)
 			}
 			if tc.clears {
-				if wantKey := fmt.Sprintf("legion:outbox:%d:%d", row.ID, approvals.issue.LastSeq-1); approvals.writeKey != wantKey {
+				if wantKey := fmt.Sprintf("legion:outbox:%d", row.ID); approvals.writeKey != wantKey {
 					t.Fatalf("the approval's write used key %q, want %q", approvals.writeKey, wantKey)
 				}
 			}
