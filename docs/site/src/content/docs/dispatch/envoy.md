@@ -66,7 +66,7 @@ notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
 notifications.github.<owner>.<repo>.readiness                an event that can change whether a pull request is ready
-notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
+notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its whole github_body
 ```
 
 With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
@@ -87,8 +87,11 @@ itself, `….stream.*.merge_conflict` and
 decoding it, so a copy changes no merge window.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
-`github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
-It keeps push commit entries intact because Dispatch reads them as raw JSON.
+`github_body`. On the delivery's own envelopes (its `pr`, `review`, `mention` and `push` topics)
+the body keeps only the fields their readers take: those Dispatch's merge window decodes, the
+action, and the fields used to check the delivery's identity. Of a push's commits it keeps each
+commit's `added`, `removed` and `modified` lists. It leaves out a pull request's and a review's
+`html_url` and a push's `compare`, so a reader that needs more reads the body copy below.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
 envelope, with GitHub's ruleset body whole as `github_body`. Other events do not carry these
@@ -96,18 +99,28 @@ fields. The capped `payload` is unchanged.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
-when GitHub sent the delivery again, and the same `github_body` or `github_body_omitted`. A ruleset's
-readiness envelope gets no copy. A reader that needs the whole body reads that subject. Where the
-delivery's envelope did not fit within the hub's max payload less 8 KiB and went as the
-`github_body_omitted` marker, its copy is that marker, and the listener logs `github body copy
-omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes` and the reason
-when it stores the copy. A copy write that fails for any other cause than its size fails the
-delivery (HTTP 503), so a redelivery can store the copy. A retry's copy that no longer fits the
-hub (its limit fell since the attempt that stored the delivery) is left out, and the delivery
-still goes. After the delivery's required work, the merge-state record included, and only with
-the time that work left, the listener then logs `github body copy omitted` (`copy=left_out`)
-once, unless the stream already holds the copy from the attempt that stored the delivery, in
-which case it sends nothing.
+when GitHub sent the delivery again, and the whole projection as `github_body`. The whole
+projection keeps every field the event's decoder reads, push commit entries intact, and the fields
+ctx-memory reads: the repository's and the installation's `id`, a pull request's `id`, `url`,
+author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A ruleset's
+readiness envelope gets no copy. A reader that needs the whole body reads that subject. The copy
+is the whole projection, or the `github_body_omitted` marker where the copy does not fit within the
+hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's own envelope went
+as the marker. The omission is shared across a delivery's own envelopes: once one goes as the
+marker, each one after it takes the same marker, even where its own cut would fit (a mentioning
+review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the ones before
+it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`) with the
+delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy. A copy
+write that fails for any other cause than its size fails the delivery (HTTP 503), so a redelivery
+can store the copy. An attempt whose copy the hub refuses
+even as the marker (its limit fell since the delivery's own envelope was stored) adds no copy, and
+the delivery still goes; a copy an earlier attempt stored stays. After the delivery's required
+work, the merge-state record included, and only with the time that work left, the listener then
+logs `github body copy omitted` (`copy=left_out`) once, unless a bounded lookup finds a copy the
+stream already holds. That lookup reads the body subject only over the time of the attempt that
+stored the delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a
+copy stored outside that window, a lookup that fails and one with no time left read as no copy, and
+the line is logged.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

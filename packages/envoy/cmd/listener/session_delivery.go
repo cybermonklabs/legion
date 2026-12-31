@@ -191,6 +191,12 @@ func (d *listenerDeps) admitHeld(r *http.Request, sessionID string) (ended func(
 	}
 }
 
+func (d *listenerDeps) withdrawHeld(r *http.Request, sessionID string) {
+	if _, held := heldProjects(r); held && d.consumers != nil {
+		d.consumers.admissions.withdrawUnstored(sessionID)
+	}
+}
+
 func (d *listenerDeps) admitStored(r *http.Request, sessionID string) {
 	if projects, revision, stored := d.storedAsHeld(r, sessionID); stored {
 		d.consumers.admissions.admitAt(sessionID, projects, revision)
