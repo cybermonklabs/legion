@@ -35,29 +35,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const idleBoundSetting = "idle_in_transaction_session_timeout"
-
-const shortIdleBound = 500 * time.Millisecond
-
 const titleOfIssue = "select title from issues where key = $1"
-
-func withShortIdleBound(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
-	t.Helper()
-	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		if tracer != nil {
-			config.ConnConfig.Tracer = tracer
-		}
-		if _, bounded := config.ConnConfig.RuntimeParams[idleBoundSetting]; bounded {
-			config.ConnConfig.RuntimeParams[idleBoundSetting] = strconv.FormatInt(shortIdleBound.Milliseconds(), 10)
-		}
-	})
-}
 
 func TestAWriteGoesOnOnceTheIdleHolderOfItsLockIsEnded(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "IDLE", "An issue whose lock an idle session holds")
-	hold := lockstep.HoldOwner(t, withShortIdleBound(t, database, nil), &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
+	hold := lockstep.HoldOwner(t, apitest.WithShortIdleBound(t, database, nil), &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Goes on."}, "alice")
@@ -96,7 +80,7 @@ func answerOfAnEndedSession(t *testing.T, terminate, atCommit bool) string {
 	const key = "ended-session"
 	plain := storetest.Open(t)
 	gate := storetest.NewStatementGate()
-	database := withShortIdleBound(t, plain, gate)
+	database := apitest.WithShortIdleBound(t, plain, gate)
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
 	issue := testserver.CreateTestIssue(t, handler, "IDLE", "An issue whose writer stalls")
 	send := func() *httptest.ResponseRecorder {
@@ -162,7 +146,7 @@ func stalledStore(t *testing.T, plain *store.Store, sql string) (stalled *store.
 	gate := storetest.NewStatementGate()
 	stalled = storetest.Reopened(t, plain, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = gate
-		config.ConnConfig.RuntimeParams[idleBoundSetting] = "2000"
+		config.ConnConfig.RuntimeParams[apitest.IdleBoundSetting] = "2000"
 	})
 	var ended atomic.Bool
 	holds := func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, sql) }
@@ -410,7 +394,7 @@ func requireUsualIdleBound(t *testing.T, database *store.Store) {
 	})
 	for _, conn := range conns {
 		var bound string
-		err := conn.QueryRow(context.Background(), `select current_setting('`+idleBoundSetting+`')`).Scan(&bound)
+		err := conn.QueryRow(context.Background(), `select current_setting('`+apitest.IdleBoundSetting+`')`).Scan(&bound)
 		conn.Release()
 		if err != nil || bound != "500ms" {
 			t.Errorf("a pooled connection's idle bound after the write = %q (%v), want the 500ms it began with", bound, err)
@@ -435,21 +419,21 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 			return versioned.HoldFoldsForTest()
 		}},
 		{"previous writer", true, http.StatusOK, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
-			documents.SetWriterWaitForTest(time.Minute, shortIdleBound/3)
+			documents.SetWriterWaitForTest(time.Minute, apitest.ShortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
 		{"previous writer past the wait's limit", true, http.StatusServiceUnavailable, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
-			documents.SetWriterWaitForTest(4*shortIdleBound, shortIdleBound/3)
+			documents.SetWriterWaitForTest(4*apitest.ShortIdleBound, apitest.ShortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
 		{"previous comment past that limit", false, http.StatusCreated, 1, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
-			documents.SetWriterWaitForTest(shortIdleBound, shortIdleBound/3)
+			documents.SetWriterWaitForTest(apitest.ShortIdleBound, apitest.ShortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
 	} {
 		t.Run(wait.name, func(t *testing.T) {
 			t.Parallel()
-			database := withShortIdleBound(t, storetest.Open(t), nil)
+			database := apitest.WithShortIdleBound(t, storetest.Open(t), nil)
 			versioned := docs.NewPgVersioned(database)
 			handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, DocsTestOptions: apitest.DocsTestOptions{DocumentTestHooks: true,
 				Persistence: func(*store.Store) docs.VersionedStore { return versioned }}})
@@ -471,7 +455,7 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- send() }()
-			testwait.Quiet(t, "the write's answer", answered, 2*shortIdleBound, "the wait is what the write's transaction sits idle for")
+			testwait.Quiet(t, "the write's answer", answered, 2*apitest.ShortIdleBound, "the wait is what the write's transaction sits idle for")
 			if inMemory := database.Pool.WritersInMemoryForTest(); inMemory != wait.inMemory {
 				t.Errorf("%d writes wait without a connection, want %d", inMemory, wait.inMemory)
 			}
@@ -531,7 +515,7 @@ func holdPreviousWriter(t *testing.T, documents *docs.Service, artifactID string
 func TestAnApprovedRowOutwaitsItsWrite(t *testing.T) {
 	t.Parallel()
 	plain := storetest.Open(t)
-	database := withShortIdleBound(t, plain, nil)
+	database := apitest.WithShortIdleBound(t, plain, nil)
 	w := testserver.NewCookieCommandWitness(t, database, false)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 	const revised = "Approved ferry timetable"
@@ -551,11 +535,11 @@ func TestAnApprovedRowOutwaitsItsWrite(t *testing.T) {
 			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 		called <- outcome{answer, err}
 	}()
-	testwait.Quiet(t, "the call's answer", called, 3*shortIdleBound, "the wait is the row's write that the run's guard sits idle for")
+	testwait.Quiet(t, "the call's answer", called, 3*apitest.ShortIdleBound, "the wait is the row's write that the run's guard sits idle for")
 	hold.Release()
 	got := testwait.Receive(t, "the call to answer once its write commits", called)
 	if got.err != nil || got.answer.Status != http.StatusOK || got.answer.Cut {
-		t.Fatalf("the call whose write took %s = %d %s, %v; want the row's stored 200", 3*shortIdleBound, got.answer.Status, got.answer.Body, got.err)
+		t.Fatalf("the call whose write took %s = %d %s, %v; want the row's stored 200", 3*apitest.ShortIdleBound, got.answer.Status, got.answer.Body, got.err)
 	}
 	apitest.E4IssueTitle(t, w.Alice, issue, "", revised)
 	requireUsualIdleBound(t, database)
@@ -573,10 +557,10 @@ func (s slowPreviews) PreviewSuggestion(ctx context.Context, artifactID, quote, 
 
 func TestAPlanAndItsReviewOutwaitTheDocumentTheyPreview(t *testing.T) {
 	t.Parallel()
-	database := withShortIdleBound(t, storetest.Open(t), nil)
+	database := apitest.WithShortIdleBound(t, storetest.Open(t), nil)
 	w := testserver.NewCookieCommandWitness(t, database, false)
 	api.ServerDepsForTest(w.Server).Docs = slowPreviews{api.ServerDepsForTest(w.Server).Docs, func() {
-		testwait.Span(t, 3*shortIdleBound, "the plan's transaction sits idle while its document is read")
+		testwait.Span(t, 3*apitest.ShortIdleBound, "the plan's transaction sits idle while its document is read")
 	}}
 	document := testserver.SeedCommandDocument(t, w)
 	path, _ := w.Propose(t, "Suggest the new opening time", document.SuggestChange(t))

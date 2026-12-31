@@ -3,9 +3,11 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -199,6 +201,21 @@ func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
+func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
+	t.Helper()
+	base := hiddenRowsBaseFilled(t)
+	return storetest.Filled{
+		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
+		From: &base,
+		Fill: func(_ context.Context, database *store.Store) error {
+			apitest.SeedExec(t, database, "the meaning vector fill done",
+				`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			graphs(t, database)
+			return nil
+		},
+	}
+}
+
 func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
 	t.Helper()
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
@@ -303,6 +320,14 @@ type hiddenRowsAdded struct {
 	tidewaterOnly                                              []string
 }
 
+type hiddenRowsMeaningMode int
+
+const (
+	hiddenRowsArmsOff hiddenRowsMeaningMode = iota
+	hiddenRowsExactSlices
+	hiddenRowsWholeGraphs
+)
+
 type hiddenTwinWorld struct {
 	side     string
 	handler  http.Handler
@@ -314,21 +339,47 @@ type hiddenTwinWorld struct {
 	hidden   map[string]map[string]bool
 	labels   map[string]string
 	cut      asof.Cut
+	meaning  hiddenRowsMeaningMode
+	itemsMu  sync.Mutex
+	walked   map[string]bool
+	read     map[string]bool
 }
 
-func newHiddenTwinWorld(t *testing.T, side string) *hiddenTwinWorld {
+func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode) *hiddenTwinWorld {
 	t.Helper()
-	return newHiddenTwinWorldOn(t, side, storetest.OpenFilled(t, hiddenRowsBaseFilled(t)))
+	filled := hiddenRowsBaseFilled(t)
+	if meaning != hiddenRowsArmsOff {
+		filled = hiddenRowsVectorBaseFilled(t)
+	}
+	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled))
 }
 
-func newHiddenTwinWorldOn(t *testing.T, side string, database *store.Store) *hiddenTwinWorld {
+func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store) *hiddenTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	handler, _, deps, served := testserver.NewRegisteredTestServer(t, hiddenRowsServerOptions(t, database))
+	options := hiddenRowsServerOptions(t, database)
+	if meaning != hiddenRowsArmsOff {
+		options.MeaningVectorArms = true
+		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
+	}
+	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &hiddenTwinWorld{
 		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
-		labels: map[string]string{},
+		labels: map[string]string{}, meaning: meaning, walked: map[string]bool{}, read: map[string]bool{},
+	}
+	if meaning != hiddenRowsArmsOff {
+		core.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
+		indexes, err := store.ReadMeaningVectorIndexes(t.Context(), database.Pool, nil)
+		if err != nil || len(indexes) == 0 {
+			t.Fatalf("%s: read the prewarmed graphs: %v (found %d)", side, err, len(indexes))
+		}
+		for _, index := range indexes {
+			if !index.Resident {
+				t.Fatalf("%s: the %s graph of %s is not resident after the prewarm", side, index.Kind, index.Project)
+			}
+		}
+		served.BeforeMeaningItem = w.sawItem
 	}
 	b := w.base
 	for item, label := range map[string]string{
@@ -389,6 +440,107 @@ func (w *hiddenTwinWorld) settle(t *testing.T) {
 	testserver.AwaitBackgroundWrites(t, w.served)
 	testserver.WindowOwedOwners(t, w.deps)
 	apitest.ProcessAllPending(t, w.database, hiddenRowsEmbedder{})
+}
+
+func hiddenRowsMeaningBounds(t *testing.T, worlds ...*hiddenTwinWorld) {
+	t.Helper()
+	bound := apitest.SharedWaitBound(t)
+	for _, w := range worlds {
+		if w.meaning == hiddenRowsArmsOff {
+			continue
+		}
+		(*api.ServerSearchBoundForTest(w.served)) = bound
+		w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+			(*core.MeaningFilteredBudgetAllowanceForTest(&budget)) = bound
+			return budget
+		}
+	}
+}
+
+func (w *hiddenTwinWorld) sawItem(_ context.Context, item core.MeaningItemSeenForTest) []string {
+	w.itemsMu.Lock()
+	defer w.itemsMu.Unlock()
+	if core.MeaningItemSeenKindForTest(&item) == core.MeaningWalkItemForTest {
+		w.walked[core.MeaningItemSeenGraphForTest(&item)] = true
+	}
+	for _, project := range core.MeaningItemSeenProjectsForTest(&item) {
+		w.read[core.MeaningItemSeenGraphForTest(&item)+" of "+project] = true
+	}
+	return nil
+}
+
+func (w *hiddenTwinWorld) takeRead() map[string]bool {
+	w.itemsMu.Lock()
+	defer w.itemsMu.Unlock()
+	read := w.read
+	w.read = map[string]bool{}
+	return read
+}
+
+func (w *hiddenTwinWorld) requireRead(t *testing.T, what string, want ...string) map[string]bool {
+	t.Helper()
+	if w.meaning == hiddenRowsArmsOff {
+		return nil
+	}
+	read := w.takeRead()
+	for _, slice := range want {
+		if !read[slice] {
+			t.Errorf("%s: %s read by the vector arms the slices %v, want %s among them", w.side, what, slices.Sorted(maps.Keys(read)), slice)
+		}
+	}
+	return read
+}
+
+func (w *hiddenTwinWorld) requireWholeGraphsWalked(t *testing.T) {
+	t.Helper()
+	if w.meaning != hiddenRowsWholeGraphs {
+		return
+	}
+	w.itemsMu.Lock()
+	defer w.itemsMu.Unlock()
+	for _, kind := range store.MeaningGraphKinds {
+		if !w.walked[kind.Key] {
+			t.Errorf("%s: no compared reader walked the %s graph", w.side, kind.Key)
+		}
+	}
+}
+
+func (w *hiddenTwinWorld) requireAddedVectors(t *testing.T, changed bool) {
+	t.Helper()
+	a := w.added
+	markers := map[string]string{}
+	if changed {
+		for _, item := range []string{a.issue, a.document, a.comment, a.openAsk, a.message} {
+			markers[item] = hiddenRowsRevised
+		}
+		for _, item := range a.tidewaterOnly {
+			markers[item] = hiddenRowsRespelled
+		}
+	}
+	windows := map[string]struct{ kind, owner string }{
+		"issue": {"issue", ""}, "document": {"document_block", ""}, "comment": {"comment_block", "comment/"},
+		"ask": {"ask_part", "ask/"}, "message": {"message_block", "message/"},
+	}
+	for _, item := range append([]string{a.issue, a.issueSpec, a.document, a.comment, a.ask, a.openAsk, a.message}, a.tidewaterOnly...) {
+		kind, id, _ := strings.Cut(item, " ")
+		window, marker := windows[kind], cmp.Or(markers[item], hiddenRowsMarker)
+		var held, copied int
+		var marked bool
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			select count(*),
+			       count(*) filter (where e.embedded_hash = e.content_hash and v.model = e.model and v.embedding = e.embedding::halfvec(1536)),
+			       coalesce(bool_or(strpos(lower(e.text_snapshot), $3) > 0), false)
+			  from embeddings e
+			  left join meaning_vectors v on v.project_key = 'PRIV' and v.kind = e.kind and v.id = e.id
+			 where e.kind = $1 and split_part(e.id, '#', 1) = $2 and e.text_snapshot ~ '[^[:space:]]'`,
+			window.kind, window.owner+id, marker).Scan(&held, &copied, &marked); err != nil {
+			t.Fatalf("%s: read the vectors of %s: %v", w.side, w.label(item), err)
+		}
+		if held == 0 || copied != held || !marked {
+			t.Fatalf("%s: meaning_vectors holds the present vector of %d of the %d windows of %s, one of them holding %q: %t; want each window's, one holding it",
+				w.side, copied, held, w.label(item), marker, marked)
+		}
+	}
 }
 
 func (w *hiddenTwinWorld) documents() *docs.Service { return w.deps.Docs.(*docs.Service) }
@@ -570,8 +722,15 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 		ranked[index] = fmt.Sprintf("%s %.9f", item, result.Rank)
 	}
 	counts := fmt.Sprintf("total=%d total_capped=%t reachable=%d degraded=%q", total, capped, reachable, degraded)
-	if shape != hiddenRowsKeywords && degraded != "" {
-		t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
+	if shape != hiddenRowsKeywords {
+		if degraded != "" {
+			t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
+		}
+		if w.meaning != hiddenRowsArmsOff {
+			if ran := oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape; !strings.HasSuffix(ran, core.SearchShapeVectorsForTest) {
+				t.Errorf("%s ran the shape %q, want one ending in %s: its vector arms did not run", what, ran, core.SearchShapeVectorsForTest)
+			}
+		}
 	}
 	switch shape {
 	case hiddenRowsMeaningList:
@@ -604,7 +763,15 @@ func (w *hiddenTwinWorld) pairOrder(named []string) string {
 
 func (w *hiddenTwinWorld) relatedAnswer(t *testing.T, method, target string, body any, login string) hiddenTwinAnswer {
 	t.Helper()
+	w.takeRead()
 	response := apitest.WantStatus(t, w.side+": "+method+" "+target+" as "+login, apitest.DispatchRequest(t, w.handler, method, target, body, login), http.StatusOK)
+	want := []string{"issue of HOME", "ask of HOME", "message of HOME"}
+	if method == http.MethodPost {
+		want = append(want, "ask of SIDE")
+	}
+	if read := w.requireRead(t, method+" "+target, want...); method == http.MethodGet && read["ask of SIDE"] {
+		t.Errorf("%s: %s %s read SIDE's questions by the vector arms, want no other project's", w.side, method, target)
+	}
 	offered := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 	var answer hiddenTwinAnswer
 	var related, others []string
@@ -696,10 +863,12 @@ func (w *hiddenTwinWorld) replayAnswer(t *testing.T, write hiddenRowsKeyedWrite)
 func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hiddenTwinAnswer {
 	t.Helper()
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	w.takeRead()
 	found, err := api.ServerGoingSearchForTest(w.served, searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(t.Context(), hiddenTwinQuery)
 	if err != nil {
 		t.Fatalf("%s: the answerer's search as %s: %v", w.side, login, err)
 	}
+	w.requireRead(t, "the answerer's search as "+login, "issue of HOME", "ask of HOME", "message of HOME", "document of HOME", "comment of HOME")
 	answer := hiddenTwinAnswer{exact: fmt.Sprintf("incomplete=%t", found.Incomplete)}
 	for _, hit := range found.Hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
@@ -727,7 +896,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 			t.Helper()
 			b := w.base
 			want := []string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "message " + b.message}
-			if shape == hiddenRowsMeaningList {
+			if shape == hiddenRowsMeaningList && w.meaning == hiddenRowsArmsOff {
 				want = []string{"issue " + b.issue, "ask " + b.ask, "message " + b.message}
 			}
 			requireHiddenRowsSearchHolds(t, w, target, "before the steps", answer, want)
@@ -950,13 +1119,17 @@ func (walk *hiddenRowsWalk) read(t *testing.T, phase string, reads []hiddenRowsR
 type hiddenRowsStep struct {
 	name          string
 	fixture, twin func(w *hiddenTwinWorld, t *testing.T)
+	copied        func(w *hiddenTwinWorld, t *testing.T)
+	vacuumed      bool
 }
 
 func hiddenRowsSteps() []hiddenRowsStep {
 	return []hiddenRowsStep{
-		{name: "add rows of another project", fixture: (*hiddenTwinWorld).addRowsOfAnotherProject},
-		{name: "change their text", fixture: (*hiddenTwinWorld).changeRowsOfAnotherProject},
-		{name: "take REVK away from the reader",
+		{name: "add rows of another project", fixture: (*hiddenTwinWorld).addRowsOfAnotherProject,
+			copied: func(w *hiddenTwinWorld, t *testing.T) { w.requireAddedVectors(t, false) }},
+		{name: "change their text", fixture: (*hiddenTwinWorld).changeRowsOfAnotherProject,
+			copied: func(w *hiddenTwinWorld, t *testing.T) { w.requireAddedVectors(t, true) }},
+		{name: "take REVK away from the reader", vacuumed: true,
 			fixture: func(w *hiddenTwinWorld, t *testing.T) {
 				testserver.MakeProjectPrivate(t, w.database, w.deps, "REVK")
 				w.hideFromBoth("hidden: a row of REVK, taken away", "issue "+w.base.relayHost, "comment "+w.base.relayComment, "message "+w.base.relayMessage)
@@ -965,7 +1138,7 @@ func hiddenRowsSteps() []hiddenRowsStep {
 				w.deletePosts(t, []string{w.base.relayComment}, []string{w.base.relayMessage}, true)
 				w.hideFromBoth("hidden: a row of REVK, deleted", "comment "+w.base.relayComment, "message "+w.base.relayMessage)
 			}},
-		{name: "delete them, and a readable comment and message",
+		{name: "delete them, and a readable comment and message", vacuumed: true,
 			fixture: func(w *hiddenTwinWorld, t *testing.T) {
 				w.deleteHiddenRows(t)
 				w.deleteReadablePosts(t)
@@ -990,7 +1163,13 @@ func (w *hiddenTwinWorld) deleteHiddenRows(t *testing.T) {
 // ever held text.
 func (w *hiddenTwinWorld) markDocumentDeleted(t *testing.T, id string) {
 	t.Helper()
+	if w.meaningCopies(t, "document_block", id) == 0 {
+		t.Errorf("%s: %s held no meaning_vectors copy before its delete, so the delete's check proves nothing", w.side, w.label("document "+id))
+	}
 	apitest.MarkDeleted(t, w.database, id, 1)
+	if copies := w.meaningCopies(t, "document_block", id); copies != 0 {
+		t.Errorf("%s: %s left %d live meaning_vectors rows once its delete committed, want none in any partition", w.side, w.label("document "+id), copies)
+	}
 }
 
 func (w *hiddenTwinWorld) deleteReadablePosts(t *testing.T) {
@@ -1038,14 +1217,32 @@ func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string)
 }
 
 func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool) {
-	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture"), twin: newHiddenTwinWorld(t, "twin"),
+	meaning := hiddenRowsArmsOff
+	if family != hiddenRowsKeywordReaders {
+		meaning = hiddenRowsExactSlices
+		if stopped || routes == hiddenRowsResultsRoute {
+			meaning = hiddenRowsWholeGraphs
+		}
+	}
+	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture", meaning), twin: newHiddenTwinWorld(t, "twin", meaning),
 		reads: routes.of(hiddenRowsReads(family)), paths: map[string]int{}}
+	hiddenRowsMeaningBounds(t, walk.fixture, walk.twin)
 	walk.read(t, "before the steps", walk.reads, true)
 	walk.beforeSteps = false
 	if !stopped {
 		walk.pastReads = routes.of(hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family))
 	}
 	var drained string
+	vacuum := func(step hiddenRowsStep) {
+		if !step.vacuumed || family != hiddenRowsMeaningReaders || routes != hiddenRowsResultsRoute {
+			return
+		}
+		walk.onBoth(t, step.name+", vacuum the meaning vector partitions", func(t *testing.T, w *hiddenTwinWorld) {
+			vacuumMeaningCopies(t, w.database)
+		})
+		walk.read(t, step.name+", after VACUUM", walk.reads, false)
+		walk.read(t, step.name+", at the cut after VACUUM", walk.pastReads, false)
+	}
 	for index, step := range hiddenRowsSteps() {
 		walk.onBoth(t, step.name, func(t *testing.T, w *hiddenTwinWorld) {
 			write := step.fixture
@@ -1056,12 +1253,17 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 				write(w, t)
 			}
 			w.settle(t)
+			if w == walk.fixture && meaning != hiddenRowsArmsOff && step.copied != nil {
+				step.copied(w, t)
+			}
 		})
 		if stopped {
 			walk.read(t, step.name+", with the search items worker stopped", walk.reads, false)
+			vacuum(step)
 			continue
 		}
 		walk.read(t, step.name+", before the search items worker takes it", walk.reads, false)
+		vacuum(step)
 		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
 			apitest.DrainSearchItems(t, t.Context(), w.database)
 		})
@@ -1079,6 +1281,8 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 			walk.read(t, step.name+", a search at the cut taken after the first step", walk.pastReads, false)
 		}
 	}
+	walk.fixture.requireWholeGraphsWalked(t)
+	walk.twin.requireWholeGraphsWalked(t)
 	if family != hiddenRowsOtherReaders {
 		requireBothPaths(t, "the walk's compared searches", walk.paths)
 	}
@@ -1119,22 +1323,27 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped(t *test
 }
 
 // TestHiddenRowsMadeReadableAppearInTheReadersAnswers makes the hidden rows of the comparisons
-// readable on a copy: every search must then answer each searchable kind of them, so an empty
-// fixture cannot satisfy the visibility checks.
+// readable on a copy: every search must then answer each searchable kind of them, with the vector
+// arms walking the whole small graphs and with small slices read exactly, so an empty fixture cannot
+// satisfy the visibility checks.
 func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
 	t.Parallel()
-	w := newHiddenTwinWorld(t, "control")
+	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs)
+	hiddenRowsMeaningBounds(t, w)
 	w.addRowsOfAnotherProject(t)
 	w.settle(t)
+	w.requireAddedVectors(t, false)
 	apitest.DrainSearchItems(t, t.Context(), w.database)
 	apitest.AccessWrite(t, w.database, "make PRIV public", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
+	graphs(t, w.database)
+	markMeaningVectorGraphsResident(t, w.database)
 	added := w.added
 	every := append([]string{added.issue, added.issueSpec, added.document, added.comment, added.ask, added.openAsk, added.message}, added.tidewaterOnly...)
-	requireSearchesHold(t, w, "once the rows are readable", every,
-		[]string{added.issue, added.ask, added.openAsk, added.message})
+	requireSearchesHold(t, w, "once the rows are readable", every, every)
+	w.requireWholeGraphsWalked(t)
 	answered := w.relatedAnswer(t, http.MethodPost, "/api/v1/projects/HOME/related", map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}, hiddenRowsReader)
 	if !slices.Contains(answered.named, added.ask) {
 		t.Errorf("the related-item check offers %s once PRIV is public, want PRIV's answered question %s among them", w.labelled(answered.named), added.ask)
@@ -1143,63 +1352,65 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
 	if !slices.ContainsFunc(found.named, func(item string) bool { return slices.Contains(every, item) }) {
 		t.Errorf("the answerer finds %s once PRIV is public, want a row of PRIV among them", w.labelled(found.named))
 	}
+	w.served.ForceMeaningVectorWalk = false
+	requireSearchesHold(t, w, "once the rows are readable, with small slices read exactly", every, every)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers compares fused keyword and meaning
-// answers because document and comment visibility depends on their keyword candidates, on every
-// search route but /api/v1/search/results.
+// answers with the vector arms on and small slices read exactly, on every search route but
+// /api/v1/search/results.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsOtherRoutes, false)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute compares the fused
-// answers of /api/v1/search/results through the same steps, and at a past time.
+// answers of /api/v1/search/results with the vector arms walking the whole small graphs, and at a past time.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsResultsRoute, false)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped compares the fused
-// answers of every route through the same steps while the search items worker takes none of them.
+// answers with the vector arms walking the whole small graphs while the search items worker takes no step.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsEveryRoute, true)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers compares items, order and ranks
-// without keyword hits that could conceal a change in the meaning list, on /api/v1/search/results,
-// and at a past time.
+// without keyword hits that could conceal a change in the meaning list. The vector arms walk the
+// whole small graphs on /api/v1/search/results and at a past time.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes compares the
-// meaning lists of every search route but /api/v1/search/results through the same steps.
+// meaning lists with the vector arms on and small slices read exactly, on every other search route.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsOtherRoutes, false)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped compares the
-// meaning lists of every route through the same steps while the search items worker takes none of
-// them.
+// meaning lists with the vector arms walking the whole small graphs while the search items worker
+// takes no step.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers keeps picker statistics, duplicate verdicts,
-// related offers, answerer hits and replay bytes independent of unreadable rows.
+// related offers, answerer hits and replay bytes independent of unreadable rows, with the vector arms on.
 func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, false)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped keeps the same answers
-// independent of unreadable rows through the same steps while the search items worker takes none of
-// them.
+// independent of unreadable rows with the vector arms walking the whole small graphs while the search
+// items worker takes no step.
 func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, true)
@@ -1251,14 +1462,22 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	if err := json.Unmarshal(raw, &steps); err != nil {
 		t.Fatalf("%s: decode the steps of its record %s: %v", what, raw, err)
 	}
-	path, reads := hiddenRowsNoRead, 0
+	path, reads, fallback := hiddenRowsNoRead, 0, false
 	for _, step := range steps {
 		if step.Name == core.SearchStepBM25ReadForTest {
-			path, reads = step.Path, reads+1
+			if reads == 0 {
+				path = step.Path
+			}
+			reads++
 		}
+		fallback = fallback || step.Name == core.SearchStepKeywordFallbackForTest
 	}
-	if reads > 1 {
-		t.Errorf("%s: its record holds %d bm25_read steps, want one at most: %s", what, reads, raw)
+	most := 1
+	if fallback {
+		most = 2
+	}
+	if reads > most {
+		t.Errorf("%s: its record holds %d bm25_read steps, want at most %d: %s", what, reads, most, raw)
 	}
 	return path
 }
