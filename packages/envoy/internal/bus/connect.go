@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -459,7 +460,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if subject == sessionConsumerListSubject {
+				if subject == sessionConsumerListSubject || pullIntakeGrantCheck(subject) {
 					level = slog.LevelDebug
 				} else if presenceCall(subject) {
 					level = slog.LevelWarn
@@ -490,6 +491,17 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		}
 	}
 	return opts
+}
+
+func pullIntakeGrantCheck(subject string) bool {
+	switch subject {
+	case jsAPI("CONSUMER.INFO", Stream, DispatchPullRequestDurable),
+		jsAPI("CONSUMER.DELETE", Stream, DispatchPullRequestDurable),
+		jsAPI("CONSUMER.CREATE", Stream, DispatchPullRequestDurable),
+		jsAPI("CONSUMER.DURABLE.CREATE", Stream, DispatchPullRequestDurable):
+		return true
+	}
+	return strings.HasPrefix(subject, jsAPI("CONSUMER.CREATE", Stream, DispatchPullRequestDurable)+".")
 }
 
 const connectTimeout = 5 * time.Second
