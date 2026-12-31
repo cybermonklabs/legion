@@ -4,6 +4,7 @@ title: API errors
 
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and at a path outside `/api/v1` and `/api/v2`, whose missing route answers `404 NOT_FOUND` with the message prefix `no route for `.
 A missing route answers `404 NO_ROUTE` under `/api/v2` and `410 API_V1_ENDED` under `/api/v1`.
+The `/api/v1` addresses that [`routes.AwaitedAPIV1Routes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go) names, which a released client calls before any build serves them, keep `404 NOT_FOUND` with that prefix.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
@@ -47,8 +48,10 @@ Dispatch itself opens such a document every ten minutes to try again, so if the 
 For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
 Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
+`409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
+Read the issue and retry; with an `Idempotency-Key`, keep the same key.
 
 For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
 After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
-A `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
+Any other `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).

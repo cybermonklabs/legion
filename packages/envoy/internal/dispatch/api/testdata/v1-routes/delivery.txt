@@ -1,6 +1,0 @@
-GET /api/v1/covered-repositories
-GET /api/v1/deploys
-GET /api/v1/merge-window/repos/{owner}/{name}/tail
-GET /api/v1/settings/delivery
-POST /api/v1/deploys
-PUT /api/v1/settings/delivery

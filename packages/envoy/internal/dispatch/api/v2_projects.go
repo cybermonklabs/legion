@@ -78,7 +78,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	if len(projects) > 0 {
 		filter = projects
 	}
-	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, filter); err != nil {
+	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, core.SeenProjects(r.Context(), filter)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

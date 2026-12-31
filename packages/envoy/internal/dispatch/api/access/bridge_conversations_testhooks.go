@@ -21,6 +21,8 @@ func AgentStreamReplayStateForTest(v *AgentStreamReplay) replayAnswer { return v
 
 const AgentStreamRetryForTest = agentStreamRetry
 
+const AgentStreamSightTimeoutForTest = agentStreamSightTimeout
+
 const LiveEndedDroppedForTest = liveEndedDropped
 
 const MaxLiveReplayBytesForTest = maxLiveReplayBytes

@@ -83,6 +83,14 @@ type InvocationRefusalWriterForTest = invocationRefusalWriter
 
 func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
 
+const InvocationStateAnsweredForTest = invocationStateAnswered
+
+const InvocationStateCommittedForTest = invocationStateCommitted
+
+const InvocationStateInFlightForTest = invocationStateInFlight
+
+const InvocationStateRecoveredForTest = invocationStateRecovered
+
 func LayerJudgementAtCallForTest(v *layerJudgement) *core.RuleAtCall { return v.atCall }
 
 func LayerJudgementMarkedForTest(v *layerJudgement) context.Context { return v.marked }

@@ -95,6 +95,7 @@ func (s *server) resolveInvocationKey(ctx context.Context, owner string, input *
 	if digest != input.digest {
 		return "", false, invocationDigestReused(input.id)
 	}
+	noteRefusalGeneration(ctx, generation)
 	return "/" + generation + "/" + logicalKey, true, nil
 }
 
@@ -170,6 +171,7 @@ func (s *server) claimInvocationStep(ctx context.Context, owner string, input *i
 	if err := tx.Commit(ctx); err != nil {
 		return claim, false, fmt.Errorf("commit an invocation step claim: %w", err)
 	}
+	noteRefusalGeneration(ctx, generation)
 	return claim, inserted, nil
 }
 
