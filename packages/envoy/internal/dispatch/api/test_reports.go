@@ -108,6 +108,12 @@ func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 	}
 	if !replayed {
 		if err := s.bindTestReport(r, &source, input); err != nil {
+			// A concurrent delivery of the same report can store it, and its head can be pruned,
+			// between the first lookup and the binding: its receipt still answers.
+			if stored, again, replayErr := s.replayedTestReport(ctx, source, input); replayErr == nil && again {
+				core.WriteJSON(w, http.StatusCreated, stored)
+				return
+			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}
