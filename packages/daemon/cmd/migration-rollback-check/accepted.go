@@ -13,12 +13,14 @@ import (
 )
 
 // acceptedMigration is a record of an audit that accepts the listed refusals of one migration file.
-// Where a finding names a statement whose effect the check cannot read, such as a DO block, a
-// function body, CREATE EXTENSION, or a write through a view, rule or trigger, reason also states
-// that the statement leaves alone the settings later sessions start with, such as a role's or
-// database's search_path, and pg_catalog's operators, casts and types and the functions that
-// implement them: the CHECK evaluator of each later release assumes both, and reads no migration
-// that an earlier release has.
+// A record must not accept a statement that changes the search path or any role, database or system
+// setting, also through dynamic SQL or a function body, where an ordinary SET lasts after the
+// function returns, or that adds an inheritance child or a partition. Nor may it accept one that
+// changes pg_catalog's operators, casts or types or the functions that implement them. Where a
+// finding names a statement whose effect the check cannot read, such as a DO block, a function
+// body, CREATE EXTENSION, or a write through a view, rule or trigger, reason states that the
+// reviewer checked this: the check of each later release assumes it, and reads no migration that
+// its previous release has.
 type acceptedMigration struct {
 	version    int
 	path       string

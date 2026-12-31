@@ -30,9 +30,11 @@ import (
 // type until PostgreSQL chooses one from the operators it can find. The column's type must be
 // PostgreSQL's own: classifyMigration refuses a CHECK whose unqualified type name a relation or type
 // of the migration could take, and a CHECK after a refused statement that a record accepts refuses on
-// its own. A statement that changes the search path or writes a system catalog refuses with no
-// finding a record can list. What remains is the search path a migration's session starts with, and
-// what a record's audit shows of a statement the check cannot read, such as a DO block.
+// its own, with the finding of the statement that adds it, unless the evaluator decides it is false,
+// which no record can accept. A statement that changes the search path or writes a system catalog
+// refuses with no finding a record can list. What remains is the search path a migration's session
+// starts with, and what a record's audit shows of a statement the check cannot read, such as a DO
+// block.
 // Two settings can change how PostgreSQL reads a CHECK's text, and the parts they change are
 // undecided here: an = with a NULL operand, which transform_null_equals rewrites as IS NULL, and a
 // text literal with a backslash, which standard_conforming_strings reads. With that setting off, a
@@ -119,14 +121,16 @@ var integerBounds = map[string][2]int64{
 }
 
 // checkOnAddedColumn returns why the CHECK expression on the added column c can reject a row that
-// the previous daemon inserts, or "" when it cannot. evaluated says the reason is what the evaluator
-// decides with PostgreSQL's built-in types and operators, not what the CHECK's text shows it reads.
-func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) (problem string, evaluated bool) {
+// the previous daemon inserts, or "" when it cannot. falseForDefault says the CHECK evaluator decides,
+// with PostgreSQL's built-in types and operators, that the CHECK is false for the column's default;
+// undecided says the evaluator cannot decide it. Neither is set where the reason is what the CHECK's
+// text shows it reads.
+func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) (problem string, falseForDefault, undecided bool) {
 	if expr == nil {
-		return "whose expression the rollback check cannot read", false
+		return "whose expression the rollback check cannot read", false, false
 	}
 	if other := otherColumnRead(c, expr); other != "" {
-		return "that reads " + other, false
+		return "that reads " + other, false, false
 	}
 	value, err := effectiveDefault(def, defaultExpr)
 	if err == nil {
@@ -134,12 +138,12 @@ func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgq
 		truth, err = addedColumnCheck{column: c, defaultValue: value}.truth(expr)
 		if err == nil {
 			if truth == truthFalse {
-				return "that is false for its default " + value.String(), true
+				return "that is false for its default " + value.String(), true, false
 			}
-			return "", false
+			return "", false, false
 		}
 	}
-	return "whose result for its default the rollback check cannot decide: " + err.Error(), true
+	return "whose result for its default the rollback check cannot decide: " + err.Error(), false, true
 }
 
 // otherColumnRead names a column, other than c, that expr reads.

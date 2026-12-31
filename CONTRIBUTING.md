@@ -137,12 +137,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
-  A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
-  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
-  Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
-  A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
-  For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
-  Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
@@ -152,6 +146,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
 
+- A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
+  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
+  Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
+  A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
+  For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
+  Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
+  A record must not accept a statement that changes the search path or any role, database or system setting, also through dynamic SQL or a function body, where an ordinary `SET` lasts after the function returns.
+  Nor may it accept a statement that adds an inheritance child or a partition, or that changes `pg_catalog`'s operators, casts or types or the functions that implement them.
+  The check refuses some of these with no finding a record can list, as the next item says, but it cannot read a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, or a write through a view, rule or trigger.
+  So a record that accepts such a statement states in its reason that the reviewer checked that the statement does none of these: the check of each later release assumes it, and reads no migration that its previous release has.
+
 - The static check accepts a CHECK on a column a new migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
   It decides comparisons, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT` of that column with literals, for `smallint`, `integer` and `bigint` columns with decimal integer literals within `bigint`, and `text` columns with text literals compared for equality alone, and refuses any other CHECK on an added column, `= NULL`, a number PostgreSQL reads as `numeric` and a comparison of two literals among them.
   Each pair it decides has an operator for exactly those types in `pg_catalog`, which PostgreSQL searches first unless the search path names it later, so an operator defined elsewhere is not chosen instead.
@@ -159,10 +164,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses the same way a statement that names a system catalog as the target of a write, such as an `UPDATE` of `pg_catalog.pg_db_role_setting` or `pg_settings`, which hold the settings sessions start with, or of `pg_operator`, and a write to a name without a schema that starts with `pg_`, which PostgreSQL finds in `pg_catalog` where a catalog has that name and no temporary table does: write the schema of a table that is not a catalog.
   A function's own `SET search_path` clause applies only while the function runs, and stays a refusal a record can accept.
   The check cannot read the search path a migration's session starts with, from its connection and its role and database defaults, and assumes that it does not name `pg_catalog` after another schema.
-  Nor can it read what a statement such as a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, or a write through a view, rule or trigger changes, so a record that accepts one states in its reason that the statement leaves alone the settings later sessions start with and `pg_catalog`'s operators, casts and types and the functions that implement them: the check of each later release assumes both, and reads no migration an earlier release has.
   It refuses a CHECK on an added column whose type, written without a schema, has the name of a relation or type that the migration creates or renames a relation to, since PostgreSQL searches the session's temporary schema, `pg_temp` or `pg_temp_N`, for types before `pg_catalog`.
   It also refuses a CHECK on an added column that comes after a refused statement other than a CREATE TRIGGER, earlier in the same migration or, unless that statement is a `SET`, in an earlier new migration in version order: once a record accepts that statement, it can change how PostgreSQL reads the CHECK.
-  That refusal replaces what the evaluator decides of the CHECK, false or undecided, and its finding is the `ALTER TABLE` statement's, so a record can accept it after an audit of the CHECK; a refusal for what the CHECK reads or for its type stays.
+  That refusal replaces the evaluator's refusal of a CHECK it cannot decide, and its finding is the `ALTER TABLE` statement's, so a record can accept it after an audit of the CHECK.
+  A CHECK the evaluator decides is false for its default stays refused, with no finding a record can list, whatever comes before it; so does a refusal for what the CHECK reads or for its type.
+  It refuses, with no finding a record can list, a statement that creates an inheritance child or a partition, or makes a table one: `CREATE TABLE … INHERITS` or `CREATE TABLE … PARTITION OF`, also inside `CREATE FOREIGN TABLE` or `CREATE SCHEMA`, `ALTER TABLE … INHERIT`, and `ALTER TABLE … ATTACH PARTITION`.
+  The rule reads the default of the table a column is added to, but PostgreSQL also adds the CHECK to each child of that table, and a child that already has a column of that name keeps its own default.
+  No table of the daemon's schema has a child or a partition, so the rule holds while no new migration adds one.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.

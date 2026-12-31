@@ -36,9 +36,13 @@ type columnChange struct {
 	renameTo string
 	risk     string
 	finding  string
-	// evaluated marks a refusal of a CHECK on an added column from what the CHECK evaluator decides
-	// with PostgreSQL's built-in types and operators: false, or undecided, for the column's default.
-	evaluated bool
+	// undecided marks a refusal of a CHECK on an added column that the CHECK evaluator cannot decide
+	// for the column's default with PostgreSQL's built-in types and operators. After a refused
+	// statement that can change how PostgreSQL reads the CHECK, a record's audit decides it instead.
+	undecided bool
+	// falseFor is the added column whose CHECK the evaluator decides is false for its default. No
+	// record can accept that refusal, whatever statement comes before it.
+	falseFor column
 }
 
 type statementRefusal struct {
@@ -117,7 +121,9 @@ func classifyMigration(sql, earlier string) (migration, error) {
 	// CREATE OPERATOR or CAST. A SET lasts only to the end of its migration, since the migration's
 	// session ends with DISCARD ALL; any other such statement can last into later migrations. A CHECK
 	// on an added column after one then refuses on its own, and an audit of its statement's finding
-	// decides it in place of the evaluator. A change of the search path refuses with no finding.
+	// decides it in place of the evaluator, unless the evaluator decides it is false for the column's
+	// default: that refusal stays, and no record can accept it. A change of the search path refuses
+	// with no finding.
 	unsettled := earlier
 	for _, statement := range parsed.GetStmts() {
 		stmt := statement.GetStmt()
@@ -128,9 +134,9 @@ func classifyMigration(sql, earlier string) (migration, error) {
 			}
 		}
 		part, refusal := classifyStatement(stmt)
-		readChange := unrecordableChange(stmt)
-		if readChange != "" {
-			refusal = errors.New(readChange)
+		unrecordable := unrecordableChange(stmt)
+		if unrecordable != "" {
+			refusal = errors.New(unrecordable)
 		}
 		checks := addedColumnChecks(stmt)
 		changes := part.changes
@@ -140,9 +146,25 @@ func classifyMigration(sql, earlier string) (migration, error) {
 					risk: fmt.Sprintf("adds a CHECK constraint to %s whose type %s names a relation or type the migration creates, which PostgreSQL can find before pg_catalog's", c.column, c.typeName)})
 			}
 		}
-		settle := refusal == nil && unsettled != "" && len(checks) > 0
+		// settled names the added columns with a CHECK that, after an earlier refused statement, take
+		// this statement's finding: each one but a column with a CHECK the evaluator decides is false.
+		var settled []string
+		if refusal == nil && unsettled != "" {
+			falseFor := make(map[column]bool)
+			for _, change := range changes {
+				if change.falseFor != (column{}) {
+					falseFor[change.falseFor] = true
+				}
+			}
+			for _, c := range checks {
+				if !falseFor[c.column] {
+					settled = append(settled, c.column.String())
+				}
+			}
+		}
+		settle := len(settled) > 0
 		if settle {
-			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.evaluated })
+			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided })
 		}
 		result.changes = append(result.changes, changes...)
 		if name := createdName(stmt); name != "" {
@@ -163,20 +185,14 @@ func classifyMigration(sql, earlier string) (migration, error) {
 		text := strings.Trim(sql[start:end], " \t\n\r\f\v")
 		finding := statementFinding(stmt, text)
 		if settle {
-			var names []string
-			for _, c := range checks {
-				names = append(names, c.column.String())
-			}
 			result.changes = append(result.changes, columnChange{column: column{relation: checks[0].column.relation}, finding: finding,
-				risk: fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(names, ", "), unsettled)})
+				risk: fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(settled, ", "), unsettled)})
 		}
 		if refusal != nil {
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			refused := statementRefusal{finding: finding, err: problem}
-			if readChange != "" {
-				// The evaluator reads each operator as pg_catalog's built-in one, which PostgreSQL finds
-				// first unless the search path names pg_catalog after another schema.
-				problem = fmt.Errorf("%s, which can change how PostgreSQL reads a CHECK, so no record can accept it: %s", readChange, text)
+			if unrecordable != "" {
+				problem = fmt.Errorf("%s, so no record can accept it: %s", unrecordable, text)
 				refused = statementRefusal{err: problem}
 			}
 			problems = append(problems, problem)
@@ -261,15 +277,75 @@ func createdName(stmt *pgquery.Node) string {
 	return name
 }
 
-// unrecordableChange says how a statement can change what the CHECK evaluator assumes, so that no
-// record can accept it, or is "": it sets the search path, for its session or for sessions that
-// start later, or it names a system catalog as the target of a write, since the catalogs hold the
-// settings sessions start with and the operators, casts and types a CHECK uses. A function's own
-// SET search_path clause applies only while the function runs, so it is no such change. Of a DO
-// block or function body, which is procedural text, only the name search_path is read. A write
-// that reaches a catalog through a view, rule or trigger, and a procedural statement that does not
-// name search_path, stay refusals that a record's audit decides.
+// unrecordableChange says why no record can accept a statement, or is "": it can change how
+// PostgreSQL reads a CHECK (checkReadChange), or it adds an inheritance child or a partition
+// (inheritanceChange), which the rule for a CHECK on an added column assumes no table has.
 func unrecordableChange(stmt *pgquery.Node) string {
+	if change := inheritanceChange(stmt); change != "" {
+		return change + ", which the rule for a CHECK on an added column assumes no table has"
+	}
+	if change := checkReadChange(stmt); change != "" {
+		return change + ", which can change how PostgreSQL reads a CHECK"
+	}
+	return ""
+}
+
+// inheritanceChange says how a statement creates an inheritance child or a partition, or makes a
+// table one, or is "". The rule for a CHECK on an added column reads the default of the table the
+// column is added to, but PostgreSQL also adds the CHECK to each child of that table, and a child
+// that already has a column of that name keeps its own default. No table of the previous release
+// has a child, so the rule holds while no new migration adds one. A procedural statement that adds
+// one stays a refusal that a record's audit decides.
+func inheritanceChange(stmt *pgquery.Node) string {
+	tables := func(nodes []*pgquery.Node) string {
+		var names []string
+		for _, node := range nodes {
+			names = append(names, column{relation: tableOf(node.GetRangeVar())}.String())
+		}
+		return strings.Join(names, ", ")
+	}
+	var change string
+	walkSQL(stmt.ProtoReflect(), func(message protoreflect.ProtoMessage) {
+		if change != "" {
+			return
+		}
+		switch node := message.(type) {
+		case *pgquery.CreateStmt:
+			table := column{relation: tableOf(node.GetRelation())}
+			switch {
+			case node.GetPartbound() != nil:
+				change = fmt.Sprintf("creates %s as a partition of %s", table, tables(node.GetInhRelations()))
+			case len(node.GetInhRelations()) > 0:
+				change = fmt.Sprintf("creates %s as an inheritance child of %s", table, tables(node.GetInhRelations()))
+			}
+		case *pgquery.AlterTableStmt:
+			table := column{relation: tableOf(node.GetRelation())}
+			for _, command := range node.GetCmds() {
+				if change != "" {
+					break
+				}
+				cmd := command.GetAlterTableCmd()
+				switch cmd.GetSubtype() {
+				case pgquery.AlterTableType_AT_AddInherit:
+					change = fmt.Sprintf("makes %s an inheritance child of %s", table, column{relation: tableOf(cmd.GetDef().GetRangeVar())})
+				case pgquery.AlterTableType_AT_AttachPartition:
+					change = fmt.Sprintf("attaches %s as a partition of %s", column{relation: tableOf(cmd.GetDef().GetPartitionCmd().GetName())}, table)
+				}
+			}
+		}
+	})
+	return change
+}
+
+// checkReadChange says how a statement can change what the CHECK evaluator assumes, or is "": it
+// sets the search path, for its session or for sessions that start later, or it names a system
+// catalog as the target of a write, since the catalogs hold the settings sessions start with and the
+// operators, casts and types a CHECK uses. A function's own SET search_path clause applies only
+// while the function runs, so it is no such change. Of a DO block or function body, which is
+// procedural text, only the name search_path is read. A write that reaches a catalog through a view,
+// rule or trigger, and a procedural statement that does not name search_path, stay refusals that a
+// record's audit decides.
+func checkReadChange(stmt *pgquery.Node) string {
 	setsPath := func(set *pgquery.VariableSetStmt) bool {
 		return set != nil && (strings.EqualFold(set.GetName(), "search_path") || set.GetKind() == pgquery.VariableSetKind_VAR_RESET_ALL)
 	}
@@ -561,9 +637,15 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 	}
 	// A column constraint may come before the DEFAULT, so the checks wait for the whole definition.
 	for _, check := range checks {
-		if problem, evaluated := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr()); problem != "" {
-			changes = append(changes, columnChange{column: column{relation: table}, evaluated: evaluated, risk: "adds a CHECK constraint to " + c.String() + " " + problem})
+		problem, falseForDefault, undecided := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr())
+		if problem == "" {
+			continue
 		}
+		change := columnChange{column: column{relation: table}, undecided: undecided, risk: "adds a CHECK constraint to " + c.String() + " " + problem}
+		if falseForDefault {
+			change.falseFor = c
+		}
+		changes = append(changes, change)
 	}
 	if required && !hasDefault {
 		changes = append(changes, columnChange{column: c, risk: "adds a required column " + c.String() + " without a non-null default"})
