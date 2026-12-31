@@ -1290,6 +1290,23 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
+// An answer read before an access change may hold what the reader can no longer see, so these
+// reads drop their data, and any answer still in flight, rather than show it until the next read.
+export const accessSensitiveReads: readonly RefreshTarget[] = [
+  { queryKey: ["project-plans"], discardData: true },
+  { queryKey: ["handoffs"], discardData: true },
+  {
+    queryKey: ["events"],
+    matchesKey: (key) => key.length === 3 && key[2] === "history",
+    discardData: true,
+  },
+  {
+    queryKey: ["issue"],
+    matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    discardData: true,
+  },
+];
+
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.type === "project.updated" && rankOrderOnly(event)) {
     return [{ queryKey: projectsKey }];
@@ -1378,7 +1395,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [];
+    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1387,10 +1404,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
       ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+      : [
+          { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: projectsKey },
+          ...accessSensitiveReads,
+        ];
   }
   if (event.type === "access_group.changed") {
-    return [];
+    return [{ queryKey: projectsKey }, ...accessSensitiveReads];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1466,6 +1487,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (
+    event.type === "issue.closed" ||
+    event.type === "workflow.report.accepted" ||
+    (event.type === "issue.updated" &&
+      (issueChanges(event) === undefined ||
+        issueChanges(event)?.has("status") ||
+        issueChanges(event)?.has("title")))
+  ) {
+    targets.push({ queryKey: ["project-plans", project || issueProject(key)] });
   }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
