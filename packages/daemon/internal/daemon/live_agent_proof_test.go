@@ -88,8 +88,9 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 
 func (r *liveAgentProof) await(what string, within time.Duration, want func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(within, 50*time.Millisecond, want) {
-		r.t.Fatalf("timed out after %s waiting for %s", within, what)
+	bound := testwait.Bounded(r.t, within, testwait.Margin())
+	if !testwait.Holds(bound, 50*time.Millisecond, want) {
+		r.t.Fatalf("timed out after %s waiting for %s", bound, what)
 	}
 }
 

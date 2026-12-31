@@ -673,11 +673,11 @@ const (
 
 const stepModelsTask = "a"
 
-const stepModelsChainBound = 25 * time.Minute
+const stepModelsChainBound = 90 * time.Second
 
-const stepModelsStall = 8 * time.Minute
+const stepModelsStall = time.Minute
 
-const stepModelsWait = 3 * time.Minute
+const stepModelsWait = time.Minute
 
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
@@ -772,6 +772,10 @@ func (r *stepModelsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	r.failedAt = assertion
 	r.t.Fatalf(format, args...)
+}
+
+func (r *stepModelsLive) bounded(span time.Duration) time.Duration {
+	return testwait.Bounded(r.t, span, testwait.Margin())
 }
 
 func (r *stepModelsLive) issueNamed(name string) *stepModelsIssue {
@@ -1198,12 +1202,16 @@ func (r *stepModelsLive) seed() {
 	ctx := context.Background()
 	for _, issue := range r.issues {
 		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
+			if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
-			})
-
+			}); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at)
+				select $1, coalesce(max(index), -1) + 1, now() from slots`, issue.key)
+			return err
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}
@@ -1386,9 +1394,10 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 }
 
 func (r *stepModelsLive) driveTurns() {
-	deadline := time.NewTimer(stepModelsChainBound)
+	bound, quiet := r.bounded(stepModelsChainBound), r.bounded(stepModelsStall)
+	deadline := time.NewTimer(bound)
 	defer deadline.Stop()
-	stall := time.NewTimer(stepModelsStall)
+	stall := time.NewTimer(quiet)
 	defer stall.Stop()
 	stopped := map[string]bool{}
 	ended := func(why string) {
@@ -1402,7 +1411,8 @@ func (r *stepModelsLive) driveTurns() {
 	for len(stopped) < len(r.issues) {
 		select {
 		case event := <-r.events:
-			stall.Reset(stepModelsStall)
+			quiet = r.bounded(stepModelsStall)
+			stall.Reset(quiet)
 			issue := r.issueOf(event.token)
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
@@ -1412,9 +1422,9 @@ func (r *stepModelsLive) driveTurns() {
 			r.parkIssue(issue, event)
 			stopped[issue.name] = true
 		case <-stall.C:
-			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
+			ended(fmt.Sprintf("no stand-in told the driver anything for %s", quiet))
 		case <-deadline.C:
-			ended(fmt.Sprintf("the chain's bound of %s ran out", stepModelsChainBound))
+			ended(fmt.Sprintf("the chain's bound of %s ran out", bound))
 		}
 	}
 }
@@ -1426,11 +1436,12 @@ func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) 
 		other = issue.tester
 	}
 	pane := r.panes[other]
-	ctx, cancel := context.WithTimeout(context.Background(), stepModelsWait)
+	within := r.bounded(stepModelsWait)
+	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	if !r.panes[token].awaitQuiet(ctx, pane) {
 		r.fails("the completion's hold", "timed out after %s waiting for %s's stand-in to settle before %s's step completes: %s",
-			stepModelsWait, other, token, pane.where())
+			within, other, token, pane.where())
 	}
 }
 
@@ -1451,7 +1462,8 @@ func (r *stepModelsLive) parkIssue(issue *stepModelsIssue, event stepModelsEvent
 	r.t.Helper()
 	pane := r.panes[event.token]
 	var state string
-	settled := testwait.Holds(stepModelsWait, 50*time.Millisecond, func() bool {
+	within := r.bounded(stepModelsWait)
+	settled := testwait.Holds(within, 50*time.Millisecond, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
 		state = held.State
@@ -1460,7 +1472,7 @@ func (r *stepModelsLive) parkIssue(issue *stepModelsIssue, event stepModelsEvent
 	})
 	if !settled {
 		r.fails("the Backlog move", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
-			stepModelsWait, event.token, state, pane.where())
+			within, event.token, state, pane.where())
 	}
 	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue.key,
 		map[string]string{"status": "backlog"}, http.StatusOK, nil)
@@ -1496,9 +1508,10 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 		}
 		return true
 	}
-	if !testwait.Holds(stepModelsWait, 2*time.Second, read) {
+	within := r.bounded(stepModelsWait)
+	if !testwait.Holds(within, 2*time.Second, read) {
 		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, within %s: %v\n%s",
-			issue.key, want, stepModelsWait, issue.readErr, issue.printed)
+			issue.key, want, within, issue.readErr, issue.printed)
 	}
 	r.note("`dispatch steps --issue %s` as the person:\n%s", issue.key, indentOutput(strings.TrimSpace(issue.printed)))
 }
@@ -1878,7 +1891,7 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 	if err != nil {
 		t.Fatalf("create %s: %v", capture.stream, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), r.bounded(stepModelsWait))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--permission-mode", "bypassPermissions", "--session-id", claudelaunch.NewSessionID())
