@@ -7,6 +7,7 @@ import {
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { type BrokerSessionName, sessionName } from "../broker-credential";
+import { LoggableError } from "../errors";
 import {
   connectNats,
   NATS_DIAL_PLAN,
@@ -55,7 +56,7 @@ export function brokerSignIn(
       return;
     }
   };
-  const clock = dialClock(options.clock ?? systemClock);
+  const { clock = systemClock } = options;
   const open = async (
     broker: SessionNatsCredential,
     signal: AbortSignal | undefined,
@@ -76,7 +77,11 @@ export function brokerSignIn(
       },
       natsConnectionOptions({ servers, name: connectionName, credential }),
       { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
-      { credential, clock, stopped: () => signal?.aborted === true || isReplaced() }
+      {
+        credential,
+        clock: dialClock(clock),
+        stopped: () => signal?.aborted === true || isReplaced(),
+      }
     );
   };
   let hasDropped = false;
@@ -88,7 +93,7 @@ export function brokerSignIn(
     for (;;) {
       signal?.throwIfAborted();
       let isOpen = false;
-      const own = tokensOfOneRights(shared, sessionName(session), (token) => {
+      const own = tokensOfOneRights(shared, sessionName(session), clock, (token) => {
         if (!isOpen && hasDropped) return;
         if (!isOpen) hasDropped = true;
         shared.drop(token);
@@ -130,6 +135,7 @@ export function brokerSignIn(
 function tokensOfOneRights(
   shared: NatsTokenFunctions,
   session: string,
+  clock: NativeClock,
   drop: NatsTokenFunctions["drop"]
 ): {
   readonly tokens: NatsTokenFunctions;
@@ -155,6 +161,21 @@ function tokensOfOneRights(
   };
   const areStill = (token: NatsToken | undefined) =>
     token === undefined || first === undefined || rightsOf(token)?.text === first.rights?.text;
+  const tradeAnew = async (signal: AbortSignal): Promise<boolean> => {
+    if (pending !== undefined) {
+      try {
+        await pending;
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    signal.throwIfAborted();
+    const held = shared.held(session);
+    if (held !== undefined) shared.drop(held);
+    const token = await trade(signal, true);
+    signal.throwIfAborted();
+    return areStill(token);
+  };
   return {
     tokens: {
       tradeBeforeRedial: shared.tradeBeforeRedial,
@@ -187,19 +208,20 @@ function tokensOfOneRights(
     },
     areStill,
     refresh: async (signal) => {
-      if (pending !== undefined) {
-        try {
-          await pending;
-        } catch {
-          signal.throwIfAborted();
-        }
+      const expired = Promise.withResolvers<never>();
+      const life = new AbortController();
+      const cancel = clock.setTimer(TRADE_DEADLINE_MS, () => {
+        life.abort();
+        expired.reject(new LoggableError(`no new token came within ${TRADE_DEADLINE_MS} ms`));
+      });
+      try {
+        return await Promise.race([
+          tradeAnew(AbortSignal.any([signal, life.signal])),
+          expired.promise,
+        ]);
+      } finally {
+        cancel();
       }
-      signal.throwIfAborted();
-      const held = shared.held(session);
-      if (held !== undefined) shared.drop(held);
-      const token = await trade(signal, true);
-      signal.throwIfAborted();
-      return areStill(token);
     },
     onOthers: (tell) => {
       onOthers = tell;

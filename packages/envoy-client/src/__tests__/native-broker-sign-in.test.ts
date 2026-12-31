@@ -637,3 +637,22 @@ test("two sign-ins that stand in the other order leave neither token to be shown
   expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
   await host.controller.close();
 });
+
+test("a new token whose answer names no path does not hold up the next request for one", async () => {
+  const host = await pathHost();
+  const signed = await host.signIn();
+  const asksAnew = async () => {
+    const ends = signed.refresh?.(new AbortController().signal).catch(() => "none came");
+    await host.clock.runUntil(host.clock.now() + 20_000);
+    return Promise.race([ends, nextTurn().then(() => "it still waits")]);
+  };
+  host.movesTo("elsewhere");
+  host.renewsWith(["ACME"]);
+  expect(await asksAnew()).toBe("none came");
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  host.movesTo("native");
+  host.renewsWith(["ACME"]);
+  expect(await asksAnew()).toBe(true);
+  await signed.connection.close();
+  await host.controller.close();
+});
