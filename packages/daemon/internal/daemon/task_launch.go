@@ -187,7 +187,10 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, 
 	return confirmed, err
 }
 
-func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (dispatch.WorkflowAttempt, bool) {
+// taskLaunchStands says whether the launch the daemon sent for a slot still stands in the snapshot. A closed
+// issue's launch stands only for its own retro, or for its own slot whose claim works an open production check
+// (checking, from closedTaskCheckers), which starts again while that check is open.
+func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, checking bool) (dispatch.WorkflowAttempt, bool) {
 	slots := taskSlots(snapshot)
 	at := slices.IndexFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == sent.Key })
 	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
@@ -195,8 +198,10 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 		return attempt, false
 	}
 	slot := slots[at]
-	ownRetro := slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
-	return attempt, (snapshot.Open || ownRetro) &&
+	ownAttempt := attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue
+	ownRetro := slot.Role == string(claim.RoleRetro) && ownAttempt
+	ownCheck := checking && ownAttempt
+	return attempt, (snapshot.Open || ownRetro || ownCheck) &&
 		slot.Attempt == launch.Attempt && slot.TeamRun == launch.TeamRun && slot.ReadinessRevision == sent.ReadinessRevision &&
 		slot.LaunchReady == sent.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled &&
 		attempt.Current && attempt.TeamRun == launch.TeamRun && attempt.Report == nil &&
@@ -210,7 +215,15 @@ func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.Ta
 	if err != nil {
 		return false, err
 	}
-	attempt, stands := taskLaunchStands(snapshot, sent, launch)
+	checking := false
+	if !snapshot.Open {
+		checkers, err := w.closedTaskCheckers(ctx, snapshot, launch.TeamRun)
+		if err != nil {
+			return false, err
+		}
+		_, checking = checkers[sent.Key]
+	}
+	attempt, stands := taskLaunchStands(snapshot, sent, launch, checking)
 	switch {
 	case !stands || attempt.TeamIssue == "":
 		return stands, nil
