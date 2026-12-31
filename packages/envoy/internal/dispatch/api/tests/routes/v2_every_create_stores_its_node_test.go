@@ -177,6 +177,7 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/issues/{key}/result-carries/dry-run":                 {postCall: noObject},
 	"POST /api/v2/issues/{key}/results":                                {postCall: noObject},
 	"POST /api/v2/issues/{key}/results/dry-run":                        {postCall: noObject},
+	"POST /api/v2/issues/{key}/role-failures":                          {postCall: noObject},
 	"POST /api/v2/machine-login-lookups":                               {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":                           {postCall: noObject},
 	"POST /api/v2/markdown-round-trips":                                {postCall: noObject},

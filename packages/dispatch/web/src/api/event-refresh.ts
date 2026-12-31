@@ -1045,6 +1045,7 @@ export const QUESTION_MAP_RULES: Record<
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
+  "issue.role_failed": "none",
   "issue.role_holders_changed": "none",
   "issue.stopped": "none",
   "issue.updated": "none",
@@ -1481,7 +1482,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
     event.type === "issue.stopped" ||
-    event.type === "issue.role_holders_changed"
+    event.type === "issue.role_holders_changed" ||
+    event.type === "issue.role_failed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");

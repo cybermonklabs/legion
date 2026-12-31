@@ -382,6 +382,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.role_failed": {
+      const { cause, kind, launch, role, task } = event.payload;
+      const of = task === undefined ? role : `${role} of task ${task}`;
+      return kind === "start_failed"
+        ? `Agent failed to start: ${of}, launch ${launch} (${cause})`
+        : `Agent process lost: ${of}, launch ${launch} (${cause})`;
+    }
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"

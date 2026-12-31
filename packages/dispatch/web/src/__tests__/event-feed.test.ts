@@ -2470,6 +2470,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     unmet_blockers: ["CORE-2"],
   }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
+  "issue.role_failed": event("issue.role_failed", {
+    at: "2026-12-01T10:00:00Z",
+    cause: "died",
+    key: "CORE-1",
+    kind: "process_lost",
+    launch: 3,
+    role: "implementer",
+  }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",
