@@ -20,18 +20,17 @@ type projectPlansV2Query struct {
 
 func (s *Server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.RequireProjectV2(w, r, key) {
-		return
-	}
 	query := core.V2Query[projectPlansV2Query](r)
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
 		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.Deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
+	finished, err := s.readProjectFinished(r.Context(), key,
+		workflowstore.Window{Since: query.From, Until: query.To},
+		workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated, Limit: query.Limit, Offset: query.Offset})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(finished.Issues, query.PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(finished.Issues, finished.Total, query.PageQuery))
 }

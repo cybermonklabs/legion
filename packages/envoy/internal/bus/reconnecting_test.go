@@ -238,7 +238,7 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	client, hold := heldHandshakeClient(t, answered(t, WithPromptReconnect())...)
 	conn := client.Connection()
 	const prefix = "held-read"
-	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
+	js, err := jetStreamOn(conn, 0, nats.APIPrefix(prefix))
 	if err != nil {
 		t.Fatalf("open the JetStream context: %v", err)
 	}
@@ -362,5 +362,24 @@ func TestARequestThatMayHaveGoneOutIsNamedAsLostAndNotAsUnsentWhileNatsReconnect
 	hold.Restore()
 	if !Reconnected(testwait.Context(t), lost) {
 		t.Errorf("Reconnected(%v) = false once the client's connection was back, want true: a caller goes on with its work then", lost)
+	}
+}
+
+func TestAStoredReadWhoseAnswerHoldsNoMessageIsAnError(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	const prefix = "no-message"
+	testnats.RespondOn(t, conn, prefix+".STREAM.MSG.GET."+Stream, `{"stream":"KV_OTHER","seq":77}`)
+	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]func() (*nats.RawStreamMsg, error){
+		"GetMsg":     func() (*nats.RawStreamMsg, error) { return js.GetMsg(Stream, 1, nats.Context(testwait.Context(t))) },
+		"GetLastMsg": func() (*nats.RawStreamMsg, error) { return js.GetLastMsg(Stream, "test") },
+	} {
+		if message, err := read(); message != nil || !errors.Is(err, jetstream.ErrInvalidJetStreamResponse) {
+			t.Errorf("%s got the answer to a write and gave %+v, %v; want ErrInvalidJetStreamResponse", name, message, err)
+		}
 	}
 }

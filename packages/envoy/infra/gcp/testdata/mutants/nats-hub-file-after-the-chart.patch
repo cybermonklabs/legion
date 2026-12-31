@@ -3,9 +3,9 @@
 # must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -196,11 +196,9 @@
- 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
+@@ -201,11 +201,9 @@
  	}
+ 	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}))
  	if s.fileConfigMap != "" {
 -		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
 -		if err != nil {
