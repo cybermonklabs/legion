@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` tells a repeated accept from the first. A
+  repeat under another `Idempotency-Key`, or under none, still answers `200` with the message's text
+  and writes nothing, and now carries `already_accepted: true`, so a session does not carry a command
+  in the message out twice. The same key still gets the first answer, without the member.
+time: 2026-12-31T18:35:00Z
+custom:
+  Issue: INFRA-10465

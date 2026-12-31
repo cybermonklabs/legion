@@ -14,6 +14,10 @@
         "string"
       ]
     },
+    "already_accepted": {
+      "description": "True where this session accepted the attempt in an earlier request: the caller then carries nothing out. Left out otherwise.",
+      "type": "boolean"
+    },
     "attempt": {
       "type": "integer"
     },
