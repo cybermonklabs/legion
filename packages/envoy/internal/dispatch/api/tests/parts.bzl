@@ -304,6 +304,13 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:4000"],
     ),
+    # Each of these tests holds a live view to 1 s from a commit. Beside the package's other tests on
+    # their PostgreSQL server the view can be later than that.
+    "live_on_time_test": _part(
+        ["live_on_time"],
+        check = _SKIPS_CHECK,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
