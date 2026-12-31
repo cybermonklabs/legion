@@ -353,6 +353,42 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return nil
 		},
+		"store Store.ReserveActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.ReserveActorOwner(ctx, store.ActorOwner{Atespace: "legion-test", Name: "test-1-aaaaaaaa", Project: testpg.Project,
+				Kind: store.ActorOwnerIssue, Key: "TEST-1",
+				ActorOwnerState: store.ActorOwnerState{Template: "legion-actor", IntendedState: store.ActorRunning}})
+			return err
+		},
+		"store Store.BindActorUID": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.BindActorUID(ctx, testpg.Project, "legion-test", "test-1-aaaaaaaa", "uid-1")
+			return err
+		},
+		"store Store.ActorOwnerByUID": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.ActorOwnerByUID(ctx, testpg.Project, "uid-1")
+			return err
+		},
+		"store Store.LiveActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.LiveActorOwner(ctx, testpg.Project, store.ActorOwnerIssue, "TEST-1")
+			return err
+		},
+		"store Store.ActorOwners": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ActorOwners(ctx, testpg.Project)
+			return err
+		},
+		"store Store.ChangeActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ChangeActorOwner(ctx, testpg.Project, "uid-1", 1, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+				return state, nil
+			})
+			return err
+		},
+		"store Store.MarkActorDeleted": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.MarkActorDeleted(ctx, testpg.Project, "uid-1", store.ActorDeleteCleanup)
+			return err
+		},
+		"store Store.CloseUnboundActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.CloseUnboundActorOwner(ctx, testpg.Project, "legion-test", "test-1-aaaaaaaa")
+			return err
+		},
 	}
 }
 

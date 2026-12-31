@@ -54,6 +54,18 @@ var acceptedMigrations = []acceptedMigration{{
 		"INFRA-8609 no longer changes this migration's file. " +
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20261231153345,
+	path:       daemon + "/internal/store/migrations/20261231153345_actor_owners.up.sql",
+	fileSHA256: "16b965dabeb4f55529eeeb1f969c56eb3eb8403df2804dba9e1f61edbbf90d00",
+	previous:   []string{"a4c3b9e628300a1794e1cf9e77d8766c781050b2", "0e0422dc4ed3b80670c5fdd4ed6e8e78ec32b370", "bb164fe089367e6ca7c188526caecd7e3d9907af", "73a2d3cac01f197d0b068a5dd17f817c20b49628", "fa79dfd4a4ebb066d4d73f4550288e935d950b5a"},
+	findings: []string{
+		"CREATE TRIGGER actor_owners_tree_fence ON public.actor_owners",
+		"CREATE TRIGGER actor_owners_truncate_fence ON public.actor_owners",
+	},
+	reason: "the two triggers are on actor_owners, a table that this migration makes, and run legion_tree_fence, which writes no row. " +
+		"No earlier release knows the table: none of 43.3.0 (a4c3b9e6), 44.0.0 (0e0422dc), 45.0.0 (bb164fe0), 45.1.0 (73a2d3ca) and 45.2.0 (fa79dfd4) names actor_owners, so no write of theirs reaches the triggers. " +
+		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }}
 
 type recordMatch struct {
