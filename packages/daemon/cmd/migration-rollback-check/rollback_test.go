@@ -2065,7 +2065,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"type request struct{ Argv []string }\n" +
 				"func send() []byte { body, _ := json.Marshal(request{Argv: []string{\"psql\", \"-c\", \"delete from claims\"}}); return body }\n" +
 				"func serve(body []byte) error {\n\tvar r request\n\t_ = json.Unmarshal(body, &r)\n\treturn exec.Command(r.Argv[0], r.Argv[1:]...).Run()\n}\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
+			refusal: []string{"an os/exec program the check cannot resolve (a list or map that code at jobs/jobs.go:4:60 can change after its literal), which can be an SQL client at jobs/jobs.go:8:9"}},
 		{name: "a wrapper used as a value", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" +
 				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
@@ -2393,29 +2393,66 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "a string a loop builds, which a continue skips a part of", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
 				"\t\tif part == \"_archive\" {\n\t\t\tcontinue\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:9:3"}},
 		{name: "a string a loop builds, which a break ends early", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
 				"\t\tif part == \"_archive\" {\n\t\t\tbreak\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:9:3"}},
 		{name: "a string a loop builds, which a continue the check cannot decide can skip a part of", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, skip bool) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
 				"\t\tif skip {\n\t\t\tcontinue\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:9:3"}},
+		{name: "a string a loop builds, which a break the check cannot decide can end early", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, stop bool) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
+				"\t\tsql += part\n\t\tif stop {\n\t\t\tbreak\n\t\t}\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:3"}},
+		{name: "a string a loop builds, which a continue the check decides from the element keeps from a part", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit\"\n\tfor _, part := range []string{\" where true\", \"; delete from claims\"} {\n" +
+				"\t\tif part == \"; delete from claims\" {\n\t\t\tcontinue\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a string a loop builds, which a break the check decides from the index ends before a part", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit\"\n\tfor i, part := range []string{\" where true\", \"\", \"; delete from claims\"} {\n" +
+				"\t\tif i == 1 {\n\t\t\tbreak\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a string a loop builds after a switch whose break ends only the switch", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit\"\n\tfor _, part := range []string{\" where true\", \" and true\"} {\n" +
+				"\t\tswitch part {\n\t\tcase \"x\":\n\t\t\tbreak\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a string a loop builds after a switch with no default, whose only case continues", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
+				"\t\tswitch part {\n\t\tcase \"x\":\n\t\t\tcontinue\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:10:3"}},
+		{name: "a string a loop builds, which a continue the check decides from a field of the element's struct literal keeps from a part", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "type part struct {\n\tskip bool\n\ttext string\n}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit\"\n" +
+				"\tfor _, x := range []part{{text: \" where true\"}, {skip: true, text: \"; delete from claims\"}} {\n\t\tif x.skip {\n\t\t\tcontinue\n\t\t}\n\t\tsql += x.text\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a string a loop builds, whose continue reads a field of the element that other code can set", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "type part struct {\n\tskip bool\n\ttext string\n}\nfunc reset(p *part) { p.skip = false }\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit\"\n" +
+				"\tfor _, x := range []part{{text: \" where true\"}, {skip: true, text: \"; delete from claims\"}} {\n\t\tif x.skip {\n\t\t\tcontinue\n\t\t}\n\t\tsql += x.text\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:14:3"}},
 		{name: "a string a loop builds, which a deferred function reads after a return inside the loop", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, stop func() bool) {\n\tsql := \"\"\n\tdefer func() { _, _ = tx.Exec(ctx, sql) }()\n" +
 				"\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n\t\tsql += part\n\t\tif stop() {\n\t\t\treturn\n\t\t}\n\t}\n}\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:7:3"}},
 		{name: "a string a function that jumps with goto builds", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from claims\"\n\tgoto send\n\tsql = \"select 1\"\n\tsql += \" where true\"\nsend:\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
 			refusal: []string{"a string a function that jumps with goto builds from its own value at jobs/jobs.go:7:2"}},
 
 		// Appends that share a list's room: two appends onto one list with room past its length
 		// write the same element, so a reader of either sees what the other appended.
+		{name: "a list an append extends with an element of its own", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"delete from claims\"}\n\tparts = append(parts, parts[0])\n" +
+				"\tfor _, sql := range parts {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
+		{name: "a list literal a function passes to itself with an element of its own parameter", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func walk(ctx context.Context, tx pgx.Tx, parts []string, n int) {\n\tfor _, sql := range parts {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n" +
+				"\tif n > 0 {\n\t\twalk(ctx, tx, []string{parts[0]}, n-1)\n\t}\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { walk(ctx, tx, []string{\"delete from claims\"}, 2) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
 		{name: "two appends onto one list with room", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tbase := make([]string, 0, 4)\n\ta := append(base, \"delete from audit\")\n" +
 				"\t_ = append(base, \"delete from claims\")\n\tfor _, sql := range a {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:8:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:19"}},
 
 		// A builder of a list of strings: appends onto itself, read in order; and a list a loop sets
 		// by index, read in order once the loop is done.
@@ -2428,6 +2465,16 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"\t\tsaved = tokens\n\t\ttokens = append(tokens, token)\n\t}\n\t_ = append(saved, \"0); delete from claims; select (1\")\n" +
 				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
 			refusal: []string{"a join of a list the check cannot read in order at jobs/jobs.go:12:"}},
+		{name: "a list a loop appends to, which a store then changes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\ttokens = append(tokens, token)\n\t}\n\ttokens[0] = \"0); delete from claims; select (1\"\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:10:2 can change after its literal at jobs/jobs.go:11:"}},
+		{name: "a list a loop appends to, which another assignment replaces", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\ttokens = append(tokens, token)\n\t}\n\ttokens = []string{\"3\"}\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
+			refusal: []string{"a join of a list the check cannot read in order at jobs/jobs.go:11:"}},
 		{name: "a list a loop sets by index, joined", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "var kinds = []string{\"a\", \"b\"}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tnames := make([]string, len(kinds))\n" +
 				"\tfor i, kind := range kinds {\n\t\tnames[i] = \"'\" + kind + \"'\"\n\t}\n\t_, _ = tx.Exec(ctx, \"delete from audit where kind in (\"+strings.Join(names, \", \")+\")\")\n}\n"),
@@ -2441,6 +2488,11 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "var kinds = []string{\"a\", \"b\"}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tnames := make([]string, len(kinds))\n" +
 				"\tfor i, kind := range kinds {\n\t\tif kind == \"b\" {\n\t\t\tcontinue\n\t\t}\n\t\tnames[i] = \"'\" + kind + \"'\"\n\t}\n" +
 				"\t_, _ = tx.Exec(ctx, \"delete from audit where kind in (\"+strings.Join(names, \", \")+\")\")\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:12:3 can change after its literal"}},
+
+		{name: "a list a loop sets by index, in a function whose goto can jump past the loop", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "var kinds = []string{\"a\", \"b\"}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tnames := make([]string, len(kinds))\n\tif len(kinds) > 1 {\n\t\tgoto send\n\t}\n" +
+				"\tfor i, kind := range kinds {\n\t\tnames[i] = \"'\" + kind + \"'\"\n\t}\nsend:\n\t_, _ = tx.Exec(ctx, \"delete from audit where kind in (\"+strings.Join(names, \", \")+\")\")\n}\n"),
 			refusal: []string{"a list or map that code at jobs/jobs.go:12:3 can change after its literal"}},
 
 		// record/store.go's pause clause and lifecycle kind list: E'' literals SQLLiteral writes,

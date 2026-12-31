@@ -744,7 +744,7 @@ func (flow *goFlow) roomValues(o origin, pos token.Pos) originSet {
 	for _, call := range flow.appendedInto()[o.node.Pos()] {
 		if !call.Ellipsis.IsValid() {
 			for _, arg := range call.Args[1:] {
-				found.add(flow.eval(arg, nil))
+				found.add(flow.item(arg))
 			}
 		} else if len(call.Args) == 2 {
 			found.add(flow.elements(flow.eval(call.Args[1], nil), call.Pos(), false))
@@ -794,6 +794,36 @@ func (flow *goFlow) listFill(info *types.Info, n *ast.AssignStmt, stack []ast.No
 	}
 	if key := rangeVariable(info, loop.Key); key != nil && rangeVariable(info, ast.Unparen(index.Index)) == key {
 		flow.fillStores[v] = append(flow.fillStores[v], fillAt{stmt: n, loop: loop})
+	}
+}
+
+// settleFills drops the unknown an element store gives a list a loop fills by index, v := make(...)
+// and for i, x := range L { v[i] = e }, where that store is v's only element store and the make
+// v's only other assignment. filled reads such a list in order where it can place the store before
+// the read; any other read of the list refuses, since the store stays a write of it.
+func (flow *goFlow) settleFills() {
+	for v, fills := range flow.fillStores {
+		if len(fills) != 1 {
+			continue
+		}
+		store := fills[0].stmt.Pos()
+		made, stores, other := 0, 0, 0
+		for _, a := range flow.assigns[v] {
+			call, isCall := ast.Unparen(a.expr).(*ast.CallExpr)
+			switch {
+			case a.how == assignUnknown && a.why == elementSet && a.pos == store && !a.addressed:
+				stores++
+			case a.how == assignValue && isCall && flow.makes[call].v == v:
+				made++
+			default:
+				other++
+			}
+		}
+		if made == 1 && stores == 1 && other == 0 {
+			flow.assigns[v] = slices.DeleteFunc(slices.Clone(flow.assigns[v]), func(a flowAssignment) bool {
+				return a.how == assignUnknown && a.pos == store
+			})
+		}
 	}
 }
 
@@ -912,7 +942,7 @@ func (flow *goFlow) looseElements(o origin, pos token.Pos) originSet {
 	}
 	found.add(flow.gapZero(o, pos))
 	for _, item := range flow.listItems(o, false) {
-		found.add(flow.eval(item, nil))
+		found.add(flow.item(item))
 	}
 	return found
 }
