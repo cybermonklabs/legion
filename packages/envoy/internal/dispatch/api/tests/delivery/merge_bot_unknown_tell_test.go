@@ -32,7 +32,7 @@ func TestMergeBotTellerExplainsUnknownUnitsWithoutBlame(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			for _, text := range []string{"failed when tested alone on main", "cause is unknown", "failed job 2 wrote no failed-target file", "https://github.com/acme/widgets/actions/runs/100"} {
+			for _, text := range []string{"no run proved its cause", "runs once more alone on main", "merges if that run passes", "failed job 2 wrote no failed-target file", "https://github.com/acme/widgets/actions/runs/100"} {
 				if !strings.Contains(body, text) {
 					t.Errorf("unknown notice omits %q: %s", text, body)
 				}

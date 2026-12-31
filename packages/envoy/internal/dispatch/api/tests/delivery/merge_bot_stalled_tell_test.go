@@ -36,7 +36,7 @@ func TestMergeBotTellerExplainsStallsWithoutClaimingATestFailed(t *testing.T) {
 					t.Errorf("missing %q: %s", text, body)
 				}
 			}
-			for _, text := range []string{"Failed test:", "failed when tested alone", "reads a file", "this staging tested the bot", "held until a new head"} {
+			for _, text := range []string{"Failed test:", "runs once more alone", "reads a file", "this staging tested the bot", "held until a new head"} {
 				if strings.Contains(body, text) {
 					t.Errorf("stall invents execution or blame %q: %s", text, body)
 				}

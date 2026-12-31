@@ -552,7 +552,7 @@ func TestMergeBotRedGroupOnlyRecordsTheRecoveredLastSquashAfterConfirmation(t *t
 	r.step(t)
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
-	r.landSteps(t, g, len(started.Members))
+	r.step(t)
 	if len(g.merges()) != len(started.Members) || landed == "" || g.main != landed || !r.first(t).EndedAt.IsZero() {
 		t.Fatalf("control did not interrupt the last confirmation: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
 	}

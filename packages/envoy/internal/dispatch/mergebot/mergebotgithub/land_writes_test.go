@@ -254,11 +254,45 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 		}
 	}
 	status = http.StatusProxyAuthRequired
-	for _, forwarded = range []string{"unknown", "true", ""} {
-		var refusal *mergebot.MergeRefusal
-		var notSent *mergebot.MergeNotSent
-		if err := merges["squash merge"](); err == nil || errors.As(err, &notSent) || errors.As(err, &refusal) {
-			t.Errorf("direct 407 with Cipher-Proxy-Forwarded %q = %v; want unknown outcome", forwarded, err)
+	for name, merge := range merges {
+		for _, forwarded = range []string{"unknown", "true", ""} {
+			var refusal *mergebot.MergeRefusal
+			var notSent *mergebot.MergeNotSent
+			var notApplied *mergebot.MergeNotApplied
+			if err := merge(); err == nil || errors.As(err, &notSent) || errors.As(err, &refusal) || errors.As(err, &notApplied) {
+				t.Errorf("%s 407 with Cipher-Proxy-Forwarded %q = %v; want unknown outcome", name, forwarded, err)
+			}
+		}
+	}
+}
+
+func TestLandWritesTakeBadCredentialsAsAFaultNotARefusal(t *testing.T) {
+	status, message := http.StatusUnauthorized, "Bad credentials"
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"message":%q}`, message)
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	for name, merge := range map[string]func() error{
+		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
+	} {
+		for _, answer := range []struct {
+			status  int
+			message string
+		}{
+			{http.StatusUnauthorized, "Bad credentials"},
+			{http.StatusTooManyRequests, "Too many requests"},
+			{http.StatusForbidden, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."},
+			{http.StatusForbidden, "Resource not accessible by integration"},
+		} {
+			var refusal *mergebot.MergeRefusal
+			var notSent *mergebot.MergeNotSent
+			var notApplied *mergebot.MergeNotApplied
+			status, message = answer.status, answer.message
+			if err := merge(); !errors.As(err, &notApplied) || errors.As(err, &refusal) || errors.As(err, &notSent) {
+				t.Fatalf("%s answered %d %q = %v; want a call GitHub did not act on, which the bot calls again after its wait", name, status, message, err)
+			}
 		}
 	}
 }
@@ -281,6 +315,7 @@ func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	handle := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cipher-Proxy-Forwarded", "false")
 		w.WriteHeader(status)
 		if status == http.StatusProxyAuthRequired {
 			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
