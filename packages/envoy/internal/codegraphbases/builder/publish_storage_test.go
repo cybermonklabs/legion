@@ -267,6 +267,13 @@ func (f *publicationStorage) object(bucket, name string) (publicationStoredObjec
 	return obj, exists
 }
 
+// remove deletes an object as if it was lost, without a request through the fake server.
+func (f *publicationStorage) remove(bucket, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.objects, publicationKey{bucket, name})
+}
+
 func (f *publicationStorage) preconditions(bucket, name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -318,16 +325,20 @@ func publicationEntry(id, sequence int, created time.Time) codegraphbases.Entry 
 	}
 }
 
-func preparePublicationFixture(t *testing.T, entry codegraphbases.Entry, database string) *codegraphbases.PreparedGeneration {
-	t.Helper()
-	dir := t.TempDir()
+// publicationManifest is the engine-owned manifest of entry's sealed generation.
+func publicationManifest(entry codegraphbases.Entry) string {
 	parent := "null"
 	if entry.Parent != nil {
 		parent = strconv.Quote(*entry.Parent)
 	}
-	manifest := fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":%q,"parent":%s,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
+	return fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":%q,"parent":%s,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
 		publicationRepo, entry.RepositoryID, entry.Generation, parent, entry.Commit, entry.Tree, publicationEngineJSON)
-	for name, data := range map[string]string{"manifest.json": manifest, "codegraph.db": database} {
+}
+
+func preparePublicationFixture(t *testing.T, entry codegraphbases.Entry, database string) *codegraphbases.PreparedGeneration {
+	t.Helper()
+	dir := t.TempDir()
+	for name, data := range map[string]string{"manifest.json": publicationManifest(entry), "codegraph.db": database} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0400); err != nil {
 			t.Fatal(err)
 		}
@@ -342,6 +353,22 @@ func preparePublicationFixture(t *testing.T, entry codegraphbases.Entry, databas
 		}
 	})
 	return prepared
+}
+
+// writeSealedFixture writes entry's sealed generation into a new engine store and returns the store.
+func writeSealedFixture(t *testing.T, entry codegraphbases.Entry, database string) string {
+	t.Helper()
+	engineStore := t.TempDir()
+	dir := filepath.Join(engineStore, publicationRepo, "bases", entry.Generation)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"manifest.json": publicationManifest(entry), "codegraph.db": database} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return engineStore
 }
 
 func publishFixture(t *testing.T, store *codegraphbases.Store, bucket string, entry codegraphbases.Entry, database string) codegraphbases.Entry {
