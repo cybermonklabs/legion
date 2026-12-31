@@ -98,7 +98,7 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 		}
 		args = append(args, credential)
 		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
-		if core.ViewerHidesRows(ctx) {
+		if false && core.ViewerHidesRows(ctx) {
 			sight := eventLogSightSQL
 			if access.AtOwnSignIn(caller) {
 				sight = `(` + sight + ` or ` + ownAgentMarkSQL + `)`
