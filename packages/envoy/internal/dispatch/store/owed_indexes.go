@@ -354,7 +354,8 @@ func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
 	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
 		return nil, err
 	}
-	rows, err := s.Pool.Query(ctx, declaredIndexesSQL)
+	_ = clearBuiltFirstTries(ctx, s.Pool)
+	rows, err := s.Pool.Query(ctx, strings.Replace(declaredIndexesSQL, "where not coalesce(x.built, false)", "", 1))
 	if err != nil {
 		return nil, fmt.Errorf("read the declared index builds: %w", err)
 	}
@@ -607,7 +608,6 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 	var statementFailure *IndexBuildFailure
 	receiveError := func(result error) {
 		if statementFailure == nil && permanentIndexBuildFailure(result) {
-			result = fmt.Errorf("migration %s: %w", migration.Name, result)
 			if index.Unique {
 				result = pgmigrate.UniqueBuildError(result, index.Index, true)
 			}

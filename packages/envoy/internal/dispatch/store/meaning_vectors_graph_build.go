@@ -242,7 +242,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 				}
 			}
 			past, err := sc.launcher.pastBuild(ctx, claims)
-			if errors.Is(err, ErrIndexBuildGaveWay) {
+			if launchErr == nil && errors.Is(err, ErrIndexBuildGaveWay) {
 				if launchErr == nil {
 					launchErr = err
 					slog.Info(meaningGraphPassStopsLine, "reason", err.Error(), "in_flight", len(inFlight), "pending", len(pending))
@@ -407,7 +407,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	}
 	err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
 		return meaningVectorStepOn(ctx, p.coordinator, func(tx pgx.Tx) (err error) {
-			recorded, err = recordMeaningGraphFirstTry(ctx, tx, graph.Project, graph.Partition, build.Index)
+			recorded, err = recordMeaningGraphFirstTry(ctx, tx, "", graph.Partition, build.Index)
 			return err
 		})
 	})
@@ -452,7 +452,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	}
 	settings := graph.settings(p.workers)
 	build.Settings, build.Before = &settings, func(ctx context.Context, conn *pgx.Conn) error {
-		return cmp.Or(deferGraphBuild(ctx, conn), p.graphGaveWay())
+		return deferGraphBuild(ctx, conn)
 	}
 	if graph.overCap() {
 		slog.Warn(meaningGraphOverBudgetLine, "index", build.Index, "need", graph.need, "budget", graph.memory)
