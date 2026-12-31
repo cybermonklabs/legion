@@ -162,9 +162,9 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 		if err != nil || !slices.Equal(excluded[1], []string{"head-1"}) {
 			t.Fatalf("#1's exclusion was lost: %v %v", excluded, err)
 		}
-		cooldown, err := r.s.StagingUnitCooldown(t.Context(), stagingRepo, m[1:2])
-		if err != nil || !cooldown.Active {
-			t.Fatalf("#2's cooldown was lost: %+v %v", cooldown, err)
+		cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, m[1:2])
+		if err != nil || !cooldowns[m[1].Number].Active {
+			t.Fatalf("#2's cooldown was lost: %+v %v", cooldowns, err)
 		}
 		var cancels int
 		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1`, stagingRepo).Scan(&cancels); err != nil || cancels != 0 {

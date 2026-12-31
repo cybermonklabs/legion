@@ -5,9 +5,7 @@ import "context"
 type StagingHoldReader interface {
 	StagingHold(context.Context, string, []Member) (StagingHold, error)
 	StagingUnitHold(context.Context, string, []Member) (StagingHold, error)
-	StagingCooldown(context.Context, string, []Member) (StagingCooldown, error)
-	StagingUnitCooldown(context.Context, string, []Member) (StagingCooldown, error)
-	StagingMemberCooldown(context.Context, string, Member) (StagingCooldown, error)
+	StagingMemberCooldowns(context.Context, string, []Member) (map[int]StagingCooldown, error)
 }
 
 type StagingMemberHold struct {
@@ -46,12 +44,8 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 		return nil, err
 	}
 	var holds []StagingMemberHold
-	cooldown, err := source.StagingCooldown(ctx, repo, members)
-	if err != nil {
-		return nil, err
-	}
-	if whole.Count > 0 || cooldown.Active {
-		holds = append(holds, StagingMemberHold{Members: members, History: whole, Cooldown: cooldown, Whole: true})
+	if whole.Count > 0 {
+		holds = append(holds, StagingMemberHold{Members: members, History: whole, Whole: true})
 	}
 	for _, unit := range StagingUnits(members) {
 		for n := range len(unit) {
@@ -60,21 +54,17 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 			if err != nil {
 				return nil, err
 			}
-			cooldown, err := source.StagingUnitCooldown(ctx, repo, prefix)
-			if err != nil {
-				return nil, err
-			}
-			if h.Count > 0 || cooldown.Active {
-				holds = append(holds, StagingMemberHold{Members: prefix, History: h, Cooldown: cooldown})
+			if h.Count > 0 {
+				holds = append(holds, StagingMemberHold{Members: prefix, History: h})
 			}
 		}
 	}
+	cooldowns, err := source.StagingMemberCooldowns(ctx, repo, members)
+	if err != nil {
+		return nil, err
+	}
 	for _, m := range members {
-		cooldown, err := source.StagingMemberCooldown(ctx, repo, m)
-		if err != nil {
-			return nil, err
-		}
-		if cooldown.Active {
+		if cooldown := cooldowns[m.Number]; cooldown.Active {
 			holds = append(holds, StagingMemberHold{Members: []Member{m}, Cooldown: cooldown, OneMember: true})
 		}
 	}

@@ -650,20 +650,21 @@ units proceed. A strict part of the held unit is not held. The whole-candidate h
 only the exact full sequence.
 
 `stalled` and `cancelled_three_times` use a separate infrastructure cooldown, not the unknown
-hold counter. Consecutive such endings of the same ordered number/head sequence use **30 minutes,
-1 hour, 2 hours and 4 hours**, capped at **4 hours**. The deadline is measured from that ending's
-database `ended_at`. A different latest terminal verdict resets the next level to one, and
-different heads have a different key. Expired cooldowns permit another attempt; changing a
+hold counter. Each member keeps its own cooldown at its head. Consecutive such endings of stagings
+that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hours**, capped at
+**4 hours**. The deadline is measured from the latest such ending's database `ended_at`. A later
+staging that held the member and ended with another verdict resets the member's next level to one,
+and a different head has a different key. Expired cooldowns permit another attempt; changing a
 staging ID alone does not reset the level.
 
-Each member of such an ending waits out its cooldown at its head, in any larger proposal too.
-The bot leaves the member out, with every layer stacked on it, and stages the other members. A
-cooldown that holds every member of a candidate defers it without consuming its half ordinal.
-The next half read can select it after expiry. The issue notice includes the database-derived
-retry deadline; the current staging API schema does not expose that deadline.
+The bot leaves a waiting member out of every proposal, with every layer stacked on it, and stages
+the other members. A cooldown that holds every member of a candidate defers it without consuming
+its half ordinal. The next half read can select it after expiry. Each member's issue notice
+includes its own database-derived retry deadline; the current staging API schema does not expose
+that deadline.
 
 See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go),
-[StagingCooldown, StagingUnitCooldown and StagingMemberCooldown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
+[StagingMemberCooldowns](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
 and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go).
 If the latest group records a built member as held or draft, or still-current readiness fails
 at the end, the staging ends `not_ready` and writes no failure exclusion. The staging loop has no
@@ -939,8 +940,8 @@ prunes that repository's reads older than **30 days** when recording a new read.
 `pull_request_window_facts` stores mergeability pairs and read times.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
-Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
-derive infrastructure retry deadlines; the current staging API does not return those deadlines.
+Departure/comment records preserve their reporting outcome. Each member's stored endings derive its
+infrastructure retry deadline; the current staging API does not return those deadlines.
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
 For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
 An absent build-result list or an empty GitHub list means the verdict compared no base evidence.

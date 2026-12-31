@@ -40,7 +40,7 @@ func ForkToldTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool
 	return told, err
 }
 
-const untoldLeftQuery = `with departures as materialized(
+var untoldLeftQuery = `with departures as materialized(
  select * from merge_bot_staging_left where repo=$1 and told_at is null order by staging,number limit $2
 ), units as materialized(
  select * from merge_bot_stagings where repo=$1 and verdict in ('unknown','stalled')
@@ -55,12 +55,12 @@ select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,
  from merge_bot_staging_pushes p where p.repo=l.repo and p.staging=l.staging order by p.n desc limit 1),0) else 0 end
 from(
  select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,''::text as detail,0 as unknown_count,
- case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil + ` else null end as retry_after,l.named_pull_requests,s.tester
+ case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "l.number", "l.head", "s.ended_at", "s.id")) + ` else null end as retry_after,l.named_pull_requests,s.tester
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
  select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),s.verdict,
  coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id order by p.n desc limit 1),0),
- '','',s.unknown_reason,s.hold_count,case when s.verdict='stalled' then ` + stagingCooldownUntil + ` else null end,
+ '','',s.unknown_reason,s.hold_count,case when s.verdict='stalled' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "(m->>'number')::int", "m->>'head'", "s.ended_at", "s.id")) + ` else null end,
  case when s.verdict='stalled' or s.unknown_names_only_members then
  array(select (other->>'number')::int from jsonb_array_elements(s.members) other where other->>'number'<>m->>'number') end,s.tester
  from units s cross join lateral jsonb_array_elements(s.members) m where not (m->>'number')::int=any(s.told_members)
