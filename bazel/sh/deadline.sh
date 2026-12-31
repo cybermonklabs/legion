@@ -26,7 +26,6 @@ if [ -n "$stamp" ]; then
 fi
 left=$((end - now))
 export TEST_TIMEOUT=$((left > 1 ? left : 1))
-export LEGION_DEADLINE_END=$end
 export LEGION_DEADLINE_BUDGET=$budget
 
 start=$SECONDS
