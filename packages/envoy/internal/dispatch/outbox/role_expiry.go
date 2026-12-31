@@ -124,9 +124,7 @@ func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uui
 	} else if !mine {
 		return errNotTheHolder
 	}
-	if deps.holdRead != nil {
-		deps.holdRead()
-	}
+	deps.runAfterHoldRead()
 	written, err := write(ctx, tx)
 	if err != nil {
 		return err
@@ -137,9 +135,7 @@ func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uui
 		} else if !mine {
 			return errNotTheHolder
 		}
-		if deps.holdLocked != nil {
-			deps.holdLocked()
-		}
+		deps.runAfterHoldLocked()
 		return nil
 	}
 	if written.commitComment != nil {
