@@ -330,9 +330,6 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	r.seek(it, func() bool {
-		if r.journal.Message(it.id).TakenBack {
-			return true
-		}
 		over := !t.runs()
 		r.mu.Lock()
 		past := r.past

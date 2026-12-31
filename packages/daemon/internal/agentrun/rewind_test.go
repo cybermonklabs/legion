@@ -365,6 +365,30 @@ func TestAMessageThatTheProgramNeverWroteDownIsTakenBack(t *testing.T) {
 	}
 }
 
+func TestTheWordsOfAMessageThatWasTakenBackGoInAgainAsANewOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		held := false
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." && !held {
+				held = true
+				return turn.Hold()
+			}
+			return turn.Reply("OK")
+		}
+		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		writer.sends("m-1")
+		writer.prompt("m-2", "Do it.")
+		asked := writer.takesBack("m-2")
+		pass(time.Minute)
+		writer.gets(asked, rewound)
+		again := other.prompt("m-3", "Do it.")
+		pass(time.Minute)
+		other.gets(again, `{"stopReason":"end_turn"}`)
+		writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do it., by "+ana, "m-2 went", "m-3: Do it., by "+ben, "m-3 is saved")
+	})
+}
+
 func TestAMessageThatTheProgramWritesDownAfterItsStop(t *testing.T) {
 	for name, tc := range map[string]struct {
 		refusal *acp.RequestError
