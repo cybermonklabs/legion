@@ -18,3 +18,18 @@ export function sameEnds(a: SelectionEnds | null, b: SelectionEnds | null): bool
     a?.focusOffset === b?.focusOffset
   );
 }
+
+export function sameWords(a: SelectionEnds | null, b: SelectionEnds | null): boolean {
+  return (
+    sameEnds(a, b) ||
+    sameEnds(
+      a,
+      b && {
+        anchorNode: b.focusNode,
+        anchorOffset: b.focusOffset,
+        focusNode: b.anchorNode,
+        focusOffset: b.anchorOffset,
+      }
+    )
+  );
+}
