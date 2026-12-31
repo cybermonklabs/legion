@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,12 +78,13 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		for index, form := range forms {
 			finishRequest := phase("walk_request")
 			request := apitest.NewDispatchRequest(t, http.MethodGet, form.target, nil, login)
-			trace := &expertPressRequestTrace{}
+			trace := &expertPressRequestTrace{includeUnmetered: true}
 			request = request.WithContext(context.WithValue(request.Context(), expertPressTraceKey{}, trace))
 			response := httptest.NewRecorder()
-			started := time.Now()
+			timing := moveSearchTrace{caller: login, target: form.target, started: time.Now(), trace: trace}
+			traces = append(traces, timing)
 			f.Handler.ServeHTTP(response, request)
-			elapsed := time.Since(started)
+			traces[len(traces)-1].elapsed = time.Since(timing.started)
 			finishRequest()
 			id := apitest.SearchIDOf(t, form.target+" as "+login, response)
 			body := took.ReplaceAllString(response.Body.String(), `"took_ms":0`)
@@ -95,10 +95,6 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			finishWait := phase("detached_wait")
 			api.ServerDetachedForTest(f.Served).Wait()
 			finishWait()
-			trace.mu.Lock()
-			events := slices.Clone(trace.events)
-			trace.mu.Unlock()
-			traces = append(traces, moveSearchTrace{login, form.target, started, elapsed, events})
 			finishRecord := phase("search_record")
 			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
 			finishRecord()
@@ -199,16 +195,17 @@ type moveSearchTrace struct {
 	caller, target string
 	started        time.Time
 	elapsed        time.Duration
-	events         []expertPressEvent
+	trace          *expertPressRequestTrace
 }
 
 func logMoveSearchTraces(t *testing.T, traces []moveSearchTrace) {
 	t.Helper()
 	statements := make(map[string]int)
 	for index, trace := range traces {
+		trace.trace.mu.Lock()
 		t.Logf("move-search-request number=%d caller=%s target=%q elapsed_ns=%d events=%d",
-			index+1, trace.caller, trace.target, trace.elapsed.Nanoseconds(), len(trace.events))
-		for _, event := range trace.events {
+			index+1, trace.caller, trace.target, trace.elapsed.Nanoseconds(), len(trace.trace.events))
+		for _, event := range trace.trace.events {
 			if _, found := statements[event.sql]; !found {
 				statements[event.sql] = len(statements)
 				t.Logf("move-search-statement number=%d text=%q", statements[event.sql], event.sql)
@@ -217,5 +214,6 @@ func logMoveSearchTraces(t *testing.T, traces []moveSearchTrace) {
 				index+1, statements[event.sql], event.kind, event.start.Sub(trace.started).Nanoseconds(),
 				event.elapsed.Nanoseconds(), event.pid, event.failed)
 		}
+		trace.trace.mu.Unlock()
 	}
 }

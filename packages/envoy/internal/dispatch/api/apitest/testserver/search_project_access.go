@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ProjectAccessFixture struct {
@@ -59,10 +60,14 @@ func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, tracer pg
 	if custom != nil {
 		answering = custom
 	}
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		Tracer:   tracer,
+	options := TestServerOptions{
 		Embedder: embedder, Answerer: answering, SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
-	})
+	}
+	if tracer != nil {
+		options.Store = storetest.OpenTraced(t, tracer)
+		options.LeavesOwedSettlements = true
+	}
+	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	fixture := ProjectAccessFixture{Handler: handler, Database: database, Served: served, answerer: answerer,

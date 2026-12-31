@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -136,6 +137,7 @@ type openOptions struct {
 	hasIndexBuildBudget bool
 	retired             []string
 	decorators          []Decorator
+	queryTracer         pgx.QueryTracer
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -173,6 +175,10 @@ func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 // WithDecorator opens the pool under decorators, as NewPool does.
 func WithDecorator(decorators ...Decorator) OpenOption {
 	return func(o *openOptions) { o.decorators = decorators }
+}
+
+func WithQueryTracer(tracer pgx.QueryTracer) OpenOption {
+	return func(o *openOptions) { o.queryTracer = tracer }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
@@ -261,6 +267,9 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
+	if options.queryTracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, options.queryTracer)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

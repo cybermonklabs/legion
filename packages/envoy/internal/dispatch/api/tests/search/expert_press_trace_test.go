@@ -519,31 +519,34 @@ type expertPressEvent struct {
 
 type expertPressRequestTrace struct {
 	apitest.StatementCounter
-	mu           sync.Mutex
-	events       []expertPressEvent
-	listenerFrom time.Time
-	listenerName string
+	mu               sync.Mutex
+	events           []expertPressEvent
+	listenerFrom     time.Time
+	listenerName     string
+	includeUnmetered bool
 }
 
 type expertPressTracer struct{}
 
 func expertPressTraceOf(ctx context.Context) *expertPressRequestTrace {
 	trace, _ := ctx.Value(expertPressTraceKey{}).(*expertPressRequestTrace)
-	if trace == nil || accesslog.TimingOf(ctx) == nil {
+	if trace == nil || (!trace.includeUnmetered && accesslog.TimingOf(ctx) == nil) {
 		return nil
 	}
 	return trace
 }
 
 type expertPressSpan struct {
-	trace *expertPressRequestTrace
-	start time.Time
-	sql   string
+	trace     *expertPressRequestTrace
+	start     time.Time
+	sql       string
+	unmetered bool
+	ended     *sync.Once
 }
 
 func (expertPressTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
-		span := expertPressSpan{trace: trace, start: time.Now(), sql: data.SQL}
+		span := expertPressSpan{trace: trace, start: time.Now(), sql: data.SQL, unmetered: accesslog.TimingOf(ctx) == nil}
 		ctx = trace.StatementCounter.TraceQueryStart(ctx, conn, data)
 		return context.WithValue(ctx, expertPressQuery, span)
 	}
@@ -559,7 +562,15 @@ func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 
 func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
-		span := expertPressSpan{trace: trace, start: time.Now()}
+		span := expertPressSpan{trace: trace, start: time.Now(), unmetered: accesslog.TimingOf(ctx) == nil}
+		if trace.includeUnmetered {
+			span.ended = new(sync.Once)
+			if data.Batch != nil {
+				for _, statement := range data.Batch.QueuedQueries {
+					span.Record("db_batch_statement_queued", statement.SQL, conn, nil)
+				}
+			}
+		}
 		ctx = trace.StatementCounter.TraceBatchStart(ctx, conn, data)
 		return context.WithValue(ctx, expertPressBatch, span)
 	}
@@ -575,14 +586,21 @@ func (expertPressTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, da
 
 func (expertPressTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	if span, ok := ctx.Value(expertPressBatch).(expertPressSpan); ok {
-		span.trace.StatementCounter.TraceBatchEnd(ctx, conn, data)
-		span.Record(expertPressBatch, "", conn, data.Err)
+		finish := func() {
+			span.trace.StatementCounter.TraceBatchEnd(ctx, conn, data)
+			span.Record(expertPressBatch, "", conn, data.Err)
+		}
+		if span.ended != nil {
+			span.ended.Do(finish)
+		} else {
+			finish()
+		}
 	}
 }
 
 func (expertPressTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
-		return context.WithValue(ctx, expertPressAcquire, expertPressSpan{trace: trace, start: time.Now()})
+		return context.WithValue(ctx, expertPressAcquire, expertPressSpan{trace: trace, start: time.Now(), unmetered: accesslog.TimingOf(ctx) == nil})
 	}
 	return ctx
 }
@@ -594,6 +612,9 @@ func (expertPressTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, d
 }
 
 func (span expertPressSpan) Record(kind expertPressSpanKind, sql string, conn *pgx.Conn, err error) {
+	if span.unmetered {
+		kind = "unmetered_" + kind
+	}
 	elapsed := time.Since(span.start)
 	var pid uint32
 	if conn != nil {
