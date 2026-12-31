@@ -1,0 +1,671 @@
+import type { HostWord, RoleGiven, RoleHost, RoleNotice } from "../../../src/native/host";
+import type { EndTimes, Role, RoleAnswer, RoleRequest } from "../../../src/native/role";
+import type { RoleActor, RoleActorOptions } from "../../../src/native/role-actor";
+import { KNOWN } from "../envelope-text";
+import { asksWho, Calls, epochOf, type Flight, type Verb } from "./calls";
+import { RoleJudge, type Word } from "./judge";
+import { ME, ROLE, RoleService } from "./service";
+
+const START_MS = 1_800_000_000_000;
+const HEARTBEAT_MS = 90_000;
+const NAMED_MS = 60_000;
+const LONG_NAMED_MS = 600_000;
+const ARRIVES_AT_LAST_MS = 605_000;
+const REST_MS = 18 * 60_000;
+const MOST_CALLS = 400;
+const MOST_STEPS_AT_ONCE = 100;
+const ENDS_SOON_MS = 1_000;
+const ENDS_MS = 10_000;
+
+const VERBS = ["claim", "read", "release", "receipt"] as const;
+const FATES = ["arrives", "served", "newest served", "lost", "told to wait"] as const;
+
+const OTHER_EVENTS = [
+  "want",
+  "want after another session",
+  "take",
+  "take blind",
+  "take what it holds",
+  "release",
+  "hand back",
+  "handled",
+  "put off",
+  "ask",
+  "ends soon",
+  "ends",
+  "releases inside the next word",
+  "ends inside the next word",
+  "other takes",
+  "other releases",
+  "leases are lost",
+  "earlier process holds",
+  "earlier process ends",
+  "rights go",
+  "rights come",
+  "connection",
+  "connection breaks",
+  "push",
+  "beat",
+  "time",
+  "a second",
+  "the last share",
+  "claim answer lost",
+  "receipt answer lost",
+  "release answer lost",
+  "claim told to wait long",
+  "old claim arrives",
+  "old claim answers",
+  "claim arrives again",
+  "pages are slow",
+  "a page comes",
+] as const;
+
+export type OrderEvent =
+  | (typeof OTHER_EVENTS)[number]
+  | `${(typeof VERBS)[number]} ${(typeof FATES)[number]}`;
+
+export const EVENTS: readonly OrderEvent[] = [
+  ...OTHER_EVENTS,
+  ...VERBS.flatMap((verb) => FATES.map((fate) => `${verb} ${fate}` as const)),
+];
+
+export const MAY_REFUSE_AFTER_A_CHANGE: ReadonlySet<OrderEvent> = new Set<OrderEvent>([
+  "push",
+  "the last share",
+]);
+
+export interface OrderLibrary {
+  readonly RoleActor: new (options: RoleActorOptions) => RoleActor;
+  readonly endTimes: (now: number, withinMs: number) => EndTimes;
+  readonly hasEnded: (role: Role, now: number, isCutOff: boolean) => boolean;
+  readonly endsWithinMs?: number;
+}
+
+interface Timer {
+  readonly at: number;
+  readonly run: () => void;
+}
+
+export class OrderWorld {
+  readonly service = new RoleService();
+  readonly calls = new Calls();
+  readonly judge = new RoleJudge(this.calls, this.service, START_MS);
+  readonly #library: OrderLibrary;
+  readonly #actor: RoleActor;
+  readonly #later: (() => void)[] = [];
+  #now = START_MS;
+  #timer: Timer | undefined;
+  #give: ((word: HostWord) => void) | undefined;
+  #asks = 0;
+  #arePagesSlow = false;
+  #inside: "release" | "end" | undefined;
+  #until: EndTimes | undefined;
+  #overAt: number | undefined;
+
+  constructor(library: OrderLibrary) {
+    this.#library = library;
+    const host: RoleHost = {
+      give: (item) => this.#given(item),
+      tell: (_role, notice) => this.#told(notice),
+      tellSession: () => {},
+    };
+    this.#actor = new library.RoleActor({
+      name: ROLE,
+      me: ME,
+      read: () => KNOWN,
+      shows: () => true,
+      random: () => 0,
+      end: () => this.#until,
+      clock: {
+        now: () => this.#now,
+        setTimer: (ms, run) => {
+          const timer = { at: this.#now + Math.max(0, ms), run };
+          this.#timer = timer;
+          return () => {
+            if (this.#timer === timer) this.#timer = undefined;
+          };
+        },
+      },
+      host,
+      send: (request, answer) => this.#sent(request, answer),
+      holder: (ask, answer) => this.judge.isAnswered(ask, answer !== "not-known", this.#now),
+      moved: () => {},
+      line: () => {},
+      failed: () => {},
+    });
+    this.#actor.on({ kind: "up" });
+  }
+
+  get faults(): readonly string[] {
+    return this.judge.faults;
+  }
+
+  get isActLeft(): boolean {
+    return this.#inside !== undefined;
+  }
+
+  play(event: OrderEvent): boolean {
+    if (this.#overAt !== undefined) return this.#playOver(event);
+    const isPlayed = this.#play(event);
+    if (isPlayed) this.#settle();
+    return isPlayed;
+  }
+
+  rest(answered: Set<string> = new Set()): void {
+    if (this.#isDown && this.#overAt === undefined) this.play("connection");
+    if (this.#overAt === undefined && this.#run(answered) === "played before") return;
+    if (this.#overAt !== undefined) this.#judgeEnd(this.#overAt);
+    else if (this.calls.all.length <= MOST_CALLS) this.judge.rested();
+  }
+
+  #sent(request: RoleRequest, answer: Flight["answer"]): () => void {
+    if (this.calls.all.length >= MOST_CALLS) {
+      this.judge.fail("calls go round without a pause");
+      return () => {};
+    }
+    const flight = this.calls.sent(request, answer, {
+      sentAt: this.#now,
+      isAllowed: this.service.isAllowed,
+      word: this.judge.words,
+      isLost: false,
+    });
+    this.judge.sent(flight, this.#now, this.#until?.receipts ?? Number.POSITIVE_INFINITY);
+    if (request.verb === "catchup" && !this.#arePagesSlow) {
+      this.#later.push(() => {
+        if (this.calls.isHere(flight)) this.#deliver(flight);
+      });
+    }
+    return () => {
+      flight.isOpen = false;
+    };
+  }
+
+  #serve(flight: Flight): RoleAnswer {
+    flight.isServed = true;
+    flight.served ??= this.#answerTo(flight);
+    return flight.served;
+  }
+
+  #answerTo(flight: Flight): RoleAnswer {
+    const isLate = !this.calls.isHere(flight) || flight.isLost;
+    return this.service.answer(flight.request, flight.isAllowed, this.#now, isLate);
+  }
+
+  #deliver(flight: Flight): void {
+    const answer = this.#serve(flight);
+    const isHeard = this.calls.isHere(flight);
+    flight.isLost = true;
+    if (flight.connection === this.calls.connection) this.judge.reached(flight, answer, this.#now);
+    if (!isHeard) return;
+    flight.isSettled = true;
+    flight.isOpen = false;
+    const after = this.judge.answered(flight, answer, this.#now);
+    flight.answer(answer);
+    this.#settle();
+    if (this.#overAt === undefined) after.settled();
+  }
+
+  #putOff(verb: Verb, ms: number): boolean {
+    const flight = this.calls.first(verb);
+    if (flight === undefined || (flight.isServed && verb !== "claim")) return false;
+    Object.assign(flight, { isServed: true, isLost: true, isSettled: true, isPutOff: true });
+    flight.isOpen = false;
+    this.judge.rests(verb, this.#now + ms);
+    flight.answer({ result: "unavailable", retry_after_ms: ms });
+    return true;
+  }
+
+  #given(item: RoleGiven): void {
+    if (item.kind !== "copy") return;
+    const { judge } = this;
+    if (!this.service.hasMessage) judge.fail("a finished message comes again");
+    if (judge.isHandled) {
+      judge.isPassedOn = false;
+      this.#later.push(() => item.answer("handled-before"));
+      return;
+    }
+    if (judge.isLetGo) judge.fail("the host gets a message of a role that it has let go");
+    else if (!judge.isHeard) judge.fail("the host gets a message before it has heard held");
+    this.#give = item.answer;
+    judge.isWithHost = true;
+  }
+
+  #told(notice: RoleNotice): void {
+    this.judge.hears(notice, this.#now);
+    const inside = this.#inside;
+    if (inside === undefined || ["silent", "answers", "newer"].includes(notice.kind)) return;
+    this.#inside = undefined;
+    if (inside === "release") this.#says("release");
+    else this.#ends(ENDS_SOON_MS);
+  }
+
+  #says(kind: Word["kind"], seen?: bigint, previous?: string): void {
+    this.judge.says(kind, seen, this.#now, previous);
+    if (kind === "want") this.#actor.on({ kind, ...(previous === undefined ? {} : { previous }) });
+    else if (kind === "take") this.#actor.on({ kind, ...(seen === undefined ? {} : { seen }) });
+    else this.#actor.on({ kind: "let-go", mode: kind });
+  }
+
+  #ends(withinMs: number): void {
+    if (this.#until !== undefined) return;
+    const { endTimes, endsWithinMs = withinMs } = this.#library;
+    this.#until = endTimes(this.#now, endsWithinMs);
+    this.judge.endedAt = this.#now;
+    this.judge.moves += 1;
+    this.#actor.on({ kind: "end" });
+  }
+
+  #settle(): void {
+    for (let act = this.#later.shift(); act !== undefined; act = this.#later.shift()) act();
+    if (this.#until === undefined || this.#overAt !== undefined) return;
+    const isLast = this.#now >= this.#until.last;
+    if (!isLast && !this.#library.hasEnded(this.#actor.role, this.#now, this.#isDown)) return;
+    this.#overAt = this.#now;
+    this.#actor.end();
+  }
+
+  #playOver(event: OrderEvent): boolean {
+    if (event !== "claim arrives" && event !== "old claim arrives") return false;
+    const flight = this.calls.of("claim").find((claim) => this.calls.isOnItsWay(claim));
+    if (flight === undefined || !this.judge.isYoung(flight, this.#now)) return false;
+    this.#serve(flight);
+    return true;
+  }
+
+  #play(event: OrderEvent): boolean {
+    const { service, judge, calls } = this;
+    const { word } = judge;
+    const { hold } = service;
+    const isEnding = this.#until !== undefined;
+    switch (event) {
+      case "want":
+      case "want after another session":
+        if (isEnding) return false;
+        this.#says("want", undefined, event === "want" ? undefined : "s0");
+        return true;
+      case "take":
+        if (isEnding || hold === undefined || service.ours !== undefined) return false;
+        this.#says("take", hold.epoch);
+        return true;
+      case "take what it holds": {
+        const { ours } = service;
+        if (isEnding || ours === undefined || ours.handedBack) return false;
+        if (!judge.known.has(ours.epoch) || judge.over.has(ours.epoch)) return false;
+        this.#says("take", ours.epoch);
+        return true;
+      }
+      case "take blind":
+        if (isEnding) return false;
+        this.#says("take");
+        return true;
+      case "release":
+      case "hand back":
+        if (isEnding || word === undefined) return false;
+        this.#says(event === "release" ? "release" : "hand_back");
+        return true;
+      case "handled": {
+        const answer = this.#give;
+        if (answer === undefined) return false;
+        this.#give = undefined;
+        Object.assign(judge, { isWithHost: false, isHandled: true, isPassedOn: judge.isOfOther });
+        answer("handled");
+        return true;
+      }
+      case "put off": {
+        const answer = this.#give;
+        if (answer === undefined) return false;
+        this.#give = undefined;
+        judge.isWithHost = false;
+        answer("not-now");
+        return true;
+      }
+      case "ask":
+        if (isEnding || judge.question !== undefined) return false;
+        this.#asks += 1;
+        judge.asks(this.#asks, this.#now);
+        this.#actor.on({ kind: "who", ask: this.#asks });
+        return true;
+      case "ends soon":
+      case "ends":
+        if (isEnding || word === undefined) return false;
+        this.#ends(event === "ends" ? ENDS_MS : ENDS_SOON_MS);
+        return true;
+      case "releases inside the next word":
+      case "ends inside the next word":
+        if (this.#inside !== undefined || !judge.isWish || isEnding) return false;
+        this.#inside = event.startsWith("ends") ? "end" : "release";
+        return true;
+      case "other takes":
+        service.grant(hold?.session === "s2" ? "s3" : "s2", "x", this.#now);
+        if (word !== undefined) word.mustWin = false;
+        return true;
+      case "other releases":
+        if (hold === undefined || hold.session === ME.session) return false;
+        service.hold = undefined;
+        return true;
+      case "leases are lost":
+        if (hold === undefined) return false;
+        service.loseLeases();
+        return true;
+      case "earlier process holds":
+        if (hold !== undefined || service.isEarlierProcessLive) return false;
+        service.grant(ME.session, "p0", this.#now);
+        service.isEarlierProcessLive = true;
+        if (word !== undefined) word.mustWin = false;
+        return true;
+      case "earlier process ends":
+        if (!service.isEarlierProcessLive) return false;
+        service.isEarlierProcessLive = false;
+        return true;
+      case "rights go":
+      case "rights come":
+        return this.#rights(event === "rights come");
+      case "connection": {
+        const { length } = calls.all;
+        if (!this.#isDown) this.#actor.on({ kind: "down" });
+        this.#connects();
+        const isDue = !isEnding && judge.isLookDue(this.#now);
+        this.#actor.on({ kind: "up" });
+        if (isDue && !judge.hasAskedSince(length)) {
+          judge.fail("no look goes with the heartbeat of a new connection");
+        }
+        return true;
+      }
+      case "connection breaks":
+        if (this.#isDown) return false;
+        calls.connection += 1;
+        judge.upAt = Number.POSITIVE_INFINITY;
+        this.#actor.on({ kind: "down" });
+        return true;
+      case "push": {
+        const epoch = judge.believed;
+        if (epoch === undefined || !judge.isWish || isEnding || this.#isDown) return false;
+        const { length } = calls.all;
+        this.#actor.on({ kind: "push", epoch });
+        return calls.all.length !== length;
+      }
+      case "beat":
+        return !isEnding && !this.#isDown && this.#beat();
+      case "time": {
+        const at = this.#next();
+        if (at === undefined) return false;
+        this.#advance(Math.max(at, this.#now));
+        return true;
+      }
+      case "a second":
+        this.#advance(this.#now + 1_000);
+        return true;
+      case "the last share":
+        if (this.#until === undefined || this.#now >= this.#until.receipts) return false;
+        this.#advance(this.#until.receipts + 10);
+        return this.#overAt === undefined;
+      case "claim told to wait long":
+        return this.#putOff("claim", LONG_NAMED_MS);
+      case "old claim arrives": {
+        const flight = calls.oldClaim();
+        if (flight === undefined) return false;
+        this.#serve(flight);
+        return true;
+      }
+      case "old claim answers": {
+        const { connection } = calls;
+        const flight = calls
+          .of("claim")
+          .find((claim) => claim.isServed && !claim.isLost && claim.connection === connection);
+        if (flight === undefined || flight.isOpen) return false;
+        this.#deliver(flight);
+        return true;
+      }
+      case "claim arrives again": {
+        const flight = calls.of("claim").find((claim) => claim.isServed && !claim.isPutOff);
+        if (flight === undefined || service.ours !== undefined) return false;
+        service.answer(flight.request, flight.isAllowed, this.#now, true);
+        judge.isDoubled = true;
+        return true;
+      }
+      case "pages are slow":
+        if (this.#arePagesSlow) return false;
+        this.#arePagesSlow = true;
+        return true;
+      case "a page comes": {
+        const page = calls.first("catchup");
+        if (page === undefined) return false;
+        this.#deliver(page);
+        return true;
+      }
+      default:
+        return this.#playCall(event);
+    }
+  }
+
+  #playCall(event: string): boolean {
+    const verb = VERBS.find((name) => event.startsWith(`${name} `));
+    if (verb === undefined) throw new Error(`no event is ${event}`);
+    const flight = event.endsWith(" newest served")
+      ? this.calls
+          .of(verb)
+          .filter((one) => this.calls.isHere(one) && !one.isLost)
+          .at(-1)
+      : this.calls.first(verb);
+    if (flight === undefined) return false;
+    switch (event.slice(verb.length + 1)) {
+      case "arrives":
+        if (flight.isServed) return false;
+        this.#serve(flight);
+        return true;
+      case "served":
+      case "newest served":
+        this.#deliver(flight);
+        return true;
+      case "lost":
+        if (flight.isServed) return false;
+        Object.assign(flight, { isServed: true, isLost: true, isSettled: verb === "read" });
+        return true;
+      case "answer lost":
+        this.#serve(flight);
+        flight.isLost = true;
+        return true;
+      case "told to wait":
+        return this.#putOff(verb, NAMED_MS);
+      default:
+        throw new Error(`no event is ${event}`);
+    }
+  }
+
+  #rights(isAllowed: boolean): boolean {
+    const { service, judge } = this;
+    if (service.isAllowed === isAllowed) return false;
+    service.isAllowed = isAllowed;
+    judge.isRefused = false;
+    judge.refusedAt = undefined;
+    const { word } = judge;
+    if (judge.isLetGo && (word?.kind === "release" || word?.kind === "hand_back")) {
+      judge.mode = word.kind;
+    }
+    if (word !== undefined) word.mustWin = false;
+    const isEnding = this.#until !== undefined;
+    if (isAllowed && !isEnding && judge.isWish && judge.told?.kind === "not-allowed") {
+      judge.word = {
+        kind: "want",
+        seen: undefined,
+        at: this.#now,
+        mustWin: false,
+        isEnded: false,
+        claims: 0,
+      };
+    }
+    this.#connects();
+    this.#actor.on({ kind: "rights" });
+    return true;
+  }
+
+  get #isDown(): boolean {
+    return this.judge.upAt === Number.POSITIVE_INFINITY;
+  }
+
+  #connects(): void {
+    this.judge.moves += 1;
+    this.calls.connection += 1;
+    this.judge.upAt = this.#now;
+  }
+
+  #beat(): boolean {
+    const { length } = this.calls.all;
+    const isDue = this.judge.isLookDue(this.#now);
+    this.judge.moves += 1;
+    this.#actor.on({ kind: "beat" });
+    if (isDue && !this.judge.hasAskedSince(length)) {
+      this.judge.fail("no look goes with the heartbeat");
+    }
+    return true;
+  }
+
+  #next(): number | undefined {
+    const bounds = this.#overAt === undefined ? this.#until : undefined;
+    const due = [this.#timer?.at, bounds?.last].filter(
+      (at) => at !== undefined && (at > this.#now || at === this.#timer?.at)
+    ) as number[];
+    return due.length === 0 ? undefined : Math.min(...due);
+  }
+
+  #advance(to: number): void {
+    let steps = 0;
+    for (;;) {
+      const due = this.#next();
+      const isLast = due === undefined || due > to;
+      const at = isLast ? to : Math.max(due, this.#now);
+      this.judge.passes(this.#now, at);
+      steps = at === this.#now ? steps + 1 : 0;
+      if (steps > MOST_STEPS_AT_ONCE) {
+        this.judge.fail("the library does not come to rest");
+        this.#overAt = at;
+        return;
+      }
+      this.#now = at;
+      const timer = this.#timer;
+      if (timer !== undefined && timer.at <= at) {
+        this.#timer = undefined;
+        timer.run();
+      }
+      this.#settle();
+      if (isLast || this.#overAt !== undefined) return;
+    }
+  }
+
+  #run(answered: Set<string>): "played" | "played before" {
+    const { calls } = this;
+    this.#arePagesSlow = false;
+    const until = this.#now + REST_MS;
+    let beatAt = this.#now + HEARTBEAT_MS;
+    let isAnswered = false;
+    for (let turn = 0; turn < 600 && this.#overAt === undefined; turn += 1) {
+      if (calls.all.length >= MOST_CALLS) {
+        this.judge.fail("calls go round without a pause");
+        return "played";
+      }
+      const open = calls.all.find((flight) => calls.isHere(flight) && !flight.isLost);
+      if (open !== undefined) {
+        this.#deliver(open);
+        continue;
+      }
+      const late = calls.of("claim").filter((claim) => calls.isOnItsWay(claim));
+      const [first] = late;
+      if (first !== undefined && first.sentAt + ARRIVES_AT_LAST_MS <= this.#now) {
+        this.#serve(first);
+        continue;
+      }
+      if (!isAnswered) {
+        isAnswered = true;
+        const state = this.key(1);
+        if (answered.has(state)) return "played before";
+        answered.add(state);
+      }
+      const arrivals = late.map(({ sentAt }) => sentAt + ARRIVES_AT_LAST_MS);
+      const at = Math.min(this.#next() ?? until, beatAt, ...arrivals, until);
+      if (at >= until && this.#until === undefined) return "played";
+      this.#advance(Math.max(at, this.#now));
+      if (this.#now < beatAt || this.#overAt !== undefined) continue;
+      beatAt += HEARTBEAT_MS;
+      this.play("beat");
+      this.play("push");
+    }
+    return "played";
+  }
+
+  #judgeEnd(overAt: number): void {
+    const end = this.#until;
+    const rolesBy = end && Math.max(end.receipts, (this.judge.upAt + end.last) / 2);
+    if (rolesBy !== undefined && overAt > rolesBy) {
+      this.judge.fail("the roles use up the time that the end of the presence keeps for itself");
+    }
+    for (const flight of this.calls.of("claim")) {
+      if (this.calls.isOnItsWay(flight) && this.judge.isYoung(flight, overAt)) this.#serve(flight);
+    }
+    this.judge.ended(overAt, this.#until !== undefined && overAt < this.#until.receipts);
+  }
+
+  key(grain = 100): string {
+    const { service, judge, calls } = this;
+    const { inputs: _, ...role } = this.#actor.role;
+    const flights = calls.all
+      .filter(
+        (flight) =>
+          calls.isHere(flight) || (asksWho(flight) && calls.isOnItsWay(flight) && !flight.isLost)
+      )
+      .map((flight) => ({
+        ...flight,
+        id: undefined,
+        call: calls.isHere(flight),
+        connection: undefined,
+        word: judge.words - flight.word,
+        epoch: epochOf(flight),
+      }));
+    const { words, moves, look, handedOver, refusedAt, readMoves, lastRead } = judge;
+    const reads = calls.of("read").filter((read) => calls.isHere(read));
+    const sinceReads = reads.map(({ id }) => [moves - (readMoves.get(id) ?? 0), id === lastRead]);
+    const isStill = look !== undefined && look.moves === moves && look.at === this.#now;
+    const goesBy = handedOver && [handedOver.mode, handedOver.word > (refusedAt ?? words)];
+    const counts = {
+      words: undefined,
+      moves: undefined,
+      reads: undefined,
+      refusedAt: refusedAt === undefined,
+      readMoves: sinceReads,
+      lastRead: undefined,
+    };
+    const facts = { ...judge, ...counts, faults: undefined, look: isStill, handedOver: goesBy };
+    const question = judge.question && {
+      ...judge.question,
+      ask: undefined,
+      reads: judge.reads - judge.question.reads,
+    };
+    const state = [
+      role,
+      flights,
+      service,
+      facts,
+      question,
+      this.#inside,
+      this.#until,
+      this.#arePagesSlow,
+      grain === 1 ? service.past : undefined,
+    ];
+    return JSON.stringify([...state, this.#overAt, calls.busyUntil()], (name, value) =>
+      this.#plain(name, value, role.calls, grain)
+    );
+  }
+
+  #plain(name: string, value: unknown, calls: number, grain: number): unknown {
+    if (typeof value === "bigint") {
+      return value > 1_000_000n ? `e${value - this.service.epoch}` : `n${value}`;
+    }
+    if (typeof value === "number") {
+      if (name === "call" || name === "calls" || name === "ask") return calls - value;
+      if (value <= START_MS / 2) return Number.isFinite(value) ? value : String(value);
+      return `t${Math.max(-900, (Math.round((value - this.#now) / grain) * grain) / 1000)}`;
+    }
+    if (value instanceof Map) return [...value];
+    if (value instanceof Set) return [...value];
+    return typeof value === "function" ? undefined : value;
+  }
+}

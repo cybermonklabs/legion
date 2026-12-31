@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A comment on an issue that does not exist when Dispatch checks the request is answered as for a missing
+  issue, also when the issue is created while the request runs.
+time: 2026-12-28T08:50:00Z
+custom:
+  Issue: INFRA-7328

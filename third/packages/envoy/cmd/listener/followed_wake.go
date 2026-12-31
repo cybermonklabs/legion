@@ -1,0 +1,236 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+)
+
+const followedWakeInterval = roleWakeInterval
+
+func followedWakeID(sessionID, subject string, now time.Time) string {
+	return "legion.wake.followed." + sessionID + "." + subject + "." +
+		strconv.FormatInt(now.Truncate(followedWakeInterval).Unix(), 10)
+}
+
+type followedWakeMemo struct {
+	mu       sync.Mutex
+	interval time.Time
+	keys     map[followedWakeKey]*followedWakeAttempt
+	projects map[string]*followedProjectRead
+}
+
+type followedWakeKey struct {
+	session string
+	subject string
+}
+
+type followedWakeAttempt struct {
+	done chan struct{}
+	err  error
+}
+
+type followedProjectRead struct {
+	done    chan struct{}
+	project wakeProject
+}
+
+func (m *followedWakeMemo) stored(interval time.Time, key followedWakeKey) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !interval.Equal(m.interval) {
+		return false
+	}
+	pending, found := m.keys[key]
+	return found && pending == nil
+}
+
+func (m *followedWakeMemo) begin(interval time.Time, key followedWakeKey) (*followedWakeAttempt, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if interval.Before(m.interval) {
+		return &followedWakeAttempt{done: make(chan struct{})}, true
+	}
+	m.moveToLocked(interval)
+	if pending, found := m.keys[key]; found {
+		return pending, false
+	}
+	pending := &followedWakeAttempt{done: make(chan struct{})}
+	m.keys[key] = pending
+	return pending, true
+}
+
+func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAttempt, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.keys[key] == pending {
+		if err == nil {
+			m.keys[key] = nil
+		} else {
+			delete(m.keys, key)
+		}
+	}
+	pending.err = err
+	close(pending.done)
+}
+
+func (m *followedWakeMemo) moveToLocked(interval time.Time) {
+	if !interval.Equal(m.interval) || m.keys == nil {
+		m.interval = interval
+		m.keys = make(map[followedWakeKey]*followedWakeAttempt)
+		m.projects = make(map[string]*followedProjectRead)
+	}
+}
+
+func (m *followedWakeMemo) project(interval time.Time, sessionID string, read func() wakeProject) wakeProject {
+	m.mu.Lock()
+	if interval.Before(m.interval) {
+		m.mu.Unlock()
+		return read()
+	}
+	m.moveToLocked(interval)
+	pending, found := m.projects[sessionID]
+	if !found {
+		pending = &followedProjectRead{done: make(chan struct{})}
+		m.projects[sessionID] = pending
+	}
+	m.mu.Unlock()
+	if found {
+		<-pending.done
+		return pending.project
+	}
+	pending.project = read()
+	close(pending.done)
+	return pending.project
+}
+
+func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
+	return cfg.edge == nil &&
+		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
+		!cfg.followedWakes.stored(interval, key)
+}
+
+func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() copyScope) (bool, error) {
+	if cfg.private == nil {
+		return true, nil
+	}
+	entry, _ := cfg.sessions.Lookup(sessionID)
+	record, recorded := cfg.known.Get(sessionID)
+	scopes, held, unread := stoppedScopes(cfg.known, entry, record, recorded)
+	if !held {
+		scopes = []sessionScope{{noToken: unread == nil}}
+	}
+	for _, last := range scopes {
+		access := last.mail()
+		if last.noToken || !last.known {
+			access = mailAccess{known: true, noToken: last.noToken}
+		}
+		switch privateFrameVerdict(access, cfg.private.current, published()).action {
+		case framePass:
+		case frameGiveBack:
+			return false, errPrivateProjectsUnknown
+		default:
+			return false, unread
+		}
+	}
+	return true, nil
+}
+
+func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack, lost bool) {
+	if cfg.edge != nil || (cfg.private == nil && cfg.consumerGrant.knownRefused()) {
+		return false, false
+	}
+	stopped := cfg.registry.MatchStopped(item.Topic)
+	if len(owned) == 0 && len(stopped) == 0 {
+		return false, false
+	}
+	now := cfg.now()
+	interval := now.Truncate(followedWakeInterval)
+	canRetry := !cfg.lastTry(message)
+	var reports errgroup.Group
+	started := false
+	var seen map[string]struct{}
+	if len(owned) > 0 && len(stopped) > 0 {
+		seen = make(map[string]struct{})
+	}
+	stored := bus.SessionMessage{Subject: item.Topic, Data: message.data}
+	if message.msg != nil {
+		stored.Subject, stored.Header = message.msg.Subject, message.msg.Header
+	}
+	subject := stored.Subject
+	published := sync.OnceValue(func() copyScope { return messageScope("", stored) })
+	undecided := false
+	notStored := func(sessionID string, err error) {
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
+			slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", err.Error()))
+	}
+	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
+	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
+	report := func(sessionID string) {
+		key := followedWakeKey{session: sessionID, subject: subject}
+		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
+			!followedWakeOwed(cfg, interval, key, overlapsPrivate) {
+			return
+		}
+		if seen != nil {
+			if _, already := seen[sessionID]; already {
+				return
+			}
+			seen[sessionID] = struct{}{}
+		}
+		if shown, err := followedWakeShown(cfg, sessionID, published); !shown {
+			if err != nil {
+				undecided = true
+				if !canRetry {
+					notStored(sessionID, err)
+				}
+			}
+			return
+		}
+		if !started {
+			reports.SetLimit(wakeReportsInFlight)
+			started = true
+		}
+		reports.Go(func() error {
+			pending, publish := cfg.followedWakes.begin(interval, key)
+			if pending == nil {
+				return nil
+			}
+			if publish {
+				project := cfg.followedWakes.project(interval, sessionID, func() wakeProject {
+					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
+				})
+				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
+				err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
+					followedWakeID(sessionID, item.Topic, interval), project)
+				cfg.followedWakes.finish(key, pending, err)
+			} else {
+				<-pending.done
+			}
+			if pending.err != nil && !canRetry {
+				notStored(sessionID, pending.err)
+			}
+			return pending.err
+		})
+	}
+	for _, interest := range owned {
+		if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone {
+			report(interest.SessionID)
+		}
+	}
+	for _, interest := range stopped {
+		report(interest.SessionID)
+	}
+	failed := reports.Wait() != nil || undecided
+	return failed && canRetry, failed && !canRetry
+}

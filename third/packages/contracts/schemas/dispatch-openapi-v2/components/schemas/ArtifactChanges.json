@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactBlockChange"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "decision_only": {
+      "type": "boolean"
+    },
+    "from": {
+      "type": "integer"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactSectionChange"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "to": {
+      "type": "integer"
+    },
+    "unchanged": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "from",
+    "to",
+    "decision_only",
+    "unchanged",
+    "sections",
+    "blocks"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,87 @@
+//go:build testhooks
+
+package documents_test
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+type schemaInstallEdit struct {
+	handler  http.Handler
+	id       string
+	versions int
+	checks   *int
+}
+
+func newSchemaInstallEdit(t *testing.T, installs ...int) schemaInstallEdit {
+	t.Helper()
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	service := deps.Docs.(*docs.Service)
+	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "An install during an edit", ":::callout{#c1}\nInside the callout.\n:::\n\nLast paragraph.\n")
+	checks := 0
+	edit := schemaInstallEdit{
+		handler: handler, id: issue.PrimaryArtifactID,
+		versions: len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)), checks: &checks,
+	}
+	service.OnWriteSchemaCheckForTest(func() {
+		if checks < len(installs) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, installs[checks])); err != nil {
+				t.Errorf("install the schema that makes callout's kind creatable from %d: %v", installs[checks], err)
+			}
+		}
+		checks++
+	})
+	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+	return edit
+}
+
+var schemaInstallEditOps = []map[string]any{{"op": "replace", "find": "Last paragraph.", "with": "Last paragraph, edited by an agent."}}
+
+// An agent's edit that a block schema install overtakes after it rendered renders the document
+// whole once under the installed schema and is taken: one version, in the installed schema's
+// spelling.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditAnInstallOvertakesIsTakenUnderTheInstalledSchema(t *testing.T) {
+	edit := newSchemaInstallEdit(t, 1)
+	if status, code, refusal := testserver.PostEdits(t, edit.handler, edit.id, schemaInstallEditOps); status != http.StatusOK {
+		t.Fatalf("an edit an install overtook answered %d %s %q, want 200", status, code, refusal)
+	}
+	if markdown := testserver.DocumentMarkdown(t, edit.handler, edit.id); !strings.Contains(markdown, "edited by an agent") || !strings.Contains(markdown, `kind="note"`) {
+		t.Errorf("after the edit the document is %q, want the edit in the installed schema's spelling", markdown)
+	}
+	if after := len(apitest.DocumentVersions(t, edit.handler, edit.id)); after != edit.versions+1 {
+		t.Errorf("the edit left %d versions, want %d", after, edit.versions+1)
+	}
+}
+
+// An agent's edit that two installs overtake runs a third time and is taken: one version, with
+// the edit once, in the spelling of the schema the second install serves.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditTwoInstallsOvertakeIsTakenUnderTheSecondInstalledSchema(t *testing.T) {
+	edit := newSchemaInstallEdit(t, 1, pmdoc.BuiltSchemaVersion()+1)
+	if status, code, refusal := testserver.PostEdits(t, edit.handler, edit.id, schemaInstallEditOps); status != http.StatusOK {
+		t.Fatalf("an edit two installs overtook answered %d %s %q, want 200", status, code, refusal)
+	}
+	if *edit.checks < 3 {
+		t.Fatalf("the edit ran %d schema checks, want a third run after its second install", *edit.checks)
+	}
+	if after := len(apitest.DocumentVersions(t, edit.handler, edit.id)); after != edit.versions+1 {
+		t.Errorf("the edit left %d versions, want %d", after, edit.versions+1)
+	}
+	if markdown := testserver.DocumentMarkdown(t, edit.handler, edit.id); strings.Count(markdown, "edited by an agent") != 1 || strings.Contains(markdown, `kind="note"`) {
+		t.Errorf("after the edit the document is %q, want the edit once in the second installed schema's spelling", markdown)
+	}
+}

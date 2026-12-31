@@ -1,0 +1,3 @@
+-- replaces: 20261216090829_architecture_sources_succeeded_at.up.sql sha256:df06ed0fa68d39184ce4177b5ea15de754ddeff10868bef564eeb4168ccb4315
+-- replaces: 20261216090829_architecture_sources_succeeded_at.up.sql sha256:c355be71e3f402771394e6dd3207a19ed0a166117624f98128b153cc1e408b75
+alter table architecture_sources add column succeeded_at timestamptz;

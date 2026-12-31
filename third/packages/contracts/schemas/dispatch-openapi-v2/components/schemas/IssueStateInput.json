@@ -1,0 +1,56 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueStateActor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "expected_sequence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "include_children": {
+      "type": "boolean"
+    },
+    "include_parent": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "unlink_children": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

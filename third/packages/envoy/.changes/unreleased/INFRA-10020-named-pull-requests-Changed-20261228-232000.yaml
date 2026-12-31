@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge window and the merge bot keep, with each text about a pull request, which other pull requests that text names: in the verdicts of `merge_bot_groups` and in `merge_bot_staging_left.named_pull_requests`. A text whose names are not known keeps none: one that an older server wrote, or one that copies the name of a check, a job or a branch, a path, an owner of a path, or the answer of a failed read. `merge_bot_stagings.unknown_names_only_members` says whether the reason of a staging that ended `unknown` names no pull request but its members.
+  Readiness keeps the source of a failed check's label: the bot's own fixed CI label names no other pull request, while a copied required-check label remains unknown, including one named `ci` or `ci-ok`. A row of `merge_bot_groups.left_out` keeps it too, as `names_known`.
+  Nothing answers from these lists yet.
+time: 2026-12-28T23:20:00Z
+custom:
+  Issue: INFRA-10020

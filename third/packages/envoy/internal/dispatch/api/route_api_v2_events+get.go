@@ -1,0 +1,34 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/events", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/events/log"),
+		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
+			"log's safe horizon. Position: id, each " +
+			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +
+			"first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) " +
+			"and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads " +
+			"(GET /api/v2/me/threads?state=dismissed): counting the log costs about ten " +
+			"times its page for a reader near the oldest event (measured 2026-11-16), so a reader pages by after until a page " +
+			"comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 " +
+			"or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the " +
+			"credential of the write it records proved it (a browser's person, a broker-issued token's session), and no " +
+			"proven when the request only named it or the event was written before Dispatch recorded the mark. " +
+			directConversationEventsText,
+		Handler:  (&server{Server: s}).listEventLogV2,
+		Resource: "events", Kind: core.KindLogForAPI, Position: eventIDPosition,
+		Query:    eventLogV2Query{},
+		List:     core.ListBoundsForAPI{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
+		Refusals: core.ListRefusals(core.PositionRefusal),
+	}
+})

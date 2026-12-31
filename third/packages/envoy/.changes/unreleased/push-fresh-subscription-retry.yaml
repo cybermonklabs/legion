@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After HTTP 404 or 410, Dispatch retries a push that started in the subscription's first two minutes if the service has accepted no earlier push for it.
+  This gives the browser time to receive the first notification after a person turns them on.
+custom:
+  Issue: INFRA-1159

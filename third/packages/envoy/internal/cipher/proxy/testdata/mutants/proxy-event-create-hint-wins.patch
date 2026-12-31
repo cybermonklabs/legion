@@ -1,0 +1,14 @@
+# Record the caller's repository hint instead of the resource URL on subscription creation.
+# must fail: TestSubscriptionCreateRecordsResourceURLInsteadOfHint
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -272,6 +272,9 @@
+ 		names[i].account, names[i].repository = fold.ASCII(owner), fold.ASCII(repository)
+ 	}
+ 	first := names[0]
++	if first.source == sourceResourceURL && len(names) > 1 {
++		first = names[1]
++	}
+ 	for _, name := range names[1:] {
+ 		if name.account != first.account {
+ 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountsMixed, "this request names two accounts, " + answer.Clip(first.account) + " and " + answer.Clip(name.account) + "; one call goes under one account's installation"}

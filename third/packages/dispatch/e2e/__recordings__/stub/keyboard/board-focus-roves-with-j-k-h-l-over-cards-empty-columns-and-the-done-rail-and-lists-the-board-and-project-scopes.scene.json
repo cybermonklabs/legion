@@ -1,0 +1,380 @@
+{
+  "alpha": {
+    "key": "CORE-1",
+    "project": "CORE",
+    "number": 1,
+    "title": "Alpha",
+    "status": "triage",
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "rank": "U",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "needs": [],
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": null,
+    "repo": null,
+    "resolved_repo": null,
+    "due_date": null,
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2026-12-29T21:51:27.477614Z",
+    "updated_at": "2026-12-29T21:51:27.477614Z",
+    "closed_at": null,
+    "primary_artifact_id": "20093b5d-55f0-4fba-920b-3bc60fd96fee",
+    "verification_artifact_id": "",
+    "plan_artifact_id": "",
+    "decisions_artifact_id": "",
+    "last_seq": 1,
+    "rank_revision": 0,
+    "advice": {
+      "issue_status": "triage",
+      "session_writes_since_human": 0,
+      "your_open_asks": [],
+      "suggestions": {
+        "outcome": "none",
+        "search": "keywords_only",
+        "search_note": "meaning search is off on this server",
+        "related": []
+      }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        2
+      ]
+    }
+  },
+  "bravo": {
+    "key": "CORE-2",
+    "project": "CORE",
+    "number": 2,
+    "title": "Bravo",
+    "status": "triage",
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "rank": "V",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "needs": [],
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": null,
+    "repo": null,
+    "resolved_repo": null,
+    "due_date": null,
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2026-12-29T21:51:27.548917Z",
+    "updated_at": "2026-12-29T21:51:27.548917Z",
+    "closed_at": null,
+    "primary_artifact_id": "78197dc3-a8d2-461d-86ec-a87f93869365",
+    "verification_artifact_id": "",
+    "plan_artifact_id": "",
+    "decisions_artifact_id": "",
+    "last_seq": 1,
+    "rank_revision": 0,
+    "advice": {
+      "issue_status": "triage",
+      "session_writes_since_human": 0,
+      "your_open_asks": [],
+      "suggestions": {
+        "outcome": "none",
+        "search": "keywords_only",
+        "search_note": "meaning search is off on this server",
+        "related": []
+      }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        5
+      ]
+    }
+  },
+  "charlie": {
+    "key": "CORE-3",
+    "project": "CORE",
+    "number": 3,
+    "title": "Charlie",
+    "status": "triage",
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "rank": "W",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "needs": [],
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": null,
+    "repo": null,
+    "resolved_repo": null,
+    "due_date": null,
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2026-12-29T21:51:27.627389Z",
+    "updated_at": "2026-12-29T21:51:27.627389Z",
+    "closed_at": null,
+    "primary_artifact_id": "eaf9a0b1-aff5-4b65-a950-68626850923c",
+    "verification_artifact_id": "",
+    "plan_artifact_id": "",
+    "decisions_artifact_id": "",
+    "last_seq": 1,
+    "rank_revision": 0,
+    "advice": {
+      "issue_status": "triage",
+      "session_writes_since_human": 0,
+      "your_open_asks": [],
+      "suggestions": {
+        "outcome": "none",
+        "search": "keywords_only",
+        "search_note": "meaning search is off on this server",
+        "related": []
+      }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        8
+      ]
+    }
+  },
+  "delta": {
+    "key": "CORE-4",
+    "project": "CORE",
+    "number": 4,
+    "title": "Delta",
+    "status": "triage",
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "rank": "X",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "needs": [],
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": null,
+    "repo": null,
+    "resolved_repo": null,
+    "due_date": null,
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2026-12-29T21:51:27.704536Z",
+    "updated_at": "2026-12-29T21:51:27.704536Z",
+    "closed_at": null,
+    "primary_artifact_id": "36015584-1e66-4642-8bb6-374efbbe64e6",
+    "verification_artifact_id": "",
+    "plan_artifact_id": "",
+    "decisions_artifact_id": "",
+    "last_seq": 1,
+    "rank_revision": 0,
+    "advice": {
+      "issue_status": "triage",
+      "session_writes_since_human": 0,
+      "your_open_asks": [],
+      "suggestions": {
+        "outcome": "none",
+        "search": "keywords_only",
+        "search_note": "meaning search is off on this server",
+        "related": []
+      }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        11
+      ]
+    }
+  },
+  "echo": {
+    "key": "CORE-5",
+    "project": "CORE",
+    "number": 5,
+    "title": "Echo",
+    "status": "triage",
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "rank": "Y",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "needs": [],
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": null,
+    "repo": null,
+    "resolved_repo": null,
+    "due_date": null,
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2026-12-29T21:51:27.769301Z",
+    "updated_at": "2026-12-29T21:51:27.769301Z",
+    "closed_at": null,
+    "primary_artifact_id": "cacda3f5-3e2e-46d8-b387-89056f6e00cf",
+    "verification_artifact_id": "",
+    "plan_artifact_id": "",
+    "decisions_artifact_id": "",
+    "last_seq": 1,
+    "rank_revision": 0,
+    "advice": {
+      "issue_status": "triage",
+      "session_writes_since_human": 0,
+      "your_open_asks": [],
+      "suggestions": {
+        "outcome": "none",
+        "search": "keywords_only",
+        "search_note": "meaning search is off on this server",
+        "related": []
+      }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        14
+      ]
+    }
+  },
+  "foxtrot": {
+    "key": "CORE-6",
+    "project": "CORE",
+    "number": 6,
+    "title": "Foxtrot",
+    "status": "triage",
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "rank": "Z",
+    "labels": [],
+    "parent": null,
+    "blocked_by": [],
+    "needs": [],
+    "advances": [],
+    "advances_revision": 0,
+    "assignee": "alice",
+    "claim": null,
+    "components": {
+      "mode": "inherit",
+      "ids": [],
+      "unknown": [],
+      "reason": null,
+      "inherited_from": null
+    },
+    "external_links": [],
+    "route": null,
+    "repo": null,
+    "resolved_repo": null,
+    "due_date": null,
+    "created_by": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "created_at": "2026-12-29T21:51:27.822283Z",
+    "updated_at": "2026-12-29T21:51:27.822283Z",
+    "closed_at": null,
+    "primary_artifact_id": "dc974613-9003-4dbd-b224-852658512266",
+    "verification_artifact_id": "",
+    "plan_artifact_id": "",
+    "decisions_artifact_id": "",
+    "last_seq": 1,
+    "rank_revision": 0,
+    "advice": {
+      "issue_status": "triage",
+      "session_writes_since_human": 0,
+      "your_open_asks": [],
+      "suggestions": {
+        "outcome": "none",
+        "search": "keywords_only",
+        "search_note": "meaning search is off on this server",
+        "related": []
+      }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        17
+      ]
+    }
+  }
+}

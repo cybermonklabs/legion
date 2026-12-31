@@ -1,0 +1,17 @@
+# nats-session-list-stored-without-a-count: the write of a list is counted nowhere, so nobody sees that sign-ins wait for it.
+# package: ./cmd/cipherd/
+# must fail: TestTheListOfProjectsCountsUnderAWordOfItsOwn
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -116,10 +116,7 @@
+ }
+ 
+ func (p sessionPaths) holdList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+-	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
+-	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
+-	ended(natscallout.ReadOK, err)
+-	return id, differs, err
++	return p.lists.Hold(ctx, session, list, lasts)
+ }
+ 
+ func (p sessionPaths) listDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {

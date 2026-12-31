@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "merge_base": {
+      "type": "string"
+    },
+    "previous": {
+      "type": "string"
+    },
+    "previous_is_ancestor": {
+      "type": "boolean"
+    },
+    "previous_receipt": {
+      "type": "string"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "repository_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "proved",
+        "ambiguous",
+        "unavailable"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "pull_request",
+    "head",
+    "state"
+  ],
+  "type": "object"
+}

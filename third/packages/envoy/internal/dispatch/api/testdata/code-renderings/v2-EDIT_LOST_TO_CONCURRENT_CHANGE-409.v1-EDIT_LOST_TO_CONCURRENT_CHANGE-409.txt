@@ -1,0 +1,3 @@
+v1 v2 EDIT_LOST_TO_CONCURRENT_CHANGE 409, v1 EDIT_LOST_TO_CONCURRENT_CHANGE 409	409	application/json	{}	{"code":"EDIT_LOST_TO_CONCURRENT_CHANGE","error":"m"}
+v2 problem v2 EDIT_LOST_TO_CONCURRENT_CHANGE 409, v1 EDIT_LOST_TO_CONCURRENT_CHANGE 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#edit_lost_to_concurrent_change","title":"Conflict","status":409,"detail":"m","code":"EDIT_LOST_TO_CONCURRENT_CHANGE","error":"m"}
+v2 v2 EDIT_LOST_TO_CONCURRENT_CHANGE 409, v1 EDIT_LOST_TO_CONCURRENT_CHANGE 409	409	application/json	{}	{"code":"EDIT_LOST_TO_CONCURRENT_CHANGE","error":"m"}

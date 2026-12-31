@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch decides from the block schema alone whether a document's block holds the text of an ask: a block of each type with `waits_on_person` does. Before, the references of an ask, and the database triggers that owe an ask a new index when its block comes, goes or changes type, named the type `ask` themselves. `ask` is the only such type today, so nothing that Dispatch shows changes.
+time: 2026-12-30T06:52:19Z
+custom:
+    Issue: INFRA-7365
