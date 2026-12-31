@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -156,11 +157,17 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	webhook := func(result eventline.WebhookResult) {
 		eventline.NewWebhook(eventline.WebhookRoute(route), kind, action, hook, result, size).Write()
 	}
+	var lane delivery.Lane
+	var lastStart atomic.Int64
 	refuse := func(reason Reason, err error) {
 		if signed {
 			webhook(eventline.WebhookRefused)
 		}
-		r.refused(w, route, sender, hook, reason, err)
+		startID := ""
+		if at := lastStart.Load(); at != 0 {
+			startID = backlog.StartID(lane, time.Unix(0, at))
+		}
+		r.refused(w, route, sender, hook, reason, err, startID)
 	}
 	if request.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -240,7 +247,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if sender == "" {
 		sender = bodyToken(body)
 	}
-	lane := delivery.LaneOf(route, kind)
+	lane = delivery.LaneOf(route, kind)
 	out := r.config.Other
 	if lane == delivery.LaneCI {
 		out = r.config.CI
@@ -253,7 +260,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	owned = false
 	go func() {
 		defer release()
-		stored <- r.put(ctx, out, lane, d.Message())
+		stored <- r.put(ctx, out, lane, d.Message(), &lastStart)
 	}()
 	select {
 	case err = <-stored:
@@ -315,7 +322,17 @@ func slackKind(payload map[string]json.RawMessage) string {
 	return eventline.SlackKind(stringField(event, "type"))
 }
 
-func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message) error {
+func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message, lastStart *atomic.Int64) error {
+	counts := r.config.Backlog
+	if counts != nil {
+		counts = func(op backlog.Operation, lane delivery.Lane, at time.Time) error {
+			err := r.config.Backlog.Record(op, lane, at)
+			if err == nil && op == backlog.StoreStarted {
+				lastStart.Store(at.UnixNano())
+			}
+			return err
+		}
+	}
 	var err error
 	mayBeStored := false
 	backoff, replyRoom := 50*time.Millisecond, 200*time.Millisecond
@@ -325,7 +342,7 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
 			return err
 		}
-		err = queue.PutWork(ctx, out, msg, lane, r.config.Backlog)
+		err = queue.PutWork(ctx, out, msg, lane, counts)
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err
 		}
@@ -350,8 +367,8 @@ func (r *Receiver) count(route delivery.Route, hook, outcome string) {
 	r.deliveries.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"outcome", outcome})
 }
 
-func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, hook string, reason Reason, err error) {
-	r.record(route, sender, hook, reason, err)
+func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, hook string, reason Reason, err error, startID string) {
+	r.record(route, sender, hook, reason, err, startID)
 	status := http.StatusServiceUnavailable
 	switch reason {
 	case Method:
@@ -370,7 +387,7 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 
 func (r *Receiver) RefusedByServer(route delivery.Route, status int) {
 	reason, err := serverRefusal(status)
-	r.record(route, "", UnverifiedHook, reason, err)
+	r.record(route, "", UnverifiedHook, reason, err, "")
 }
 
 func serverRefusal(status int) (Reason, error) {
@@ -380,8 +397,12 @@ func serverRefusal(status int) (Reason, error) {
 	return Malformed, fmt.Errorf("net/http answered %d %s before any handler ran", status, http.StatusText(status))
 }
 
-func (r *Receiver) record(route delivery.Route, sender, hook string, reason Reason, err error) {
+func (r *Receiver) record(route delivery.Route, sender, hook string, reason Reason, err error, startID string) {
 	r.count(route, hook, "refused")
 	r.refusals.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"reason", string(reason)})
-	r.config.Logger.Warn(RefusedLine, "sender_id", sender, "route", route, "hook", hook, "reason", reason, "error", err)
+	logger := r.config.Logger
+	if startID != "" {
+		logger = logger.With("start_id", startID)
+	}
+	logger.Warn(RefusedLine, "sender_id", sender, "route", route, "hook", hook, "reason", reason, "error", err)
 }

@@ -48,6 +48,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/queue",

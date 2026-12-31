@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/queue"
@@ -60,6 +61,34 @@ func takeStored(t *testing.T, q queue.Queue) delivery.Stored {
 	require.NoError(t, err)
 	require.NoError(t, messages[0].Confirm(ctx))
 	return stored
+}
+
+type failedCountLog struct{}
+
+func (failedCountLog) Write([]byte) (int, error) {
+	return 0, errors.New("count log unavailable")
+}
+
+func TestReceiverDoesNotPublishWithoutARecordedStart(t *testing.T) {
+	t.Parallel()
+	var writes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			writes.Add(1)
+		}
+		return nil
+	})
+	ci, _ := fixture.Queue(t, "ci")
+	other, _ := fixture.Queue(t, "other")
+	ciAddress, _ := fixture.Addresses(t, "ci")
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Other = ci, other
+		config.GitHubBound = 300 * time.Millisecond
+		config.Backlog = backlog.ForQueues(failedCountLog{}, backlog.Receiver, ciAddress, "")
+	})
+	answer := rig.serve(intaketest.GitHubRequest(t, "/webhook/github", "status", "missing-start", []byte(`{}`), nil))
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Zero(t, writes.Load(), "an operation without its start must never reach Pub/Sub")
 }
 
 func TestIntakeStoredOnBothCloudQueues(t *testing.T) {

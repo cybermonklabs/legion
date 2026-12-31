@@ -199,8 +199,9 @@ func TestReaderLeavesRefusedPubSubAcknowledgmentWithCurrentHolder(t *testing.T) 
 	current := take()
 	before := leaseChanges.Load()
 	var counts []backlog.Operation
-	reader := New(Config{Backlog: func(op backlog.Operation, _ delivery.Lane, _ time.Time) {
+	reader := New(Config{Backlog: func(op backlog.Operation, _ delivery.Lane, _ time.Time) error {
 		counts = append(counts, op)
+		return nil
 	}})
 	ending, end := context.WithCancel(ctx)
 	defer end()

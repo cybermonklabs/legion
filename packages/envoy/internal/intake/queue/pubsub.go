@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 	"unicode/utf8"
 
@@ -99,10 +100,22 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 	}
 	if counts != nil {
 		started := time.Now()
-		counts.Record(backlog.StoreStarted, lane, started)
+		if err := counts.Record(backlog.StoreStarted, lane, started); err != nil {
+			return fmt.Errorf("%w: record Pub/Sub work publish start: %w", errNotStored, err)
+		}
 		defer func() {
-			if DefinitelyNotStored(err) {
-				counts.Record(backlog.NotStored, lane, started)
+			switch {
+			case DefinitelyNotStored(err):
+				if countErr := counts.Record(backlog.NotStored, lane, started); countErr != nil {
+					err = errors.Join(err, fmt.Errorf("record Pub/Sub work publish correction: %w", countErr))
+				}
+			case err != nil:
+				outcome, ok := status.FromError(err)
+				if !ok {
+					outcome = status.FromContextError(err)
+				}
+				slog.WarnContext(ctx, "intake Pub/Sub publish unconfirmed", "start_id", backlog.StartID(lane, started),
+					"lane", lane, "grpc_status", outcome.Code().String(), "error", err)
 			}
 		}()
 	}
