@@ -144,6 +144,37 @@ func TestAMailPartHoldsNoPlaceOfAPresence(t *testing.T) {
 	requireUnknownMail(t, answer, calls.RetryMin, calls.RetryMax)
 }
 
+func TestAHeartbeatDoesNotWaitForTheLook(t *testing.T) {
+	t.Parallel()
+	looks, found := make(chan []map[string]uint64, 1), make(chan *calls.Owed)
+	b := startBench(t, benchWith{calls: &fakeCalls{
+		stands: func(string) (native.HeartbeatMail, error) {
+			return native.HeartbeatMail{
+				State: native.HeartbeatMailStateKnown, MailboxID: "m1", LogID: "l1", Newest: map[string]uint64{benchSession: 9}, TakenOff: map[string][]string{},
+			}, nil
+		},
+		owed: func(session string, programs []map[string]uint64) (*calls.Owed, error) {
+			require.Equal(t, benchSession, session)
+			looks <- programs
+			return <-found, nil
+		},
+	}})
+	defer close(found)
+	mail := &native.HeartbeatMailRequest{MailboxID: "m1", AtHost: map[string]uint64{benchSession: 5}}
+	b.beat(t, "c1", mail)
+	b.beat(t, "c2", nil)
+	b.awaitMetric(t, `envoy_catchup_heartbeats_total{outcome="stands"}`, 2)
+	b.clock.Advance(time.Minute)
+	b.beat(t, "c1", mail)
+	require.Equal(t, []map[string]uint64{{benchSession: 5}}, testwait.Receive(t, "the look to begin", looks), "a program that reads no mail has a say")
+	b.beat(t, "c1", mail)
+	b.awaitMetric(t, `envoy_catchup_heartbeats_total{outcome="stands"}`, 4)
+	require.Zero(t, b.metric(t, "envoy_catchup_oldest_owed_seconds"))
+	require.True(t, b.service.Settled(), "a look holds a place of the heartbeats")
+	found <- &calls.Owed{Mailbox: benchSession, Behind: 5, Seq: 6, StoredAt: b.clock.Now().Add(-time.Minute)}
+	b.awaitMetric(t, "envoy_catchup_oldest_owed_seconds", 60)
+}
+
 func TestAMailPartThatHangsIsAnsweredInTime(t *testing.T) {
 	t.Parallel()
 	hung := make(chan struct{})

@@ -36,6 +36,7 @@ type sessionCalls interface {
 	FollowUp(ctx context.Context, conn *nats.Conn, read *calls.Followed) error
 	NamesStand(ctx context.Context, store *stores.Store, session string) error
 	GoThrough(ctx context.Context, store *stores.Store, session string) error
+	OldestOwed(ctx context.Context, conn *nats.Conn, session string, programs []map[string]uint64) (*calls.Owed, error)
 }
 
 type servedCall struct {

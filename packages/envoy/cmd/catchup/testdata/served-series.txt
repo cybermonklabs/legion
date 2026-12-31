@@ -10,6 +10,7 @@
 # TYPE envoy_catchup_heartbeats_total counter
 # TYPE envoy_catchup_lists_total counter
 # TYPE envoy_catchup_lists_uncompared gauge
+# TYPE envoy_catchup_oldest_owed_seconds gauge
 # TYPE envoy_catchup_own_record_since_timestamp_seconds gauge
 # TYPE envoy_catchup_own_record_timestamp_seconds gauge
 # TYPE envoy_catchup_own_record_try_timestamp_seconds gauge
