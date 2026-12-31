@@ -1116,7 +1116,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	if !nativeReturned(now) {
 		t.Errorf("after boot 2, native launches = %+v, want new live bindings for the original claims and sessions: %+v", secondLaunchReads, initialLaunches)
 	}
-	dispatchAPI := dispatch.New(rig.cfg.DispatchURL, api.DaemonAPIVersion(), nil, dispatch.Logs(quietLogger()))
+	dispatchAPI := dispatch.New(rig.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	movedStarts := rig.agents.processStarts()[len(beforeMove):]
 	owners := 0
 	for _, issue := range rig.issues {
