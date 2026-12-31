@@ -1481,24 +1481,32 @@ test.each(cardEndings)(
 )
 
 const typedCards = [
-  ["typed at the terminal", TYPED_CLIENT_ID, "this", undefined],
-  ["with no client id", undefined, "this", undefined],
-  [
-    "with a client id this plugin made after the run ended",
-    queueClientId(QUEUED_AT + RUN_ID_MAX_MS + 1),
-    "this",
-    QUEUED_SENDER_NOT_RECORDED,
-  ],
-  [
-    "with a client id this plugin made, queued for another session",
-    queueClientId(QUEUED_AT + 40),
-    "other",
-    QUEUED_SENDER_NOT_RECORDED,
-  ],
+  ["typed at the terminal", TYPED_CLIENT_ID],
+  ["with no client id", undefined],
 ] as const
 test.each(typedCards)(
-  "shows a whole Envoy card block sent %s as the person's own row, or under the senders it could be from when no record names its sender, with all of its words",
-  async (_label, clientId, inboxOf, unrecorded) => {
+  "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
+  async (_label, clientId) => {
+    const words = editCard(DIFF, false)
+    const session = inboxes()
+    recordQueued(session, words, { content: words }, QUEUED_AT)
+    const frames = await rowsFor(
+      [userMessage("typed-card", words, clientId)],
+      inboxDeliveries(session),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "typed-card", parts: [{ type: "text", text: words }] },
+    ])
+  },
+  150_000,
+)
+
+test.each([
+  ["made after the run ended", queueClientId(QUEUED_AT + RUN_ID_MAX_MS + 1), "this"],
+  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+] as const)(
+  "shows a whole Envoy card block with a client id of codex queue, %s, under the senders it could be from, with all of its words",
+  async (_label, clientId, inboxOf) => {
     const words = editCard(DIFF, false)
     const session = inboxes()
     const other = inboxes()
@@ -1508,18 +1516,18 @@ test.each(typedCards)(
       inboxDeliveries(session),
     )
     expect(shownRows(frames)).toEqual([
-      unrecorded === undefined
-        ? { id: "typed-card", parts: [{ type: "text", text: words }] }
-        : {
-            id: "e:typed-card",
-            parts: [
-              { type: "text", text: `${unrecorded}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-              { type: "text", text: words },
-            ],
+      {
+        id: "e:typed-card",
+        parts: [
+          {
+            type: "text",
+            text: `${QUEUED_SENDER_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
           },
+          { type: "text", text: words },
+        ],
+      },
     ])
   },
-  150_000,
 )
 
 async function hookRows(
