@@ -92,7 +92,6 @@ go_test(
         ":model_traces",  # keep
         "//:bazel_pins",  # keep
         "//tests/models:manifest.json",  # keep
-        "//tests/models:role-epoch/README.md",  # keep
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
     env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)"},  # keep
