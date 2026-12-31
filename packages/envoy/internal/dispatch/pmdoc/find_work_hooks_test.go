@@ -5,6 +5,7 @@ package pmdoc
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -51,5 +52,27 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 				t.Errorf("the marks took %d words of the text, want at most %d for each of %d places", words, row.words, runes/2+1)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
+func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
+	const paragraphs, spaces = 1_024, 16_384
+	doc := parseFixture(t, strings.Repeat("x y\n\n", paragraphs))
+	valid, err := ValidateDocument(doc, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid = valid.ForEdits()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = valid.QuoteFinder().Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
+	runtime.ReadMemStats(&after)
+	var ambiguous *ErrTargetAmbiguous
+	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != paragraphs {
+		t.Fatalf("a quote that %d paragraphs hold answers %v, want each place", paragraphs, err)
+	}
+	if allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(paragraphs*spaces); allocated > most {
+		t.Errorf("the search allocated %d bytes, want at most %d: a byte for each space of the quote at each place", allocated, most)
 	}
 }
