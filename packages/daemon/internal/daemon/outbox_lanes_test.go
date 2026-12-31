@@ -588,6 +588,31 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	}
 }
 
+func TestTheDaemonsOutboxRunsARowItsClockStampedWhenThatClockRunsADayAhead(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ahead := &leftClock{}
+	ahead.advance(24 * time.Hour)
+	client := &postingDispatch{}
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: ahead.Now}
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runner.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the outbox's Run to return", done)
+	})
+
+	commitRows(t, pool, wakingRecords(runner), "ahead", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due by the daemon's clock"}, ahead.Now()))
+	testwait.Eventually(t, "the row due by the daemon's clock, a day ahead of the wall clock, was posted", func() bool {
+		return client.postsTo("LEGION-208") == 1 && outboxRowsOf(t, pool, "LEGION-208") == 0
+	})
+}
+
 func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
