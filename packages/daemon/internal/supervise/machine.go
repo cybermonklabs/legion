@@ -1024,7 +1024,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
 	}
-	if request, ending := ev.(RequestEnd); ending && startedSince(request, m.Starts()) {
+	if request, ending := ev.(RequestEnd); ending && startedSince(RequestEnd{}, m.Starts()) {
 		return ErrStartedSince
 	}
 	m.repair(ctx)
