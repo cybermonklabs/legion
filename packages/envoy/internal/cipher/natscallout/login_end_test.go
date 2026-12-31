@@ -247,7 +247,7 @@ func TestALoginThatHandsOutMailIsNeverLongerThanItsLimit(t *testing.T) {
 	for _, part := range []time.Duration{0, time.Nanosecond, 500 * time.Millisecond, time.Second - time.Nanosecond} {
 		for name, draw := range map[string]func() float64{"no draw": nil, "the longest draw": longestLoginDraw} {
 			received := hub.Add(time.Minute + part)
-			end, live := loginEnd(hub, received, received.Add(natsgrant.MailLoginLife), draw)
+			end, live := loginEnd(hub, received, Decision{Expires: received.Add(natsgrant.MailLoginLife)}, draw)
 			if left := end.Sub(hub); !live || left != natsgrant.MailLoginLife {
 				t.Errorf("a login that is received at +%v with %s lasts %v, want %v", part, name, left, natsgrant.MailLoginLife)
 			}
