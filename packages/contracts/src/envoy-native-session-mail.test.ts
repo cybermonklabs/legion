@@ -152,6 +152,7 @@ test("an encoder refuses what its decoder refuses", () => {
   expect(refused({ request_id: "x" })).toContain("request_id");
   expect(refused({ log_id: "" })).toContain("log_id");
   expect(refused({ places: new Map([["a.b", place]]) })).toContain("session id");
+  expect(refused({ places: new Map([["ses_\ud800", place]]) })).toContain("session id");
   expect(refused({ places: new Map([["ses_a", { ...place, log_seq: 0n }]]) })).toBeUndefined();
   expect(refused({ places: new Map([["ses_a", { ...place, seq: 0n }]]) })).toContain("seq of 0");
   expect(refused({ places: new Map([["ses_a", { ...place, seq: 2n ** 53n }]]) })).toBeDefined();
