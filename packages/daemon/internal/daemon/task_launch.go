@@ -710,10 +710,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return errors.Join(err, errors.New("the admitted task claim could not be loaded"))
 		}
 	}
-	if c := m.View().Claim; c.Tree != tree && c.RunsNothing() {
-		if err := m.Retree(ctx, tree); err != nil {
-			return err
+	retree := func() error {
+		if c := m.View().Claim; c.Tree != tree && c.RunsNothing() {
+			return m.Retree(ctx, tree)
 		}
+		return nil
 	}
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
 		return err
@@ -775,6 +776,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 				c = m.View().Claim
 			case !sessionOwed && (running || launch.ProcessGeneration != 0):
+				if err := retree(); err != nil {
+					return err
+				}
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 			default:
 				adopted = c.Pending.ID
@@ -784,6 +788,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
 				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
 				if allowed, err := mayLaunch(ctx); !allowed || err != nil {
+					return err
+				}
+				if err := retree(); err != nil {
 					return err
 				}
 				return w.deferBehindPreviousTree(ctx, m, launch, snapshot.Revision, m.StartTaskProcess(ctx, "", start, nil))
@@ -1119,6 +1126,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var startBinding string
 	if productionInPod && !outsideTask {
 		startBinding = launch.BindingID
+	}
+	if err := retree(); err != nil {
+		return err
 	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
