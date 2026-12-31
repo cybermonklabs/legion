@@ -3,8 +3,10 @@ package main
 import (
 	"log/slog"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -28,6 +30,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	runner.startJob(jobLegionFacts, func() {
 		legionfacts.Run(ctx, legionfacts.Deps{
 			Pool:         database.Pool,
+			Changes:      background.DeliveryChanges,
 			Build:        processBuild(),
 			Horizon:      background.EventHorizon(),
 			Leases:       leases.jobs[jobLegionFacts],
@@ -38,6 +41,7 @@ func (state *startupState) startLateBackgroundLoops() {
 			Workflow:     factsWorkflow,
 		})
 	})
+	runner.startJob(jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval

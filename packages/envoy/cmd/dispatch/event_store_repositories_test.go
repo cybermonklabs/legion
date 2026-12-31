@@ -447,8 +447,8 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 }
 
 // A worker that starts while a replica is silent waits for it in the migrations' first statement,
-// and tries again without end. That replica joins after the first migrations: each statement waits
-// for every replica, and with two of them the migrations take most of a case's time limit.
+// and tries again without end. The first replica starts with the migrated store, and the other joins
+// it here: the migrations take most of a case's time limit.
 // Control: a worker that keeps the projects only once the migrations end shows legion_reader the
 // rows of a repository a private project names here.
 func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testing.T) {
@@ -480,7 +480,6 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	if err != nil {
 		t.Fatalf("read the engine of the events database: %v", err)
 	}
-	onSilent("DROP DATABASE events SYNC")
 	if !telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), time.Hour) {
 		t.Fatal("the first worker's boot did not end its migrations")
 	}

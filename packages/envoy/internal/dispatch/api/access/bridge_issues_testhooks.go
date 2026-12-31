@@ -9,4 +9,10 @@ type DispatchUserForTest = dispatchUser
 
 type ListUsersResponseForTest = listUsersResponse
 
+type ProjectDefaultAssigneeForTest = projectDefaultAssignee
+
+type ProjectGatedStepsForTest = projectGatedSteps
+
 var ProjectListQueryForTest = projectListQuery
+
+type ProjectV2ForTest = projectV2
