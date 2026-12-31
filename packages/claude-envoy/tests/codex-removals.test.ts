@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { codexConversations, type RelayedFrame } from "./codex-record-fixture"
 
 const openConversation = codexConversations()
+const ROW_MS = 20_000
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 const ISSUE = "notifications.dispatch.issue.CORE-2"
 const TOPIC = `${ISSUE}.>`
@@ -37,6 +39,7 @@ const forms = (topics: readonly string[] = []): readonly string[] =>
 test.each(["as a message", "in Dispatch's list at the start"] as const)(
   "an unsubscribe that comes %s ends the follow, is reported, and holds after a restart",
   async (how) => {
+    useRowGuard(ROW_MS)
     const run = openConversation(THREAD, { follows: FORMS })
     const journal = run.rollout({ made: 1 })
     if (how !== "as a message") {
@@ -61,6 +64,7 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
 )
 
 async function cutOff() {
+  useRowGuard(ROW_MS)
   const run = openConversation(THREAD, { follows: FORMS })
   const journal = run.rollout({ made: 1 })
   run.refuseReleases(true)

@@ -434,7 +434,9 @@ export function codexConversations() {
             return Response.json({ error: "the listener ends no follow" }, { status: 503 })
           }
           const ended = read.body["topics"]
-          for (const topic of Array.isArray(ended) ? ended : []) interests.delete(topic)
+          const removed: readonly string[] = Array.isArray(ended) ? ended : []
+          for (const topic of removed) interests.delete(topic)
+          if (request.method !== "DELETE") return Response.json({ removed })
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
@@ -755,11 +757,12 @@ exit "$(cat "$call/exit")"
       name: string,
       args: Readonly<Record<string, unknown>>,
     ): Promise<NonNullable<ToolAnswer["result"]>> => {
-      for (;;) {
+      const answered = await waitUntil(`a result of ${name}`, async () => {
         if (server === undefined) throw new Error("no Codex Envoy server runs")
-        const answer = await callOnce(server, stdout, name, args)
-        if (answer.result != null) return answer.result
-      }
+        const { result } = await callOnce(server, stdout, name, args)
+        return result == null ? undefined : { result }
+      })
+      return answered.result
     }
     const startWaiting = async ({ thread: caller }: Rollout) => {
       const servers = codexServersDirectory(state, codexPid)
