@@ -742,6 +742,14 @@ The four share one module, which pins their dependency versions, and one image; 
   Such an owner stays listed with its reason, as does a document that ordinary indexing refuses, and completion does not wait for it.
   Everything from outside the document, such as a lock, a database error or a pending settlement, is tried again and holds completion back.
 
+- A block can get its ID, or another one, while its document's text stays the same, and then no new version has the windows written again.
+  So each write of a document that ends without a new version marks the document's windows as owed, in the function that also refreshes its anchors (`refreshAnchorsOf` in `internal/dispatch/docs/anchor_refresh.go`): a settlement, the backfill of block IDs, and a rebuild from a text that the latest version holds.
+  A full document, whose settlement is refused and comes again every ten minutes (`fullDocumentResumeWait`), is marked by each of them.
+  A window pass whose document was replaced between its read and its lock writes nothing and leaves the document owed, because it would clear the mark of a write that it did not read.
+  A pass whose read is ahead of the latest version is the exception: it writes the windows of that version and clears the mark, because typing would otherwise hold them back for as long as it goes on.
+  The settlement after the typing puts them right, because it writes a new version or marks the document again.
+  In a full document whose text is ahead, no version can be written, so its windows keep the block IDs of the latest version until it has room.
+
 - An issue that a PATCH names and its first read does not find stays missing for the whole request, also when a deadlock makes the write run again.
   Every attempt then gives the same refusal, whoever creates that issue in between.
   Only its locks can differ: a later attempt also locks the tree of an issue that was created in between.
