@@ -10,8 +10,14 @@ type Faults struct{}
 // DropsLegacy is false: the production build takes what every Postgres channel brings.
 func (*Faults) DropsLegacy(string) bool { return false }
 
-// RereadOff is false: the periodic reread of the production build always runs.
+// RereadOff is false: the production build always rereads.
 func (*Faults) RereadOff() bool { return false }
+
+// RereadTicksOff is false: the production build rereads at each interval.
+func (*Faults) RereadTicksOff() bool { return false }
+
+// OutageRenewalOff is false: the production build repeats its outage marks.
+func (*Faults) OutageRenewalOff() bool { return false }
 
 func (*Faults) holds(Kind) bool { return false }
 
