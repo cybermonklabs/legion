@@ -141,8 +141,9 @@ chose, and `dispatch whoami` names the person the token acts for.
 
 To select an ask's recipient at creation, send `asked_of` with the person's email to
 `POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks`. To find email addresses,
-use `GET /api/v1/people`. The directory returns names and emails; a name is null until a sign-in
-supplies it. A time-cut token cannot read the present-only directory.
+use `GET /api/v2/users`. Each item holds `login`, the person's email, and `name`, which is null until
+a sign-in supplies it. A page holds 50 items by default and 200 at most (`limit`), and `offset` reads
+the next one. A time-cut token cannot read the present-only directory.
 
 ## The commands
 
