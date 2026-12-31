@@ -350,14 +350,19 @@ const (
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
-// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
-// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, a project's,
+// notifications.legion.<token>.wake, or a private project's, private.<token>. before LegionWakeTopic
+// (PrivateLegionWakeSubjects). The token is exactly one, which is not empty, whatever the token,
 // a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
 // filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
-// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// daemon acts on a report it reads on any of them, waking the pod it names, so the listener's publish
 // route refuses each to every caller. A topic with a token after the wake
 // (notifications.legion.wake.more) is another subject.
 func IsLegionWakeSubject(topic string) bool {
+	if rest, private := strings.CutPrefix(topic, contracts.PrivatePrefix); private {
+		token, wrapped, _ := strings.Cut(rest, ".")
+		return token != "" && wrapped == LegionWakeTopic
+	}
 	if topic == LegionWakeTopic {
 		return true
 	}
@@ -734,6 +739,7 @@ var streamSubjects = []string{
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
+	PrivateLegionWakeSubjects(),
 	"notifications.ghostwispr.>",
 	"notifications.whatsapp.>",
 	"notifications.team.>",
@@ -956,19 +962,43 @@ func StreamCarriedSubjects() []string {
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// compiles into the stream matches it. Every publish asks it, so it allocates nothing and no subject
+// is split. Every such subject but a private family's is a literal prefix followed by `.>`
+// (TestStreamCapturesAgreesWithTheNATSRulesOnEachStoredSubject), which matches a literal topic
+// exactly when the topic extends that prefix by at least one token. A topic is read
 // literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
 // publishes it as.
 func StreamCaptures(topic string) bool {
+	private := strings.HasPrefix(topic, contracts.PrivatePrefix)
 	for _, subject := range streamCarriedSubjects {
+		if private {
+			if takesLiteral(subject, topic) {
+				return true
+			}
+			continue
+		}
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func takesLiteral(subject, topic string) bool {
+	for {
+		literal, after, star := strings.Cut(subject, "*")
+		if !star {
+			prefix, open := strings.CutSuffix(literal, ">")
+			return strings.HasPrefix(topic, prefix) && (len(topic) > len(prefix)) == open
+		}
+		rest, begins := strings.CutPrefix(topic, literal)
+		token, _, _ := strings.Cut(rest, ".")
+		if !begins || token == "" {
+			return false
+		}
+		subject, topic = after, rest[len(token):]
+	}
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
@@ -996,10 +1026,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 10
+// streamConfigGeneration is stamped on the stream by every write of this build. From generation 10
+// the writer keeps allow_batched as the stream holds it, which a writer of a lower generation drops.
+// A writer leaves the stream of a higher generation alone (newerBuild).
+const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1107,15 +1137,16 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 func consumerFilterSubjects(subjects []string) []string {
 	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return slices.ContainsFunc(lanes, func(lane string) bool {
+		return !strings.HasPrefix(subject, NotificationTopicPrefix) || slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})
 }
 
 // migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
-// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
-// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
+// is notifications.>, which took the role lanes, to those of subjects that begin with notifications.,
+// which alone it took before, without the listener's own lanes (consumerFilterSubjects). It lists the
+// stream's consumers first, every page through pages within
 // ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
 // any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
 // legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
