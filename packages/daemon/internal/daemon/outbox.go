@@ -4040,6 +4040,9 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 			left = true
 		}
 	}
+	if err := r.closeUnnamedTreeClaims(ctx, payload.Tree, payload.Linger); err != nil {
+		return true, err
+	}
 	if !left {
 		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
 		if r.releaseOutsideForTeam != nil {
