@@ -33,6 +33,7 @@ import {
   closedOf,
   firstLineIn,
   hereOf,
+  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
@@ -219,7 +220,11 @@ function ReadersTree({
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const shown = useMemo(() => items.map((item) => item.id), [items]);
   const lineOf = useMemo(() => new Map(lines.lines.map((line) => [line.key, line])), [lines.lines]);
-  const entries = useMemo(() => treeMap(tree, maySettle, reader), [maySettle, reader, tree]);
+  const askedBack = useMemo(() => new Set(asks?.filter(isAskedBack).map((ask) => ask.id)), [asks]);
+  const entries = useMemo(
+    () => treeMap(tree, maySettle, reader, askedBack),
+    [askedBack, maySettle, reader, tree]
+  );
   const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
   const here =
     liveItem !== undefined ? (liveItem.parent ?? liveItem.id) : hereOf(tree, reader, maySettle);
@@ -680,7 +685,7 @@ function ReadersTree({
         return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
       }
       const held = standing;
-      if (held === null) return TREE_WORDS.reports.topLevel;
+      if (held === null || held === nodeAbove(zoom)) return TREE_WORDS.reports.topLevel;
       const parent = tree.rows.get(held);
       if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
       const out = nodeAbove(parent.parent);
@@ -690,7 +695,7 @@ function ReadersTree({
       const to = placeIn(out, parent.id);
       return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
     },
-    [issueKey, mayWrite, reader, tree]
+    [issueKey, mayWrite, reader, tree, zoom]
   );
 
   const standingPlace = useCallback(
@@ -836,10 +841,11 @@ function ReadersTree({
     (row: TreeRow): boolean =>
       mayWrite &&
       row.kind === "post" &&
+      row.id !== zoom &&
       row.node.kind === "comment" &&
       !isRemoved(row.state) &&
       kindsAt(row.parent).includes("post"),
-    [kindsAt, mayWrite]
+    [kindsAt, mayWrite, zoom]
   );
 
   const openBeside = useCallback(
@@ -973,8 +979,8 @@ function ReadersTree({
     ]
   );
 
-  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
-  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown };
+  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
+  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
 
   const lineHands = useMemo<LineHands>(() => {
     const previousOf = (key: string): string | undefined => {
@@ -1029,7 +1035,7 @@ function ReadersTree({
           }
           if (line.create !== undefined) return;
           if (event.shiftKey) {
-            if (item.parent === null) return;
+            if (item.parent === null || item.parent === linesNow.current.zoom) return;
             const up = items.get(item.parent);
             held.move(key, { after: item.parent, parent: up?.parent ?? null });
             return;

@@ -41,6 +41,17 @@ linters:
   settings:
     depguard:
       rules:
+        mailrules:
+          list-mode: strict
+          files:
+            - "**/internal/catchup/mailrules/**"
+            - "!$test"
+          allow:
+            - "cmp$"
+            - "errors$"
+            - "slices$"
+            - "strings$"
+            - "github.com/sjawhar/envoy/listenerwire/native$"
         platform:
           list-mode: lax
           files:
@@ -2112,6 +2123,7 @@ linters:
             - "**/dispatchwire/events/deploys.go"
             - "**/dispatchwire/documents/**"
             - "**/dispatchwire/events/documents.go"
+            - "**/dispatchwire/github/**"
             - "**/dispatchwire/events/github.go"
             - "**/dispatchwire/going/**"
             - "**/dispatchwire/events/going.go"
