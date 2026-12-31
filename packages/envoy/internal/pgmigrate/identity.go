@@ -420,6 +420,9 @@ func walkRecorded(ctx context.Context, q Querier, table string, selected []strin
 		if err := rows.Scan(dest[:]...); err != nil {
 			return fmt.Errorf("read %s: %w", table, err)
 		}
+		if version < 0 {
+			return fmt.Errorf("read %s: unsigned versions only", table)
+		}
 		if !borrowText {
 			visit(recordedRow(version, name, checksum, applied))
 			continue
