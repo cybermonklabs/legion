@@ -85,6 +85,22 @@ func findPlace(t *testing.T, doc *Node, quote, block string) (OwnPlace, bool) {
 	return place, found
 }
 
+func TestAPlaceTakesNothingOutOfTheFrontMatter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ text, quote, want string }{
+		{"own:[beta] remains.", "--- beta", "beta"},
+		{"own:[beta] remains.", "Demo --- beta", "beta"},
+		{"own:--- [beta] remains.", "--- beta", "--- beta"},
+	} {
+		front := &Node{Type: "frontmatter", Children: []*Node{{Type: "text", Text: "---\ntitle: Demo\n---"}}}
+		doc := placeLayout(row.text)
+		doc.Children = append([]*Node{front}, doc.Children...)
+		if place, found := findPlace(t, doc, row.quote, "own"); !found || place.Quote != row.want {
+			t.Errorf("%q in %q takes %q (%t), want %q", row.quote, row.text, place.Quote, found, row.want)
+		}
+	}
+}
+
 func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

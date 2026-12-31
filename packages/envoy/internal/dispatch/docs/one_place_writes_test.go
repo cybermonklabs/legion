@@ -223,6 +223,32 @@ func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
 	}
 }
 
+func TestAnAcceptAndAnUploadTakeNothingOutOfTheFrontMatter(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for _, uploaded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("an upload before the accept %t", uploaded), func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, "---\ntitle: Demo\n---\n\nSee --- beta remains.\n\nTail.\n", "--- beta", onePlaceDelete)
+			before := liveTree(t, d.service, d.artifactID).Children[0]
+			d.peerEdits(t, deleteWords(0, "See --- "))
+			stands, left := "[beta] remains. | Tail.", " remains. | Tail."
+			if uploaded {
+				d.upload(t, "beta remains.", "Please wait\n\nbeta remains.")
+				stands, left = "Please wait | "+stands, "Please wait | "+left
+				d.requireDrawn(t, "after the upload", stands)
+			}
+			if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
+				t.Fatalf("accept the delete: %v", err)
+			}
+			d.requireDrawnUntilSettled(t, "after the accept", left)
+			after := liveTree(t, d.service, d.artifactID).Children[0]
+			if after.Type != "frontmatter" || pmdoc.TextContent(after) != pmdoc.TextContent(before) {
+				t.Errorf("the front matter reads %q as %s, want %q", pmdoc.TextContent(after), after.Type, pmdoc.TextContent(before))
+			}
+		})
+	}
+}
+
 func TestACopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
