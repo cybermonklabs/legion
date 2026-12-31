@@ -1346,7 +1346,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			default:
 				add("%s is sent by %s, want one part", at, strings.Join(parts, " and "))
 			}
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				if kind.only != nil && !slices.Contains(kind.only, mount.Name()) {
 					continue
 				}
@@ -1425,7 +1425,7 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		delete(held, row)
 		expect(t, dealt, held, nil, callerAnswersPath+" holds no row for "+answer.mounted().String()+" as daemon")
 	})
-	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers[0].id}
+	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers()[0].id}
 	t.Run("a table row no part sends", func(t *testing.T) {
 		held := maps.Clone(want)
 		held[stray.row()] = stray

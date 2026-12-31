@@ -297,8 +297,8 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 }
 
 func callerEntries() []callerEntry {
-	entries := make([]callerEntry, len(capturedCallers))
-	for at, kind := range capturedCallers {
+	entries := make([]callerEntry, len(capturedCallers()))
+	for at, kind := range capturedCallers() {
 		entries[at] = callerEntry{ID: kind.id, What: kind.what}
 	}
 	return entries
