@@ -1932,7 +1932,15 @@ export const LegionPauseFailureResponse = /* @__PURE__ */ lazySchema(
     })
 );
 
-const LEGION_INTAKE_REPLAY_OUTCOMES = ["applied", "already applied", "no fact", "failed"] as const;
+// "reconciled" arrives at contract 20261231011834 (the daemon's replay-reconciled entry): under native
+// custody a replay of a project issue's event applies none of it and wakes the issue's reconcile.
+const LEGION_INTAKE_REPLAY_OUTCOMES = [
+  "applied",
+  "already applied",
+  "no fact",
+  "reconciled",
+  "failed",
+] as const;
 
 export const LegionIntakeReplayResponse = /* @__PURE__ */ lazySchema(
   "LegionIntakeReplayResponse",

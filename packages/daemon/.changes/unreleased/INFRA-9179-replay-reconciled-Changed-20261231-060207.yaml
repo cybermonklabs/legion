@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  `legion intake replay` of a project issue's given-up Dispatch event, under native custody,
+  applies none of the event. It closes the give-up with the new outcome `reconciled` and wakes the
+  issue's reconcile, whose read of Dispatch's row takes the issue's current facts, its links
+  included. Before, the replay applied the stored event itself. A caller that states a contract
+  below 20261231011834 is served the answer without its reconciled records. The new migration lets
+  `intake_failures.closed_how` hold `reconciled`; its way back is in the migration's header.
+time: 2026-12-31T06:02:07Z
+custom:
+    Issue: INFRA-9179
