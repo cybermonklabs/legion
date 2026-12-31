@@ -66,26 +66,28 @@ type firstKeysStatement struct {
 	args []any
 }
 
-// TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter: before any fill has begun, a request that gives rows their first
-// keys, or the first second projects of a reply whose quoted message was an old row, and a writer that takes the same rows
-// in the opposite order both commit. The control passes first keys on at once, in each table on the way from the changed row
-// to the one that the other writer holds.
-func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
-	t.Parallel()
+type firstKeysPair struct {
+	name, table string
+	onTheWay    []string
+	plant       func(*testing.T, *Store)
+	filled      int
+	rows        int
+	change      firstKeysStatement
+	changeNext  firstKeysStatement
+	otherHolds  firstKeysStatement
+	otherWrites firstKeysStatement
+}
+
+const (
+	replyDeletionPair = "the deletion of a reply and the relay of its delivery"
+	replyFramePair    = "a frame that shows a reply and the edit of that reply"
+)
+
+func firstKeysPairs() []firstKeysPair {
 	question := func(id string) firstKeysStatement {
 		return firstKeysStatement{`update asks set question = 'A reworded question?', edited_at = now() where id = $1`, []any{id}}
 	}
-	for _, pair := range []struct {
-		name, table string
-		onTheWay    []string
-		plant       func(*testing.T, *Store)
-		filled      int
-		rows        int
-		change      firstKeysStatement
-		changeNext  firstKeysStatement
-		otherHolds  firstKeysStatement
-		otherWrites firstKeysStatement
-	}{
+	return []firstKeysPair{
 		{
 			name: "the deletion of a comment and the relay of its delivery", table: "comments", rows: 1,
 			plant: func(t *testing.T, database *Store) {
@@ -114,7 +116,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 			changeNext: question(firstKeysTwo),
 		},
 		{
-			name: "the deletion of a reply and the relay of its delivery", table: "messages", filled: 1, rows: 2,
+			name: replyDeletionPair, table: "messages", filled: 1, rows: 2,
 			plant: func(t *testing.T, database *Store) {
 				plantReplyToAnOldMessage(t, database, func() {
 					changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', 'reader', 'pending')`, firstKeysTwo)
@@ -127,7 +129,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 			changeNext:  firstKeysStatement{`update message_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where message_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
 		},
 		{
-			name: "a frame that shows a reply and the edit of that reply", table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
+			name: replyFramePair, table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
 			plant: func(t *testing.T, database *Store) {
 				plantReplyToAnOldMessage(t, database, func() {
 					facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, $2::jsonb, 'SEEDA', 'question', now() + interval '1 hour')`, firstKeysThree, firstKeysCarol)
@@ -140,7 +142,48 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
 				[]any{firstKeysThree, firstKeysTwo}},
 		},
-	} {
+	}
+}
+
+func (pair firstKeysPair) meet(t *testing.T, ctx context.Context, database *Store) (requestErr, otherErr error) {
+	t.Helper()
+	other, otherPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	if pair.otherHolds.sql != "" {
+		if _, err := other.Exec(ctx, pair.otherHolds.sql, pair.otherHolds.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request, requestPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	if _, err := request.Exec(ctx, pair.change.sql, pair.change.args...); err != nil {
+		t.Fatal(err)
+	}
+	end := func(tx pgx.Tx, err error) error {
+		if err != nil {
+			_ = tx.Rollback(context.Background())
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	written := startRowSecurityStatement(t, ctx, other, pair.otherWrites.sql, pair.otherWrites.args...)
+	otherErr, free := awaitBlockedBy(t, database, requestPID, otherPID, written)
+	if free {
+		otherErr = end(other, otherErr)
+	}
+	_, requestErr = request.Exec(ctx, pair.changeNext.sql, pair.changeNext.args...)
+	requestErr = end(request, requestErr)
+	if !free {
+		otherErr = end(other, testwait.Receive(t, "the other writer after the request ends", written))
+	}
+	return requestErr, otherErr
+}
+
+// TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter: before any fill has begun, a request that gives rows their first
+// keys, or the first second projects of a reply whose quoted message was an old row, and a writer that takes the same rows
+// in the opposite order both commit. The control passes first keys on at once, in each table on the way from the changed row
+// to the one that the other writer holds.
+func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
+	t.Parallel()
+	for _, pair := range firstKeysPairs() {
 		for _, atOnce := range []bool{false, true} {
 			t.Run(pair.name+map[bool]string{false: "", true: ", first keys passed on at once"}[atOnce], func(t *testing.T) {
 				t.Parallel()
@@ -155,33 +198,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 				pair.plant(t, database)
 				requireFilled(t, database, pair.table, pair.filled)
 
-				other, otherPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				if pair.otherHolds.sql != "" {
-					if _, err := other.Exec(ctx, pair.otherHolds.sql, pair.otherHolds.args...); err != nil {
-						t.Fatal(err)
-					}
-				}
-				request, requestPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				if _, err := request.Exec(ctx, pair.change.sql, pair.change.args...); err != nil {
-					t.Fatal(err)
-				}
-				end := func(tx pgx.Tx, err error) error {
-					if err != nil {
-						_ = tx.Rollback(context.Background())
-						return err
-					}
-					return tx.Commit(ctx)
-				}
-				written := startRowSecurityStatement(t, ctx, other, pair.otherWrites.sql, pair.otherWrites.args...)
-				otherErr, free := awaitBlockedBy(t, database, requestPID, otherPID, written)
-				if free {
-					otherErr = end(other, otherErr)
-				}
-				_, requestErr := request.Exec(ctx, pair.changeNext.sql, pair.changeNext.args...)
-				requestErr = end(request, requestErr)
-				if !free {
-					otherErr = end(other, testwait.Receive(t, "the other writer after the request ends", written))
-				}
+				requestErr, otherErr := pair.meet(t, ctx, database)
 				if atOnce {
 					if !ReadSQLState(requestErr).Is(pgerrcode.DeadlockDetected) && !ReadSQLState(otherErr).Is(pgerrcode.DeadlockDetected) {
 						t.Fatalf("control: the request ended with %v and the other writer with %v, want SQLSTATE %s for one of them", requestErr, otherErr, pgerrcode.DeadlockDetected)

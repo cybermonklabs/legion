@@ -61,7 +61,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 		if v.Kind != mergewindow.NotJudged {
 			t.Fatalf("#2 = kind %v on %q, want Not judged on the code owners of #1", v.Kind, v.Unread)
 		}
-		if h.Title != "Not judged: #2 waits for the code owners of #1" || strings.Contains(v.Line, "cannot tell whether") {
+		if h.Title != "Not judged: #2 waits for changed files or CODEOWNERS data for #1" || strings.Contains(v.Line, "cannot tell whether") {
 			t.Fatalf("#2's title = %q and line = %q, want neither to say #1 may hold it: with two places #2 is free", h.Title, v.Line)
 		}
 	})

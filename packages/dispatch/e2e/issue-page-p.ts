@@ -240,16 +240,15 @@ export function details(page: Page): Locator {
   return page.locator("aside[data-details]");
 }
 
-export async function actionsMenuDrop(page: Page): Promise<number> {
-  const drop = await issueHeader(page)
-    .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
-    .evaluate((control) => {
-      const menu = document.getElementById(control.getAttribute("aria-controls") ?? "");
-      if (menu === null || !menu.checkVisibility()) return null;
-      return menu.getBoundingClientRect().top - control.getBoundingClientRect().bottom;
-    });
-  if (drop === null) throw new Error("the actions control names no open menu");
-  return drop;
+export function actionsControl(page: Page): Locator {
+  return issueHeader(page).getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.issue_actions,
+  });
+}
+
+export function actionsMenu(page: Page): Locator {
+  return page.getByRole("menu", { exact: true, name: CONTROL_LABELS.issue_actions });
 }
 
 function cssValue(value: string): string {

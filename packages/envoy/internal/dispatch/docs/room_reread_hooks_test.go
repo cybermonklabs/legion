@@ -676,3 +676,83 @@ func TestAWakeWhoseReadFailedIsReread(t *testing.T) {
 	passBoundUntil(t, fake, committed, "alice's writing socket to end", socketReading(alice))
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
+
+func TestAnIssueCloseIsRereadWhileMoreRemovalsThanTheLeastQueueWaitForOneLock(t *testing.T) {
+	t.Parallel()
+	const removals = roomWorkLimit + 8
+	ctx := context.Background()
+	fake := clocktest.New(time.Now())
+	database := storetest.Open(t)
+	ids := createDocuments(t, database, removals+1)
+	removed, closing := ids[:removals], ids[removals]
+	createIssueDocument(t, database, 2, "")
+	if _, err := database.Pool.Exec(ctx, `update artifacts set issue_key = 'DOC-2' where id = $1`, closing); err != nil {
+		t.Fatalf("move the closing document to an issue of its own: %v", err)
+	}
+	deps := testServiceDeps(database)
+	deps.TestHooks, deps.Settle, deps.Clock, deps.MaxLiveRooms = true, time.Hour, fake, len(ids)
+	service := newSeamService(t, deps)
+	server := newTestServer(t, service)
+	holdRoomsResident(t, service)
+	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
+	alice := connectWithScope(t, server.URL, closing, "alice", "read-write", "Room cap probe.\n")
+	var loading sync.WaitGroup
+	for rooms := range slices.Chunk(removed, len(removed)/16+1) {
+		loading.Go(func() {
+			for _, room := range rooms {
+				if err := service.warmLiveDocument(ctx, room); err != nil {
+					t.Errorf("load the room of document %s: %v", room, err)
+				}
+			}
+		})
+	}
+	testwait.Returns(t, "the rooms to load", loading.Wait)
+	if t.Failed() {
+		t.FailNow()
+	}
+	runRoomSync(t, newRoomSync(service))
+	awaitRereadIdle(t, service)
+
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		select id, now(), '{"kind":"user","id":"alice"}', 1 from unnest($1::uuid[]) id
+	`, removed); err != nil {
+		t.Fatalf("mark the documents deleted: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the deleted documents' issue: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("DOC-1")); err != nil {
+		t.Fatalf("hold the deleted documents' issue: %v", err)
+	}
+	setRoomFaults(t, service, roombus.FaultSettings{})
+	service.Reread()
+	storetest.WaitForLockWaiters(t, holder, 6)
+
+	committed := fake.Now()
+	writeIssueClosed(t, database, "DOC-2", true)
+	passBoundUntil(t, fake, committed, "alice's writing socket to end while every removal waits", socketReading(alice))
+	resident := func() (rooms int) {
+		for _, room := range removed {
+			if service.srv.GetDoc(room) != nil {
+				rooms++
+			}
+		}
+		return rooms
+	}
+	if rooms := resident(); rooms != removals {
+		t.Fatalf("%d of %d deleted documents' rooms are resident while their issue is held, so not every removal waited", rooms, removals)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the deleted documents' issue: %v", err)
+	}
+	testwait.Until(t, "every deleted document's room to close once their issue is free", func() (int, bool) {
+		rooms := resident()
+		return rooms, rooms == 0
+	})
+}

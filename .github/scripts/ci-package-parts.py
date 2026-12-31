@@ -66,6 +66,10 @@ def plan(packages):
             return ['programs', 'api', 'other']
         if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'other']
+        if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
+            return ['plugins', 'other']
+        if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
+            return ['tools', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -96,8 +100,10 @@ def plan(packages):
     return parts + ['other'] if parts else []
 
 
-def assign(label, parts, *, separate_listener, share_tools):
+def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     package = label[2:].partition(':')[0]
+    if listener_on_tools and package == PROGRAMS + '/listener':
+        return 'tools'
     if separate_listener and package == PROGRAMS + '/listener':
         return 'api' if 'api' in parts else 'vets'
     if package in {'', 'scripts'} and set(parts) == {
@@ -140,8 +146,10 @@ def divide(labels, parts):
         sys.exit('Duplicate target in the required selection.')
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
-    buckets = {name: [] for name in parts}
     rest = [name for name in parts if name != 'controls']
+    listener_on_tools = (set(rest) == {'tools', 'other'} and
+                         {CLIENT, BUS, API} <= {label[2:].partition(':')[0] for label in labels})
+    buckets = {name: [] for name in parts}
     share_tools = (set(rest) == {'layout', 'web', 'scripts', 'tools', 'other'} and
                    any(label.startswith('//tests/models:') for label in labels))
     for label in labels:
@@ -152,7 +160,8 @@ def divide(labels, parts):
         if 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
         else:
-            part = assign(label, rest, separate_listener=separate_listener, share_tools=share_tools)
+            part = assign(label, rest, separate_listener=separate_listener, listener_on_tools=listener_on_tools,
+                          share_tools=share_tools)
         buckets[part].append(label)
     return buckets
 
