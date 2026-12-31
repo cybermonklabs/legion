@@ -61,6 +61,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		"POST /api/v2/me/agent-tokens",
 		"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 		"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
+		"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state",
 	} {
 		if !slices.Contains(names, want) {
 			t.Fatalf("the route table's approve rows %v do not hold %s: the walk below cannot hold it to the rule", names, want)

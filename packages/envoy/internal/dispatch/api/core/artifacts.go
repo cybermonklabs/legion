@@ -418,7 +418,6 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 	}
 	header = files[0]
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
-	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		precondition: precondition,
@@ -427,8 +426,12 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		Supplied:     input.Supplied,
 		file:         true,
-		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		filePicker:   MarksFilePicker(r.MultipartForm),
 	}, header, true, nil
+}
+
+func MarksFilePicker(form *multipart.Form) bool {
+	return slices.Equal(form.Value[contracts.DispatchUploadSourceField], []string{contracts.DispatchFilePickerUploadSource})
 }
 
 func uploadContentType(declared, name string) string {
@@ -1133,7 +1136,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 		for index, artifactID := range artifactIDs {
 			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
 			if err != nil {
-				return nil, err
+				return nil, unreadDocument(artifactID, err)
 			}
 			texts[index] = text
 		}
@@ -1154,7 +1157,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 		return nil, err
 	}
 	if askErr != nil {
-		return nil, askErr
+		return nil, unreadDocument(artifactIDs[len(asked)], askErr)
 	}
 	return texts, nil
 }
@@ -1216,6 +1219,21 @@ func (s *Server) documentDeleteCount(ctx context.Context, artifactID string) (*i
 		return nil, fmt.Errorf("read the document's count of deletes: %w", err)
 	}
 	return &deletes, nil
+}
+
+func (s *Server) documentDeleteCounts(ctx context.Context, artifactIDs []string) ([]int64, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select coalesce(d.delete_count, 0) from unnest($1::uuid[]) with ordinality as asked(id, place)
+		left join artifact_deletions d on d.artifact_id = asked.id order by asked.place
+	`, artifactIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	return counts, nil
 }
 
 func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {

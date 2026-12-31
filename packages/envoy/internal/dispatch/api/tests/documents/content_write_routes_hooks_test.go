@@ -79,6 +79,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	})
 	apitest.RequireAgentWrite(t, "the agent's decisions", decisions, http.StatusCreated)
 	choices := apitest.DecodeBody[apitest.UploadedArtifact](t, decisions).Artifact
+	keptSum := decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")
 	questionBlocks := func(blocks ...string) string {
 		markdown := "# Questions\n"
 		for _, block := range blocks {
@@ -241,9 +242,11 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
 		}},
+		{"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state", choices.ID, http.StatusOK,
+			request(http.MethodPut, "/api/v2/artifacts/"+choices.ID+"/decisions/d1/state",
+				map[string]any{"state": "kept", "text_sha256": keptSum})},
 		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", choices.ID, http.StatusOK,
-			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep",
-				map[string]any{"text_sha256": decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")})},
+			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep", map[string]any{"text_sha256": keptSum})},
 		{"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", premortem.ID, http.StatusOK,
 			request(http.MethodPost, owner+"/artifacts/"+premortem.Slug+"/premortem-convert", map[string]any{"prevented_by": risks, "dry_run": false})},
 

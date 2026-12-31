@@ -75,6 +75,60 @@ func TestTheApprovePolicyStampsTheRowsTheListNames(t *testing.T) {
 	}
 }
 
+func grantingRow(name string, body core.RequestBodyForTest, states ...string) core.ApiRouteForTest {
+	row := policyRow(name, core.ApiV2ForTest, core.SuccessorForTest{}, body)
+	row.ApproveOnly, row.ApproveStates = true, states
+	return row
+}
+
+func TestTheApprovePolicyKeepsTheGrantARowStates(t *testing.T) {
+	t.Parallel()
+	table := policyTable()
+	states := table[len(table)-3].Body
+	const own, both, plain = "PUT /api/v2/own/{id}/state", "PUT /api/v2/things/{id}/state", "POST /api/v2/own"
+	for index := range table {
+		if table[index].Method+" "+table[index].Pattern == both {
+			table[index].ApproveOnly, table[index].ApproveStates = true, []string{"denied", "approved"}
+		}
+	}
+	table = append(table, grantingRow(own, states, "approved"), grantingRow(plain, core.RequestBodyForTest{Kind: core.BodyJSONForTest}))
+	list := []core.ApproveRouteForTest{
+		*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/approve", State: "approved"}),
+		*core.NewApproveRouteForTest(core.ApproveRouteFieldsForTest{V1: "POST /api/v1/things/{id}/dismiss", State: "dismissed"}),
+	}
+	if faults := core.ApplyApprovePolicyForTest(table, list); len(faults) != 0 {
+		t.Fatalf("the faults of a table whose rows state their own grants = %q; want none", faults)
+	}
+	want := map[string][]string{own: {"approved"}, both: {"approved", "denied", "dismissed"}, plain: nil}
+	for _, route := range table {
+		name := route.Method + " " + route.Pattern
+		if states, granted := want[name]; granted && (!route.ApproveOnly || !slices.Equal(route.ApproveStates, states)) {
+			t.Errorf("%s grants %t the states %q; want %q", name, route.ApproveOnly, route.ApproveStates, states)
+		}
+	}
+}
+
+func TestTheApprovePolicyRefusesAGrantThatItsRowCannotHold(t *testing.T) {
+	t.Parallel()
+	states := core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"kept": reflect.TypeFor[struct{}]()}}
+	const pattern = "PUT /api/v2/own/{id}/state"
+	undecoded := grantingRow(pattern, states, "kept")
+	undecoded.OfINFRA979 = true
+	narrowed := grantingRow(pattern, states, "kept")
+	narrowed.ApproveOnly = false
+	for name, row := range map[string]core.ApiRouteForTest{
+		"no state for a body of several":    grantingRow(pattern, states),
+		"a state for a body that has none":  grantingRow(pattern, core.RequestBodyForTest{Kind: core.BodyJSONForTest}, "kept"),
+		"a state the body does not declare": grantingRow(pattern, states, "kept", "settled"),
+		"a state the decoder does not read": undecoded,
+		"a state and no grant":              narrowed,
+	} {
+		if faults := core.ApplyApprovePolicyForTest([]core.ApiRouteForTest{row}, nil); len(faults) != 1 || !strings.HasPrefix(faults[0], pattern) {
+			t.Errorf("%s: the faults = %q; want one naming %s", name, faults, pattern)
+		}
+	}
+}
+
 func TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

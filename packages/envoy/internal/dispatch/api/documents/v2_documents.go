@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -27,9 +28,10 @@ var (
 
 var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
 
-const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that slug and the documents of that exact " +
+const artifactSlugText = "A retired document is left out unless slug= names its exact slug. " +
+	"slug=<slug or file name> keeps the artifacts at that slug and the standing documents of that exact " +
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
-	"another's slug or documents share a file name."
+	"another's slug or standing documents share a file name."
 
 const fileUploadPreconditionText = core.FileReplacementText + " " + core.UploadPreconditionRefusalText
 
@@ -88,7 +90,8 @@ type projectArtifactsV2Query struct {
 
 type agentArtifactsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Slug           string `query:"slug"`
+	Slug           string         `query:"slug"`
+	Sort           core.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
 }
 
 var agentArtifactListAuthority = core.AuthorityRuleForAPI{
@@ -116,6 +119,7 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	if query.Slug != "" {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
+	list.Sort(query.Sort)
 	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
 }
 
@@ -199,8 +203,11 @@ func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, core.ArtifactIncludeOf(include))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteArtifactRowsError(w, r, err)
 		return
+	}
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
 	}
 	core.WriteJSON(w, http.StatusOK, rows[0])
 }
@@ -235,6 +242,7 @@ type ApprovalRequestV2 struct {
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {

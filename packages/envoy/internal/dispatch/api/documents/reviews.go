@@ -269,7 +269,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			var err error
 			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
 				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, core.TermsUnheld(), documents, specform.ActRequest)
-				if err != nil || readBack != nil {
+				if err != nil {
 					return nil, err
 				}
 				return form.SummaryFor(ctx, tx, held.artifact.ID)

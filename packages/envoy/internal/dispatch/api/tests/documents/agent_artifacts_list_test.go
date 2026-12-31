@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,6 +117,49 @@ func TestAnAgentsConversationListsOnlyItsNewestFiles(t *testing.T) {
 		if want := fmt.Sprintf("file-%d", held-index); artifact.Slug != want {
 			t.Fatalf("file %d of the list is %s, want %s: the list is the newest files, newest first", index, artifact.Slug, want)
 		}
+	}
+}
+
+func TestTheV2ListOfAnAgentsFilesTakesTheOrderOfTheOldOne(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	ids := map[string]string{}
+	for _, name := range []string{"first.txt", "second.txt", "third.txt"} {
+		response := apitest.MultipartRequest(t, handler, listedFilesPath(apitest.AgentSession), map[string]string{"name": name},
+			name, "text/plain", []byte(name), "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload %s: status=%d body=%s", name, response.Code, response.Body.String())
+		}
+		ids[name] = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response).Artifact.ID
+	}
+	path := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
+	old := apitest.DispatchRequest(t, handler, http.MethodGet, listedFilesPath(apitest.AgentSession), nil, "alice")
+	var newestFirst []string
+	for _, file := range apitest.DecodeBody[[]model.Artifact](t, old) {
+		newestFirst = append(newestFirst, file.ID)
+	}
+	oldestFirst := []string{ids["first.txt"], ids["second.txt"], ids["third.txt"]}
+	for query, want := range map[string][]string{
+		"":                                   oldestFirst,
+		"?sort=created_at":                   oldestFirst,
+		"?sort=-created_at":                  newestFirst,
+		"?sort=-created_at&limit=2&offset=1": {ids["second.txt"], ids["first.txt"]},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s%s: status=%d body=%s", path, query, response.Code, response.Body.String())
+		}
+		var got []string
+		for _, file := range apitest.DecodeBody[core.Page[core.ArtifactV2]](t, response).Items {
+			got = append(got, file.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("GET %s%s lists %v, want %v", path, query, got, want)
+		}
+	}
+	refused := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?sort=name", nil, "alice")
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.InvalidQuery.Name() {
+		t.Errorf("a sort the list does not have: %d %s, want 400 %s", refused.Code, refused.Body.String(), apicode.InvalidQuery.Name())
 	}
 }
 

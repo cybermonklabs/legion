@@ -1042,8 +1042,8 @@ core.JsonArtifactUpload precondition.document none
 core.JsonArtifactUpload primary none
 core.JsonArtifactUpload summary none
 documents.keepDecisionInput text_sha256 none
-issues.keepDecisionStateInput state none
-issues.keepDecisionStateInput text_sha256 none
+core.KeepDecisionStateInput state none
+core.KeepDecisionStateInput text_sha256 none
 core.LegionOutageInput action none
 core.LegionOutageInput effect none
 core.LegionOutageInput episode none

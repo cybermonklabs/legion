@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
-
+	"errors"
+	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,10 +17,54 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type KeepDecisionStateInput struct {
+	State      string `json:"state"`
+	TextSHA256 string `json:"text_sha256" required:"true"`
+}
+
+// KeepDecisionV2 answers an /api/v2 request that keeps the decision which find names, as the text
+// that the caller read it at. An equal keep by the person who kept it writes nothing.
+func (s *Server) KeepDecisionV2(
+	w http.ResponseWriter, r *http.Request, actor model.Actor,
+	find func() (document model.Artifact, decision displaymodel.Decision, onNode bool, err error),
+) {
+	body := V2Body[KeepDecisionStateInput](r)
+	if body.TextSHA256 == "" {
+		WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
+		return
+	}
+	document, decision, onNode, err := find()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if decision.TextSHA256 != body.TextSHA256 {
+		WriteError(w, r, apicode.DecisionChanged,
+			"the decision changed since it was read; read it again and keep what it says now")
+		return
+	}
+	if kept := decision.Kept; kept != nil {
+		present := body
+		present.TextSHA256 = kept.TextSHA256
+		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
+		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
+			WriteJSON(w, http.StatusOK, *kept)
+			return
+		}
+	}
+	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, keep)
+}
 
 func (s *Server) WriteDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
@@ -188,10 +234,30 @@ func (s *Server) KeptDecision(ctx context.Context, who model.Actor, document mod
 	if !found {
 		return displaymodel.Decision{}, false, notFound
 	}
+	kept, err := headingKeep(ctx, s.Deps.Store.Pool, document.ID, blockID)
+	if err != nil {
+		return displaymodel.Decision{}, false, err
+	}
 	return displaymodel.Decision{
 		BlockID: blockID, Text: heading.Text, TextSHA256: heading.TextSHA256,
-		ChangedVersion: heading.ChangedVersion, Kind: "agent",
+		ChangedVersion: heading.ChangedVersion, Kind: "agent", Kept: kept,
 	}, false, nil
+}
+
+// kept for one release: heading-keep
+func headingKeep(ctx context.Context, q Queryer, artifactID, blockID string) (*model.DecisionKeep, error) {
+	keep := model.DecisionKeep{ArtifactID: artifactID}
+	err := q.QueryRow(ctx, `
+		select block_id, text_sha256, changed_version, kept_by, kept_at
+		from decision_keeps where artifact_id = $1::uuid and block_id = $2
+	`, artifactID, blockID).Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the keep of decision %s: %w", blockID, err)
+	}
+	return &keep, nil
 }
 
 func (s *Server) ReadDecisionNode(ctx context.Context, q Queryer, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {

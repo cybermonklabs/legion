@@ -121,14 +121,14 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	}{
 		{"the approve-only state gate, for an approve-only token sending a state the list does not name",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state"}, ApproveStates: []string{"answered"}}), next)
+				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state", ApproveStates: []string{"answered"}}}), next)
 			},
 			func() *http.Request {
 				return decodedState(decided(approveOnly, http.MethodPut, "/api/v2/widgets/w1/state"), "declined")
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
+				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state", ApproveApprovalAsks: true}, Version: core.ApiV2ForTest}), next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")

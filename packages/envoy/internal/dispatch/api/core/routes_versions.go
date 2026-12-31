@@ -245,6 +245,9 @@ type RouteRow struct {
 	TargetsPathIssue    bool
 	SendsOnLaterPost    bool
 	OutsideTeam         OutsideTeam
+	ApproveOnly         bool
+	ApproveStates       []string
+	ApproveApprovalAsks bool
 
 	CLI        []CliBinding
 	NoCommand  string
@@ -293,19 +296,14 @@ type ApiRoute struct {
 	Version   ApiVersion
 	Successor Successor
 	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
-	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
-	ApproveStates       []string
-	ApproveApprovalAsks bool
-	Delegation          DelegationWriteForAPI
-	DelegationState     string
-	TestHook            bool
-	StoresNothing       bool       `json:"-" dispatch:"private"`
-	Columns             bool       `json:"-" dispatch:"private"`
-	Ref                 RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey          HandlerKey `json:"-" dispatch:"private"`
+	ResultsScope    bool
+	Delegation      DelegationWriteForAPI
+	DelegationState string
+	TestHook        bool
+	StoresNothing   bool       `json:"-" dispatch:"private"`
+	Columns         bool       `json:"-" dispatch:"private"`
+	Ref             RouteRef   `json:"-" dispatch:"private"`
+	HandlerKey      HandlerKey `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {

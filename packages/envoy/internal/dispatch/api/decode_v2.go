@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -445,7 +446,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	declared := core.MembersDeclaredBy(d.bodyType)
 	var ignored []string
 	for name := range form.Value {
-		if _, ok := declared[name]; !ok {
+		if _, ok := declared[name]; !ok && name != contracts.DispatchUploadSourceField {
 			ignored = append(ignored, name)
 		}
 	}
@@ -476,7 +477,10 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
+	decoded.File = &core.UploadFile{
+		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
+		FilePicker: core.MarksFilePicker(form),
+	}
 	return nil
 }
 

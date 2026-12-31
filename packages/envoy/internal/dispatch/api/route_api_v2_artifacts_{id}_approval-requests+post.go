@@ -24,8 +24,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"on a request for the issue's spec, is one line per requirement with no check, or `the spec marks no " +
 			"requirements`, empty for any other document and where coverage_unread says its read failed, and refuses " +
 			"nothing. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec " +
-			"(DISPATCH_SPEC_ROOTS), its body naming each text and its rule" +
-			". 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
+			"(DISPATCH_SPEC_ROOTS), its body naming each text and its rule. When the named document " +
+			"is in that scope, spec_form answers what the check read: root, texts (the checked texts by kind), terms " +
+			"(the terms in the root's list) and unread, one line for each approved version under the root that Dispatch " +
+			"could not read for that list. 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).requestArtifactApprovalV2,
 		Resource: "approval-requests", Kind: core.KindCollectionForAPI, Key: "{id}",

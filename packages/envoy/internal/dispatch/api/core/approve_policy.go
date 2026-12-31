@@ -35,6 +35,20 @@ func ApplyApprovePolicy(table []ApiRoute, list []approveRoute) []string {
 	var faults []string
 	listed := map[string]bool{}
 	admitted := map[int]*admission{}
+	for at, route := range table {
+		name := route.Method + " " + route.Pattern
+		if !route.ApproveOnly {
+			if route.ApproveStates != nil || route.ApproveApprovalAsks {
+				faults = append(faults, name+" narrows an approve-only grant that it does not state")
+			}
+			continue
+		}
+		if fault := approveStatesFault(route, route.ApproveStates); fault != "" {
+			faults = append(faults, name+" states an approve-only grant, and it "+fault)
+			continue
+		}
+		admitted[at] = &admission{states: slices.Clone(route.ApproveStates), asks: route.ApproveApprovalAsks}
+	}
 	for _, entry := range list {
 		at, mounted := position[entry.v1]
 		switch {
@@ -53,19 +67,12 @@ func ApplyApprovePolicy(table []ApiRoute, list []approveRoute) []string {
 			faults = append(faults, entry.v1+" has no /api/v2 route of its own for the token to call ("+target+")")
 			continue
 		}
-		body := table[row].Body
-		switch {
-		case entry.state == "" && body.Kind == BodyStateUnionForAPI:
-			faults = append(faults, entry.v1+" names no state, and its successor "+target+" takes several operations by state, which the list would all admit")
-			continue
-		case entry.state != "" && body.Kind != BodyStateUnionForAPI:
-			faults = append(faults, fmt.Sprintf("%s names the state %s, and its successor %s takes no state", entry.v1, entry.state, target))
-			continue
-		case entry.state != "" && !table[row].Decoded():
-			faults = append(faults, fmt.Sprintf("%s names the state %s, and the decoder does not read its successor %s, so no state check would hold the token to that state", entry.v1, entry.state, target))
-			continue
-		case entry.state != "" && body.Arms[entry.state] == nil:
-			faults = append(faults, fmt.Sprintf("%s names the state %s, which its successor %s does not declare", entry.v1, entry.state, target))
+		var states []string
+		if entry.state != "" {
+			states = []string{entry.state}
+		}
+		if fault := approveStatesFault(table[row], states); fault != "" {
+			faults = append(faults, fmt.Sprintf("%s grants its successor %s, which %s", entry.v1, target, fault))
 			continue
 		}
 		for _, stamped := range [...]int{at, row} {
@@ -88,6 +95,24 @@ func ApplyApprovePolicy(table []ApiRoute, list []approveRoute) []string {
 		table[row].ApproveStates = slices.Compact(granted.states)
 	}
 	return nil
+}
+
+func approveStatesFault(row ApiRoute, states []string) string {
+	union := row.Body.Kind == BodyStateUnionForAPI
+	switch {
+	case len(states) == 0 && union:
+		return "takes several operations by state, which a grant that names no state would all admit"
+	case len(states) > 0 && !union:
+		return fmt.Sprintf("takes no state, so the grant's states %q hold nothing", states)
+	case len(states) > 0 && !row.Decoded():
+		return fmt.Sprintf("the decoder does not read, so no state check would hold the token to the states %q", states)
+	}
+	for _, state := range states {
+		if row.Body.Arms[state] == nil {
+			return "declares no state " + state
+		}
+	}
+	return ""
 }
 
 func (d *V2Request) StateOutside(allowed []string) (string, bool) {

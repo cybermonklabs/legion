@@ -13,11 +13,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:         core.ArtifactIncludeRead,
 		VariesOnAsks: true,
 		Description: "Read one artifact, of any owner and any kind. " +
-			core.ArtifactRowText + " " + core.ArtifactIncludeText + " 404 ARTIFACT_NOT_FOUND.",
+			core.ArtifactRowText + " " + core.ArtifactIncludeText + " " + core.DocumentRetiredText + " 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getArtifactV2,
 		Resource: "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
-		Query:       artifactReadV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.ArtifactV2{}},
+		Query: artifactReadV2Query{},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.ArtifactV2{},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.OutsideSchemaText{}}},
+		},
 		IDs:         core.V2DocumentIDs(),
 		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
 		RefusalForm: core.RefusalProblem,
