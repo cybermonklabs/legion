@@ -256,8 +256,8 @@ func TestTheOwedPassTimer(t *testing.T) {
 			t.Fatalf("the loop wrote %d lines %q, want one warning at the first failure, naming its error: %s", len(warned), loadOwedFailedMsg, r.logs.String())
 		}
 		recovered := linesOf(t, r.logs, owedPassRecoveredMsg)
-		if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(2) {
-			t.Fatalf("the loop wrote %d lines %q, want one, naming the two failures in a row before the apply that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
+		if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(2) || recovered[0]["by"] != "the owed pass" {
+			t.Fatalf("the loop wrote %d lines %q, want one, naming the two failures in a row before the owed pass's apply that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
 		}
 	})
 
@@ -651,8 +651,8 @@ func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.
 		t.Fatalf("the loop wrote %d lines %q, want one error, once the ninth failure in a row made the wait five minutes: %s", len(capped), owedPassCappedMsg, r.logs.String())
 	}
 	recovered := linesOf(t, r.logs, owedPassRecoveredMsg)
-	if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(10) {
-		t.Fatalf("the loop wrote %d lines %q, want one, naming the ten failures in a row before the try that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
+	if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(10) || recovered[0]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q, want one, naming the ten failures in a row before the owed pass's try that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
 	}
 }
 
@@ -918,5 +918,5 @@ const loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
 
 const (
 	owedPassCappedMsg    = "admission: the owed pass keeps failing; it tries again every five minutes until a try applies"
-	owedPassRecoveredMsg = "admission: the owed pass applied again after failing"
+	owedPassRecoveredMsg = "admission: the owed admission work applied after the owed pass failed"
 )

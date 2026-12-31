@@ -101,6 +101,7 @@ func (o *owedPassTimer) wake() {
 
 type owedPassDue struct {
 	count uint64
+	paid  uint64
 	since time.Time
 	ended time.Time
 	rest  time.Duration
@@ -110,9 +111,9 @@ func (o *owedPassTimer) due() (owedPassDue, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.owed <= o.paid {
-		return owedPassDue{}, false
+		return owedPassDue{paid: o.paid}, false
 	}
-	return owedPassDue{count: o.owed, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
+	return owedPassDue{count: o.owed, paid: o.paid, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
 }
 
 func (d owedPassDue) eventID(project, boot string) string {
@@ -224,12 +225,19 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 		armed, failed time.Time
 		answered      string
 		failures      int
+		failedOn      uint64
 		lastErr       error
 		capped        bool
 	)
 	for {
 		var at time.Time
-		if due, owed := o.due(); owed {
+		due, owed := o.due()
+		if failures > 0 && due.paid >= failedOn {
+			// Another pass paid the count the owed pass failed on, so its failures in a row end here.
+			w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
+			failures, lastErr, capped = 0, nil, false
+		}
+		if owed {
 			eventID := due.eventID(w.dispatchProject, w.bootID)
 			if eventID != answered {
 				at = due.ended.Add(due.rest)
@@ -251,7 +259,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						if ctx.Err() != nil {
 							return
 						}
-						failures, lastErr = failures+1, err
+						failures, failedOn, lastErr = failures+1, due.count, err
 						failed = o.clock.Now()
 						if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 							o.failedApply(began, failed)
@@ -261,7 +269,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						}
 					} else {
 						if failures > 0 {
-							w.log.Info(owedPassRecoveredLine, "failures", failures)
+							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "the owed pass")
 						}
 						answered, failures, lastErr, capped = eventID, 0, nil, false
 					}
@@ -294,7 +302,7 @@ const owedPassBackoffCap = 5 * time.Minute
 const (
 	owedPassFailedLine    = "admission: the owed pass failed; the pass stays owed"
 	owedPassCappedLine    = "admission: the owed pass keeps failing; it tries again every five minutes until a try applies"
-	owedPassRecoveredLine = "admission: the owed pass applied again after failing"
+	owedPassRecoveredLine = "admission: the owed admission work applied after the owed pass failed"
 )
 
 // owedPassBackoff is the wait after the last of failures in a row: the rest, doubled for each failure before it, up to
