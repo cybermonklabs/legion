@@ -8040,7 +8040,7 @@ pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed
 
 part_tenfold_seed_stops() {
 
-local envimg oldimg mix_args incluster_args seed_fake_args attribution_case attribution_name attribution_env attribution_words held_pid
+local envimg oldimg mix_args incluster_args seed_fake_args held_pid held_args held_case held_name held_env held_words
 tenfold_seed_setup
 export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
 export "${pod_dsn_env[@]}"
@@ -8055,22 +8055,12 @@ grep -qF 'tenfold: exiting with status 143; tearing run' "$tmp/out" || fail "ten
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed stopped by a TERM did not run down (the lock is still there)"
 pass "a TERM mid-seed ends tenfold with 143, starts nothing after the seed, and tears the run down"
 
-for attribution_case in "given|FAKE_ATTRIBUTION_GIVEN=|holds no issue whose repository can be taken" \
-  "none|FAKE_ATTRIBUTION_STAGED=|holds no issue of no repository, so the run could stage no attribution pass" \
-  "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull requests for LGA-7, not for LGA-1" \
-  "row|FAKE_EVENT_COMMITS=40 39 39|of 40 events since the trigger's first, 39 have a row" \
-  "time|FAKE_EVENT_COMMITS=40 40 0|and 0 a commit time" \
-  "none-written|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first"; do
-  IFS='|' read -r attribution_name attribution_env attribution_words <<<"$attribution_case"
-  reset_fake
-  export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-attribution-$attribution_name
-  export "${attribution_env?}"
-  run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
-  unset "${attribution_env%%=*}"
-  { ((RC != 0)) && grep -qF -- "$attribution_words" "$tmp/out" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
-    fail "a seed's copy with attribution case $attribution_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
-done
-pass "a seed's copy on which the run could stage no attribution pass, would stage it for another issue than the one the copy gave, or would lack an event's commit time stops before the load"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-no-issue
+FAKE_ATTRIBUTION_GIVEN= run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+{ ((RC != 0)) && grep -qF 'holds no issue whose repository can be taken' "$tmp/out" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
+  fail "a seed's copy with no issue to take the repository from was not stopped naming it (exit $RC): $(tail -n 5 "$tmp/out")"
+pass "a seed's copy that holds no issue whose repository can be taken stops before Dispatch serves it"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-hold LOADTEST_HOLD_ON_FAILURE=$tmp/hold-on-failure
@@ -8081,8 +8071,22 @@ until grep -qF "stays up while $LOADTEST_HOLD_ON_FAILURE is there" "$tmp/held-ou
   kill -0 "$held_pid" 2>/dev/null || fail "tenfold did not hold a copy whose step stopped before its load: $(tail -n 5 "$tmp/held-out")"
   sleep 0.2
 done
+grep -qF 'holds no issue of no repository, so the run could stage no attribution pass' "$tmp/held-out" || fail "the held step does not name why it stopped: $(tail -n 5 "$tmp/held-out")"
 [ -f "$fake/lock.json" ] || fail "tenfold holds a copy whose lock is gone"
-run_cluster replay-mix --namespace "$ns" ts2 --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --merges-per-day 100 "${embed_args[@]}"
+held_args=(--namespace "$ns" --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --merges-per-day 100 "${embed_args[@]}")
+for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull requests for LGA-7, not for LGA-1" \
+  "row|FAKE_EVENT_COMMITS=40 39 39|of 40 events since the trigger's first, 39 have a row" \
+  "time|FAKE_EVENT_COMMITS=40 40 0|and 0 a commit time" \
+  "unwritten|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first"; do
+  IFS='|' read -r held_name held_env held_words <<<"$held_case"
+  export "${held_env?}"
+  run_cluster replay-mix "$held_name" "${held_args[@]}"
+  unset "${held_env%%=*}"
+  { ((RC != 0)) && grep -qF -- "$held_words" "$tmp/out" && ! grep -q '^replay-mix-[a-z0-9]* ' "$fake/runner-starts"; } ||
+    fail "a step on the held copy in case $held_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
+done
+pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, or lacks an event's row or commit time, stops before the load"
+run_cluster replay-mix ts2 "${held_args[@]}"
 { ((RC == 0)) && grep -q '^replay-mix-ts2 ' "$fake/runner-starts" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
   fail "a second step did not run on the held copy (exit $RC): $(tail -n 5 "$tmp/out")"
 [ -f "$fake/lock.json" ] || fail "the second step took the held copy down"
