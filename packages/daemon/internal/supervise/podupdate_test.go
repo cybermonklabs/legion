@@ -673,13 +673,15 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
-func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
+func TestPodUpdateRelaunchesAStalePluginThatOwesATaskAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = podUpdateContract + 1
+			h.m.deps.PluginRelaunchable = true
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 

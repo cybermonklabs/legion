@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { type AgentStreamHistoryPage, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts";
 import {
+  type AgentStreamFailureDescriber,
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
   AgentStreamPublisher,
@@ -30,6 +31,7 @@ interface Child {
 
 export interface AgentStreamChildrenOptions {
   readonly describeTools?: (record: string) => AgentStreamToolDescriber;
+  readonly describeFailure?: AgentStreamFailureDescriber;
 }
 
 export class AgentStreamChildren {
@@ -37,9 +39,11 @@ export class AgentStreamChildren {
   readonly #byToken = new Map<string, Child>();
   readonly #paged = new Set<Child>();
   readonly #describeTools: ((record: string) => AgentStreamToolDescriber) | undefined;
+  readonly #describeFailure: AgentStreamFailureDescriber | undefined;
 
   constructor(options: AgentStreamChildrenOptions = {}) {
     this.#describeTools = options.describeTools;
+    this.#describeFailure = options.describeFailure;
   }
 
   cursor(record: string, source: AgentStreamHistorySource<unknown>): string {
@@ -109,6 +113,7 @@ export class AgentStreamChildren {
         ...(this.#describeTools !== undefined && {
           describeTools: this.#describeTools(child.record),
         }),
+        ...(this.#describeFailure !== undefined && { describeFailure: this.#describeFailure }),
       });
       const { source } = child;
       publisher.attachHistory(

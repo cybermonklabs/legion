@@ -14,7 +14,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -75,7 +74,7 @@ type hangingKeeper struct {
 	began, running, most int
 }
 
-func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bool, _ time.Time, _ *time.Time, _ int64) error {
+func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bool, _ time.Time, _ *time.Time) error {
 	k.mu.Lock()
 	k.began++
 	k.running++
@@ -86,10 +85,6 @@ func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bo
 	k.running--
 	k.mu.Unlock()
 	return ctx.Err()
-}
-
-func (*hangingKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
-	return accesscount.Counts{}, nil
 }
 
 func (k *hangingKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
@@ -303,13 +298,13 @@ type lateKeeper struct {
 	began, release chan struct{}
 }
 
-func (k *lateKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+func (k *lateKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time) error {
 	if asOf.Equal(k.late) {
 		close(k.began)
 		<-k.release
 		ctx = context.WithoutCancel(ctx)
 	}
-	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until, count)
+	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until)
 }
 
 func TestALateWriteDoesNotReplaceANewerAnswer(t *testing.T) {
