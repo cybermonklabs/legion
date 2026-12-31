@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -242,5 +243,48 @@ func TestALaunchWritesNothingOnAnotherWarmPodUnderTheNameOfTheOneItsIssueAdopted
 	}
 	if s := g.sandbox(guest.Name); written.Load() != 0 || s != nil && s.UID == another && s.Labels[labelTree] != "" {
 		t.Errorf("the other warm pod after the launch = %+v with %d tree labels written, want it with no tree's label", s, written.Load())
+	}
+}
+
+// The orphan sweep handles Sandboxes one after another, so it settles a stranded warm pod by asking for its delete,
+// not by waiting until the warm pod is gone: a warm pod that the API server is slow to delete holds back neither the
+// Sandboxes the sweep handles after it nor the sweep's end, which the pod round of a waiting retro needs. The boot
+// timeout, which bounds a wait for a delete, is two minutes here; the sweep ends well inside it, having asked for the
+// warm pod's delete once and recording no adoption of it.
+func TestTheOrphanSweepDoesNotWaitOutTheDeleteOfAStrandedWarmPod(t *testing.T) {
+	t.Parallel()
+	const bootTimeout, bound = 2 * time.Minute, 10 * time.Second
+	g := newWarmRig(t, 1, withOptions(func(o *Options) { o.BootTimeout = bootTimeout }))
+	guest := g.strandedGuest()
+	var asked atomic.Int32
+	g.dyn.PrependReactor("delete", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(k8stesting.DeleteAction).GetName() != guest.Name {
+			return false, nil, nil
+		}
+		// The API server takes the delete and the warm pod stays, as while its pod's finalizers run.
+		asked.Add(1)
+		return true, nil, nil
+	})
+	g.eventually("the runtime's store to hold the stranded warm pod as the API server does", func() bool {
+		cached, found, _ := g.r.sandboxes.GetStore().GetByKey(testNamespace + "/" + guest.Name)
+		s := g.sandbox(guest.Name)
+		return found && s != nil && cached.(*unstructured.Unstructured).GetResourceVersion() == s.ResourceVersion
+	})
+	swept := make(chan error, 1)
+	go func() { swept <- g.r.ReconcileOrphans(g.ctx, nil, 0) }()
+	select {
+	case err := <-swept:
+		if err != nil {
+			t.Fatalf("the orphan sweep: %v", err)
+		}
+	case <-time.After(bound):
+		g.stop()
+		err := <-swept
+		t.Fatalf("the orphan sweep still waited on the delete of stranded warm pod %s after %s (boot timeout %s), and answered %v once stopped; want it to ask for the delete and go on",
+			guest.Name, bound, bootTimeout, err)
+	}
+	if asked.Load() != 1 || g.adoptionOf(testTree, guest.UID) {
+		t.Fatalf("after the sweep: %d deletes asked for the stranded warm pod, adoption recorded %t; want one delete asked for and no adoption",
+			asked.Load(), g.adoptionOf(testTree, guest.UID))
 	}
 }
