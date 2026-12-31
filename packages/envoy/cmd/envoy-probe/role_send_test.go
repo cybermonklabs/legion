@@ -190,6 +190,11 @@ func (r *roleSendRig) startListener(t *testing.T) *stack {
 	if err := bustest.Provision(r.admin, 1); err != nil {
 		t.Fatalf("make the listener's buckets: %v", err)
 	}
+	seed, err := os.ReadFile(r.hub.AdminSeedFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bustest.FinishPrivateProjects(t, r.hub.URL(), bus.WithEnvironment(testnats.SeedOnly(strings.TrimSpace(string(seed)))))
 	s := &stack{natsURL: r.hub.URL(), token: id.New(), client: newProbeHTTPClient(t)}
 	s.listener = listenertest.Start(t, listenertest.Options{
 		NATSURL: s.natsURL, MachineID: roleSendMachine, Token: s.token, Unprovisioned: true,
