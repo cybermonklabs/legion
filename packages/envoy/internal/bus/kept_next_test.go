@@ -755,7 +755,7 @@ func TestALimitedSearchOfAStretchThatAnotherPassedGoesOnFromItsOwnPlace(t *testi
 
 func TestAFarSearchBehindALeaderThatAnswersTooLateGoesOnWithNoLimit(t *testing.T) {
 	t.Parallel()
-	const reach, messages, others, manyAsks = 1, 3, 5, 10
+	const reach, messages, others, asksWanted, manyAsks = 1, 3, 5, 2, 10
 	infos := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
 	clk := clocktest.New(time.Now())
 	client, err := bus.ConnectOwningStream([]string{infos.URL()}, bus.WithClock(clk), bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))
@@ -794,6 +794,9 @@ func TestAFarSearchBehindALeaderThatAnswersTooLateGoesOnWithNoLimit(t *testing.T
 	}
 	if got := <-searches; got.err != nil || got.stored.Sequence != waiting || got.searched != (bus.KeptSearch{}) {
 		t.Errorf("behind a leader that answers too late the search ended at %d (%v) with the progress %+v, want the message at %d, past more than %d others, and no progress", got.stored.Sequence, got.err, got.searched, waiting, messages)
+	}
+	if sent := infos.Sent(); sent != asksWanted {
+		t.Errorf("the far search asked a leader that answers too late %d times, want %d", sent, asksWanted)
 	}
 }
 

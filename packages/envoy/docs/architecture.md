@@ -3405,10 +3405,10 @@ leader, also where one server holds its only copy and gives no time for its term
 Who leads and how many messages the lane holds are questions that a short search can go without, so each
 ends after one second. A search with no answer goes on from the cursor and keeps no progress, and a
 change of leader inside it goes unseen. A drain with a long stretch before it asks a second time. After a
-second slow answer it searches for itself, however far the next copy lies and with no limit of kept
-messages: with no leader's name it keeps no progress, so a search that ended at a limit would begin at
-the same place again. For the same reason that limit holds for no search under a leader that gives no
-name.
+second slow answer it searches for itself, however far the next copy lies. Where that search learns the
+leader's name, it still ends after `keptSearchMessages` kept messages and keeps its place, and the drain
+looks at the walk's copy again. That limit holds for no search without the leader's name. Such a search
+keeps no progress, so one that ended at a limit would begin at the same place again.
 
 Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read

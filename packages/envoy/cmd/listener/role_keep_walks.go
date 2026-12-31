@@ -531,11 +531,11 @@ func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 		}
 		var stored bus.StoredMessage
 		var err error
-		reach, messages := view.reach(cfg, max(after, searched.Through)), uint64(keptSearchMessages)
+		reach := view.reach(cfg, max(after, searched.Through))
 		if slow && errors.Is(unled, context.DeadlineExceeded) {
-			reach, messages = math.MaxUint64, math.MaxUint64
+			reach = math.MaxUint64
 		}
-		stored, searched, err = cfg.client.NextKeptMessageWithin(ctx, lane.subject(), after, searched, reach, messages)
+		stored, searched, err = cfg.client.NextKeptMessageWithin(ctx, lane.subject(), after, searched, reach, keptSearchMessages)
 		switch {
 		case !errors.Is(err, bus.ErrKeptSearchFar) && !errors.Is(err, bus.ErrKeptSearchYield):
 			return stored, searched, err

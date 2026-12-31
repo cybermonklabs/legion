@@ -769,6 +769,33 @@ func TestAClaimSearchesForItselfWhereTheLeaderIsSlowTwiceAtACopyThatAWalkFound(t
 	}
 }
 
+func TestAClaimLooksAtTheWalksCopyAgainAfterItsShareOfMessagesWhereTheLeaderWasSlowTwice(t *testing.T) {
+	t.Parallel()
+	const slowLooks, looksWanted, between = 2, 3, keptSearchMessages + 50
+	infos, reads, harness := slowLeaderHarness(t)
+	cfg, lane := harness.config, keptLane{role: "kept-slow-then-named"}
+	cfg.keptSearchMax = 1
+	keepManyOnAnotherRole(t, harness.client, lane.role+"-between", between)
+	waiting := keepUnendedOn(t, harness.client, lane)
+	keepUnendedOn(t, harness.client, lane)
+	finishKeptWalk(t, cfg)
+	var looks, crossed atomic.Int32
+	reads.Before(func(read bustest.StoredRead) {
+		switch {
+		case read.Kind == bustest.NextRead:
+			crossed.Add(1)
+		case read.Kind == bustest.SequenceRead && read.Seq == waiting && looks.Add(1) <= slowLooks:
+			infos.Arm(1)
+		}
+	})
+
+	stored, _, err := nextKeptCopyOn(testwait.Context(t), cfg, lane, 0, bus.KeptSearch{})
+
+	if err != nil || stored.Sequence != waiting || looks.Load() != looksWanted || crossed.Load() > keptSearchMessages {
+		t.Errorf("behind a leader that was slow at two looks and gave its name in the search between them, the claim answered the copy at %d (%v) after %d looks and %d messages searched, want the one at %d after %d looks and at most %d messages", stored.Sequence, err, looks.Load(), crossed.Load(), waiting, looksWanted, keptSearchMessages)
+	}
+}
+
 func TestADrainWhoseWalkFailedGoesOnFromWhereItStopped(t *testing.T) {
 	t.Parallel()
 	const role, holder = "kept-resumed", "ses_kept_resumed"
