@@ -334,11 +334,11 @@ export function DecisionsPanel({
   issueKey: string;
 }): ReactNode {
   const view = useQuery(issueDecisionsQuery(issueKey, true));
-  const inTree = useQuery({
+  const { data: inTree, isPending: treePending } = useQuery({
     ...conversationTreeQuery(issueKey),
     enabled: false,
     select: questionsOf,
-  }).data;
+  });
   const spec = artifacts.find((artifact) => artifact.primary && artifact.kind === "doc");
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(
     view.data?.entries
@@ -364,6 +364,7 @@ export function DecisionsPanel({
         shown: withStatementTexts(fromEntry(entry), statementExcerpt),
       }));
   }, [artifacts, entries, issueKey, spec?.id, statementExcerpt]);
+  if (besideTree && (treePending || view.isPending)) return null;
   if (view.isPending) {
     return <LoadingSkeleton label="Decisions loading" />;
   }

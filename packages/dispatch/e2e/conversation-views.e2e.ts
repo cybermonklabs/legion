@@ -6,6 +6,7 @@
 
 import {
   baseUrl,
+  createAsk,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -232,6 +233,27 @@ test("views-both: a requirement of the tree and the written spec stand in the Sp
   const [above, below] = await Promise.all([tree.boundingBox(), words.boundingBox()]);
   if (above === null || below === null) throw new Error("the view draws no box");
   expect(above.y + above.height).toBeLessThanOrEqual(below.y);
+});
+
+// SLOW(>=2s): an issue with a question, a requirement in its tree, and two page loads.
+test("views-open-questions: the Decisions view of an issue with nothing written holds its open question, with a requirement in its tree or none", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const question = "Which disk keeps the log?";
+  const ask = await createAsk(key, { question });
+  const open = viewPanel(page, "Decisions").getByRole("region", { name: "Open questions" });
+  const expectQuestion = async () => {
+    await page.goto(`/issues/${key}/decisions`);
+    await expectView(page, "Decisions");
+    await expect(open.getByRole("link", { exact: true, name: question })).toHaveAttribute(
+      "href",
+      `/issues/${key}/asks/${ask.id}`
+    );
+  };
+  await expectQuestion();
+  await requirementIn(key, "The log keeps every photo.");
+  await expectQuestion();
 });
 
 // SLOW(>=2s): one issue with a plan of 142 table rows and a typed step, and a page load.

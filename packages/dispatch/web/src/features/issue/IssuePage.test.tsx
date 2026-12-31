@@ -65,7 +65,11 @@ import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtu
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
-import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
+import {
+  artifact,
+  entryOf,
+  personDecision,
+} from "../issue-page/decisions-filter/decisions-fixtures";
 import {
   COMMIT,
   check,
@@ -2103,6 +2107,48 @@ test("with a requirement in the tree and a written spec, the Spec view draws the
     ).not.toBe(0);
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+test("with a tree and nothing written, the Decisions view draws the open questions below the tree's answered ones", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  answerTree([]);
+  const restore = stubIssuePage(issue);
+  const question = "Which index should the table carry?";
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    ...NO_DECISIONS,
+    entries: [
+      {
+        ...entryOf(personDecision(openIssueAsk.id)),
+        answer: null,
+        answer_state: "open",
+        answered_at: null,
+        answered_by: null,
+        question,
+      },
+    ],
+  });
+  const view = renderIssuePage("/issues/CORE-1/decisions");
+  try {
+    await findView("Decisions");
+    const panel = document.getElementById("issue-decisions-panel") as HTMLElement;
+    const open = await within(panel).findByRole("region", { name: "Open questions" });
+    expect(within(open).getByRole("link", { name: question }).getAttribute("href")).toBe(
+      `/issues/CORE-1/asks/${openIssueAsk.id}`
+    );
+    const tree = await waitFor(() => {
+      const drawn = panel.querySelector<HTMLElement>('[data-tree-view="decisions"]');
+      expect(drawn).not.toBeNull();
+      return drawn as HTMLElement;
+    });
+    expect(
+      tree.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the open questions stand below the tree's view"
+    ).not.toBe(0);
+  } finally {
+    view.unmount();
+    decisions.mockRestore();
     restore();
   }
 });
