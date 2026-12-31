@@ -63,7 +63,7 @@ export const NARROW_CONTROLS: readonly Control[] = [
         '"mail" in item && place.kind === "waiting");\n  return first',
       ],
     ],
-    expects: /^2: what the host put off does not come again/,
+    expects: /^2: what stands before a put-off copy waits with it/,
   },
   {
     name: "174 each connection asks which mailbox stands once one was left",
@@ -86,7 +86,7 @@ export const NARROW_CONTROLS: readonly Control[] = [
       ],
       ["mailbox.ts", "    next = hearReach(next, page.mailbox_id, top);\n", ""],
     ],
-    expects: OMITS,
+    expects: /^1: mail that the library heard of is not read before a heartbeat helps/,
   },
   {
     name: "176 the page of an older try gives its copies and leaves the number",
@@ -105,7 +105,7 @@ export const NARROW_CONTROLS: readonly Control[] = [
       [
         "list-answer.ts",
         "return afterList(next, hostQuestion.taken, isKnown);",
-        "return afterList(isKnown ? next : { ...next, savedList: { topics: [] } }, hostQuestion.taken, isKnown);",
+        'return afterList(isKnown ? next : { ...next, savedList: { topics: [], at: { logId: "", listSeq: 0n, write: "" } } }, hostQuestion.taken, isKnown);',
       ],
     ],
     expects: /^follows: a topic is taken on without a saved list/,
