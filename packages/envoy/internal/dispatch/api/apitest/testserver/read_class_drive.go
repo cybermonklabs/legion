@@ -13,10 +13,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -489,7 +489,7 @@ var driveAnswers = map[string]func(w *DriveWorld, t *testing.T, what string, ans
 
 func (w *DriveWorld) requireCloseState(t *testing.T, what string, answer *httptest.ResponseRecorder) {
 	t.Helper()
-	want := api.IssueCloseStateForTest{
+	want := issues.IssueCloseStateForTest{
 		Issue: w.Values["issue"],
 		State: "open",
 		Blockers: []core.IssueCloseBlockerForTest{
@@ -501,7 +501,7 @@ func (w *DriveWorld) requireCloseState(t *testing.T, what string, answer *httpte
 	if err := w.Raw.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, want.Issue).Scan(&want.Revision); err != nil {
 		t.Fatalf("read the revision of %s: %v", want.Issue, err)
 	}
-	if got := apitest.DecodeBody[api.IssueCloseStateForTest](t, answer); !reflect.DeepEqual(got, want) {
+	if got := apitest.DecodeBody[issues.IssueCloseStateForTest](t, answer); !reflect.DeepEqual(got, want) {
 		t.Errorf("%s: the close state is %+v, want %+v", what, got, want)
 	}
 }

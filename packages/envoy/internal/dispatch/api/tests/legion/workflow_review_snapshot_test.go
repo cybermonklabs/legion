@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -77,9 +78,9 @@ func TestTheReviewGateWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.
 		deps := r.deps
 		deps.CIEvidence = cievents.StoreReader{Queryer: r.Database.Pool}
 		deps.Store = storetest.TracedStore(t, r.Database, between)
-		settler := api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+		settler := delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 		for range testserver.CheckStatesTestSchedule.Rounds {
-			more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+			more, err := delivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 			if err != nil {
 				t.Fatal(err)
 			}
