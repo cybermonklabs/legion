@@ -30,6 +30,7 @@ const (
 type alikeBlocks struct {
 	live, uploaded []alikeBlock
 	liveAt         map[*pmdoc.Node]int
+	uploadedAt     map[*pmdoc.Node]int
 	liveTexts      map[string]struct{}
 	stands         map[*pmdoc.Node]*pmdoc.Node
 	standing       map[*pmdoc.Node]standsBy
@@ -39,8 +40,8 @@ type alikeBlocks struct {
 
 func newAlikeBlocks(u uploadAnchors) *alikeBlocks {
 	alike := &alikeBlocks{
-		liveAt: map[*pmdoc.Node]int{}, liveTexts: map[string]struct{}{}, stands: u.stands, standing: make(map[*pmdoc.Node]standsBy, len(u.stands)),
-		left: alikeBudget, undecided: map[*pmdoc.Node]bool{},
+		liveAt: map[*pmdoc.Node]int{}, uploadedAt: map[*pmdoc.Node]int{}, liveTexts: map[string]struct{}{},
+		stands: u.stands, standing: make(map[*pmdoc.Node]standsBy, len(u.stands)), left: alikeBudget, undecided: map[*pmdoc.Node]bool{},
 	}
 	known := map[string]int32{}
 	for _, span := range everyTextblock(u.live) {
@@ -49,17 +50,18 @@ func newAlikeBlocks(u uploadAnchors) *alikeBlocks {
 		alike.liveAt[span.Node] = len(alike.live)
 		alike.live = append(alike.live, alikeBlock{BlockSpan: span, text: text, words: pmdoc.WordsOf(text, known)})
 	}
-	blocks := make(map[*pmdoc.Node]alikeBlock)
 	for _, span := range everyTextblock(u.target) {
 		text := pmdoc.QuotableText(span.Node)
-		uploaded := alikeBlock{BlockSpan: span, text: text, words: pmdoc.WordsOf(text, known)}
-		alike.uploaded = append(alike.uploaded, uploaded)
-		blocks[span.Node] = uploaded
+		alike.uploadedAt[span.Node] = len(alike.uploaded)
+		alike.uploaded = append(alike.uploaded, alikeBlock{BlockSpan: span, text: text, words: pmdoc.WordsOf(text, known)})
 	}
 	for _, live := range alike.live {
-		stand, stands := blocks[u.stands[live.Node]]
+		index, stands := alike.uploadedAt[u.stands[live.Node]]
+		if !stands {
+			continue
+		}
+		stand := alike.uploaded[index]
 		switch {
-		case !stands:
 		case stand.text == live.text:
 			alike.standing[stand.Node] = standsUnchanged
 		case alike.moreThanHalf(live, stand):
@@ -125,16 +127,38 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 			return pmdoc.BlockSpan{}, false
 		}
 	}
-	refusing := (refusingQuarters*shared + 3) / 4
+	refusing, inOrder := (refusingQuarters*shared+3)/4, a.inOrder(at, next)
 	for index, live := range a.live {
 		if index == at || !pmdoc.MarkAllowedInTextblock(markType, live.Node.Type) || !asAlike(stand, live) {
 			continue
 		}
-		if a.standing[a.stands[live.Node]] < standsByWords || a.shared(stand, live, refusing) >= refusing {
+		if a.standing[a.stands[live.Node]] < standsByWords || !inOrder && a.shared(stand, live, refusing) >= refusing {
 			return pmdoc.BlockSpan{}, false
 		}
 	}
 	return stand.BlockSpan, true
+}
+
+func (a *alikeBlocks) inOrder(at, next int) bool {
+	unchanged := func(live int) (uploaded int, stays bool) {
+		stand := a.stands[a.live[live].Node]
+		return a.uploadedAt[stand], a.standing[stand] == standsUnchanged
+	}
+	first, last := -1, len(a.live)
+	above, below := -1, len(a.uploaded)
+	for live := at - 1; live >= 0; live-- {
+		if uploaded, stays := unchanged(live); stays {
+			first, above = live, uploaded
+			break
+		}
+	}
+	for live := at + 1; live < len(a.live); live++ {
+		if uploaded, stays := unchanged(live); stays {
+			last, below = live, uploaded
+			break
+		}
+	}
+	return next-above == at-first && below-next == last-at
 }
 
 func (a *alikeBlocks) moreThanHalf(one, other alikeBlock) bool {
