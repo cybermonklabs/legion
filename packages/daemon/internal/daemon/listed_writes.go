@@ -71,13 +71,16 @@ type todoProof struct {
 // applies first (applyStoppedTodo). On the native route only the issue worker's custody write clears
 // a stop, so the issue worker applies that todo instead, as its own event (todoProof.held): the
 // listing's own handlers would keep the stop and mark the event taken, and the issue worker would then
-// skip it as a duplicate. This holds also for a listing level with a record that shows the todo at its
-// own sequence before its event applied (listingHoldsStoppedTodo, as the task admission's listing
-// does). The proof also names the sequence of the issue's move back to todo that a re-admission on
-// the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the event log up to the
-// listing shows no such move.
+// skip it as a duplicate. This holds also for a listing level with a record that shows todo before
+// that event applied (listingHoldsStoppedTodo, as the task admission's listing does). It holds only
+// while the listing shows the issue at todo, as the task admission's listing reads it
+// (intake.DispatchIssue.AdmissionBound): a later status, a close or a move away, supersedes that todo,
+// the issue worker declines it, and the listing records the later status. The proof also names the
+// sequence of the issue's move back to todo that a re-admission on the listing records
+// (intake.DispatchIssue.TodoMoveSeq), or zero where the event log up to the listing shows no such
+// move.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
-	if recorded.StoppedBy != "" && w.taskIssues != nil {
+	if recorded.StoppedBy != "" && w.taskIssues != nil && listed.Status == "todo" {
 		held, err := w.listingHoldsStoppedTodo(ctx, *recorded, listed.Seq)
 		if err != nil || len(held) > 0 {
 			return nil, todoProof{held: held}, err
@@ -516,9 +519,17 @@ func (w *workflowRuntime) listedEvents(ctx context.Context, recorded record.Issu
 	return events, nil
 }
 
+// unappliedTodoFrom is the sequence after which a listing reads a stopped issue's own events for the
+// todo that clears its hold. On the native route a record that shows todo may have taken that status
+// from a later event of the issue, a listing or an edit after the todo whose own notification was
+// lost, so it reads from the event that holds the issue (record.Issue.TodoClearsHold). Otherwise it
+// reads from the record's own todo when that event has not applied yet.
 func (w *workflowRuntime) unappliedTodoFrom(ctx context.Context, recorded record.Issue) (int64, error) {
 	if recorded.DispatchStatus != "todo" || recorded.LastDispatchSeq <= 0 {
 		return recorded.LastDispatchSeq, nil
+	}
+	if w.taskIssues != nil && recorded.StoppedBy != "" && recorded.StopSeq > 0 && recorded.StopSeq < recorded.LastDispatchSeq {
+		return recorded.StopSeq, nil
 	}
 	var applied int64
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
