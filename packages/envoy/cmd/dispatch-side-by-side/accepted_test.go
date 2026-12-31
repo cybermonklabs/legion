@@ -116,3 +116,22 @@ func TestASubjectsAcceptedDifferencesAreReadAndReportedWithTheirCounts(t *testin
 		}
 	}
 }
+
+func TestAnAcceptedNumberIsHeldToItsLastDigit(t *testing.T) {
+	t.Parallel()
+	mounts := []sidebyside.Mount{{Method: "POST", Pattern: "/asks", Driven: true}}
+	of, err := readSubject(writeSubject(t, `{"name":"asks","routes":["POST /asks"],"tables":["asks"],"accepted":[
+		{"route":"POST /asks","table":"asks","row":{"id":9007199254740993},"by":"https://dispatch/one"}]}`), mounts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shapes := map[string]comparison.Table{"asks": {Name: "asks", Key: []string{"id"}}}
+	for id, accepted := range map[string]int{"9007199254740993": 1, "9007199254740992": 0} {
+		run := onePlainRequest()
+		run.accepted, run.counted, run.here = of.accepted, make([]int, 1), []int{0}
+		written := comparison.Change{Table: "asks", Op: "INSERT", New: map[string]any{"id": json.Number(id)}}
+		if got := run.Rows(shapes, nil, []comparison.Change{written}); run.counted[0] != accepted || len(got) != 1-accepted {
+			t.Errorf("the row %s is let pass %d times with the differences %+v, want %d", id, run.counted[0], got, accepted)
+		}
+	}
+}

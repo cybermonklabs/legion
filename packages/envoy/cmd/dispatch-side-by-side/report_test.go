@@ -118,6 +118,42 @@ func TestASubjectLimitsWhatTheReportNamesAsNotCoveredButNotItsDifferences(t *tes
 	}
 }
 
+// A rule that the run names with its requests judged each by what one request wrote, so the report names each
+// use of it whatever the subject is, by the request's number in the whole run.
+func TestARuleNamedByItsRequestsIsNamedWhateverTheSubject(t *testing.T) {
+	t.Parallel()
+	input := []sidebyside.Mount{{Method: "POST", Pattern: "/api/v2/asks", Writes: true, Driven: true}, {Method: "PATCH", Pattern: "/api/v2/issues/{key}", Writes: true, Driven: true}}
+	const route, mark, batch = "PATCH /api/v2/issues/{key}", "which transaction clears the mark", "how many batches wrote a row"
+	requests := []sidebyside.Request{{World: "writes", Mount: "POST /api/v2/asks", Caller: "cookie"}, {World: "writes", Mount: route, Caller: "cookie"}}
+	first, second := newRunLog(nil), newRunLog(nil)
+	first.Requests, second.Requests = requests, requests
+	first.Passed = []comparison.Passed{
+		{Rule: mark, Why: "marked", Place: "table doc_settlements_pending artifact_id=1", Table: "doc_settlements_pending", Route: route, ByRequest: true, Request: 1, Count: 1},
+		{Rule: batch, Why: "queued", Place: "table search_items", Table: "search_items", Route: route, ByRequest: true, Request: 1, Count: 2},
+		{Rule: "a generated id", Why: "random", Place: "table issues column id", Table: "issues", Route: route, Count: 1},
+	}
+	second.Passed = []comparison.Passed{{Rule: batch, Why: "queued", Place: "table search_items", Table: "search_items", Route: route, ByRequest: true, Request: 1, Count: 1}}
+	of, err := readSubject(writeSubject(t, `{"name":"asks","routes":["ANY /api/v2/asks"],"tables":["asks"]}`), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := joinRuns([]worldRun{{name: "one", log: first}, {name: "two", log: second}})
+	got := newReport(input, []string{"asks"}, whole.log, of)
+	want := []passedField{
+		{Rule: batch, Why: "queued", Place: "table search_items", Routes: []string{route}, Requests: []int{1, 3}, Count: 3},
+		{Rule: mark, Why: "marked", Place: "table doc_settlements_pending artifact_id=1", Routes: []string{route}, Requests: []int{1}, Count: 1},
+	}
+	if !reflect.DeepEqual(got.Passed, want) {
+		t.Errorf("rules named: %+v, want %+v", got.Passed, want)
+	}
+	summary := got.markdown()
+	for _, said := range []string{batch + ": queued.", mark + ": marked.", "table search_items, 3 times: " + route + "; at the requests 1, 3", "artifact_id=1, 1 time: " + route + "; at the requests 1\n"} {
+		if !strings.Contains(summary, said) {
+			t.Errorf("the summary does not say %q:\n%s", said, summary)
+		}
+	}
+}
+
 // A subject's route that names no mount, or a table the run does not have, is refused, as a
 // mistyped one.
 func TestASubjectThatNamesNothingIsRefused(t *testing.T) {

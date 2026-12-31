@@ -265,7 +265,8 @@ func tokenRow(id, prefix, token string) Change {
 	return Change{Table: "agent_tokens", Op: "INSERT", New: row("id", id, "prefix", prefix, "token_hash", `\x`+hex.EncodeToString(sum[:]))}
 }
 
-// A time is written without its last zeros, so one time does not show how finely a side writes its times.
+// A time is written without its last zeros, so one reading of a clock does not show how finely a side writes
+// its times, however many times the side made from it.
 func TestASideThatWritesItsTimesToFewerDigitsDiffersAtTheEndOfTheRun(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -280,6 +281,9 @@ func TestASideThatWritesItsTimesToFewerDigitsDiffersAtTheEndOfTheRun(t *testing.
 		{name: "written to nanoseconds, first seen at the second request", left: []string{".123456", ".234567"}, right: []string{".345678", ".456789123"}, request: 1, want: []string{"body /at"}},
 		{name: "one time alone", left: []string{".123456"}, right: []string{".345"}, alone: []string{"body /at"}},
 		{name: "one time twice", left: []string{".123456", ".123456"}, right: []string{".345", ".345"}, alone: []string{"body /at"}},
+		{name: "two times of one reading", left: []string{".123456", ".123456"}, right: []string{".345", ".345"}, alone: []string{"body /at"}},
+		{name: "cut to whole seconds", left: []string{".123456", ".234567"}, right: []string{"", ""}, want: []string{"body /at"}},
+		{name: "two times of one reading, on the whole second", left: []string{".123456", ".123456"}, right: []string{"", ""}, alone: []string{"body /at"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

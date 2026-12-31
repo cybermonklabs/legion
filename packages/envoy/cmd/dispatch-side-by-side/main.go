@@ -10,7 +10,7 @@
 // its settings and its outside services, is not compared; the report says so.
 //
 // The requests are the drives' (callerRequests: the read drives, the write drives, the v2 tour and
-// the caller kinds of testdata/caller_answers_base.json) and those made of each route's declaration
+// the caller record's kinds of caller) and those made of each route's declaration
 // (generate.Variants), which the base's binary records with the seed (sidebyside.RecordTest). Each
 // side's binary serves a world on a clone of the seed (sidebyside.ServeTest). The run adds a change
 // log to each clone (side_by_side.changes), sends each request to both sides at once, charges each row
@@ -48,7 +48,11 @@
 // authentication ends the run with exit 2, naming the request, caller and side.
 //
 // How often, and in which order, one transaction writes a row is no difference where at its end every
-// row, the events with their order and the answer are the same. The report lists each such row.
+// row, the events with their order and the answer are the same. The report lists each such row. Two rules
+// reach past one transaction, and the report names each request where one was used. The batches of the
+// search index, which are the transactions that take rows off search_items_queue, count as one for the rows
+// they write in search_items, search_word_counts and search_word_projects. And a settlement clears the mark
+// of a save in the save's own transaction or in a later one.
 //
 // --database-url is a Postgres server's URL whose login may create databases, by default
 // DISPATCH_TEST_DATABASE_URL.
@@ -60,9 +64,10 @@
 //	               "row": {"<column>": <value>, ...}, "by": "<link>"}, ...]}
 //
 // The report then names only the subject's routes sent nothing, its tables no request changed and the
-// fields of its tables left out, and every difference whatever route it is on; with no subject, it names
-// them for every route and table. An entry of accepted, which can be left out as its step can, lets the
-// head write that one row more than the base at that route, and nothing else (acceptance).
+// fields of its tables left out, and, whatever the route or the table, every difference and each use of the
+// two rules that reach past one transaction; with no subject, it names them for every route and table. An
+// entry of accepted, which can be left out as its step can, lets the head write that one row more than the
+// base at that route, and nothing else (acceptance).
 //
 // --steps names a _test.go file of the recorder's package whose tour steps (testserver.AddTourSteps) the run sends too, each by
 // a name of its own: a pull request writes there the cases that it needs. The base's binary, which
@@ -174,7 +179,7 @@ var notCoveredByDesign = []notCovered{
 	{What: "what requests that overlap do to each other", Why: "the run sends a request once the one before it has settled, so two writers of one row, or an answer that arrives while a background call still waits for it, are not sent: only a test of the API that sends both at once shows those"},
 	{What: "what a request leaves behind that fails partway", Why: "the run adds no failed statement and no failed outside call to what the drives hold, so a write that now commits a part of itself before a later step fails would not show: only a test of the API that makes the step fail shows it"},
 	{What: "a change in the order in which a transaction takes its locks", Why: "the run sees the rows that a transaction leaves and not what it waits for, and it sends no two requests to a side at once, so two transactions that now wait for each other would not show"},
-	{What: "a write that leaves its row as it was, and which transaction makes a write", Why: "the change log holds a row only where a statement changed it, and the rows are compared by what they hold"},
+	{What: "a write that leaves its row as it was, and which transaction makes a write", Why: "the change log holds a row only where a statement changed it, and each row is compared as a transaction left it, whatever else that transaction wrote; the run holds one pair together, a save and the mark of its settlement"},
 	{What: "an edit sent over a document's socket", Why: "the run opens each socket a drive opens and compares its handshake, and sends no message over it, so an edit only the editor makes there, such as taking an open question block out of a document and putting it back, is not compared"},
 	{What: "what Go's HTTP client changes in an answer, or keeps apart from its headers", Why: "the run compares the headers as the client gives them: a trailer and the Transfer-Encoding are in none of them, and a Cache-Control that the client adds beside a lone Pragma: no-cache reads as the server's own"},
 	{What: "what the servers publish at their boot", Why: "the run reads it so that it is charged to no request, and compares none of it; the rows that a boot writes are compared"},
@@ -287,10 +292,10 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err != nil {
 		return report{}, err
 	}
-	if err := joinEvidence(opts.out, runs, worldDir); err != nil {
+	whole := joinRuns(runs)
+	if err := joinEvidence(opts.out, runs, whole.timeForms, worldDir); err != nil {
 		return report{}, err
 	}
-	whole := joinRuns(runs)
 	if err := writeJSON(filepath.Join(opts.out, "windows.json"), whole.windows); err != nil {
 		return report{}, err
 	}

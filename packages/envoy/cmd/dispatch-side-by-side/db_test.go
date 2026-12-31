@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -202,5 +203,26 @@ func TestARowOfAPartitionIsLoggedUnderItsTable(t *testing.T) {
 	}
 	if want := []string{"INSERT trees", "UPDATE trees", "DELETE trees"}; !slices.Equal(logged, want) || !slices.Equal(watched, []string{"trees"}) {
 		t.Errorf("the log holds %q of the tables %q, want %q of trees", logged, watched, want)
+	}
+}
+
+func TestAColumnOfTimesIsKnownByItsType(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, pool.Close)
+	if _, err := pool.Exec(ctx, `create table asks (id int primary key, title text, due_on date, held jsonb, expires_at timestamptz, gone_at timestamptz);
+		alter table asks drop column gone_at; create schema aside; create table aside.kept (made_at timestamptz)`); err != nil {
+		t.Fatal(err)
+	}
+	times, err := sidebyside.TimeColumns(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]bool{"asks.expires_at": true}; !maps.Equal(times, want) {
+		t.Errorf("the columns of times are %v, want %v", times, want)
 	}
 }
