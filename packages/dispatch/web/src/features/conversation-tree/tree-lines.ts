@@ -24,6 +24,7 @@ export type LineWords = Pick<FrozenWrite, "text" | "negative">;
 
 export interface FrozenEdit extends FrozenWrite {
   readonly over: readonly LineWords[];
+  readonly readAt?: number;
 }
 
 export interface Line {
@@ -38,7 +39,7 @@ export interface Line {
   readonly edit?: FrozenEdit;
   readonly savedText?: string;
   readonly savedNegative?: string;
-  readonly refused?: LineWords;
+  readonly refused?: readonly LineWords[];
   readonly failed?: string;
   readonly tried?: boolean;
   readonly respondsTo?: string;
@@ -114,8 +115,14 @@ export function needsFailsWhen(line: Line): boolean {
   return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
 }
 
+function asSent(words = ""): string {
+  return words.trim();
+}
+
 export function sameWords(line: LineWords, written: LineWords): boolean {
-  return line.text === written.text && (line.negative ?? "") === (written.negative ?? "");
+  return (
+    asSent(line.text) === asSent(written.text) && asSent(line.negative) === asSent(written.negative)
+  );
 }
 
 export function saysMore(line: LineWords, written: LineWords): boolean {
@@ -130,7 +137,8 @@ export function wordsOf(line: LineWords): LineWords {
 }
 
 export function wordsPastBoth(line: Line, sent: LineWords): boolean {
-  const past = (now = "", was = "", saved = "") => now !== was && now !== saved;
+  const past = (now?: string, was?: string, saved?: string) =>
+    asSent(now) !== asSent(was) && asSent(now) !== asSent(saved);
   return (
     past(line.text, sent.text, line.savedText) ||
     past(line.negative, sent.negative, line.savedNegative)
@@ -359,18 +367,17 @@ export function editLineRequest(
   line: Line
 ): WriteRequest | undefined {
   if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, line.text);
-  const node = {
-    node: nodeAddress(stored),
-    ...(stored.revision === undefined ? {} : { revision: stored.revision }),
-  };
-  const negative = line.negative?.trim() ?? "";
-  const text: NodeOperation[] =
-    line.text === line.savedText ? [] : [{ ...node, op: "text", text: line.text.trim() }];
+  if (stored.revision === undefined) return undefined;
+  const node = { node: nodeAddress(stored), revision: stored.revision };
+  const text = asSent(line.text);
+  const negative = asSent(line.negative);
+  const texts: NodeOperation[] =
+    text === asSent(line.savedText) ? [] : [{ ...node, op: "text", text }];
   const fields: NodeOperation[] =
-    negative === (line.savedNegative?.trim() ?? "")
+    negative === asSent(line.savedNegative)
       ? []
       : [{ ...node, fields: { negative_control: negative }, op: "set" }];
-  return nodeOperationsRequest(issueKey, [...text, ...fields]);
+  return nodeOperationsRequest(issueKey, [...texts, ...fields]);
 }
 
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {

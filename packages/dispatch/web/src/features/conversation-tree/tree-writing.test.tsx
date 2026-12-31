@@ -12,7 +12,7 @@ import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type { ConversationNode } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import {
   askReadOf,
   conversationPage,
@@ -111,6 +111,7 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
+    readonly readAt: () => number | undefined;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
@@ -202,6 +203,7 @@ async function withTree(
       const ops = (request.body as { readonly ops: readonly { readonly kind?: string }[] }).ops;
       store.sent.push({ body: request.body as Sent["body"] });
       if (store.refuseWrite !== undefined) throw store.refuseWrite;
+      await store.held;
       return {
         nodes: ops.map((op, index) => ({
           address: `dispatch://${KEY}/${op.kind ?? "requirement"}/n-new-${index}`,
@@ -232,7 +234,8 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ row, user });
+    const readAt = () => client.getQueryState(conversationTreeKey(KEY))?.dataUpdatedAt;
+    await body({ readAt, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -790,6 +793,25 @@ test("Delete in the menu takes away the reader's own question and requirement, a
         urgency: "med",
       })
     );
+  });
+});
+
+test("a change that an act makes in the page's own copy of the tree does not count as a read of the tree", async () => {
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ readAt, row, user }) => {
+    const first = readAt();
+    expect(first).toBeGreaterThan(0);
+    await Bun.sleep(5);
+    const proposed = `requirement/${IDS.r1}`;
+    const reject = () =>
+      within(row(proposed)).queryAllByRole("button", { name: TREE_WORDS.acts.reject })[0];
+    await user.click(reject() ?? row(proposed));
+    await waitFor(() => expect(store.sent).toHaveLength(1));
+    await waitFor(() => expect(row(proposed).textContent).toContain("rejected"));
+    expect(readAt(), "the page's own change passed for a read").toBe(first);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(readAt()).toBeGreaterThan(first ?? 0));
   });
 });
 

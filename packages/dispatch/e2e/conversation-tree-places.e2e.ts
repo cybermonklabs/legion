@@ -4,7 +4,10 @@
  *  person who signs in to the same browser neither sees nor sends it, and an edit the server refuses
  *  is sent once */
 
-import { POST_PAUSE_MS } from "../web/src/features/conversation-tree/useTreeLines";
+import {
+  NEW_POST_PAUSE_MS,
+  POST_PAUSE_MS,
+} from "../web/src/features/conversation-tree/useTreeLines";
 import { setLiveSessions } from "./agents";
 import {
   baseUrl,
@@ -246,7 +249,7 @@ test("tree-line-refused-edit: an edit of a saved row that the server refuses is 
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await openRowAfter(page, top);
   await page.keyboard.type("Saved after a pause");
-  await page.clock.runFor(POST_PAUSE_MS);
+  await page.clock.runFor(NEW_POST_PAUSE_MS);
   await expect
     .poll(async () => (await readNodes(key)).some((node) => node.text === "Saved after a pause"))
     .toBe(true);

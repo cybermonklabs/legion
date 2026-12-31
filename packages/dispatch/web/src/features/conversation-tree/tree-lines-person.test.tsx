@@ -84,6 +84,8 @@ interface Shown {
 
 type View = RenderHookResult<TreeLines, Shown>;
 
+let readings = 0;
+
 function open(
   login: string,
   {
@@ -101,14 +103,16 @@ function open(
   const tree = { nodes };
   const treeNow = { current: assembleTree(tree.nodes) };
   const reads = { count: 0 };
-  const shown = { at: 0, shut: false };
+  readings += 1;
+  const shown = { at: readings, shut: false };
   opened.add(shown);
   const readAgain = () => {
     reads.count += 1;
     setTimeout(() => {
       if (shown.shut) return;
       treeNow.current = assembleTree(tree.nodes);
-      shown.at += 1;
+      readings += 1;
+      shown.at = readings;
       act(() => view.rerender({ at: shown.at }));
     }, 5);
   };
@@ -444,7 +448,9 @@ const made =
   (kind: LineKind): Answer =>
   () =>
     Promise.resolve(
-      kind === "requirement" ? { nodes: [{ address: "dispatch://requirement/r1" }] } : { id: "c1" }
+      kind === "requirement"
+        ? { nodes: [{ address: "dispatch://requirement/r1", revision: "1" }] }
+        : { id: "c1" }
     );
 
 const running: Answer = async () => {

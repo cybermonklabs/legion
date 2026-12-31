@@ -99,8 +99,10 @@ function patchRead(
   issueKey: string,
   patches: ReadonlyMap<string, NodePatch>
 ): void {
+  const queryKey = conversationTreeKey(issueKey);
+  const updatedAt = client.getQueryState(queryKey)?.dataUpdatedAt;
   client.setQueryData<InfiniteData<ConversationPage, string | null>>(
-    conversationTreeKey(issueKey),
+    queryKey,
     (data) =>
       data === undefined
         ? data
@@ -110,7 +112,8 @@ function patchRead(
               ...page,
               nodes: page.nodes.map((node) => patches.get(nodeAddress(node))?.(node) ?? node),
             })),
-          }
+          },
+    { updatedAt }
   );
 }
 
