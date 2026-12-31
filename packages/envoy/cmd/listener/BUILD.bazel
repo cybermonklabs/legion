@@ -911,6 +911,7 @@ go_test(
         "durable_backlog_cut_test.go",
         "durable_headers_test.go",
         "durable_private_row_test.go",
+        "durable_read_again_test.go",
         "durable_skip_test.go",
         "durable_unbound_test.go",
         "edge_admissions_test.go",
@@ -1080,6 +1081,7 @@ go_test(
         "legion_handoff_test.go",
         "letter_gaps_test.go",
         "letter_text_test.go",
+        "listener_client_contract_test.go",
         "listener_durable_correction_test.go",
         "listener_durable_names_test.go",
         "listener_durable_removed_test.go",
@@ -1632,6 +1634,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -1754,6 +1757,8 @@ go_tagged_test(
 _MULTIPROCESS_ALONE = [
     "connections",
     "kill_delivery",
+    "kill_flow",
+    "kill_lost_answer",
     "roll_topic_delivery",
     "roll_topic_writes",
     "short_drop",
@@ -1854,6 +1859,14 @@ go_test_part(
                 "TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s",
                 "TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s",
             ],
+        ),
+        (
+            "kill_flow",
+            ["TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s"],
+        ),
+        (
+            "kill_lost_answer",
+            ["TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s"],
         ),
         (
             "kill_stalled_successor",
@@ -2175,7 +2188,7 @@ go_test_part(
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
     services = [
-        "clickhouse_migrated_in_memory",
+        "clickhouse_migrated",
         "nats_event_store",
     ],
     shared_inner = True,
