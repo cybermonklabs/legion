@@ -397,10 +397,11 @@ func checkedOrigin(checked map[column]string, c column) (string, bool) {
 	return slices.Min(origins), true
 }
 
-// checkedDefaultChange says how a statement sets or drops the default, or changes the type, of a
-// column in checked, a column that the candidate adds with a CHECK, or is "". The rule for a CHECK on
-// an added column reads the CHECK for the type and default the column is added with, so a later
-// default or type can fail it.
+// checkedDefaultChange says how a statement changes the default, type, identity or generated
+// expression of a column in checked, a column that the candidate adds with a CHECK, or is "". The
+// rule for a CHECK on an added column reads the CHECK for the type and default the column is added
+// with, and a record's audit reads it for the values PostgreSQL fills in then, so a later change can
+// fail it.
 func checkedDefaultChange(stmt *pgquery.Node, checked map[column]string) string {
 	alter := stmt.GetAlterTableStmt()
 	for _, command := range alter.GetCmds() {
@@ -418,12 +419,23 @@ func checkedDefaultChange(stmt *pgquery.Node, checked map[column]string) string 
 			return fmt.Sprintf("changes the default of %s, and the rollback check read the CHECK that %s adds to that column against the default it was added with", c, origin)
 		case pgquery.AlterTableType_AT_AlterColumnType:
 			return fmt.Sprintf("changes the type of %s, and the rollback check read the CHECK that %s adds to that column for the type it was added with", c, origin)
-		case pgquery.AlterTableType_AT_AddIdentity, pgquery.AlterTableType_AT_SetIdentity, pgquery.AlterTableType_AT_DropIdentity,
+		case pgquery.AlterTableType_AT_SetIdentity:
+			for _, option := range cmd.GetDef().GetList().GetItems() {
+				// SET GENERATED changes which explicit values PostgreSQL takes; the same sequence fills the column.
+				if option.GetDefElem().GetDefname() != "generated" {
+					return fills(c, origin)
+				}
+			}
+		case pgquery.AlterTableType_AT_AddIdentity, pgquery.AlterTableType_AT_DropIdentity,
 			pgquery.AlterTableType_AT_SetExpression, pgquery.AlterTableType_AT_DropExpression:
-			return fmt.Sprintf("changes how PostgreSQL fills %s in a row whose insert leaves it out, and the rollback check read the CHECK that %s adds to that column against the default it was added with", c, origin)
+			return fills(c, origin)
 		}
 	}
 	return ""
+}
+
+func fills(c column, origin string) string {
+	return fmt.Sprintf("changes how PostgreSQL fills %s in a row whose insert leaves it out, and the CHECK that %s adds to that column was read for how PostgreSQL filled it when it was added", c, origin)
 }
 
 // renameChecked adds the new name of a column in checked, or of its table, that a statement renames.
@@ -806,7 +818,8 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 			known = known && classified
 		case pgquery.ConstrType_CONSTR_NULL:
 		case pgquery.ConstrType_CONSTR_IDENTITY, pgquery.ConstrType_CONSTR_GENERATED:
-			// PostgreSQL fills an identity or generated column itself, in place of a default.
+			// PostgreSQL fills an identity or generated column itself, in place of a default, so the
+			// statement refuses, and a record's audit of the values it fills in can accept it.
 			filled = true
 			known = false
 		case pgquery.ConstrType_CONSTR_CHECK:
@@ -820,10 +833,9 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 	// A column constraint may come before the DEFAULT, so the checks wait for the whole definition.
 	for _, check := range checks {
 		problem, falseForDefault, undecided := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr())
-		if filled && (problem == "" || falseForDefault || undecided) {
-			problem, falseForDefault, undecided = "whose result for its default the rollback check cannot decide: the column is an identity or generated column, whose value on insert the rollback check does not read", false, true
-		}
-		if problem == "" {
+		// The evaluator's verdict on the default of a filled column reads no value an insert takes; the
+		// statement's own refusal covers its CHECK. What the CHECK reads still refuses on its own.
+		if problem == "" || filled && (falseForDefault || undecided) {
 			continue
 		}
 		change := columnChange{column: column{relation: table}, undecided: undecided, risk: "adds a CHECK constraint to " + c.String() + " " + problem}
@@ -832,7 +844,7 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 		}
 		changes = append(changes, change)
 	}
-	if required && !hasDefault {
+	if required && !hasDefault && !filled {
 		changes = append(changes, columnChange{column: c, risk: "adds a required column " + c.String() + " without a non-null default"})
 	}
 	return changes, known
