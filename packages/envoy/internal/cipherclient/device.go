@@ -70,10 +70,7 @@ func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oaut
 	case err != nil:
 		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
 	}
-	endpoint := provider.Endpoint()
-	if endpoint.TokenURL == "" {
-		return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
-	}
+	var endpoint oauth2.Endpoint
 	if forRefresh {
 		var metadata map[string]json.RawMessage
 		var issuer *string
@@ -81,10 +78,18 @@ func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oaut
 			issuer == nil || *issuer != d.Issuer {
 			return nil, fmt.Errorf("read %s: its discovery document must name the configured issuer", d.issuer())
 		}
+		if json.Unmarshal(metadata["token_endpoint"], &endpoint.TokenURL) != nil || endpoint.TokenURL == "" {
+			return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
+		}
 		tokenURL, err := url.Parse(endpoint.TokenURL)
 		allowHTTP := strings.HasPrefix(d.Issuer, "http:")
 		if err != nil || tokenURL.Hostname() == "" || (tokenURL.Scheme != "https" && !(allowHTTP && tokenURL.Scheme == "http")) {
 			return nil, fmt.Errorf("%s names a token_endpoint that must be an HTTPS URL, or an HTTP URL for an HTTP issuer", d.issuer())
+		}
+	} else {
+		endpoint = provider.Endpoint()
+		if endpoint.TokenURL == "" {
+			return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
 		}
 	}
 	endpoint.AuthStyle = oauth2.AuthStyleInParams
