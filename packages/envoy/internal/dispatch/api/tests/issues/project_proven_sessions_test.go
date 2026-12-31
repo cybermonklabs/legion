@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -35,7 +35,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	path := "/api/v1/projects/" + project + "/proven-sessions"
 	created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Proven sessions"})
 	if apitest.AnsweredProvenSessions(t, "a person's create of "+project, http.StatusCreated, created) ||
-		apitest.DecodeBody[api.CreatedProjectForTest](t, created).ProvenSessions {
+		apitest.DecodeBody[access.CreatedProjectForTest](t, created).ProvenSessions {
 		t.Errorf("the create of %s answers proven_sessions true, want false", project)
 	}
 	requireSetting := func(t *testing.T, what string, want bool, updates int) {

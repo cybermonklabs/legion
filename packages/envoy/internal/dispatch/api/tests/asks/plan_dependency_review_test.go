@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,9 +105,9 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 					t.Fatal(err)
 				}
 				w := snapshot.TaskWorkflow
-				evidence := *api.NewTaskGateResultForTest(api.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "deliver", Carried: []string{receipt.ID},
+				evidence := *apiMoveDelivery.NewTaskGateResultForTest(apiMoveDelivery.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "deliver", Carried: []string{receipt.ID},
 					Basis: w.EvidenceBasis(repo, 42, []string{receipt.ID})})
-				if err := api.GateReaderRecordTaskCarryForTest(gate, ctx, source.Issue.Key, repo, 42, base, actual, evidence, true); err != nil {
+				if err := apiMoveDelivery.GateReaderRecordTaskCarryForTest(gate, ctx, source.Issue.Key, repo, 42, base, actual, evidence, true); err != nil {
 					t.Fatalf("record the original report's checked head at the protected base: %v", err)
 				}
 			}
@@ -263,7 +264,7 @@ func TestPlanDependencyNotifiesOnlyRetainedLocalWaiter(t *testing.T) {
 		select coalesce(array_agg(e.payload->>'body'), '{}'::text[])
 		from events e join delivery_intents d on d.event_id = e.id
 		where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2
-	`, issue.Issue.Key, "role:"+api.LegionRoleTokenOfForTest(issue.Issue.Key, "architect")).Scan(&notices); err != nil ||
+	`, issue.Issue.Key, "role:"+core.LegionRoleTokenOfForTest(issue.Issue.Key, "architect")).Scan(&notices); err != nil ||
 		len(notices) != 1 || !strings.Contains(notices[0], issue.Need("target")) || strings.Contains(notices[0], issue.Need("unused")) {
 		t.Fatalf("durable notices = %v, err=%v, want one for the retained dependency on %s", notices, err, issue.Need("target"))
 	}
@@ -274,5 +275,5 @@ func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig tests
 	response := apitest.WantStatus(t, "read the issue's task workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
 	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
-	return *apitest.DecodeBody[api.IssueWorkflowReadForTest](t, response).TaskWorkflow
+	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }

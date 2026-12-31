@@ -25,15 +25,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -501,7 +504,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 			model.SubscriptionRemovedEventPayload{SessionID: program.Session, By: person, Topics: []string{issue.Topic()}}, time.Time{}).ID)
 	}
 	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
-	var listed []api.UnsubscribeRequestForTest
+	var listed []access.UnsubscribeRequestForTest
 	for len(listed) < count {
 		asked := program.AskPage(t, len(listed))
 		if asked.Status != http.StatusOK {
@@ -510,7 +513,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 		answer := httptest.NewRecorder()
 		core.WriteJSON(answer, asked.Status, json.RawMessage(asked.Body))
 		contract.Hold(t, route, answer)
-		page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, answer)
+		page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, answer)
 		if len(page.Items) == 0 || len(page.Items) >= count || page.Total != count {
 			t.Fatalf("the page from %d holds %d of %d requests, want some and fewer than all of the %d", len(listed), len(page.Items), page.Total, count)
 		}
@@ -518,7 +521,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	}
 
 	requests, answered := program.Ask(t)
-	if !answered || !slices.EqualFunc(requests, listed, func(request apitest.OpenRequest, row api.UnsubscribeRequestForTest) bool {
+	if !answered || !slices.EqualFunc(requests, listed, func(request apitest.OpenRequest, row access.UnsubscribeRequestForTest) bool {
 		return request.EventID == row.EventID && slices.Equal(request.Topics, row.Topics)
 	}) || len(requests) != count {
 		t.Fatalf("one question gave %d requests (%t), want each of the %d once, as the pages list them", len(requests), answered, count)
@@ -657,7 +660,7 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	tries := testserver.SettledCommentDeliveries(t, issue.Database, comment.ID)
 	if last := tries[len(tries)-1]; len(tries) != 2 || last.State != model.DeliveryStateQueued {
 		t.Fatalf("the last of the mention's %d tries is %s (%s), want a second one queued for the stopped session",
-			len(tries), last.State, api.ReceiptErrorForTest(last.Error))
+			len(tries), last.State, conversations.ReceiptErrorForTest(last.Error))
 	}
 	mentioned.Start(t)
 	if message := mentioned.Take(t); message.Subject != contracts.LegacyAgentSubject(mentioned.Session) ||
@@ -826,7 +829,21 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	process.WaitForOutput(t, `msg="dispatch: listening" addr=`+held.Addr)
+	testwait.UntilChanged(t, "Dispatch to log that it listens on "+held.Addr, func() (string, bool, <-chan struct{}) {
+		output, changed := process.Output.Snapshot()
+		if slices.ContainsFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool {
+			addr, _ := line.Field("addr")
+			return line.Message == "dispatch: listening" && addr == held.Addr
+		}) {
+			return "", true, nil
+		}
+		select {
+		case <-process.Exited:
+			t.Fatalf("Dispatch exited before it logged that it listens on %s", held.Addr)
+		default:
+		}
+		return output, false, changed
+	})
 	server := apitest.UnsubscribeIssue{Dispatch: "http://" + held.Addr, Database: database, NATS: rig.conn, Login: "alice"}
 	testwait.Until(t, "Dispatch to serve", func() (string, bool) {
 		status := server.Health(t)

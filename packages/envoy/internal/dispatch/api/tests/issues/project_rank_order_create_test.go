@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
@@ -61,7 +62,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	committed, err := api.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
+	committed, err := issues.DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
 	if err != nil {
 		t.Fatalf("make the delivery-rank cutover: %v", err)
 	}
@@ -113,10 +114,10 @@ func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 		}
 		if path == v2Route.Pattern {
 			contract.Hold(t, v2Route, response)
-			if answer := apitest.DecodeBody[api.ProjectV2ForTest](t, response); answer.Key != key || answer.Name != key {
+			if answer := apitest.DecodeBody[access.ProjectV2ForTest](t, response); answer.Key != key || answer.Name != key {
 				t.Errorf("create %s at %s answered %+v, want the created project", key, path, answer)
 			}
-		} else if answer := apitest.DecodeBody[api.CreatedProjectForTest](t, response); answer.Key != key || answer.Name != key {
+		} else if answer := apitest.DecodeBody[access.CreatedProjectForTest](t, response); answer.Key != key || answer.Name != key {
 			t.Errorf("create %s at %s answered %+v, want the created project", key, path, answer)
 		}
 		if answered, ok := apitest.DecodeBody[map[string]json.RawMessage](t, response)["visibility"]; ok {

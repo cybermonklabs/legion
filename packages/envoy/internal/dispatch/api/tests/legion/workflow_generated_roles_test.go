@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -366,7 +367,7 @@ func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig tests
 	response := apitest.WantStatus(t, "read the issue's task workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
 	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
-	return *apitest.DecodeBody[api.IssueWorkflowReadForTest](t, response).TaskWorkflow
+	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }
 
 func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
@@ -899,7 +900,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead); err != nil {
 		t.Fatal(err)
 	}
-	gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	beforeReport, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil || !slices.Contains(beforeReport.Failing, "task_check:review") {
 		t.Fatalf("a person's GitHub approval substituted for the authored review: %+v, err=%v", beforeReport, err)
@@ -1018,7 +1019,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
-	gate := api.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 	ordinary := h.Origin.Commit(t, worktree, checked, "ordinary change", map[string]string{"ordinary.txt": "new code\n"})
 	h.Origin.Push(t, worktree, ordinary)
 	readHead(ordinary)

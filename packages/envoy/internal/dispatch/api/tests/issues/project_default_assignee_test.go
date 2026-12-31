@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -216,7 +216,7 @@ func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("put default assignee bob: status=%d body=%s", response.Code, response.Body.String())
 		}
-		if answer := apitest.DecodeBody[api.ProjectDefaultAssigneeForTest](t, response); answer.Project != "CORE" || answer.Assignee != "bob" {
+		if answer := apitest.DecodeBody[access.ProjectDefaultAssigneeForTest](t, response); answer.Project != "CORE" || answer.Assignee != "bob" {
 			t.Fatalf("the put answered %#v, want CORE/bob", answer)
 		}
 	}

@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -40,14 +42,14 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("create the ungated project: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	publish := func(project string, steps []string) api.ProjectGatedStepsForTest {
+	publish := func(project string, steps []string) access.ProjectGatedStepsForTest {
 		t.Helper()
 		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
 			map[string]any{"steps": steps, "actor": apitest.SessionActor()}, "agent-token")
 		if response.Code != http.StatusOK {
 			t.Fatalf("publish %v on %s: status=%d body=%s", steps, project, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.ProjectGatedStepsForTest](t, response)
+		return apitest.DecodeBody[access.ProjectGatedStepsForTest](t, response)
 	}
 	if answer := publish("GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
 		!slices.Equal(answer.Steps, []string{"criteria", "spec"}) {
@@ -120,7 +122,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	approvalAsk := apitest.DecodeBody[api.ApprovalRequestResponseForTest](t, approved).Ask
+	approvalAsk := apitest.DecodeBody[apiMoveDocuments.ApprovalRequestResponseForTest](t, approved).Ask
 	if approvalAsk == nil {
 		t.Fatalf("the approval request of the spec answered no ask: %s", approved.Body.String())
 	}

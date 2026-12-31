@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1370,7 +1371,7 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}
 	}
 	stateResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/state", nil, "alice")
-	state := apitest.DecodeBody[api.UserStateForTest](t, stateResponse)
+	state := apitest.DecodeBody[apiMoveInbox.UserStateForTest](t, stateResponse)
 	if !state[issue.Key].Pinned || state[issue.Key].LastReadSeq != 7 {
 		t.Fatalf("user state: got %#v, want pinned with last_read_seq 7", state[issue.Key])
 	}

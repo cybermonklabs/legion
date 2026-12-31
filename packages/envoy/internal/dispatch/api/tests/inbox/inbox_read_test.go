@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,7 +116,7 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("mark all read through %s: status=%d body=%s", cutoff, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.InboxReadResponseForTest](t, response).Marked
+		return apitest.DecodeBody[inbox.InboxReadResponseForTest](t, response).Marked
 	}
 	agentStates := apitest.CountEvents(t, database, "user_agent_state.updated")
 	if marked := markAll(); marked != 5 {
@@ -635,7 +636,7 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.Done)
 	var ends []apitest.StatementTraceEvent
 	for _, event := range trace.Recorded() {
-		if event.Ended && event.Sql == api.InboxReadLockThreadsForTest {
+		if event.Ended && event.Sql == inbox.InboxReadLockThreadsForTest {
 			ends = append(ends, event)
 		}
 	}

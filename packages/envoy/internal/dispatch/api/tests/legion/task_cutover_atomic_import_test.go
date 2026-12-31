@@ -16,10 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -383,11 +384,11 @@ func TestFirstSignedImportKeepsThePendingReportBinding(t *testing.T) {
 func TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	contract, workflowRoute := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow")
-	readWorkflow := func(caller testserver.TourCaller) api.IssueWorkflowReadForTest {
+	readWorkflow := func(caller testserver.TourCaller) legion.IssueWorkflowReadForTest {
 		t.Helper()
 		response := apitest.WantStatus(t, "read the question's workflow", rig.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
 		contract.Hold(t, workflowRoute, response)
-		return apitest.DecodeBody[api.IssueWorkflowReadForTest](t, response)
+		return apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, response)
 	}
 	architect := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, apitest.TourSession)
 	asked := apitest.WantStatus(t, "record the original question", rig.Call(t, http.MethodPost, "/asks", architect, map[string]any{
@@ -650,7 +651,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	team := testserver.ActivateTaskTeam(t, rig)
 	readCustody := func() *workflowstore.TaskSlot {
 		t.Helper()
-		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 	}
 	custody := readCustody()

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,12 +38,12 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	apitest.PatchRankOrderIssue(t, handler, middle, map[string]any{"needs_add": []string{owner[1]}})
 	apitest.PatchRankOrderIssue(t, handler, lender, map[string]any{"needs_add": []string{middle}})
 	contract, rankOrder := testserver.NewTourContract(t), tour.RequireMounted(t, http.MethodGet, "/projects/{key}/rank-order")
-	order := func() api.ProjectRankOrderAnswerForTest {
+	order := func() issues.ProjectRankOrderAnswerForTest {
 		t.Helper()
 		response := apitest.WantStatus(t, "the upstream order",
 			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice"), http.StatusOK)
 		contract.Hold(t, rankOrder, response)
-		return apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, response)
+		return apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, response)
 	}
 	requireOrder := func(count int, what string, expected ...string) {
 		t.Helper()
@@ -440,7 +441,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	`, waiting.Issue.Key, taken, producer.Need("target")).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
-	want := "role:" + api.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
+	want := "role:" + core.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
 	if len(targets) != 1 || targets[0] != want {
 		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
 	}

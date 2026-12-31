@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -49,11 +50,11 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 		}
 		return row.ID
 	}
-	readWorkflow := func(caller testserver.TourCaller) api.IssueWorkflowReadForTest {
+	readWorkflow := func(caller testserver.TourCaller) legion.IssueWorkflowReadForTest {
 		t.Helper()
 		resp := apitest.WantStatus(t, "read the issue's workflow", testserver.PeopleRequest(t, tour, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", caller, nil), http.StatusOK)
 		contract.Hold(t, workflowRoute, resp)
-		return apitest.DecodeBody[api.IssueWorkflowReadForTest](t, resp)
+		return apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, resp)
 	}
 	first := open("Which branch ships?")
 	answerPath := "/api/v2/asks/" + first + "/state"
@@ -661,7 +662,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 
 func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) {
 	f := newPeopleReviewFixture(t)
-	recipient := "role:" + api.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
+	recipient := "role:" + core.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
 	notice := apitest.CreateIssueMessage(t, f.Tour.Handler, f.Issue.Key, map[string]any{
 		"body": "Please check the release candidate.", "target": recipient, "delivery": "btw",
 	}, "alice")

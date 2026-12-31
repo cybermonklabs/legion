@@ -313,5 +313,5 @@ func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig tests
 	response := apitest.WantStatus(t, "read the issue's task workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
 	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
-	return *apitest.DecodeBody[api.IssueWorkflowReadForTest](t, response).TaskWorkflow
+	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }

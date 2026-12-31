@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -272,7 +271,7 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 	read := apitest.WantStatus(t, "read the source's workflow after the inherited stop",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
 	contract.Hold(t, workflowRead, read)
-	workflow := apitest.DecodeBody[api.IssueWorkflowReadForTest](t, read)
+	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, read)
 	slot := apitest.TaskSlotIn(t, *workflow.TaskWorkflow, "work")
 	held := apitest.TaskAttemptIn(t, *workflow.TaskWorkflow, attempt)
 	if slot.Attempt != attempt || slot.TeamRun != team || slot.ClosedAt != nil || slot.ReleaseRequired ||

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -235,7 +236,7 @@ func subscribeFromHead(t *testing.T, handler http.Handler, head string) *gws.Con
 	}
 
 	data := readFrame(t, conn, "the event feed's events_start").Data
-	var start api.LiveEventsStart
+	var start access.LiveEventsStart
 	if err := json.Unmarshal(data, &start); err != nil || start.Type != "events_start" || start.Sub != "events" || start.Since != head {
 		t.Fatalf("first frame = %s (%v), want events' events_start from whoami's head %s", data, err, head)
 	}
@@ -385,8 +386,8 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 		err  error
 		code string
 	}{
-		"no head proven":          {api.ErrEventHeadUnproven, "EVENT_HEAD_UNAVAILABLE"},
-		"no head proven, wrapped": {fmt.Errorf("event head: %w", api.ErrEventHeadUnproven), "EVENT_HEAD_UNAVAILABLE"},
+		"no head proven":          {access.ErrEventHeadUnproven, "EVENT_HEAD_UNAVAILABLE"},
+		"no head proven, wrapped": {fmt.Errorf("event head: %w", access.ErrEventHeadUnproven), "EVENT_HEAD_UNAVAILABLE"},
 		"a failed read":           {errors.New("read the oldest transaction that can write the event log: dial: connection refused"), "EVENT_HEAD_READ_FAILED"},
 	} {
 		t.Run(name, func(t *testing.T) {
