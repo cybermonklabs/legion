@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
+# gazelle:exclude controller_delivery_live_test.go
 # gazelle:exclude layout_barrier_grants_live_test.go
 # gazelle:exclude layout_broker_wake_live_test.go
 # gazelle:exclude layout_ci_copy_advisories_live_test.go
@@ -95,7 +96,6 @@ go_test(
         "closed_clients_render_test.go",
         "closed_clients_test.go",
         "consumer_names_test.go",
-        "controller_delivery_live_test.go",
         "default_render_test.go",
         "deny_render_test.go",
         "dispatch_permissions_live_test.go",
@@ -255,6 +255,7 @@ go_test(
     name = "layoutlive_test",
     size = "small",
     srcs = [
+        "controller_delivery_live_test.go",
         "export_test.go",
         "held_helpers_test.go",
         "layout_barrier_grants_live_test.go",
