@@ -9,8 +9,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -87,6 +88,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		return fmt.Errorf("install the block schema from the store: %w", err)
 	}
@@ -102,7 +104,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}
-	rule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
+	rule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
@@ -111,7 +113,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
-		form, err := api.NewSpecForm(boot.SpecRoots, origins, documents)
+		form, err := apiMoveDocuments.NewSpecForm(boot.SpecRoots, origins, documents)
 		if err != nil {
 			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusRepair, err)
 		}

@@ -99,7 +99,7 @@ its own database (`storetest.Open`), its own NATS server (`testnats.URL`), its o
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
 So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
 The four that stay serial say why in a `//nolint:paralleltest // reason` directive immediately above the function:
-`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
+`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
 and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
 `paralleltest` reports a test with neither `t.Parallel()` nor an explicit exemption.
 
@@ -120,20 +120,24 @@ A Legion issue pod does not run that whole package either: the shared issue prom
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
 Daemon packages run in CI as the `go_test` targets Gazelle writes.
-The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, each in the test job of its class, so a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
+On a pull request, `.github/workflows/ci.yaml` selects them by the Bazel package of each changed file (`.github/scripts/ci-required.py`): the required `ci` job and its `package-part` jobs run the small tests.
+Full CI runs the medium, large and enormous ones, except the shards of `daemon_test`, which wait for the merge (`.github/scripts/ci-larger-parts.py`); [`CONTRIBUTING.md`](../../CONTRIBUTING.md) says when it runs.
+So a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
 
-Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which the `targets` job selects from the graph, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
+Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which CI selects the same way, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
-To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_1_test` to `store_down_files_6_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
+To run the store's Go tests with the same targets as CI, use the remote runner for all 30 shards and the separate `go_test_part` targets listed below.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
 Each target starts its own PostgreSQL server.
-`store_builtin_ranker_test` runs a plain build on PostgreSQL 17, and `store_down_files_1_test` to `store_down_files_6_test` run the same build on PostgreSQL 18.
+`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; `store_down_files_1_test` to `store_down_files_6_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
 The other targets run under the race detector on PostgreSQL 18.
+To rerun a test in a separate part, use that part's Bazel label.
+For example, use `store_generated_sql_test` for `TestContentRowSecurityMigrationMatchesRegistry` because the shards skip it even when given a test name.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
-Keep `--go` with `--run` for a named test.
+For a named test in a direct Go run, use `--go` with `--run`.
 
 Use the deployment's runner at `$LEGION_REMOTE_TEST`.
 Set `project` to the lowercase form of your Dispatch project key and `sha` to the full pushed commit ID.
@@ -149,7 +153,8 @@ Set `owner` to the login or team responsible for the run.
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
   done
-  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test; do
+  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
+    store_table_classes_test store_generated_sql_test store_reads_rest_on_test store_issue_policy_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done
@@ -160,9 +165,8 @@ Set `owner` to the login or team responsible for the run.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart:
 `daemon_test` sets `race = "on"` and `shards`, so `daemon_test` and `daemon_test_shard_2` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
 `//packages/daemon:go_vet_e2e` still checks it without the detector.
-A test you add, rename or delete lands in a shard with no edit of any list; `daemon_test_shards_test` holds every test the binary lists to exactly one shard.
-By default, `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1.
-[Ask the checker for one case](running-tests-with-bazel.md#case-time-caps).
+A test you add, rename or delete lands in a shard with no edit of any list.
+[Find the shard for a daemon case in an unfiltered run's test outputs](running-tests-with-bazel.md#case-time-caps).
 Each shard has its own PostgreSQL and NATS servers.
 `daemon_project_move_test` runs the serial cross-cluster move on its own with that same binary.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.

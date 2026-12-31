@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "store",
     srcs = [
+        "after_restore.go",
         "browser_sessions.go",
         "chainverifier.go",
         "github_event_subscriptions.go",
