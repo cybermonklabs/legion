@@ -41,9 +41,9 @@ Set the model group `DISPATCH_ASK_COMPARE_MODEL_*`, which takes the same setting
 The comparison also needs the embedder, because it finds the earlier questions by meaning.
 
 To switch the comparison off, unset the whole group and restart the same release.
+Each question is then created without a comparison, and its record gives the reason `off`.
 Where the group's kind is `azure` and neither the embedder nor another model group uses the keyless Azure sign-in, unset that too: `DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID` and `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`.
 Dispatch does not start with a sign-in that nothing uses.
-Each question is then created without a comparison, and its record gives the reason `off`.
 A group set in part stops Dispatch from starting.
 
 The group names a model of its own so that a change of Rewrite's model does not change which questions are refused.
