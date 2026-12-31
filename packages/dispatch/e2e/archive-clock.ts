@@ -54,6 +54,13 @@ declare
   stale_after constant interval := (built_to - built_from) + interval '1 minute';
   oldest_read constant timestamptz := built_from - interval '1 day';
   target record;
+  column_name text;
+  assignments text;
+  any_eligible text;
+  old_columns text;
+  count_moved text;
+  count_in_window text;
+  needs_move boolean;
   moved bigint;
   moved_in_window bigint;
   total bigint := 0;
@@ -95,7 +102,7 @@ begin
       and columns.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype);
   for target in
     select format('%I.%I', schemas.nspname, relations.relname) as relation,
-           columns.attname as name, relations.relkind as kind
+           array_agg(columns.attname order by columns.attname) as names, relations.relkind as kind
     from pg_attribute columns
       join pg_class relations on relations.oid = columns.attrelid
       join pg_namespace schemas on schemas.oid = relations.relnamespace
@@ -104,29 +111,46 @@ begin
       and columns.attnum > 0 and not columns.attisdropped and columns.attgenerated = ''
       and columns.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype)
       and (relations.relkind = 'p' or pg_relation_size(relations.oid) > 0)
-    order by 1, 2
+    group by 1, 3
+    order by 1
   loop
-    columns_read := columns_read + 1;
-    if target.kind <> 'm' then
+    select string_agg(format('%1$I = case when %2$s then %1$I + $3 else %1$I end', name, eligible), ', '),
+           string_agg(eligible, ' or '),
+           string_agg(format('old.%I', name), ', '),
+           string_agg(format('count(*) filter (where %s)', eligible), ' + '),
+           string_agg(format('count(*) filter (where %s and %I <= $4)', eligible, name), ' + ')
+      into assignments, any_eligible, old_columns, count_moved, count_in_window
+      from (
+        select name, format('%1$I >= $1 and isfinite(%1$I) and %1$I <> all($2)', name) as eligible
+          from unnest(target.names) as timestamp_column(name)
+      ) as timestamp_columns;
+    if target.kind = 'm' then
+      execute format('select exists (select 1 from %s where %s)', target.relation, any_eligible)
+        into needs_move using built_from, migration_times;
+      if needs_move then
+        raise exception 'cannot move stored times in materialized view %', target.relation;
+      end if;
+    else
       execute format(
-        'with rebased as (update %1$s set %2$I = %2$I + $1 '
-        'where %2$I >= $2 and isfinite(%2$I) and %2$I <> all($3) '
-        'returning old.%2$I <= $4 as in_window) '
-        'select count(*), count(*) filter (where in_window) from rebased',
-        target.relation, target.name)
-        into moved, moved_in_window using move_by, built_from, migration_times, built_to;
+        'with rebased as (update %s as archive_row set %s where %s returning %s) '
+        'select %s, %s from rebased',
+        target.relation, assignments, any_eligible, old_columns, count_moved, count_in_window)
+        into moved, moved_in_window using built_from, migration_times, move_by, built_to;
       total := total + moved;
       total_in_window := total_in_window + moved_in_window;
     end if;
-    execute format(
-      'select count(%1$I), count(*) filter (where %1$I >= $1 and %1$I < clock_timestamp() - $2 '
-      'and %1$I <> all($3)) from %2$s', target.name, target.relation)
-      into read_here, found using oldest_read, stale_after, migration_times;
-    values_read := values_read + read_here;
-    if found > 0 then
-      stale := stale + found;
-      where_stale := where_stale || format('%s.%s (%s); ', target.relation, target.name, found);
-    end if;
+    foreach column_name in array target.names loop
+      columns_read := columns_read + 1;
+      execute format(
+        'select count(%1$I), count(*) filter (where %1$I >= $1 and %1$I < clock_timestamp() - $2 '
+        'and %1$I <> all($3)) from %2$s', column_name, target.relation)
+        into read_here, found using oldest_read, stale_after, migration_times;
+      values_read := values_read + read_here;
+      if found > 0 then
+        stale := stale + found;
+        where_stale := where_stale || format('%s.%s (%s); ', target.relation, column_name, found);
+      end if;
+    end loop;
   end loop;
   if to_regclass('public.events_id_seq') is not null then
     sequence_read := 1;
@@ -149,7 +173,8 @@ begin
   if stale > 0 then
     raise exception '% stored time(s) or sequence value(s) stand more than % behind the clock '
       'after the move, so this database would answer on the archive''s age and not on this '
-      'run''s: %', stale, stale_after, where_stale;
+      'run''s: %', stale, stale_after, where_stale
+      using hint = 'A migration that stores a fixed time must use its own version''s timestamp.';
   end if;
   if migrated > 0 and total_in_window = 0 then
     raise exception 'no stored time of this migrated database lies in the archive''s build '
@@ -185,8 +210,14 @@ export async function rebaseArchiveClock(
     [`select datname, datallowconn from pg_database where datname <> 'template0' order by 1`],
     signal
   );
+  const rows = listed.split("\n").filter((line) => line !== "");
+  if (!rows.some((row) => row.startsWith(`${migratedDatabaseName}|`))) {
+    throw new Error(
+      `The PostgreSQL archive ${archive} does not contain the migrated database ${migratedDatabaseName}. Rebuild the layout archive.`
+    );
+  }
   const reports: string[] = [];
-  for (const row of listed.split("\n").filter((line) => line !== "")) {
+  for (const row of rows) {
     const [name, connectable] = row.split("|");
     if (name === undefined || !/^[a-z_][a-z0-9_]*$/.test(name) || connectable === undefined) {
       throw new Error(
@@ -200,9 +231,12 @@ export async function rebaseArchiveClock(
     try {
       reports.push(`${name}: ${await sqlAt(withDatabase(admin, name), statements, signal)}`);
     } catch (error) {
-      throw new Error(`Cannot rebase ${name} from the PostgreSQL archive ${archive}: ${error}`, {
-        cause: error,
-      });
+      const stderr =
+        error instanceof Error && "stderr" in error ? String(error.stderr ?? "").trim() : "";
+      throw new Error(
+        `Cannot rebase ${name} from the PostgreSQL archive ${archive}${stderr === "" ? "" : `: ${stderr}`}`,
+        { cause: error }
+      );
     } finally {
       if (connectable === "f") {
         await sqlAt(admin, [`alter database ${name} with allow_connections false`], signal);
