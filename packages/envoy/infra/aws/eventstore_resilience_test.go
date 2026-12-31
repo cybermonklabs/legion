@@ -63,6 +63,47 @@ func eventStoreCommand(t *testing.T, children map[string]pulumitest.Registration
 	return step.Inputs.RunCommand[0]
 }
 
+func TestEventStoreDoesNotFormatUnknownNonzeroData(t *testing.T) {
+	children, _ := mustRunStore(t, exampleStoreArgs())
+	files, _ := eventStoreHostFiles(t, children, "example-store")
+	script := files["/etc/event-store/mount-data"]
+	deviceCheck := `[ -b "$d" ]`
+	require.Equal(t, 1, strings.Count(script, deviceCheck))
+	script = strings.Replace(script, deviceCheck, `[ -f "$d" ]`, 1)
+
+	dir := t.TempDir()
+	disk, mount := filepath.Join(dir, "disk"), filepath.Join(dir, "mount")
+	const diskSize = (128 << 20) + 4096
+	file, err := os.OpenFile(disk, os.O_CREATE|os.O_RDWR, 0600)
+	require.NoError(t, err)
+	defer file.Close()
+	require.NoError(t, file.Truncate(diskSize))
+	want := []byte("This data must survive a mount attempt.")
+	offset := int64(diskSize - len(want))
+	_, err = file.WriteAt(want, offset)
+	require.NoError(t, err)
+	for name, body := range map[string]string{
+		"blockdev":   fmt.Sprintf("printf '%d\\n'", diskSize),
+		"blkid":      "exit 2",
+		"mountpoint": "exit 1",
+		"mkfs.ext4":  `printf 'erase' > "$FORMAT_CALLED"; exit 91`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0700))
+	}
+	called := filepath.Join(dir, "format-called")
+	cmd := exec.Command("/bin/sh", "-c", script, "mount-data", disk, mount, "0")
+	cmd.Env = []string{"PATH=" + dir + ":/usr/sbin:/usr/bin:/bin", "FORMAT_CALLED=" + called}
+	output, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(output), "does not read as zeros to its end")
+	require.NoFileExists(t, called)
+	require.NoDirExists(t, mount)
+	got := make([]byte, len(want))
+	_, err = file.ReadAt(got, offset)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
 func requireEventStoreGrant(t *testing.T, policy, action, arn string, allowed bool) {
 	t.Helper()
 	require.Equal(t, allowed, eventStorePolicyAllows(t, policy, action, arn, ""), "%s %s", action, arn)

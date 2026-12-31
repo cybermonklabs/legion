@@ -40,6 +40,25 @@ aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$instanc
   --query 'InstanceInformationList[0].PingStatus' --output text
 ```
 
+## Data volumes on a new install
+
+Pulumi prepares an empty ext4 filesystem in an Elastic Block Store snapshot encrypted with the region's default EBS key.
+One Lambda function allocates the snapshot and a second uploads and reads back the filesystem using permissions for that exact snapshot ID.
+New ClickHouse and Keeper data volumes use the snapshot after verification.
+Existing data volumes keep their snapshot inputs and their data.
+
+If preparation fails, use the snapshot ID in the Lambda invocation error to check its state and the regional encryption key before retrying the apply.
+If the upload may have submitted completion, wait for AWS to report `completed` before retrying.
+A retry of the upload verifies the completed snapshot before returning its ID.
+
+If AWS confirms the seed was canceled or reached `error`, use `pulumi stack --show-urns` to find `<name>-seed-role`, `<name>-data-seed-start`, and `<name>-data-seed` if the upload invocation was recorded.
+Run `pulumi preview --diff --save-plan seed-recovery.plan` with a `--replace <URN>` for each of those registered resources.
+The replacement role's physical ID gives the allocator a new snapshot description, even if the role keeps its name.
+The replacement invocations allocate and verify the new snapshot with a grant for its exact ID.
+Apply the saved plan with the same replacement options after verifying that all existing data volumes and attachments retain their IDs.
+
+The component leaves the preparation snapshot in the account when you remove the stack.
+
 ## Verify an upgrade on a populated stack
 
 Use a disposable AWS stack with a private subnet that can reach a running NATS hub and with the event reader's seed in Secrets Manager.
@@ -47,6 +66,9 @@ Set `allowedAccountIds` to your trial account ID and supply its own `iamPath` an
 Install the published baseline plugin first, then change the `envoy-infra` package version to the candidate version in the same project and stack.
 For an unpublished candidate, install its built plugin and schema at that version in the Pulumi home used by the trial.
 Keep the component name, configuration and explicit provider registrations.
+This version adds the two seed Lambda functions, their invocation registrations, and a role with two inline policies even when the stack keeps every existing data volume.
+The installer must be able to look up the regional EBS encryption key, create the role and inline policies and pass the role to Lambda, and create and invoke those functions.
+If you supply `permissionsBoundaryArn`, it must allow the seed role's snapshot allocation, upload, and readback operations and its use of the regional EBS key.
 The upgrade check needs an already populated baseline if the released provider rejects the computed primary interface deletion flag on a clean install.
 Record a baseline install failure separately from a compatibility fixture that omits that field.
 This example uses Pulumi YAML with the published comparison version.
