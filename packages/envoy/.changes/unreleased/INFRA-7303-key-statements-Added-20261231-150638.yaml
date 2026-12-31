@@ -7,7 +7,8 @@ body: |-
   each lock's keys as it does its own takes; a wait takes the keys in the order of their numbers,
   the order of the locks' own statements over several keys. A probe sent right before the statement
   tells whether Postgres ran it: one it skipped answers `advisorystore.ErrNotRun`, and one that may
-  have run but could not be read answers `advisorystore.ErrNotRead`.
+  have run but could not be read answers `advisorystore.ErrNotRead`. Only closing its batch's
+  results reads a part that holds such a statement.
 time: 2026-12-31T15:06:38Z
 custom:
     Issue: INFRA-7303

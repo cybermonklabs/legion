@@ -29,8 +29,9 @@ type Batch struct {
 }
 
 // Queue adds one take, which Track gives its timed statement (timedStatement). Close normally
-// reads the result; use the returned item if consuming that result manually. In particular, read a
-// multi-owner result through QueuedTake.Query.
+// reads the result; use the returned item if consuming that result manually, which a part that
+// holds a statement over keys refuses (Send). In particular, read a multi-owner result through
+// QueuedTake.Query.
 func (b *Batch) Queue(batch *pgx.Batch, t Take) QueuedTake {
 	return b.Track(batch.Queue(t.statement.sql, t.args...), t)
 }
@@ -95,8 +96,13 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // sender may send the part's queued queries, in their order, as several pgx batches on one
 // transaction, each under the context that Send hands it: a take whose statement a later one runs
 // is timed and recorded there, and a take whose statement has not run when its transaction ends,
-// or when the returned results close, is not (TraceBatchEnd).
-// Close the returned results as usual. Before the last take or statement over keys,
+// or when the returned results close, is not (TraceBatchEnd). Such a sender sends a part that
+// holds a statement over keys as one pgx batch: the registry refuses a statement over keys that
+// goes out after a callback of its part ran, before pgx sends anything of its pgx batch, and the
+// statement answers ErrNotRun.
+// Close the returned results as usual. Close alone reads the results of a part that holds a
+// statement over keys: their Exec, Query and QueryRow, and the readers of a QueuedTake given them,
+// read nothing and answer an error.
 // Send wraps the caller's callbacks (sentPart.callback): it retains their first error, skips
 // their later callbacks, closes the rows a callback opened through Query and left open, and lets
 // pgx keep reading. Close answers that error. If the callback
@@ -175,7 +181,7 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx
 	extra := make([]pgx.QueuedQuery, added)
 	if p.timed {
 		p.clockArg[0] = &p.arm
-		extra[0] = pgx.QueuedQuery{SQL: clockSQL, Arguments: p.clockArg[:], Fn: p.readT0}
+		extra[0] = pgx.QueuedQuery{SQL: clockSQL, Arguments: p.clockArg[:], Fn: p.t0Callback}
 		sent = append(sent, &extra[0])
 		extra = extra[1:]
 	}
@@ -292,9 +298,13 @@ func (p *sentPart) releaseClock() {
 	}
 }
 
+func (p *sentPart) t0Callback(results pgx.BatchResults) error {
+	p.began = true
+	return p.readT0(results)
+}
+
 func (p *sentPart) readT0(results pgx.BatchResults) error {
 	p.t0Read = true
-	p.began = true
 	rows, err := results.Query()
 	if err != nil {
 		return err
@@ -364,7 +374,12 @@ type partResults struct {
 	part *sentPart
 }
 
-func (r *partResults) clock() error {
+var errKeysReadByClose = errors.New("advisorystore: the results of a part that holds a statement over keys are read only by Close")
+
+func (r *partResults) handRead() error {
+	if len(r.part.answers) > 0 {
+		return errKeysReadByClose
+	}
 	if r.part.t0Read || !r.part.timed {
 		return nil
 	}
@@ -372,21 +387,21 @@ func (r *partResults) clock() error {
 }
 
 func (r *partResults) Exec() (pgconn.CommandTag, error) {
-	if err := r.clock(); err != nil {
+	if err := r.handRead(); err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	return r.BatchResults.Exec()
 }
 
 func (r *partResults) Query() (pgx.Rows, error) {
-	if err := r.clock(); err != nil {
+	if err := r.handRead(); err != nil {
 		return failedRows{err}, err
 	}
 	return r.BatchResults.Query()
 }
 
 func (r *partResults) QueryRow() pgx.Row {
-	if err := r.clock(); err != nil {
+	if err := r.handRead(); err != nil {
 		return failedRows{err}
 	}
 	return r.BatchResults.QueryRow()
@@ -468,6 +483,8 @@ func scanRow(rows pgx.Rows, dest ...any) error {
 // not, the server's clock ahead of it. Exec, Try, Query and the like read those answers too. A
 // take queued with Queue is read through its QueuedTake or by Close, never by a plain
 // results.Exec or results.Query, which would take an added statement's answer for the take's own.
+// In a part that holds a statement over keys Close alone reads it, and these readers answer an
+// error.
 type QueuedTake struct{ a *attempt }
 
 func (t QueuedTake) Exec(results pgx.BatchResults) (pgconn.CommandTag, error) {

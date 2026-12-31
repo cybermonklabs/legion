@@ -688,14 +688,21 @@ func TestAKeyStatementOnAConnectionWithoutTheTracerTimesItsWaitAlone(t *testing.
 // rows that share no key form, a wait for keys in another number of modes, a try in a mode the row
 // does not try in, a wait in a mode the row does not wait in, a wait over the keys of a row whose
 // own statement takes several keys in the order of their text, and a wait for two
-// repository-default-branch keys exclusive, of which a transaction takes one at most; a wait for
-// one of them exclusive and the other shared is built.
+// repository-default-branch keys exclusive, of which a transaction takes one at most. A wait for one
+// of them exclusive and the other shared is built, and so is an exclusive wait for one repository's
+// key spelled in two cases, which is one key.
 func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 	t.Parallel()
 	issue := OwnerLocks(Exclusive, []string{"issue:ACME-1"}).Keys()
 	copies := TryProjectCopies("ACME").Keys()
 	terms := LockSpecTerms("ACME-1").Keys()
 	heads := LockRepositoryHeadWrites([]string{"acme/web", "acme/api"}).Keys()
+	spelledTwice := append(LockRepositoryDefaultBranch("Acme/Web").Keys(), LockRepositoryDefaultBranch("acme/web").Keys()...)
+	panics := func(build func()) (panicked bool) {
+		defer func() { panicked = recover() != nil }()
+		build()
+		return false
+	}
 	for _, c := range []struct {
 		name string
 		make func()
@@ -714,16 +721,47 @@ func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 		}},
 		{"an exclusive wait for two repository-default-branch keys", func() { WaitKeys(heads, []Mode{Exclusive, Exclusive}) }},
 	} {
-		panicked := func() (panicked bool) {
-			defer func() { panicked = recover() != nil }()
-			c.make()
-			return false
-		}()
-		if !panicked {
+		if !panics(c.make) {
 			t.Errorf("%s did not panic", c.name)
 		}
 	}
-	WaitKeys(heads, []Mode{Exclusive, Shared})
+	for _, c := range []struct {
+		name string
+		make func()
+	}{
+		{"a wait for one repository-default-branch key exclusive and another shared", func() { WaitKeys(heads, []Mode{Exclusive, Shared}) }},
+		{"an exclusive wait for one repository spelled twice", func() { WaitKeys(spelledTwice, []Mode{Exclusive, Exclusive}) }},
+	} {
+		if panics(c.make) {
+			t.Errorf("%s panicked", c.name)
+		}
+	}
+}
+
+// An exclusive wait for one repository's default-branch key spelled in two cases waits for that one
+// key: both entries are granted, the wait answers no error, and the transaction holds one exclusive
+// advisory lock.
+func TestAnExclusiveWaitForOneRepositorySpelledTwiceTakesItsKey(t *testing.T) {
+	t.Parallel()
+	r := timerTest{t: t, ctx: t.Context(), pool: testPool(t, false)}
+	tx := r.tx()
+	keys := append(LockRepositoryDefaultBranch("Acme/Web").Keys(), LockRepositoryDefaultBranch("acme/web").Keys()...)
+	answer := r.keys(tx, WaitKeys(keys, []Mode{Exclusive, Exclusive}))
+	if got := slices.Sorted(slices.Values(answer.Granted())); !slices.Equal(got, []int{0, 1}) || answer.Err() != nil {
+		t.Errorf("the wait was granted %v and answered %v, want [0 1] and no error", answer.Granted(), answer.Err())
+	}
+	if held := r.held(tx); len(held) != 1 || held[0].Mode != "ExclusiveLock" {
+		t.Errorf("the transaction holds %+v, want the one exclusive lock of the repository", held)
+	}
+}
+
+func (r timerTest) held(tx pgx.Tx) []lockSnapshot {
+	r.t.Helper()
+	rows, err := tx.Query(r.ctx, heldAdvisoryLocks)
+	must(r.t, err)
+	held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lockSnapshot])
+	must(r.t, err)
+	return held
 }
 
 type modePool struct {
@@ -993,11 +1031,11 @@ func TestAStatementOverKeysBehindAFailedClientReadIsRunAndUnread(t *testing.T) {
 }
 
 // A statement over keys in a batch that pgx fails to send did not run: pgx encodes every argument
-// before it writes the batch, and one it cannot encode, a channel, fails the batch before any
-// statement of it is read, in pgx's default mode as an ErrPreprocessingBatch and in
-// QueryExecModeExec as the encoding's own failure, neither a *pgconn.PgError. In both, a wait answers
-// ErrNotRun, lists and was granted nothing, and the transaction holds no lock; its row observes no
-// wait and no hold, and nothing is recorded or counted as cancelled.
+// before it writes the batch, and one whose Value fails fails the batch before any statement of it
+// is read, in pgx's default mode as an ErrPreprocessingBatch and in QueryExecModeExec as the
+// encoding's own failure, neither a *pgconn.PgError. In both, a wait answers ErrNotRun, lists and
+// was granted nothing, and the transaction holds no lock; its row observes no wait and no hold, and
+// nothing is recorded or counted as cancelled.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysInABatchPgxCannotSendDidNotRun(t *testing.T) {
@@ -1034,6 +1072,166 @@ func TestAStatementOverKeysInABatchPgxCannotSendDidNotRun(t *testing.T) {
 				t.Errorf("records %+v, want none", got)
 			}
 		})
+	}
+}
+
+// The results of a part that holds a statement over keys are read by Close alone: their Exec, Query
+// and QueryRow, and the readers of a QueuedTake given them, read nothing and answer
+// errKeysReadByClose, and Close then reads the whole part. In pgx's default mode and in
+// QueryExecModeExec, in a part with no take, a hand read that scans the text of the part's first
+// statement into an int is refused, Close answers no error, and the wait behind it is granted its
+// key and answers no error; in a part with a try of project-copies and an argument pgx cannot
+// encode after the wait, a hand read of the try through its QueuedTake is refused, Close answers
+// pgx's failure to encode, and the wait answers ErrNotRun, lists and was granted nothing, and the
+// transaction holds no lock. In each, no wait answers ErrNotRun while its transaction holds its key.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestAPartThatHoldsAStatementOverKeysIsReadByCloseAlone(t *testing.T) {
+	for _, mode := range execModes(t) {
+		t.Run(mode.name+"/a hand read of a part with no take", func(t *testing.T) {
+			r := instrumented(t, mode.pool)
+			tx := r.tx()
+			var locks Batch
+			batch := &pgx.Batch{}
+			batch.Queue(`select 'not a number'::text`)
+			answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("BY-HAND").Keys(), []Mode{Exclusive}))
+			results := locks.Send(r.ctx, tx, batch)
+			var number int
+			if err := results.QueryRow().Scan(&number); !errors.Is(err, errKeysReadByClose) {
+				t.Errorf("the hand read answered %v, want %v", err, errKeysReadByClose)
+			}
+			if err := results.Close(); err != nil {
+				t.Errorf("the batch answered %v, want no error", err)
+			}
+			held := r.held(tx)
+			if errors.Is(answer.Err(), ErrNotRun) && len(held) != 0 {
+				t.Errorf("the wait answered %v while its transaction holds %+v", answer.Err(), held)
+			}
+			if got, err := answer.Granted(), answer.Err(); !slices.Equal(got, []int{0}) || err != nil {
+				t.Errorf("the wait was granted %v and answered %v, want [0] and no error", got, err)
+			}
+			must(t, tx.Rollback(r.ctx))
+		})
+		t.Run(mode.name+"/a hand read through a take of its part", func(t *testing.T) {
+			r := instrumented(t, mode.pool)
+			dir := recordInto(t)
+			tx := r.tx()
+			var locks Batch
+			batch := &pgx.Batch{}
+			item := locks.Queue(batch, TryProjectCopies("BY-HAND"))
+			answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("BY-HAND").Keys(), []Mode{Exclusive}))
+			batch.Queue(`select $1::text`, unencodable{})
+			results := locks.Send(r.ctx, tx, batch)
+			if _, err := item.Exec(results); !errors.Is(err, errKeysReadByClose) {
+				t.Errorf("the hand read of the try answered %v, want %v", err, errKeysReadByClose)
+			}
+			var server *pgconn.PgError
+			if err := results.Close(); !errors.Is(err, errUnencodable) || errors.As(err, &server) {
+				t.Errorf("the batch answered %v, want pgx's failure to encode the argument: %v", err, errUnencodable)
+			}
+			held := r.held(tx)
+			if errors.Is(answer.Err(), ErrNotRun) && len(held) != 0 {
+				t.Errorf("the wait answered %v while its transaction holds %+v", answer.Err(), held)
+			}
+			if !errors.Is(answer.Err(), ErrNotRun) || errors.Is(answer.Err(), ErrNotRead) || errors.As(answer.Err(), &server) {
+				t.Errorf("the wait in the unsent batch answered %v, want %v alone", answer.Err(), ErrNotRun)
+			}
+			if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
+				t.Errorf("the wait in the unsent batch listed %v and was granted %v, want nothing", listed, granted)
+			}
+			if len(held) != 0 {
+				t.Errorf("the transaction holds %+v, want no lock from a batch pgx never sent", held)
+			}
+			must(t, tx.Rollback(r.ctx))
+			r.counts(&ProjectCopies, 0, 0)
+			r.counts(&SpecTerms, 0, 0)
+			r.cancelledNone()
+			if got := r.records(dir); len(got) != 0 {
+				t.Errorf("records %+v, want none", got)
+			}
+		})
+	}
+}
+
+type cutSender struct {
+	q   BatchSender
+	cut func([]*pgx.QueuedQuery) int
+}
+
+func (s cutSender) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	cut := s.cut(batch.QueuedQueries)
+	rest := &pgx.Batch{QueuedQueries: batch.QueuedQueries[cut:]}
+	return &splitResults{
+		BatchResults: s.q.SendBatch(ctx, &pgx.Batch{QueuedQueries: batch.QueuedQueries[:cut:cut]}),
+		next:         func() pgx.BatchResults { return s.q.SendBatch(ctx, rest) },
+	}
+}
+
+// A sender sends a part that holds a statement over keys as one pgx batch: the registry refuses a
+// statement over keys that goes out after a callback of its part ran, before pgx sends anything of
+// its pgx batch, so neither a probe in an earlier pgx batch nor a callback of one decides its
+// answer. In pgx's default mode and in QueryExecModeExec, through a sender that sends the part as
+// two pgx batches, a wait whose probe ends the first, and a wait whose probe begins the second
+// behind a first that ran a callback, with an argument pgx cannot encode after the wait, each answer
+// ErrNotRun, list and were granted nothing, and leave the transaction no lock; the batch answers
+// the refusal, the row observes no wait and no hold, and nothing is recorded or counted as
+// cancelled.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestAStatementOverKeysAfterACallbackOfItsPartIsRefused(t *testing.T) {
+	for _, mode := range execModes(t) {
+		for _, c := range []struct {
+			name   string
+			behind bool
+		}{
+			{"its probe in the first pgx batch", false},
+			{"behind a first pgx batch that ran a callback", true},
+		} {
+			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
+				r := instrumented(t, mode.pool)
+				dir := recordInto(t)
+				tx := r.tx()
+				var locks Batch
+				batch := &pgx.Batch{}
+				if c.behind {
+					batch.Queue(`select 1`).Fn = func(results pgx.BatchResults) error {
+						_, err := results.Exec()
+						return err
+					}
+				}
+				answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("APART").Keys(), []Mode{Exclusive}))
+				if c.behind {
+					batch.Queue(`select $1::text`, unencodable{})
+				}
+				sender := cutSender{q: tx, cut: func(queued []*pgx.QueuedQuery) int {
+					cut := slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.keys[q] != nil })
+					if c.behind {
+						cut--
+					}
+					return cut
+				}}
+				if err := locks.Send(r.ctx, sender, batch).Close(); !errors.Is(err, errKeysApart) {
+					t.Errorf("the batch answered %v, want the refusal: %v", err, errKeysApart)
+				}
+				held := r.held(tx)
+				var server *pgconn.PgError
+				if !errors.Is(answer.Err(), ErrNotRun) || errors.Is(answer.Err(), ErrNotRead) || errors.As(answer.Err(), &server) {
+					t.Errorf("the refused wait answered %v, want %v alone", answer.Err(), ErrNotRun)
+				}
+				if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
+					t.Errorf("the refused wait listed %v and was granted %v, want nothing", listed, granted)
+				}
+				if len(held) != 0 {
+					t.Errorf("the transaction holds %+v, want no lock from a refused wait", held)
+				}
+				must(t, tx.Rollback(r.ctx))
+				r.counts(&SpecTerms, 0, 0)
+				r.cancelledNone()
+				if got := r.records(dir); len(got) != 0 {
+					t.Errorf("records %+v, want none", got)
+				}
+			})
+		}
 	}
 }
 
