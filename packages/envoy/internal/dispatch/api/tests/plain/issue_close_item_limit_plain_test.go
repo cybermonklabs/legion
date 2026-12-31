@@ -352,7 +352,7 @@ func checkCloseFiller(update, deletes []byte, first, count int, client crdt.Clie
 		encoded.WriteVarBytes(strconv.AppendInt(key, int64(first+item), 10))
 		encoded.WriteVarUint(1)
 		encoded.WriteAny(true)
-		if !bytes.HasPrefix(body[ends[item]:], encoded.Bytes()) {
+		if (first == 0 && item == count/2) || !bytes.HasPrefix(body[ends[item]:], encoded.Bytes()) {
 			return checkedCloseFiller{}, fmt.Errorf("the shared filler item %d differs from the live %d-item transaction", first+item, count)
 		}
 		ends[item+1] = ends[item] + len(encoded.Bytes())
