@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -128,8 +129,13 @@ func TestAPendingListIsReadPageByPageAndCounted(t *testing.T) {
 			t.Errorf("GET /v1/pending%s holds %v, next_after %v; want %v and none", query, listed(whole.Pending), whole.NextAfter, want)
 		}
 	}
-	if status, body := ts.ui(t, http.MethodGet, "/v1/pending/count?approver="+testApprover, nil); status != http.StatusOK || strings.TrimSpace(string(body)) != `{"pending":3}` {
-		t.Errorf("GET /v1/pending/count = %d %s, want 3: the expired ones are listed and not counted", status, body)
+	status, body := ts.ui(t, http.MethodGet, "/v1/pending/count?approver="+testApprover, nil)
+	oldest, err := json.Marshal(read("").Pending[2].RequestedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf(`{"pending":3,"oldest_requested_at":%s}`, oldest); status != http.StatusOK || strings.TrimSpace(string(body)) != want {
+		t.Errorf("GET /v1/pending/count = %d %s, want %s: the expired ones are listed and not counted", status, body, want)
 	}
 	for _, query := range []string{
 		"&state=pending&limit=0", "&state=pending&limit=-1", "&state=pending&limit=two", "&state=pending&after=x",

@@ -4,7 +4,8 @@ body: |-
   pending list, with `next_after` for the page behind it. A page reads as many records as it holds,
   so its cost does not grow with the requests that wait. A caller that sends neither reads the whole
   list as before.
-  `GET /v1/pending/count` answers how many records the person can still decide.
+  `GET /v1/pending/count` answers how many records the person can still decide, and when the oldest of
+  them was requested.
   Migration 0078 builds the index the pages read and 0079 drops the one it replaces, both without
   holding up writes.
 time: 2026-12-31T20:24:00Z
