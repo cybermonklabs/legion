@@ -921,6 +921,12 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
     "j put the focus on the first thread's row"
   ).toBeFocused();
 
+  const asksList = (url: URL) =>
+    url.pathname === `/api/v1/issues/${seeded.key}/asks` && url.searchParams.get("thread") === "1";
+  await page.route(asksList, async (route) => {
+    await sleep(1_500);
+    await route.fallback();
+  });
   await page.reload();
   await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
   await expect(
@@ -930,6 +936,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await page.keyboard.press("j");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
+  await page.unroute(asksList);
 
   await page.goBack();
   await expectAt(page, conversation);
