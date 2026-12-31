@@ -107,7 +107,7 @@ try {
     log,
     { timeoutMs: timeLeft(), tailLines: 20 },
     async (signal) => {
-      const response = await fetch(`${origin}/api/v1`, { signal });
+      const response = await fetch(`${origin}/healthz`, { signal });
       return response.ok;
     }
   );

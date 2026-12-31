@@ -329,10 +329,7 @@ export const WRITE_ROWS = {
     })
   ),
   syncArchitectureSources: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSources", () =>
-    z.union([z.array(architectureSource), writeObject({ value: z.array(architectureSource) })])
-  ),
-  syncArchitectureSource: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSource", () =>
-    architectureSource.extend(writeRecipientFields)
+    writeObject({ items: z.array(architectureSource).nullable() })
   ),
   requestApproval: /* @__PURE__ */ lazySchema("WRITE_ROWS.requestApproval", () =>
     writeObject({
