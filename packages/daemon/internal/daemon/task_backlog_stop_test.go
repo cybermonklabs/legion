@@ -1021,7 +1021,7 @@ func (r *backlogStopRig) walk(t *testing.T) {
 		t.Fatalf("read the workflow of %s: %v", backlogStopRoot, err)
 	}
 	var scan missedStopScan
-	if err := r.w.taskIssues.recoverMissedTaskStop(t.Context(), snapshot, snapshot.Revision, 0, &scan); err != nil {
+	if err := r.w.taskIssues.recoverMissedTaskStop(t.Context(), snapshot, snapshot.Revision, 0, &scan, false); err != nil {
 		t.Fatalf("the issue worker's walk of the events of %s it missed: %v", backlogStopRoot, err)
 	}
 }
