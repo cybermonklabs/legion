@@ -109,7 +109,7 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 		pr.Rank = rankOf(p, in.Issues)
 		pr.IssueBacklog = !p.LinkReadOwed && in.Issues[p.IssueKey].Backlog
 		s.PullRequests[i] = pr
-		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
+		newer = newer || queuedAndRead(&pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
 	}
 	if in.QueueReadAt == nil || in.ReadAt != nil && in.QueueReadAt.Before(*in.ReadAt) || now.Sub(*in.QueueReadAt) > GitHubReadBound || newer || queueDisorder(in.Queue) != "" {
 		s.QueueUnread = "the merge queue of " + in.Repo
