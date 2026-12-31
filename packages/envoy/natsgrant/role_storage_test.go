@@ -83,6 +83,7 @@ func engineSubjects(t *testing.T) []string {
 		shared,
 		private,
 		push,
+		native.RolePassMailSubject,
 		"$SYS.REQ.USER.INFO",
 	})
 }

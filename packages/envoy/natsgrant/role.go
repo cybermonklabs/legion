@@ -169,13 +169,16 @@ func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions,
 // RolePassListener is what the verified identity of an all-project listener, one that receives
 // webhooks or not, adds to Listener or WebhookListener: the role service's hand-overs and its
 // questions who holds a role, in the listeners' queue alone, so that one listener takes each and none
-// takes a second copy, and the answers to them. An edge listener and a static user hold none of it.
+// takes a second copy, and the answers to them. It also hears that mail waits for a role whose holder
+// claimed it through a listener, in no queue, since the service does not know which listener delivers to
+// that session. An edge listener and a static user hold none of it.
 func RolePassListener() Permissions {
 	return built(Permissions{
 		Publish: []string{RoleServiceInbox + ".>"},
 		Subscribe: []string{
 			native.RolePassSubject + " " + native.RolePassQueue,
 			native.RolePassReadSubject + " " + native.RolePassQueue,
+			native.RolePassMailSubject,
 		},
 	})
 }

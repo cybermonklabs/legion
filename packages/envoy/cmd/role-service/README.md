@@ -324,7 +324,10 @@ Such a caller is served as when it calls itself, but for these points:
   A claim of the same person on another way counts as another person's.
   So such an agent gets its predecessor's direct mail from the listener alone.
 
-- A session that claims through a listener gets no push for its mail, and neither does the listener.
+- A session that claims through a listener gets no push for its mail.
+  The service tells every listener of every project instead, on `envoy.roles.v1.pass.mail`: the role, its project, the holder's epoch and its session, and no text.
+  The one that delivers to that session reads the mail.
+  An edge listener hears nothing of it.
 
 - A caller whom nobody verified (`on_behalf_of` is `unverified`) never counts as the same person as another one, so its session follows no other session in a role.
 

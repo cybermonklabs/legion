@@ -1324,7 +1324,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 			require.Equal(t, []StreamImport{{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")}}, role.StreamImports)
 			for _, entry := range natsgrant.RoleStorage().Publish {
 				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return natsgrant.SubjectsOverlap(entry, i.Subject) })
-				require.Equal(t, entry != "envoy.live.session.*.*" && entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)
+				require.Equal(t, !slices.Contains([]string{"envoy.live.session.*.*", native.RolePassMailSubject, "$SYS.REQ.USER.INFO"}, entry), crosses, "%s crosses", entry)
 			}
 			for _, a := range l.Accounts {
 				if a.Name == "ROLE" || strings.HasPrefix(a.Name, readerAccountPrefix) || (a.Name == "CLIENTS" && step == StepFirstHold) {

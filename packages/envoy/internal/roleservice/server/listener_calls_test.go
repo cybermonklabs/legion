@@ -546,6 +546,42 @@ func TestAListenerNamesADaemonByItsOwnProjectAlone(t *testing.T) {
 	}
 }
 
+func TestEveryListenerOfEveryProjectHearsThatMailWaitsForASessionBehindOne(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	s.seen(t, "ses_a", "p1")
+	hub, other := s.listener(t, hubListener), s.listener(t, hubListener)
+	heard := map[string]chan *nats.Msg{"the listener": make(chan *nats.Msg, 9), "another one": make(chan *nats.Msg, 9), "the session": make(chan *nats.Msg, 9)}
+	listens := func(name string, conn *nats.Conn, subject string) {
+		_, err := conn.ChanSubscribe(subject, heard[name])
+		require.NoError(t, err)
+		require.NoError(t, conn.Flush())
+	}
+	itself := s.session(t, "ses_a", named("ACME"))
+	live, err := native.SessionLiveSubject("ses_a", itself.contextID)
+	require.NoError(t, err)
+	listens("the listener", hub.conn, native.RolePassMailSubject)
+	listens("another one", other.conn, native.RolePassMailSubject)
+	listens("the session", itself.conn, live)
+
+	role := acme("reviewer")
+	behind := hub.forSession("ses_a", named("ACME"))
+	epoch := behind.takes(t, role)
+	require.Equal(t, native.RoleSendOutcomeDelivered, behind.sends(t, "publish.one", role, map[string]any{"source_session": "ses_a"}).Outcome)
+	for _, name := range []string{"the listener", "another one"} {
+		mail, err := native.DecodeRolePassMail(testwait.Receive(t, "the word for "+name, heard[name]).Data)
+		require.NoError(t, err)
+		require.Equal(t, native.RolePassMail{HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: epoch}, Session: "ses_a"}, mail)
+	}
+	require.Empty(t, heard["the session"])
+
+	require.Equal(t, epoch, itself.takes(t, role))
+	require.Equal(t, native.RoleSendOutcomeDelivered, behind.sends(t, "publish.two", role, map[string]any{"source_session": "ses_a"}).Outcome)
+	testwait.Receive(t, "the push to the session itself", heard["the session"])
+	require.NoError(t, hub.conn.Flush())
+	require.Empty(t, heard["the listener"], "a word to the listeners for a session that reads by itself")
+}
+
 func TestAListenerOfEveryProjectAloneHearsWhoFollowedASession(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())

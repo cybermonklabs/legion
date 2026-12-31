@@ -23,6 +23,9 @@ const (
 	NudgePush NudgeKind = iota + 1
 	// NudgeRole stores a wake for the agent of the role, whose holder does not run or that has none.
 	NudgeRole
+	// NudgeListener tells the listeners, one of which reads the mail for a holder that runs and has no
+	// context of its own.
+	NudgeListener
 )
 
 // Nudge is a push or a wake. The fields that its kind does not use are empty, so none of them can slip
@@ -57,9 +60,11 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	switch running := held.State == native.HolderLive || held.State == ""; {
 	case held.Holds == Unknown, held.ByKey && running:
 	case held.Holds == Yes && running:
-		if held.Holder.Context != "" {
-			return &Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
+		kind := NudgePush
+		if held.Holder.Context == "" {
+			kind = NudgeListener
 		}
+		return &Nudge{Kind: kind, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
 	case held.Holds == Yes && held.Suspended != No:
 	default:
 		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,

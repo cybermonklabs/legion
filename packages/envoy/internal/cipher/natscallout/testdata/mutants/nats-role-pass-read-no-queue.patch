@@ -6,12 +6,12 @@
 # must fail: TestAListenerTakesNoSecondCopyOfAHandOver/as-answered/another-queue
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -145,7 +145,7 @@
+@@ -177,7 +177,7 @@
  		Publish: []string{RoleServiceInbox + ".>"},
  		Subscribe: []string{
  			native.RolePassSubject + " " + native.RolePassQueue,
 -			native.RolePassReadSubject + " " + native.RolePassQueue,
 +			native.RolePassReadSubject,
+ 			native.RolePassMailSubject,
  		},
  	})
- }
