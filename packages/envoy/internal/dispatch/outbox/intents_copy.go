@@ -237,7 +237,7 @@ func (d Deps) earlierAttempts(ctx context.Context, commentID string, eventID int
 			if read.sessionID != nil {
 				return *read.sessionID == sessionID
 			}
-			return strings.HasPrefix(read.target, "role:") && read.state == model.DeliveryStatePending
+			return false
 		}), nil
 	}
 	return queryCopyAttempts(ctx, d, ofEventSQL("$2")+copyAttemptRowsSQL+`
