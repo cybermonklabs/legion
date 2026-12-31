@@ -16,6 +16,7 @@ go_test(
         "document_block_values_reads_test.go",
         "graph_excerpt_comments_hooks_test.go",
         "graph_excerpt_comments_test.go",
+        "graph_write_repeats_test.go",
         "lens_artifact_id_test.go",
         "lens_catalogue_test.go",
         "lens_gone_race_test.go",
@@ -88,6 +89,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
