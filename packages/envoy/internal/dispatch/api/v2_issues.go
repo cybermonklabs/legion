@@ -49,15 +49,22 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
-const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+const planEventText = "A closed issue takes a write too. But while the issue's own team holds its plan task, a task-form " +
+	"write needs an active Legion issue. A write that sets a field appends one plan.recorded, " +
+	"carrying the stored plan and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
 	"field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. " +
-	"An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. " +
-	"A repeat with different input is 400 PLAN_INPUT. The event is published on " +
+	"An optional cancellations array gives each removed task's id and reason. A cancellation or transfer write that " +
+	"selects a new plan version saves its answer as that version's receipt. Dispatch checks the writer's current plan " +
+	"authority before it reads that receipt: a writer that no longer holds that authority is refused before Dispatch " +
+	"compares the bodies. After that check, the same write sent again answers its first plan record. When a task-form " +
+	"write for that plan id and version reaches the receipt with different input (actor aside), it is 400 PLAN_INPUT. " +
+	"The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
-	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
-	"notifies nobody."
+	"owns it, so no issue event list holds it and it does not move the issue's sequence. The event is quiet: its " +
+	"notify flag is false. The outbox still uses it to wake the issue and the issues that depend on it. The same " +
+	"write can also append events that an issue owns. For example, a message.created can tell the current " +
+	"architect that a cancelled task's pull request is still open. Such an event moves that issue's sequence."
 
 var (
 	parentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}

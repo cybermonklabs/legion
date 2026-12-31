@@ -15,18 +15,28 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
+			"A task can keep a need into another issue that it holds in the selected plan. Dispatch adds a new need into another issue " +
+			"only when the block schema it runs is 27 or later. This applies to a need of a task and to a need of a whole issue. " +
+			"The deployment must also confirm that every Dispatch process that serves this database runs block schema 25 or later. " +
+			"Otherwise the write is 400 PLAN_INPUT. " +
 			"A task's child_issue binds the existing child named in the plan document. " +
 			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
-			"To remove a task that holds unmerged work, transfer its original slot with transfers: [{task, binding}], " +
-			"or cancel it with cancellations: [{task, reason}] and an archive for its exact repository and revision. " +
+			"A task's latest producing report can name a commit that is not yet delivered. To remove such a task, transfer its original " +
+			"slot with transfers: [{task, binding}]. Or cancel it with cancellations: [{task, reason}] and a verified archive of that " +
+			"commit in the reporting launch's repository. Without such a report, a cancellation can still record an optional verified " +
+			"archive while the task's current producing attempt has a confirmed launch and no report. Whenever that attempt has such a " +
+			"launch, the archive must also be in that launch's repository. " +
 			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
-			"To select new text for an imported positional plan, send the selected previous_version, " +
-			"the same artifact_id, a higher version and an empty tasks list. Task structure stays fixed. " +
+			"To select new text for an imported positional plan, write under the selected plan's id. Send the selected previous_version, " +
+			"a higher version and an empty tasks list, with the selected plan's artifact_id, generation and plan_group, and source owner. " +
+			"Task structure stays fixed. A text edit whose id, artifact_id, source, generation or plan_group differs from the selected " +
+			"plan's is 409 RUN_REPORT_CONFLICT. This is also true when the id is another issue's plan, which an ordinary write " +
+			"answers with 409 PLAN_OTHER_ISSUE. " +
+			"A text edit's answer also lists the plan's live attempts (attempts), which its plan.recorded event omits. " +
 			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +
-			"For an imported positional plan, write the plan one run of the issue ran from, " +
-			"a bearer naming its session in actor: the Legion daemon writes it under the " +
-			"uuid it derives for the run's plan, when the run's work starts and again at each later version of " +
-			"the owner's plan that Legion takes. source is owner, with the document artifact_id and the version " +
+			"Like a task-form write, a text edit needs an active Legion issue while the issue's own team holds its plan task. " +
+			"For an ordinary positional record, write the plan one run of the issue ran from, " +
+			"a bearer naming its session in actor. source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
 			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
 			"its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), " +
@@ -51,12 +61,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
 			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. " + planEventText + " Answers 200 the plan " +
+			"project's daemon writes only while it holds legion-status. " + planEventText + " A cancellation sent again with " +
+			"changes under the same Idempotency-Key is 422 KEY_REUSED, before Dispatch reads the plan version's receipt. Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
-			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
+			"and version null for a default plan. A value that plan validation finds outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
-			"step whose role a step record refuses naming the step and its role, and an id whose plan is another " +
-			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
+			"step whose role a step record refuses naming the step and its role, and, in an ordinary write, an id whose plan is another " +
+			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer. " +
+			"A body member of the wrong JSON type, such as a string in generation, is 400 INVALID_JSON. " +
+			"A task-form write with source default writes nothing if the issue's newest plan has source owner and the same or a later " +
+			"generation. If no earlier step answers, it answers 200 that plan, under the plan's own id, or 400 PLAN_INPUT if it " +
+			"names transfers. This check comes before Dispatch validates the plan record that it would store.",
 		Handler:  (&server{Server: s}).putIssuePlanV2,
 		Resource: "plans", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.PlanRecordInput{}},

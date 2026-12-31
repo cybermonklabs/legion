@@ -33,7 +33,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		core.RouteDescriptionNumbers.Sprintf("%d", docs.MaxUpdateItems()) + " items in one " +
 		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +
 		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +
-		"the latest saved version or the new version created from the supplied Markdown.",
+		"the latest saved version or the new version created from the supplied Markdown.\n\n" +
+		"Dispatch refuses supplied Markdown for the plan document of an issue that has a plan task. Only the plan " +
+		"holder's current architect, on its own proven session in the holding team's project, can pass the plan-writer " +
+		"check for supplied Markdown, and this route needs the person scope, which such a credential does not hold. The " +
+		"plan document is the document in the plan role, or the document of the issue's newest plan. " +
+		core.PlanDocumentChecksText + " A rebuild from the latest saved version skips the plan-document authority checks.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).rebuildArtifact(arg0, arg1)
 	},

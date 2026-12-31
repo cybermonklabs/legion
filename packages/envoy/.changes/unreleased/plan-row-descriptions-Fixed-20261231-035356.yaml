@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  The descriptions of `PUT /api/v1/issues/{key}/plans/{id}` and `PUT /api/v2/issues/{key}/plans/{id}`
+  now match what the routes do. A task-form write needs an active Legion issue while the issue's own
+  team holds its plan task. A cancellation or transfer write sent again answers its first record only
+  after Dispatch checks current plan authority. The plan.recorded event is quiet, but the same write can
+  append events that an issue owns. A text edit's answer lists live attempts that the event omits. Plan
+  validation alone gives 400 PLAN_INPUT, and a body member of the wrong JSON type is 400 INVALID_JSON. A
+  new need into another issue needs block schema 27 or later and a deployment that confirms the readers.
+  On `/api/v1`, positional tasks with steps and task-form tasks with roles are described apart, and the
+  graph check's 409 is told apart from the 503 WRITE_CONFLICT of lock contention. On `/api/v2`, a
+  text edit and an ordinary positional record are described apart, the positional record no longer
+  says that the Legion daemon writes it, and the archive rule names the reported commit and the
+  optional archive of a confirmed launch with no report. Nine `/api/v1` routes that write a plan
+  document (document edits, named versions, Markdown uploads, rebuilds with Markdown, suggestion
+  accepts, and rejects and comment deletes that remove an insert suggestion's text) now say that
+  only the plan holder's current architect can write it, with 403 ROLE_HOLDER_FORBIDDEN for another
+  writer and 409 STATE_STALE when the holder is no longer current.
+time: 2026-12-31T03:53:56Z
+custom:
+  Issue: plan-row-descriptions

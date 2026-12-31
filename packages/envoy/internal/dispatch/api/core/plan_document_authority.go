@@ -149,3 +149,27 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	}
 	return err
 }
+
+// PlanDocumentWriteText says, for a v1 route description, which writer RequirePlanDocumentWrite
+// admits to a managed plan document, then PlanDocumentChecksText. write names the route's write,
+// such as "An edit of", and opens the text.
+func PlanDocumentWriteText(write string) string {
+	return write + " the plan document of an issue that has a plan task needs the plan holder's current architect, " +
+		"on its own proven session in the holding team's project. The plan document is the document in the plan role, " +
+		"or the document of the issue's newest plan. " + PlanDocumentChecksText
+}
+
+// PlanDocumentChecksText gives, in RequireTaskPlanSelection's order, the codes a v1 write to a
+// managed plan document gets (RequirePlanDocumentWrite renders RUN_REPORT_CONFLICT as STATE_STALE
+// and RUN_REPORT_FORBIDDEN as ROLE_HOLDER_FORBIDDEN on v1).
+const PlanDocumentChecksText = "After checking project scope, Dispatch checks plan authority as follows. " +
+	"A plan task with no current holder is 409 STATE_STALE. An inactive holding issue, or a team run of another issue " +
+	"that no longer holds a current grant for the plan task of its own issue, is 403 ROLE_HOLDER_FORBIDDEN. A holding " +
+	"issue with no proven current architect is also 403 ROLE_HOLDER_FORBIDDEN. After those checks pass, a team grant " +
+	"at another attempt than the one the plan task's grant recorded is 409 STATE_STALE. Last, a writer other than " +
+	"that architect is 403 ROLE_HOLDER_FORBIDDEN."
+
+// PlanHolderLockText says, for a v1 route description, how a plan-document write answers when it
+// cannot take the owner lock of the plan holder's issue within planHolderIssueLockWait.
+const PlanHolderLockText = "If another issue's team holds the plan task and the write cannot lock that issue in time, " +
+	"the write is 409 STATE_STALE and writes nothing: send it again."
