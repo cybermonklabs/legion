@@ -286,8 +286,10 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			step: record.DesignStepSpec,
 			gate: &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4},
 			want: []string{"A person requested changes to your primary document on LEGION-208 at version 4: \"say more\"",
-				"revise the primary document as they ask", "Your primary document is not approved at version 4", "Hand each one back", "starts your next wait"},
-			not: []string{DesignApprovedWake},
+				"revise the primary document as they ask", "Your primary document is not approved at version 4", "Hand each one back",
+				"An approval request you hand to the person starts your next wait",
+				"A question you hand back starts no wait by itself: to wait for its answer, call declare_wait with the legion tool"},
+			not: []string{DesignApprovedWake, "Handing one back starts your next wait"},
 		},
 		{
 			name: "a changes request a later approval superseded",

@@ -136,11 +136,10 @@ type Row struct {
 const (
 	// OwnerLockNamespace, "OWNR" in ASCII, is the first of the owner lock's two keys:
 	// pg_advisory_xact_lock(OwnerLockNamespace, hashtext('<kind>:<key>')) (store.Owner.LockKey).
-	OwnerLockNamespace            int32 = 0x4F574E52
-	PersonMarksNamespace          int32 = 0x4D41524B
-	TestHookNamespace             int32 = 0x484F4F4B
-	ConditionalEditQueueNamespace int32 = 0x51554555
-	ProjectCopiesNamespace        int32 = 0x434F5059
+	OwnerLockNamespace     int32 = 0x4F574E52
+	PersonMarksNamespace   int32 = 0x4D41524B
+	TestHookNamespace      int32 = 0x484F4F4B
+	ProjectCopiesNamespace int32 = 0x434F5059
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
 	// packages/dispatch/e2e/acceptance/graph-sizing.sh reads its value off this line by pattern
 	// (check C10): keep the name, the type and the hexadecimal literal on one line, with no
@@ -224,7 +223,6 @@ const (
 	deployProgramSetSQL      = `select pg_advisory_xact_lock(hashtextextended('deploy-program-set:' || $1, 0))`
 	deployProgramSetShared   = `select pg_advisory_xact_lock_shared(hashtextextended('deploy-program-set:' || $1, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
-	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	decisionStepExclusive    = `select pg_advisory_lock($1)`
@@ -254,7 +252,7 @@ const (
 	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
 	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
-	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
+	deliveryChangeLogTry     = `pg_try_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
@@ -408,11 +406,10 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// An ordinary move takes one project's IssueRank key, waiting; a create, after its project's
-	// owner lock, only tries its project's key, and a move between equal neighbours, after its owner
-	// locks, tries the keys of the moved issue's project and of each project of the run it renumbers
-	// (boardrank.TryRankKeys), tries added after the row's keys were captured. A create of release
-	// 59.7.2 or earlier still waits for the key.
+	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
+	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
+	// were captured.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
@@ -487,11 +484,6 @@ var (
 		Guards:     "The title rule for delivery sessions and the commit order of group updates.",
 		Why:        "A group write reads other groups; two concurrent changes could together strand a titled session.",
 		Statements: []Statement{{Exclusive, Transaction, deliverySessionGroupsSQL}},
-	}
-	ConditionalEditQueue = Row{
-		Name: "conditional-edit-queue", Key: pair(literal(int64(ConditionalEditQueueNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Admission to a document's conditional edit queue.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, conditionalEditQueueSQL}},
 	}
 	ProjectCopies = Row{
 		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
@@ -591,14 +583,16 @@ var (
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
-	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
-	// the registry times that take alone, not the functions'.
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go:
+	// ahead of a session-group write (delivery's queueLockChanges), and for a move of the waiting
+	// changes, which waits for the key (delivery.DrainPending) or tries it (delivery.ChangeMover).
+	// The registry times the session-group write's take alone.
 	DeliveryChangeLog = Row{
-		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
-		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		Statements: []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}},
+		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:            "The order of delivery change sequence numbers as seen by a reader's watermark.",
+		Why:               "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
+		Statements:        []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}, {Tried, Transaction, deliveryChangeLogTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "6a84389c867c"}},
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -849,7 +843,7 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
-	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
+	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,

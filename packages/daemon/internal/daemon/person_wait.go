@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -191,22 +192,49 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 	if err != nil {
 		return err
 	}
+	var current string
+	err = tx.QueryRow(ctx, `select session from claims where token = $1`, string(token)).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the architect's session of %s: %w", issue.Key, err)
+	}
+	answers = slices.DeleteFunc(slices.Clone(answers), func(ask dispatch.WorkflowAsk) bool { return current == "" || ask.Author.ID == current })
+	if len(answers) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `select s.name, s.recorded_at from claim_sessions s join claims c on c.project = s.project and c.token = s.claim
+		where c.token = $1 and s.kind = 'session'`, string(token))
+	if err != nil {
+		return fmt.Errorf("read the sessions of the architect's claim of %s: %w", issue.Key, err)
+	}
+	recorded := map[string]time.Time{}
+	for rows.Next() {
+		var name string
+		var at time.Time
+		if err := rows.Scan(&name, &at); err != nil {
+			rows.Close()
+			return err
+		}
+		recorded[name] = at
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the sessions of the architect's claim of %s: %w", issue.Key, err)
+	}
 	for _, ask := range answers {
-		var current string
-		var replaced *time.Time
-		err := tx.QueryRow(ctx, `select coalesce(c.session, ''), (
-				select min(later.recorded_at) from claim_sessions asker
-				join claim_sessions later on later.project = asker.project and later.claim = asker.claim and later.kind = 'session'
-					and later.name <> asker.name and later.recorded_at > asker.recorded_at
-				where asker.project = c.project and asker.kind = 'session' and asker.name = $2 and asker.claim = c.token)
-			from claims c where c.token = $1`, string(token), ask.Author.ID).Scan(&current, &replaced)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+		asked, ok := recorded[ask.Author.ID]
+		if !ok {
+			continue
 		}
-		if err != nil {
-			return fmt.Errorf("read whether session %s still holds the architect's role of %s: %w", ask.Author.ID, issue.Key, err)
+		var replaced time.Time
+		for name, at := range recorded {
+			if name != ask.Author.ID && at.After(asked) && (replaced.IsZero() || at.Before(replaced)) {
+				replaced = at
+			}
 		}
-		if current == "" || current == ask.Author.ID || replaced == nil || !ask.Answered.At.After(*replaced) {
+		if replaced.IsZero() || !ask.Answered.At.After(replaced) {
 			continue
 		}
 		identity := unwaitedAnswerID(ask)
