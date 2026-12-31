@@ -247,9 +247,9 @@ func requirePrivateListOutage(t *testing.T, answer *httptest.ResponseRecorder, w
 	t.Helper()
 	var refusal edgeAnswer
 	_ = json.Unmarshal(answer.Body.Bytes(), &refusal)
-	if answer.Code != http.StatusServiceUnavailable || refusal.Reason != privateProjectsUnknown || answer.Header().Get("Retry-After") != "1" {
+	if answer.Code != http.StatusServiceUnavailable || refusal.Reason != wantUnknownReason || answer.Header().Get("Retry-After") != "1" {
 		t.Fatalf("%s answered %d %s with Retry-After %q, want 503 %s with Retry-After: 1",
-			what, answer.Code, strings.TrimSpace(answer.Body.String()), answer.Header().Get("Retry-After"), privateProjectsUnknown)
+			what, answer.Code, strings.TrimSpace(answer.Body.String()), answer.Header().Get("Retry-After"), wantUnknownReason)
 	}
 }
 
