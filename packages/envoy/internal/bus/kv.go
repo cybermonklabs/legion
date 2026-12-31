@@ -370,12 +370,10 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // read. What that read answers is a raw stream message rather than a KV entry, so a read of a
 // key's newest message reads the KV-Operation header's DEL and PURGE itself (NewestFromLeader,
 // kvOperation), and GetFromLeader answers a key whose newest message is a delete or a purge marker
-// as nats.ErrKeyNotFound, as Get answers it. The two reads the repair of a session's consumer makes
-// are direct gets (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the
-// direct get leaves is one write wide and is closed without a leader read: a delete and a
-// registration each repair the session's consumer from the bucket's newest record and row
-// (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
-// session's next heartbeat registers again.
+// as nats.ErrKeyNotFound, as Get answers it. The repair of a session's consumer reads the session's
+// record from the leader (session.SessionRegistry.RefreshFromLeader) and its interest row by a
+// direct get (store.Registry.RefreshAt); cmd/listener's registeredTarget states what a copy behind
+// costs that row's read.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.readCheck(key); err != nil {
 		return nil, err
