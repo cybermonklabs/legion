@@ -550,7 +550,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	if broken := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"); broken.Code != http.StatusNoContent {
 		t.Fatalf("put the document outside the schema: %d %s", broken.Code, broken.Body.String())
 	}
-	apitest.PollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
+	apitest.WaitUntil(t, "the write that put the document outside the schema stored", func() bool {
 		return apitest.ReadPageWriteState(t, database, document.ID).Updates > seeded.Updates
 	})
 
@@ -599,7 +599,7 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 	if reason := rig.WaitRewrite(id, model.RewriteRewritten); reason != "" {
 		t.Fatalf("the rewrite of the restored document's ask ended with %q", reason)
 	}
-	apitest.PollUntil(t, 20*time.Second, "a version of the restored document holding the rewrite", func() bool {
+	apitest.WaitUntil(t, "a version of the restored document holding the rewrite", func() bool {
 		return strings.Contains(apitest.NewestVersionMarkdown(t, rig.Database, document), "ship it today or wait for a fix")
 	})
 	if after := contentWritesUnder(route, document); after != before {

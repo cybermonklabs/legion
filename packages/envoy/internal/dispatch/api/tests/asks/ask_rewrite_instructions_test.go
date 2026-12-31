@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -100,6 +99,7 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 func TestARewriteTakesNoBody(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
+	contract, rewrites := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/asks/{id}/rewrites")
 	for _, row := range []struct {
 		name, body string
 		names      []string
@@ -116,6 +116,7 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(refused, apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/rewrites", row.body, "alice"))
+		contract.HoldStatusOrDefault(t, rewrites, refused)
 		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused)
 		for _, name := range row.names {
 			if refused.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" || !strings.Contains(refusal.Error, name) {
@@ -130,7 +131,6 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		t.Fatalf("the refused Rewrites asked the model %d times, want none", asked)
 	}
 
-	contract, rewrites := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/asks/{id}/rewrites")
 	for _, row := range []struct{ name, body string }{{"an empty body", ""}, {"white space alone", " \n\t "}} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		started := httptest.NewRecorder()
@@ -292,7 +292,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	}
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
-	apitest.PollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
+	apitest.WaitUntil(t, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
 
 	requests := rig.RewriteRequests()
 	if len(requests) != 2 || !strings.Contains(requests[1].Text, "<writer_answer>") {
@@ -324,7 +324,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	if got := rig.InstructionsOf(id); got != nil {
 		t.Fatalf("the next run starts with the instructions %q of the run before, want none", *got)
 	}
-	apitest.PollUntil(t, 20*time.Second, "the next run's ask.edited", func() bool { return len(rig.Edits(id)) == 3 })
+	apitest.WaitUntil(t, "the next run's ask.edited", func() bool { return len(rig.Edits(id)) == 3 })
 	if edit := rig.Edits(id)[2]; edit.Rewrite == nil || edit.Rewrite.Reason != "" {
 		t.Fatalf("the next run's ask.edited rewrite is %+v, want no reason", edit.Rewrite)
 	}

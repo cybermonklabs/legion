@@ -70,13 +70,13 @@ import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
-import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
+import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
 import type { Opening } from "./opening";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
-import { SEND_TO_AGENT_GROUP_ID, useSendToAgentOffer } from "./SendToAgentOffer";
+import { SEND_TO_AGENT_GROUP_ID, SendToAgentSaid, useSendToAgentOffer } from "./SendToAgentOffer";
 import {
   type SearchBarFilters,
   type SearchFilterName,
@@ -301,7 +301,11 @@ interface CommandSection {
   options: readonly { label: string; row: CommandRow }[];
 }
 
-function offerSection(id: string, label: string, offer: Offer | undefined): CommandSection {
+function offerSection(
+  id: string,
+  label: string,
+  offer: Offer<unknown> | undefined
+): CommandSection {
   const row = offer?.row;
   return {
     id,
@@ -511,7 +515,7 @@ function PaletteDialog({
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.results ?? emptyResults;
+  const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
@@ -879,8 +883,8 @@ function PaletteDialog({
               ))}
             </div>
           )}
-          {sendToAgent?.said}
-          {newIssue?.said}
+          {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
+          {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
           {tooShort ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               Type at least 2 characters

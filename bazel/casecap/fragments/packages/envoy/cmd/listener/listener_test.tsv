@@ -234,7 +234,6 @@
 ["TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt"]	270
 ["TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing"]	270
 ["TestAPublishToARoleTopicCarriesNeitherCount"]	270
-["TestAPublishToTheListenersKeptLaneIsRefused"]	270
 ["TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget"]	270
 ["TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused"]	270
 ["TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing"]	270
