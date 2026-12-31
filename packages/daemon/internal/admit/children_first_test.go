@@ -116,7 +116,42 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestOpenChildOnlyReleasesAParentSlotWithoutTheWorkflowRoute(t *testing.T) {
+// A root whose Dispatch plan names no role in its tasks (dispatch.WorkflowSnapshot.PositionalPlan) runs on the
+// older wire, as on a Dispatch without the workflow route. At its design gate's opening it waits for the open
+// children it filed before the gate opened, as a root with no task workflow does
+// (TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened): the open children stay in its blocked list, and it
+// stays at admitted with no slot.
+func TestARootOnAPositionalPlanWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := cfTree(t, pool, 3)
+	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
+	seedMirrorChild(t, pool, cfSecond, "backlog", cfRoot)
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		return dispatch.WorkflowSnapshot{
+			Issue: key, Project: testProject, Revision: 9, Status: "in_progress", Open: true, Labeled: true,
+			Plan:      &dispatch.WorkflowPlan{ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}}},
+			Admission: dispatch.WorkflowAdmission{Eligible: true},
+		}, nil
+	}, func(string) {})
+	ctx := admission.ReadTaskAdmission(t.Context(), []string{cfRoot})
+
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "gate-approved", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice},
+		admission.engine, admission); err != nil {
+		t.Fatalf("open the gate of %s: %v", cfRoot, err)
+	}
+
+	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
+		t.Fatalf("the root on a positional plan at its gate's opening = %s, want it still at admitted while its children are open", got)
+	}
+	assertSlots(t, pool, nil)
+	if want, got := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst, cfSecond}}}, blockedUnder(t, ctx, pool, admission); !reflect.DeepEqual(got, want) {
+		t.Fatalf("blocked on a positional plan = %#v, want %#v", got, want)
+	}
+}
+
+func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) {
 	t.Parallel()
 	bound := &dispatch.WorkflowPlan{ID: "default-parent", Source: "default", Tasks: []dispatch.WorkflowTask{
 		{ID: "independent", Role: "implementer"},
@@ -140,7 +175,7 @@ func TestOpenChildOnlyReleasesAParentSlotWithoutTheWorkflowRoute(t *testing.T) {
 		{name: "owner plan with an unbound open child", keeps: true, plan: &dispatch.WorkflowPlan{
 			ID: "owner-unbound", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "independent", Role: "implementer"}},
 		}},
-		{name: "positional plan on the supported route", keeps: true, plan: &dispatch.WorkflowPlan{
+		{name: "positional plan on the supported route", plan: &dispatch.WorkflowPlan{
 			ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}},
 		}},
 		{name: "Dispatch without the workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
