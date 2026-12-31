@@ -2007,6 +2007,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_queue_wait_ms", number}, member{"edit_lock_wait_ms", number}, member{"edit_lock_held_ms", number},
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
+		member{"edit_operations", number}, member{"edit_document_bytes", number},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
@@ -2116,12 +2117,14 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		logged := capture(t)
 		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			edit := StartEdit(r.Context())
+			edit.AskOperations(2)
 			edit.AwaitTurn()()
 			edit.ReadHistory(7)
 			edit.AwaitLock()(true)
 			edit.FoundDocument(true)
 			edit.Load()()
 			edit.AskServers()()
+			edit.WroteDocument(9)
 			edit.ReleaseLock()
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		check(t, line(t, logged), edited)
