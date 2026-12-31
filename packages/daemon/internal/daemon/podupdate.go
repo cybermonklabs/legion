@@ -1921,11 +1921,31 @@ func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []su
 func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round string) {
 	s.forgetLaunchRound(issue, round)
 	s.keepEndedRound(issue, round)
-	for _, c := range group {
-		if !memberOf(c, round) {
-			continue
+	s.postRoundEnd(issue, group, round)
+}
+
+// postRoundEnd posts the end of the round to each member of it that the walk read, and to every other claim of the
+// issue that the daemon supervises and that is not over. A claim that takes the round's opening after the walk read
+// it is a member that the group does not show, and a start held for the round's pod outside the round waits for
+// this end (supervise endPodUpdate); a claim in neither place decides nothing of it. The end never overtakes the
+// opening, since a claim takes what is posted to it in order.
+func (s *supervision) postRoundEnd(issue string, group []supervise.Claim, round string) {
+	posted := map[claim.Token]bool{}
+	end := func(token claim.Token) {
+		if !posted[token] {
+			posted[token] = true
+			s.supervisor.post(token, supervise.PodUpdateEnded{Claim: token, Round: round})
 		}
-		s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+	}
+	for _, c := range group {
+		if memberOf(c, round) {
+			end(c.Token)
+		}
+	}
+	for _, m := range s.supervisor.supervised() {
+		if c := m.View().Claim; c.Issue == issue && !supervise.IsGone(c.State) {
+			end(c.Token)
+		}
 	}
 }
 
