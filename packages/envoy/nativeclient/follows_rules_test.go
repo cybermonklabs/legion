@@ -2716,3 +2716,19 @@ func TestFollows_LO9_AnOlderCallsListOfAnotherLogChangesNothing(t *testing.T) {
 	r.hearsOf(signIn, changedList("l2", 5, topicC))
 	r.brings("save l2:5 [c]", "list start, on l2:5")
 }
+
+func TestFollows_HB4_OnlyTheEndOfAHostsWishSettles(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	before := r.f.settled
+	r.f.answersChange(&followNews{}, &followChange{topic: topicB, number: madeHere | 1}, nil)
+	if r.f.settled != before {
+		t.Fatal("the end of a wish that the library made itself settles something")
+	}
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.hears(storedList("l1", 12, topicC, topicA))
+	if r.f.settled != before+1 {
+		t.Fatalf("%d answers have settled something, want one for the host's wish", r.f.settled-before)
+	}
+}

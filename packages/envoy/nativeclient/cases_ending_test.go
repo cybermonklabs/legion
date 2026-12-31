@@ -1162,6 +1162,48 @@ func TestARefusedGoodbyeGoesOnceBesideAnOpenHeartbeat(t *testing.T) {
 	})
 }
 
+func TestTheEndGivesUpTheAnswerToAnOpenHeartbeat(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		silent  time.Duration
+		refusal *native.HeartbeatRefusal
+		want    []nativeclient.WordKind
+	}{
+		"it is refused":                          {0, &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest}, nil},
+		"it is the first answer after a silence": {5 * time.Minute, nil, []nativeclient.WordKind{nativeclient.WordStill}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				begin, isLate := time.Now(), atomic.Bool{}
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch passed := time.Since(begin); {
+					case q.Verb != native.HeartbeatVerb || q.beat.End != "" || passed < time.Second:
+						return nil
+					case passed < run.silent:
+						return &treatment{loseAnswer: true}
+					}
+					isLate.Store(true)
+					if run.refusal == nil {
+						return &treatment{delay: 2 * time.Second}
+					}
+					return &treatment{delay: 2 * time.Second, answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+						RequestID: q.beat.RequestID, Refusal: run.refusal,
+					}))}
+				}
+				r.start(t)
+				for !isLate.Load() {
+					after(100 * time.Millisecond)
+				}
+				r.End(context.Background())
+				after(time.Minute)
+				wantHeard(t, r, nativeclient.Role{}, run.want...)
+			})
+		})
+	}
+}
+
 func TestTheEndReleasesNoRoleThatTheHostWantsAgain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -2678,6 +2720,70 @@ func TestCase_E1_ARoleThatIsSettledCostsTheEndNothing(t *testing.T) {
 	})
 }
 
+func TestCase_E1_TheGoodbyeGoesWithTheNextConnection(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		roles   []nativeclient.Role
+		isTried bool
+	}{
+		"no role":                                 {},
+		"a role that the host has let go":         {roles: []nativeclient.Role{reviewer}},
+		"the goodbye before it has had no answer": {isTried: true},
+	} {
+		for _, comes := range []time.Duration{400 * time.Millisecond, 1100 * time.Millisecond, 1700 * time.Millisecond} {
+			t.Run(fmt.Sprintf("%s, and the connection comes after %s", name, comes), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, run.roles...)
+					r.config.Times.Redial = 100 * time.Millisecond
+					dial, up := r.config.Dial, time.Time{}
+					r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+						c, err := dial(ctx, rights, events)
+						if err == nil {
+							up = time.Now()
+						}
+						return c, err
+					}
+					r.start(t)
+					after(20 * time.Second)
+					for _, role := range run.roles {
+						r.Release(role)
+					}
+					after(20 * time.Second)
+					away := errors.New("the server is not there")
+					if isLost := false; run.isTried {
+						r.svc.with(func() {
+							r.svc.treat = func(q request, _ int) *treatment {
+								if isLost || q.Verb != native.HeartbeatVerb || q.beat.End == "" {
+									return nil
+								}
+								isLost = true
+								go r.svc.lose(away)
+								return &treatment{loseRequest: true}
+							}
+						})
+					} else {
+						r.svc.lose(away)
+						after(time.Second)
+					}
+					time.AfterFunc(comes, func() { r.svc.with(func() { r.svc.refuse = nil }) })
+					begun := time.Now()
+					r.End(t.Context())
+					said, due := goodbyes(r), up
+					at := slices.IndexFunc(said, func(q request) bool { return !q.At.Before(up) })
+					if !up.After(begun) || at < 0 {
+						t.Fatalf("the last connection has come at %s, and the goodbyes are %+v", up, said)
+					}
+					if next := said[0].At.Add(time.Second); run.isTried && next.After(up) {
+						due = next
+					}
+					pushWithin(t, "the goodbye goes after its time", said[at].At.Sub(due), 0, 0)
+				})
+			})
+		}
+	}
+}
+
 func goodbyeGoesLast(t *testing.T, r *rig, begun time.Time, within time.Duration) {
 	t.Helper()
 	beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
@@ -3966,4 +4072,169 @@ func (s *service) losesUntold(told time.Duration) {
 	s.with(func() { c, s.conn = s.conn, nil })
 	c.Close()
 	time.AfterFunc(told, func() { c.events.Lost(errors.New("the server closed the connection")) })
+}
+
+func dialsAgainWithin(dial nativeclient.Dial, d time.Duration) nativeclient.Dial {
+	dials := 0
+	return func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+		if dials++; dials > 1 {
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return dial(ctx, rights, events)
+	}
+}
+
+func TestASessionOfAPresenceAloneEndsAtOnce(t *testing.T) {
+	t.Parallel()
+	const answered = 2 * lag
+	type ending struct {
+		goodbyes []time.Duration
+		lasts    time.Duration
+	}
+	for _, run := range []struct {
+		name                string
+		wait, breaks, dials time.Duration
+		bound, noBound      ending
+	}{
+		{
+			name: "its connection stands", wait: 13 * time.Second, breaks: time.Hour,
+			bound:   ending{[]time.Duration{0}, answered},
+			noBound: ending{[]time.Duration{0}, answered},
+		},
+		{
+			name: "a heartbeat is on its way", wait: 90*time.Second + 20*time.Millisecond, breaks: time.Hour,
+			bound:   ending{[]time.Duration{0, answered}, 2 * answered},
+			noBound: ending{[]time.Duration{0, answered}, 2 * answered},
+		},
+		{
+			name: "its connection breaks under the goodbye", wait: 13 * time.Second, breaks: 20 * time.Millisecond, dials: 100 * time.Millisecond,
+			bound:   ending{[]time.Duration{0, 250 * time.Millisecond}, 250*time.Millisecond + answered},
+			noBound: ending{[]time.Duration{0, time.Second}, time.Second + answered},
+		},
+		{
+			name: "no connection comes any more", wait: 13 * time.Second, dials: time.Hour,
+			bound:   ending{nil, 500 * time.Millisecond},
+			noBound: ending{nil, endFarewell},
+		},
+	} {
+		for bound, want := range map[time.Duration]ending{time.Second: run.bound, 0: run.noBound} {
+			t.Run(fmt.Sprintf("%s, bound %s", run.name, bound), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t)
+					r.config.Dial = dialsAgainWithin(r.config.Dial, run.dials)
+					r.start(t)
+					after(run.wait)
+					ctx, cancel := context.Background(), context.CancelFunc(func() {})
+					if bound != 0 {
+						ctx, cancel = context.WithTimeout(ctx, bound)
+					}
+					defer cancel()
+					begun, before := time.Now(), len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}))
+					switch {
+					case run.breaks == 0:
+						r.svc.lose(nil)
+						synctest.Wait()
+					default:
+						time.AfterFunc(run.breaks, func() { r.svc.lose(nil) })
+					}
+					if err := r.End(ctx); err != nil {
+						t.Fatal(err)
+					}
+					lasts := time.Since(begun)
+					after(time.Minute)
+					var goodbyes []time.Duration
+					for _, q := range r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})[before:] {
+						if q.beat.Presence != nil {
+							t.Errorf("a heartbeat with a presence goes %s after the host's word", q.At.Sub(begun))
+							continue
+						}
+						goodbyes = append(goodbyes, q.At.Sub(begun))
+					}
+					if lasts != want.lasts || !slices.Equal(goodbyes, want.goodbyes) {
+						t.Errorf("the goodbye goes after %v and the end lasts %s, want %v and %s", goodbyes, lasts, want.goodbyes, want.lasts)
+					}
+					r.svc.with(func() {
+						if n := len(r.svc.presence); len(goodbyes) > 0 && n != 0 {
+							t.Errorf("%d presences stand after the end", n)
+						}
+					})
+				})
+			})
+		}
+	}
+}
+
+func TestTheEndOfAPresenceAloneIsOverWithItsContext(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name     string
+		wait     time.Duration
+		how      func(q request, n int) *treatment
+		isDown   bool
+		goodbyes int
+	}{
+		{"the connection is down", 13 * time.Second, nil, true, 0},
+		{"the goodbye has no answer", 13 * time.Second, func(q request, _ int) *treatment {
+			return &treatment{loseAnswer: q.beat.End != ""}
+		}, false, 1},
+		{"a heartbeat is on its way", 90*time.Second + 20*time.Millisecond, func(_ request, n int) *treatment {
+			return &treatment{loseAnswer: n == 2}
+		}, false, 1},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const cancelled = 200 * time.Millisecond
+				r := newRig(t)
+				r.config.Dial = dialsAgainWithin(r.config.Dial, time.Hour)
+				r.svc.treat = run.how
+				r.start(t)
+				after(run.wait)
+				before := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}))
+				if run.isDown {
+					r.svc.lose(nil)
+					synctest.Wait()
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				begun := time.Now()
+				time.AfterFunc(cancelled, cancel)
+				if err := r.End(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if lasts := time.Since(begun); lasts != cancelled {
+					t.Errorf("the end lasts %s, want it over with its context after %s", lasts, cancelled)
+				}
+				after(time.Minute)
+				beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
+				if n := len(beats) - before; n != run.goodbyes {
+					t.Errorf("%d heartbeats went after the host's word, want %d", n, run.goodbyes)
+				}
+				if last := beats[len(beats)-1]; run.goodbyes > 0 && last.beat.End != myProcess {
+					t.Errorf("the last heartbeat is %+v, want the goodbye", last.beat)
+				}
+			})
+		})
+	}
+}
+
+func TestASessionThatWasNeverPresentEndsWithoutAWord(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.svc.refuse = errors.New("the network is away")
+		r.start(t)
+		after(3 * time.Second)
+		begun := time.Now()
+		if err := r.End(context.Background()); err != nil || time.Since(begun) != 0 {
+			t.Errorf("the end lasts %s and says %v, want it over at once", time.Since(begun), err)
+		}
+		r.svc.with(func() { r.svc.refuse = nil })
+		after(time.Minute)
+		if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != 0 {
+			t.Errorf("%d heartbeats have gone, want none", n)
+		}
+	})
 }
