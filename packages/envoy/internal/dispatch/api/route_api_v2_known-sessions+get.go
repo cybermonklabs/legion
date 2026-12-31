@@ -23,8 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"statement answers the whole batch. limit 1 to %d (default %d, so one page holds the whole batch) and "+
 			"offset; {items, total, limit, offset}, total the sessions found. No id, more than %d, a value that is "+
 			"no session id, or one longer than %d bytes, the longest session id a reference in text names, is 400 "+
-			"INVALID_QUERY naming the parameter. Every authenticated caller reads it: a session's record belongs "+
-			"to no project.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
+			"INVALID_QUERY naming the parameter. Every authenticated caller reads it. A session the caller may not "+
+			"see gets no row, as one with no record.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
 		Handler:  (&server{Server: s}).listKnownSessionsV2,
 		Resource: "known-sessions", Kind: core.KindCollectionForAPI,

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -113,10 +116,12 @@ func (rig markRig) directMessage(t *testing.T, login, session string) string {
 	return root
 }
 
-func (rig markRig) ownDirectThread(t *testing.T) (root, reply string) {
+func (rig markRig) ownDirectThread(t *testing.T, session string) (root, reply string) {
 	t.Helper()
-	root = rig.directMessage(t, markRigReader, "s1")
-	replied := apitest.ReplyTo(t, rig.handler, root, "In the wiki.")
+	root = rig.directMessage(t, markRigReader, session)
+	replied := apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "In the wiki.",
+	})
 	if replied.Code != http.StatusCreated {
 		t.Fatalf("the session's reply to the reader: status=%d body=%s", replied.Code, replied.Body.String())
 	}
@@ -189,7 +194,7 @@ func TestMarksAnswerAThreadOrMessageTheCallerCannotReadAsAMissingOneAndWriteNoth
 	t.Parallel()
 	rig := newMarkRig(t, testserver.TestServerOptions{})
 	othersRoot := rig.directMessage(t, "alice", "s2")
-	ownRoot, ownReply := rig.ownDirectThread(t)
+	ownRoot, ownReply := rig.ownDirectThread(t, "s1")
 	public, private := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
 	hiddenAsk := apitest.CreateAnswerListAsk(t, rig.handler, private, "Which day do we ship?").ID
 	document := testserver.CreateProjectDocument(t, rig.handler, countsPublicProject, "Runbook", "# Runbook\n\nStep one.\n").ID
@@ -375,4 +380,239 @@ func TestMuteAnswersAHiddenThreadAsAMissingOneBesideAStaleOne(t *testing.T) {
 		t.Errorf("the mutes that named no thread the reader may mute changed the reader's rows from %v to %v", before, after)
 	}
 	apitest.RequireMuteCount(t, rig.handler, markRigReader, testserver.DismissBody(t, rig.database, markRigReader, []string{api.InboxDismissReplyPrefixForTest + stale}), 1)
+}
+
+// TestMarksAnswerADocumentOrIssueTheCallerCannotReadAsAMissingOneAndWriteNothing holds the marks routes
+// to one answer for a document or issue the caller can no longer read and for one nothing holds: the
+// single GET and PATCH, and the bulk PATCH alone and after a readable mark. The marks the caller wrote
+// while they could read both stay as they were.
+func TestMarksAnswerADocumentOrIssueTheCallerCannotReadAsAMissingOneAndWriteNothing(t *testing.T) {
+	t.Parallel()
+	rig := newMarkRig(t, testserver.TestServerOptions{})
+	public, private := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
+	hiddenDocument := testserver.CreateProjectDocument(t, rig.handler, countsPrivateProject, "Runbook", "# Runbook\n\nStep one.\n").ID
+	rig.makePrivate(t)
+	bodies := map[string]map[string]any{"document": {"read_version": 1}, "issue": {"last_read_seq": 1, "seq": 1}}
+	send := func(method, path string, body any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.handler, method, path, body, markRigReader)
+	}
+	targets := []struct{ hidden, missing markTarget }{
+		{markTarget{"document", "document", hiddenDocument}, markTarget{"document", "document", uuid.NewString()}},
+		{markTarget{"issue", "issue", private}, markTarget{"issue", "issue", countsPublicProject + "-9999"}},
+	}
+	for _, target := range targets {
+		if marked := send(http.MethodPatch, target.hidden.path(), bodies[target.hidden.kind]); marked.Code != http.StatusOK {
+			t.Fatalf("mark the %s while the reader could read it: %d %s", target.hidden.name, marked.Code, marked.Body.String())
+		}
+	}
+	rig.revoke(t)
+	readable := markItem("issue", public, map[string]any{"last_read_seq": 1, "seq": 1})
+	for _, target := range targets {
+		written := map[string]any{"document": map[string]any{"read_version": 2}, "issue": map[string]any{"last_read_seq": 2, "seq": 2}}[target.hidden.kind]
+		item := func(id string) map[string]any { return markItem(target.hidden.kind, id, written.(map[string]any)) }
+		requests := map[string]func(of markTarget) *httptest.ResponseRecorder{
+			"GET one":   func(of markTarget) *httptest.ResponseRecorder { return send(http.MethodGet, of.path(), nil) },
+			"PATCH one": func(of markTarget) *httptest.ResponseRecorder { return send(http.MethodPatch, of.path(), written) },
+			"PATCH many": func(of markTarget) *httptest.ResponseRecorder {
+				return send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{item(of.id)}})
+			},
+			"PATCH many after a readable one": func(of markTarget) *httptest.ResponseRecorder {
+				return send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{readable, item(of.id)}})
+			},
+		}
+		for name, request := range requests {
+			t.Run(target.hidden.name+"/"+name, func(t *testing.T) {
+				before := callerMarkRows(t, rig.database, markRigReader)
+				refused, absent := request(target.hidden), request(target.missing)
+				if absent.Code != http.StatusNotFound {
+					t.Errorf("%s of a missing %s: %d %s, want 404", name, target.hidden.name, absent.Code, absent.Body.String())
+				}
+				for _, difference := range apitest.AnswerDifferences(refused, absent, strings.NewReplacer(target.missing.id, target.hidden.id)) {
+					t.Errorf("%s of the unreadable %s: %s", name, target.hidden.name, difference)
+				}
+				if after := callerMarkRows(t, rig.database, markRigReader); !maps.Equal(after, before) {
+					t.Errorf("the refused marks changed the reader's rows from %v to %v", before, after)
+				}
+			})
+		}
+	}
+	if answer := send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{readable}}); answer.Code != http.StatusOK {
+		t.Errorf("the readable issue's mark alone: %d %s, want 200", answer.Code, answer.Body.String())
+	}
+}
+
+// TestTheMarksPageLeavesOutTheMarksOnWhatItsCallerCannotRead holds GET /api/v2/me/marks to the marks on
+// what the caller reads now, in the page and in its total: of each kind, of all kinds, and by id.
+func TestTheMarksPageLeavesOutTheMarksOnWhatItsCallerCannotRead(t *testing.T) {
+	t.Parallel()
+	rig := newMarkRig(t, testserver.TestServerOptions{})
+	marked := map[string]map[string]string{"issue": {}, "document": {}, "thread": {}, "message": {}, "ask": {}}
+	snooze := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	for project, session := range map[string]string{countsPublicProject: "s1", countsPrivateProject: "s2"} {
+		issue := rig.issue(t, project)
+		document := testserver.CreateProjectDocument(t, rig.handler, project, "Runbook", "# Runbook\n\nStep one.\n").ID
+		thread := rig.commentThread(t, issue)
+		ask := apitest.CreateAnswerListAsk(t, rig.handler, issue, "Which day do we ship?").ID
+		message, _ := rig.ownDirectThread(t, session)
+		if dismissed := testserver.DismissRows(t, rig.handler, rig.database, markRigReader, api.InboxDismissAgentPrefixForTest+message); dismissed != 1 {
+			t.Fatalf("dismissed %d threads with %s, want 1", dismissed, session)
+		}
+		answer := apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{
+			markItem("issue", issue, map[string]any{"last_read_seq": 1, "seq": 1}),
+			markItem("document", document, map[string]any{"read_version": 1}),
+			markItem("thread", thread, map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}),
+			markItem("ask", ask, map[string]any{"snoozed_until": snooze}),
+		}}, markRigReader)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("mark %s's items: %d %s", project, answer.Code, answer.Body.String())
+		}
+		for kind, id := range map[string]string{"issue": issue, "document": document, "thread": thread, "message": message, "ask": ask} {
+			marked[kind][project] = id
+		}
+	}
+	rig.makePrivate(t)
+	require := func(when string, projects ...string) {
+		t.Helper()
+		var all, everyID []string
+		read := func(query string, want []string) {
+			t.Helper()
+			response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, markRigReader)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s, GET /api/v2/me/marks?%s: %d %s", when, query, response.Code, response.Body.String())
+			}
+			page := apitest.DecodeBody[struct {
+				Items []struct {
+					Kind string `json:"kind"`
+					ID   string `json:"id"`
+				} `json:"items"`
+				Total int `json:"total"`
+			}](t, response)
+			got := []string{}
+			for _, item := range page.Items {
+				if item.Kind != "agent" {
+					got = append(got, item.ID)
+				}
+			}
+			slices.Sort(got)
+			want = slices.Sorted(slices.Values(want))
+			if !slices.Equal(got, want) || page.Total != len(page.Items) {
+				t.Errorf("%s, GET /api/v2/me/marks?%s names %v, total %d of %d items, want %v and its own count",
+					when, query, got, page.Total, len(page.Items), want)
+			}
+		}
+		for kind, ids := range marked {
+			var want, asked []string
+			for project, id := range ids {
+				asked = append(asked, id)
+				if slices.Contains(projects, project) {
+					want = append(want, id)
+				}
+			}
+			read(url.Values{"kind": {kind}}.Encode(), want)
+			read(url.Values{"kind": {kind}, "id": asked}.Encode(), want)
+			all, everyID = append(all, want...), append(everyID, asked...)
+		}
+		read("", all)
+		read(url.Values{"id": everyID}.Encode(), all)
+		texts, readable := []string{}, []string{}
+		for project, id := range marked["issue"] {
+			texts = append(texts, id)
+			if slices.Contains(projects, project) {
+				readable = append(readable, id)
+			}
+		}
+		read(url.Values{"id": texts}.Encode(), readable)
+	}
+	require("while the reader reads both projects", countsPublicProject, countsPrivateProject)
+	rig.revoke(t)
+	require("after the reader lost "+countsPrivateProject, countsPublicProject)
+}
+
+// TestTheThreadListsLeaveOutAnAgentConversationTheirCallerCannotRead holds GET /api/v1/me/replies and
+// GET /api/v2/me/threads to the caller's direct conversations that they read now: in each state, in the
+// counts, and in the dismissed view's pages before and after a position. The hidden conversation is
+// the newest but one of the dismissed, so a page of one row has to pass over it.
+func TestTheThreadListsLeaveOutAnAgentConversationTheirCallerCannotRead(t *testing.T) {
+	t.Parallel()
+	rig := newMarkRig(t, testserver.TestServerOptions{})
+	open, _ := rig.ownDirectThread(t, "s1")
+	openHidden, _ := rig.ownDirectThread(t, "s2")
+	var dismissed []string
+	for _, session := range []string{"s1", "s2", "s1"} {
+		root, _ := rig.ownDirectThread(t, session)
+		if count := testserver.DismissRows(t, rig.handler, rig.database, markRigReader, api.InboxDismissAgentPrefixForTest+root); count != 1 {
+			t.Fatalf("dismissed %d threads with %s, want 1", count, session)
+		}
+		dismissed = append(dismissed, root)
+	}
+	oldest, hidden, newest := dismissed[0], dismissed[1], dismissed[2]
+	rig.makePrivate(t)
+	v1 := func(query string) displaymodel.MyRepliesResponse {
+		t.Helper()
+		return apitest.GetMyReplies(t, rig.handler, markRigReader, "?kind=agent&"+query)
+	}
+	threadsOf := func(rows []displaymodel.MyReplyRow) []string {
+		threads := make([]string, len(rows))
+		for index, row := range rows {
+			threads[index] = row.ThreadID
+		}
+		return threads
+	}
+	v2 := func(query string) (threads []string, total *int) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/me/threads?kind=agent&"+query, nil, markRigReader)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2/me/threads?kind=agent&%s: %d %s", query, response.Code, response.Body.String())
+		}
+		page := apitest.DecodeBody[struct {
+			Items []displaymodel.MyReplyRow `json:"items"`
+			Total *int                      `json:"total"`
+		}](t, response)
+		return threadsOf(page.Items), page.Total
+	}
+	require := func(when string, inbox, view []string) {
+		t.Helper()
+		for _, state := range []string{"unread", "inbox"} {
+			for _, limit := range []string{"", "&limit=50"} {
+				page := v1("state=" + state + limit)
+				if got := threadsOf(page.Rows); !slices.Equal(got, inbox) || page.Total != len(inbox) {
+					t.Errorf("%s, v1 state=%s%s: %v, total %d, want %v", when, state, limit, got, page.Total, inbox)
+				}
+			}
+			if got, total := v2("state=" + state); !slices.Equal(got, inbox) || total == nil || *total != len(inbox) {
+				t.Errorf("%s, v2 state=%s: %v, total %v, want %v", when, state, got, total, inbox)
+			}
+		}
+		if got := threadsOf(v1("state=dismissed").Rows); !slices.Equal(got, view) {
+			t.Errorf("%s, v1 state=dismissed: %v, want %v", when, got, view)
+		}
+		if got, _ := v2("state=dismissed"); !slices.Equal(got, view) {
+			t.Errorf("%s, v2 state=dismissed: %v, want %v", when, got, view)
+		}
+	}
+	require("while the reader reads both projects", []string{openHidden, open}, []string{newest, hidden, oldest})
+	position := func(thread string) string {
+		t.Helper()
+		row := apitest.ReplyRow(t, v1("state=dismissed"), thread)
+		return url.QueryEscape(row.DismissedAt.Format(time.RFC3339Nano) + "," + thread)
+	}
+	fromNewest, fromOldest := position(newest), position(oldest)
+	rig.revoke(t)
+	require("after the reader lost "+countsPrivateProject, []string{open}, []string{newest, oldest})
+
+	first := v1("state=dismissed&limit=1")
+	if got := threadsOf(first.Rows); !slices.Equal(got, []string{newest}) || first.NextCursor == "" {
+		t.Fatalf("v1's first dismissed thread: %v, next cursor %q, want %s and a cursor", got, first.NextCursor, newest)
+	}
+	if got := threadsOf(v1("state=dismissed&limit=1&cursor=" + url.QueryEscape(first.NextCursor)).Rows); !slices.Equal(got, []string{oldest}) {
+		t.Errorf("v1's next dismissed thread: %v, want %s", got, oldest)
+	}
+	for query, want := range map[string]string{
+		"before=" + fromNewest: oldest, "after=" + fromOldest: newest, "after=" + fromOldest + "&before=" + fromNewest: "",
+	} {
+		got, _ := v2("state=dismissed&limit=1&" + query)
+		if strings.Join(got, ",") != want {
+			t.Errorf("v2 state=dismissed&limit=1&%s: %v, want [%s]", query, got, want)
+		}
+	}
 }
