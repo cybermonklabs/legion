@@ -146,6 +146,27 @@ func TestIsLegionPRKeepsADaemonRunsPullRequestOnAnyBranch(t *testing.T) {
 	requireLegionPRAt(t, pool, acceptanceRepo, 12, "sami/fix-parser", true)
 }
 
+// TestLegionPRAmongReadsNoTaskRunWhereTheStepRecordsDecide reads LegionPRAmong with a nil Queryer
+// where the head branch or a proven daemon run makes the pull request a Legion one, so a read of the
+// task runs would panic, and with the pool where neither does and no task run names it.
+func TestLegionPRAmongReadsNoTaskRunWhereTheStepRecordsDecide(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	if legion, err := LegionPRAmong(t.Context(), nil, nil, "LEG-1", acceptanceRepo, 12, "legion/LEG-1"); err != nil || !legion {
+		t.Fatalf("LegionPRAmong on the issue's Legion branch = %t, %v; want true with no read", legion, err)
+	}
+	daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 1, commitOf("a"))
+	runs, err := IssueSteps(t.Context(), pool, "LEG-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legion, err := LegionPRAmong(t.Context(), nil, runs, "LEG-1", acceptanceRepo, 12, "feature/x"); err != nil || !legion {
+		t.Fatalf("LegionPRAmong of #12, which a proven daemon run names = %t, %v; want true with no read", legion, err)
+	}
+	if legion, err := LegionPRAmong(t.Context(), pool, runs, "LEG-1", acceptanceRepo, 13, "feature/x"); err != nil || legion {
+		t.Fatalf("LegionPRAmong of #13, which no step record or task run names = %t, %v; want false", legion, err)
+	}
+}
+
 func TestIsLegionPRIsTrueOnceADaemonRunNamesThePullRequest(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	requireLegionPR(t, pool, acceptanceRepo, 12, false)

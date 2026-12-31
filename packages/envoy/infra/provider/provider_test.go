@@ -485,6 +485,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	require.Equal(t, "boolean", dispatch.InputProperties["verification"].Type)
+	require.True(t, dispatch.InputProperties["verification"].Plain)
+	require.False(t, dispatch.InputProperties["verification"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "verification")
 	for input, typ := range map[string]string{
 		"meaningGraphBuildMemory": "string", "meaningGraphBuildCpus": "integer", "meaningGraphBuildWorkers": "integer",
 		"meaningVectorArms": "boolean", "meaningSlots": "integer", "meaningPrewarmScope": "string", "meaningPrewarmSessions": "integer",

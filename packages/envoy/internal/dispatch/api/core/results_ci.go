@@ -94,6 +94,7 @@ type CiGate struct {
 	CiOKAbsent    map[string]bool `json:"-" dispatch:"private"`
 	Records       []string        `json:"-" dispatch:"private"`
 	ListenerHeads int             `json:"-" dispatch:"private"`
+	AtHead        bool            `json:"-" dispatch:"private"`
 }
 
 func (g *CiGate) noteAbsent(check string, ciOK bool) {
@@ -801,6 +802,9 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		}
 		if scope != "" {
 			attributed = repositoryHeads(attributed, scope)
+		}
+		if reader.ciAtHead {
+			return withNamedCommitHeads(nil, attributed, reader.at), true, nil
 		}
 		var heads []delivery.NewestHead
 		for _, head := range attributed {

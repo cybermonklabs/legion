@@ -19,7 +19,8 @@ func (s Step) madeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
-// IsLegionPR reports whether the head is on the issue's Legion branch or a proven daemon run names it.
+// IsLegionPR is LegionPRAmong over one read of the issue's step records: the merge bot's design
+// gate and the verification decision take a pull request as Legion by the same test.
 func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (bool, error) {
 	if IsLegionBranch(issueKey, headBranch) {
 		return true, nil
@@ -28,7 +29,41 @@ func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, num
 	if err != nil {
 		return false, err
 	}
-	return hasProvenDaemonRun(runs, repo, number), nil
+	return LegionPRAmong(ctx, q, runs, issueKey, repo, number, headBranch)
+}
+
+// LegionPROf reports whether the head branch is the issue's Legion branch or a proven daemon run
+// in runs, one read of the issue's step records (IssueSteps), names the pull request.
+func LegionPROf(runs []StepRead, issueKey, repo string, number int, headBranch string) bool {
+	return IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
+}
+
+// TaskRunNames reports whether a task run of the issue names the pull request: a launch of the
+// issue placed on it, or a report of the issue, in any state, whose result names it. It reads every
+// plan generation and every launch, ended or not.
+func TaskRunNames(ctx context.Context, q store.Queryer, issueKey, repo string, number int) (bool, error) {
+	var named bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select 1 from workflow_run_launches
+			where issue_key = $1 and lower(placement->>'repository') = lower($2) and placement->'pull_request' = to_jsonb($3::int)
+		) or exists (
+			select 1 from workflow_run_reports
+			where issue_key = $1 and lower(result_pull_request->>'repository') = lower($2) and result_pull_request->'number' = to_jsonb($3::int)
+		)`, issueKey, repo, number).Scan(&named)
+	return named, err
+}
+
+// LegionPRAmong reports whether the pull request is a Legion pull request, given runs, one read of
+// the issue's step records (IssueSteps): its head branch is the issue's Legion branch or a proven
+// daemon run names it (LegionPROf), or else a task run of the issue names it (TaskRunNames). It
+// reads the task runs only where runs and the head branch do not make it one. q may be a pool or a
+// read transaction.
+func LegionPRAmong(ctx context.Context, q store.Queryer, runs []StepRead, issueKey, repo string, number int, headBranch string) (bool, error) {
+	if LegionPROf(runs, issueKey, repo, number, headBranch) {
+		return true, nil
+	}
+	return TaskRunNames(ctx, q, issueKey, repo, number)
 }
 
 // IsLegionBranch reports whether headBranch is the issue's default or task branch.
@@ -62,13 +97,24 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	if err != nil {
 		return Step{}, false, err
 	}
-	legion := IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
+	legion := LegionPROf(runs, issueKey, repo, number, headBranch)
 	var plan *Plan
 	if legion {
 		plan, err = NewestPlan(ctx, q, issueKey)
-		if err != nil || plan == nil {
+		if err != nil {
 			return Step{}, false, err
 		}
+	}
+	step, found := AcceptanceOf(runs, legion, plan, repo, number)
+	return step, found, nil
+}
+
+// AcceptanceOf returns, among runs (one read of the issue's step records), the newest acceptance
+// of the kind the pull request requires: on a Legion pull request (legion) the daemon's newest run
+// of plan's generation, and none where plan is nil; on any other the assignee's newest.
+func AcceptanceOf(runs []StepRead, legion bool, plan *Plan, repo string, number int) (Step, bool) {
+	if legion && plan == nil {
+		return Step{}, false
 	}
 	var newest *Step
 	for i := range runs {
@@ -87,9 +133,9 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	}
 	// An unproven newest daemon run must not uncover an older acceptance.
 	if newest == nil || legion && !newest.MadeBy.Proven {
-		return Step{}, false, nil
+		return Step{}, false
 	}
-	return *newest, true, nil
+	return *newest, true
 }
 
 // The assignee supplies EndedAt; only Dispatch's write time orders these records.

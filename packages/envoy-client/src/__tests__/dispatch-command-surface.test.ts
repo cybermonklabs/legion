@@ -46,6 +46,7 @@ import {
   specSourceBody,
   stepsBody,
   UUID,
+  verificationBody,
   versionBody,
 } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
@@ -157,6 +158,8 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
+    case "GET /api/v2/verification":
+      return response(verificationBody());
     case "GET /api/v2/merge-bot/shadow":
       return response({
         groups: [],

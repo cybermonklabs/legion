@@ -18,3 +18,13 @@ var (
 	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
 	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 )
+
+var (
+	// VerificationOff is a request to GET /api/v2/verification while DISPATCH_VERIFICATION is off.
+	VerificationOff = Condition{"verification off"}
+	// VerificationNumberInvalid is a verification read whose number is no positive whole number.
+	VerificationNumberInvalid = Condition{"verification number invalid"}
+	// VerificationPullRequestUnknown is a verification read of a pull request that Dispatch holds no
+	// head of, or that no issue owns (verification_pr_issue).
+	VerificationPullRequestUnknown = Condition{"verification pull request unknown"}
+)

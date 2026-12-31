@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Go copy of the Dispatch tool specifications (`internal/dispatch/toolspec`) holds the new
+  read-only tool `dispatch_verification`. The going catalogue lists only the tools that write, so it
+  leaves this tool out. No route changes.
+time: 2026-12-30T09:39:28Z
+custom:
+  Issue: INFRA-4843

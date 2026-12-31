@@ -79,6 +79,7 @@ import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./se
 import { specFormCommand } from "./spec-form";
 import { specSourceCommand } from "./spec-source";
 import { stepsCommand } from "./steps";
+import { verificationCommand } from "./verification";
 
 export type DispatchToolName = (typeof dispatchToolSpecs)[number]["name"];
 
@@ -183,6 +184,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_deploys: acting(deploysCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
+  dispatch_verification: acting(verificationCommand),
   dispatch_artifact: {
     ...acting(artifactCommand),
     dryRun: artifactDryRun,

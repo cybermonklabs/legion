@@ -131,6 +131,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
 	},
+	"GET /api/v2/verification": {
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "acme"), Code: apicode.InvalidRepository},
+		{Name: "a number below 1", Change: refusalQueryReplaced("number", "0"), Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},

@@ -1,0 +1,77 @@
+# INFRA-4843 t-v-decide: each test below passes at this head and is red at the base
+# (infra-4843/t-v-own-check): it fails there (RED), or it does not compile there because it needs
+# code the base lacks (BUILD-FAILED). A BUILD-FAILED row shows only that; each row's planted fault,
+# named in the pull request, shows which assertion catches the code it guards.
+# Run as bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/t-v-decide.red.txt
+go packages/envoy/internal/dispatch/verification ^TestDecidePassesALegionPRWithEveryRecordAtItsHead$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideRefusesALegionPRWhoseDesignGateIsClosed$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideReadsNoDesignGateOffLegion$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideRefusesACheckThatFailedAtTheHead$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideCountsNoRecordOfAnotherCommit$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideRequiresEveryAttesterOfEveryCarriedTask$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideRefusesALegionPRWhosePlanRecordsNoAttesters$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideRefusesALegionPRThatNoRunNames$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideTakesTheNewestAttestationOfEachAttester$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideCountsNoAttestationOfAnotherPullRequestOrGeneration$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideComparesALegacyAttestationsSourceHead$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideRefusesAMissingAcceptance$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecidePassesAnOffLegionPRWithItsChecksAndTheAssigneesAcceptance$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideNamesTheSourceOfEachCountedRecord$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideAnswersAFailedReadAsItsError$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideComparesANamedAttestationsReadHeadWithThePRsHead$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideListsAMissingNamedAttestationBesideAMissingAcceptance$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideCountsALegacyAttestationWhoseStepNamesNoPRForNothing$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideTakesAPRThatATaskRunNamesAsLegion$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideReadsTheStepRecordsOnce$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/workflowstore ^TestLegionPRAmongReadsNoTaskRunWhereTheStepRecordsDecide$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
+go packages/envoy/internal/dispatch/verification ^TestDecideReadsTheTaskEvidenceUnderATaskPlan$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteIsOffUntilTheSettingIsOn$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteAnswersADecision$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteAnswersNotFoundForAPullRequestNoIssueOwns$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteDecidesAPullRequestForTheIssueThatLinksIt$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteShowsAPrivateProjectAsTheCheckRunDoes$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteReadsTheStoredHeadBranchAsLegion$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationReaderUsesTheGatesDesignGateRule$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedThere$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteTakesTheKnownForkFactAsTheResultsRouteDoes$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteAnswersAFailedDecisionToAHiddenCallerWithNoDetail$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteAnswersNotFoundForALinkedPullRequestReadThroughAnotherRepository$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteNamesEachRunOfAMappedCICheck$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteNamesTheRepositoryOfACIPassFromAnotherRepository$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionReadsTheTaskEvidenceTheGateReads$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsTheAcceptanceTasksReport$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsNoReportLaunchedOnAnotherPullRequest$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsAReportOnlyForTheRoleItWasMadeFor$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionRefusesWorkThatNoTaskAttestsInAnOwnerAlonePlan$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteTakesAPullRequestThatAReturnedTaskReportNamesAsLegion$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/cmd/dispatch ^TestTheVerificationSettingIsOffUnlessOn$ packages/envoy/cmd/dispatch/settings_merge_window_test.go
+go packages/envoy/infra/gcp ^TestTheVerificationInputRendersTheSetting$ packages/envoy/infra/gcp/dispatch_verification_test.go
+go packages/envoy/infra/gcp ^TestTheVerificationInputRendersOnlyWhenTrue$ packages/envoy/infra/gcp/dispatch_verification_test.go
+bun packages/envoy-client ^dispatch\sverification\sasks\sfor\sthe\spull\srequest's\snumber\sand\sprints\sthe\sdecision,\seach\scounted\srecord\swith\sits\scarry\sand\seach\smissing\sitem$ packages/envoy-client/src/dispatch-commands/__tests__/verification.test.ts
+go packages/envoy/internal/dispatch/verification ^TestDecideCountsNoLegacyAttestationWhoseAttestingRunNamesAnotherPR$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsAnAcceptanceLaunchedAsTheDaemonLaunchesIt$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsNoReviewThatNamesAnotherPullRequest$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsNoAcceptanceThatNamesAnotherPullRequest$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsNoReviewForWorkItDidNotAttest$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsAReviewThatAlsoAttestsADelegatedTask$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationDecisionCountsNoReviewLaunchedOnAnotherPullRequestThatNamesThisOne$ packages/envoy/internal/dispatch/api/tests/checks/verification_task_evidence_test.go packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
+bun packages/envoy-client ^dispatch\sverification\sprints\spass\sfor\sa\spull\srequest\swith\snothing\smissing\sand\snot\sLegion\sfor\sone\soutside\sLegion$ packages/envoy-client/src/dispatch-commands/__tests__/verification.test.ts
+bun packages/envoy-client ^dispatch\sverification\sprints\sa\shidden\sissue's\sitems\sby\skind\sand\scommit\salone$ packages/envoy-client/src/dispatch-commands/__tests__/verification.test.ts
+bun packages/envoy-client ^dispatch\sverification\sprints\sa\s[0-9]+\s[A-Z_]+\srefusal\sby\sits\scode$ packages/envoy-client/src/dispatch-commands/__tests__/verification.test.ts
+bun packages/envoy-client ^dispatch\sverification\srefuses\sa\spull\srequest\snumber\sbelow\s1\sbefore\sany\srequest$ packages/envoy-client/src/dispatch-commands/__tests__/verification.test.ts
+bun packages/contracts dispatch_verification\stakes\srepo\sand\sa\spositive\swhole\spr,\sand\sno\sother\sargument$ packages/contracts/src/dispatch-tools.test.ts
+bun packages/envoy-client the\sDispatch\scommand\ssurface\srecords\severy\sspec\scommand\sand\severy\srefusal\sit\scan\sgive$ packages/envoy-client/src/__tests__/dispatch-command-surface.test.ts
+bun packages/envoy-client the\sDispatch\scommand\ssurface\srefuses\seach\srefusal\srun\sbefore\sany\srequest,\snaming\sone\sproblem$ packages/envoy-client/src/__tests__/dispatch-command-surface.test.ts
+go packages/envoy/infra/provider ^TestSchemaServesTheDispatchComponentWithItsSecrets$ packages/envoy/infra/provider/provider_test.go
+go packages/envoy/cmd/dispatch ^TestTheProductionSettingsNameEveryGitHubLoopSetting$ packages/envoy/cmd/dispatch/production_settings_test.go
+go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go
+go packages/envoy/internal/dispatch/api/tests/routes ^(TestV2RouteTourRefusalsAreListedOnTheirOperations|TestEveryV2RowsHandlerIsHeldToItsRefusals)$ packages/envoy/internal/dispatch/api/tests/routes/routes_v2_tour_refusals_test.go
+go packages/envoy/internal/dispatch/api/tests/routes ^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit packages/envoy/internal/dispatch/api/tests/routes/route_callers_world_test.go
+go packages/envoy/cmd/dispatch ^TestSettingsReachTheirReaders$ packages/envoy/cmd/dispatch/settings_merge_window_test.go
+bun packages/contracts builds\severy\sdispatch\stool\son\sreal\sZod\sand\saccepts\sits\svalid\sinvocation$ packages/contracts/src/dispatch-tools.test.ts
+bun packages/envoy-client ^every\sDispatchClient\smethod\sreaches\sDispatch\sthrough\sits\sone\srequest\sfunction packages/envoy-client/src/__tests__/dispatch-client-census.test.ts packages/envoy-client/src/__tests__/dispatch-client-calls.ts

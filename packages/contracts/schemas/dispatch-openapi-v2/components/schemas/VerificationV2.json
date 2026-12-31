@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "counted": {
+      "items": {
+        "$ref": "#/components/schemas/VerificationRecordV2"
+      },
+      "type": "array"
+    },
+    "head": {
+      "type": "string"
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "legion_pr": {
+      "type": "boolean"
+    },
+    "missing": {
+      "items": {
+        "$ref": "#/components/schemas/VerificationMissingV2"
+      },
+      "type": "array"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "pass": {
+      "type": "boolean"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "head",
+    "issue",
+    "revision",
+    "pass",
+    "legion_pr",
+    "counted",
+    "missing"
+  ],
+  "type": "object"
+}

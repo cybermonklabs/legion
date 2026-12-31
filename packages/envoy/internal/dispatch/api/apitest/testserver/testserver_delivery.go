@@ -13,6 +13,7 @@ func deliveryTestInput(options apitest.DeliveryTestOptions) api.DeliveryDepsInpu
 		MergeWindowRepos:     options.MergeWindowRepos,
 		ConflictWorker:       options.ConflictWorker,
 		MergeWindowQueueCaps: options.MergeWindowQueueCaps,
+		Verification:         options.Verification,
 	}
 }
 

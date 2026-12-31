@@ -69,6 +69,7 @@ import { dispatch_spec_source } from "./dispatch_spec_source";
 import { dispatch_state } from "./dispatch_state";
 import { dispatch_steps } from "./dispatch_steps";
 import { dispatch_suggest } from "./dispatch_suggest";
+import { dispatch_verification } from "./dispatch_verification";
 import { dispatch_whoami } from "./dispatch_whoami";
 import {
   BOARD_NEIGHBOUR_REFUSAL,
@@ -134,6 +135,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_deploys(),
       dispatch_merge_bot_shadow(),
       dispatch_merge_bot_staging(),
+      dispatch_verification(),
       dispatch_results(),
       dispatch_artifact(),
       dispatch_artifact_delete(),

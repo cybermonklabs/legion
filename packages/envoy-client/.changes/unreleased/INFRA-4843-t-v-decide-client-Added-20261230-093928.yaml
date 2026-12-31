@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `dispatch verification --repo <owner/name> --pr <n>` prints Dispatch's verification decision for
+  a pull request. The first line is `<owner/name>#<n> at <head>: pass|fail (<issue>, Legion|not
+  Legion)`. Then a `counted` line gives each record the decision counted, with `(carried from
+  <commit>)` for a check result carried from an earlier commit, and a `missing` line gives each
+  item it found missing. A caller who cannot see the issue's project reads `issue hidden`, each
+  counted record by its kind and commit alone, and each missing item by its kind alone. A refusal,
+  `404 FEATURE_OFF` while `DISPATCH_VERIFICATION` is off among them, prints as the other commands
+  print one.
+time: 2026-12-30T09:39:28Z
+custom:
+  Issue: INFRA-4843

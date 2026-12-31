@@ -318,6 +318,7 @@ go_library(
         "routes_v2_tour_status_writes.go",
         "routes_v2_tour_steps.go",
         "routes_v2_tour_threads.go",
+        "routes_v2_tour_verification.go",
         "routes_v2_tour_workflow_changes.go",
         "routes_v2_tour_workflow_tasks.go",
         "routes_versions.go",

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The gcp `Dispatch` component takes `verification`, an optional plain boolean, `false` by
+  default. True renders `DISPATCH_VERIFICATION=on` on the `envoy-dispatch` container in every mode
+  that runs Dispatch, so Dispatch serves `GET /api/v2/verification`, which reads Dispatch's records
+  and writes nothing; while the setting is off, that route answers `404 FEATURE_OFF`. False renders
+  no variable and leaves existing pods unchanged. `clusterOnly` refuses the input. An image that
+  predates the setting ignores it.
+time: 2026-12-30T09:22:56Z
+custom:
+    Issue: INFRA-4843

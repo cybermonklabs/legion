@@ -82,6 +82,11 @@ func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 
 func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHubRoute, more ...string) gateRig {
 	t.Helper()
+	return newGateRigWith(t, verification, routes, nil, more...)
+}
+
+func newGateRigWith(t *testing.T, verification string, routes []apitest.GitHubRoute, tune func(*testserver.TestServerOptions), more ...string) gateRig {
+	t.Helper()
 	github := newCIEachHeadGitHub()
 	repos := map[string]bool{"acme/widgets": true}
 	for _, repo := range more {
@@ -92,6 +97,9 @@ func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHu
 	github.record, github.counter = apitest.NewCIRecordRig(t), counter
 	options.CiRecord = github.record
 	options.BrowserPeers = true
+	if tune != nil {
+		tune(&options)
+	}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")

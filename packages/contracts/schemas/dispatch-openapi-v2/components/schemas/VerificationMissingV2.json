@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "detail": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "design_gate",
+        "check",
+        "attestation",
+        "acceptance"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "detail"
+  ],
+  "type": "object"
+}

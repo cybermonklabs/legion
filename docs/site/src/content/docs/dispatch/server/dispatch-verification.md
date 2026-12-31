@@ -16,6 +16,41 @@ While `DISPATCH_MERGE_WINDOW_REPOS` is itself refused, Dispatch still checks eac
 The Dispatch component renders this setting from its `verificationRepos` input.
 An entry does not change the merge window's approval settings.
 
+## The decision for a pull request
+
+`GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request at the head that Dispatch stores for it, and `dispatch verification --repo <owner/name> --pr <n>` prints it.
+Dispatch makes the decision for each read and stores it nowhere, so its `revision` is 0.
+The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record.
+Any other value refuses startup.
+The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification` input.
+
+The pull request's issue is the one that its stored head row names, else the least issue key of another repository that links the pull request, where that row was not read through another repository.
+The SQL function `verification_pr_issue(repo, number)` holds that rule, so each reader of the decision finds the same issue.
+A pull request with no open or merged stored head, or that no issue owns, answers `404 NOT_FOUND`.
+
+The decision passes when nothing is missing.
+Each before-merge check that applies to the pull request needs a standing pass at the head, as the merge gate reads it.
+The stored head row places the pull request among its issue's heads, open or merged, with no filter by the merge bot's claim of the pull request, which filters only the merge gate's own read.
+The check read takes CI at the pull request's head alone, so it asks no order of the issue's merged pull requests.
+That check read is read-only: it refreshes no stored head, and it asks GitHub only for a fact the stored records lack.
+A pass counts at the head only through a result recorded there: a new run, or an agent's carry from an earlier commit, whose commit the decision names in `carried.from`.
+This also holds after a merge of `main`.
+A Legion pull request is one whose stored head branch is its issue's Legion branch, that a proven daemon run's step record names, or that a task run of the issue names: a launch placed on it, or a report, in any state, whose result names it, in any plan generation and whether or not the run has ended.
+On a Legion pull request the issue's design gate must also be open.
+Under a plan of steps, each task that the pull request carries must hold a passing attestation record at the head from each of its attesters, and the daemon's acceptance step record must accept the head.
+Under a task plan, the decision reads the task evidence that the merge gate reads, with no carry, so a task's report counts only at the head.
+A testing or review task's report counts as an attestation, and an acceptance task's report as the acceptance.
+A report counts only where its attempt was made for the role and type that its task has now.
+A testing or review report counts only where its attempt had as attested inputs the work that its task attests now, and only where neither the report nor its launch names another pull request.
+An acceptance task's report counts where it or its launch names this pull request, or, where neither names one, where its task is one of the checks of the work that binds this pull request, as the merge gate reads it.
+A work task that no testing or review task of the plan attests is missing, even where the plan's group needs no independent pass, and the pull request needs an acceptance task's report at the head, even where the plan has no acceptance task.
+On any other pull request, the assignee's acceptance step record must accept the head.
+
+Each counted record names its source: a check result its recording session and role, or its CI job, run, result and repository, and the App where one run made the result; an attestation its task, step and session, or a task's report its session, attempt and report; the acceptance its writer and the session it acted through, or an acceptance task's report its session, attempt and report.
+Each missing item names what is missing, such as `the plan records no attesters for task a` or `no acceptance names #12`.
+To a caller who cannot see the issue's project, `issue` is null, each item gives its kind alone, and a counted item also its commit.
+A decision that fails to read answers that caller `500 INTERNAL` and no detail of the failure.
+
 ## Checks that prove no check
 
 A Verification check's `ci_check` never names a check that Dispatch's or Legion's own processes post: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot`, whichever App posted the run.
