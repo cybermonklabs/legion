@@ -540,3 +540,13 @@ test("the plan count names issues only when every call row changes one", () => {
   expect(planCount([broadcastCall])).toBe("1 change");
   expect(planCount([commentCall, { ...broadcastCall, row: 1 }])).toBe("2 changes");
 });
+
+test("a priority set on an issue that inherits the same level says it is now set here", () => {
+  const inheritsP1 = { priority: null, priority_from: "DEMO-1", resolved_priority: 1 };
+  expect(shown(planRow(0, { after: { priority: 1 }, before: inheritsP1 })).changes).toEqual([
+    "Priority: P1, from DEMO-1 → P1, set here",
+  ]);
+  expect(shown(planRow(0, { after: { priority: 0 }, before: inheritsP1 })).changes).toEqual([
+    "Priority: P1, from DEMO-1 → P0",
+  ]);
+});

@@ -1279,6 +1279,36 @@ test("a document change gives its summary, and its lines out and in under Show t
   }
 });
 
+test("under a finished answer that asks nothing the box asks for a follow-up, and only a reply that asks something asks for an answer", async () => {
+  const bar = openBar();
+  const ended = async (run: string, text: string) => {
+    await give(bar, run, "reply", { text });
+    bar.runs.set(run, { ...runOf(bar, run), state: "done" });
+    await give(bar, run, "end", { offers: [], state: "done" });
+  };
+  try {
+    await startRun(bar, "close this");
+    await ended("run-1", "Two are open: DEMO-15 and DEMO-16.");
+    expect(box().placeholder).toBe("Follow up, or say what to change…");
+    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+  } finally {
+    bar.restore();
+  }
+  const asking = openBar();
+  try {
+    await startRun(asking, "close this");
+    await give(asking, "run-1", "reply", {
+      text: "Two match.\n\nWhich do you mean, **DEMO-15 or DEMO-16?** I close only one.",
+    });
+    asking.runs.set("run-1", { ...runOf(asking, "run-1"), state: "done" });
+    await give(asking, "run-1", "end", { offers: [], state: "done" });
+    expect(box().placeholder).toBe("Answer, or say what to change…");
+    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+  } finally {
+    asking.restore();
+  }
+});
+
 test("a question from the bar is said beside the drawn mark, and the box asks for the answer", async () => {
   const bar = openBar();
   try {
