@@ -130,7 +130,6 @@ go_library(
         "route_api_v1_issues_{key}_handoffs_bodies+get.go",
         "route_api_v1_issues_{key}_handoffs_{phase}+post.go",
         "route_api_v1_issues_{key}_handoffs_{phase}_latest+get.go",
-        "route_api_v1_issues_{key}_legion+get.go",
         "route_api_v1_issues_{key}_lenses+post.go",
         "route_api_v1_issues_{key}_nodes_{id}_findings+post.go",
         "route_api_v1_issues_{key}_nodes_{id}_pointers+post.go",
