@@ -77,13 +77,17 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing      bool   `json:"-" dispatch:"private"`
-	Check         string `json:"-" dispatch:"private"`
-	NoComparisons bool   `json:"-" dispatch:"private"`
-	QueueWriters  bool   `json:"-" dispatch:"private"`
-	EveryResult   bool   `json:"-" dispatch:"private"`
+	Standing      bool                   `json:"-" dispatch:"private"`
+	Check         string                 `json:"-" dispatch:"private"`
+	NoComparisons bool                   `json:"-" dispatch:"private"`
+	QueueWriters  bool                   `json:"-" dispatch:"private"`
+	PlaceAtACut   func(index int) string `json:"-" dispatch:"private"`
+	EveryResult   bool                   `json:"-" dispatch:"private"`
 }
 
+// ReadIssueChecksView reads the checks of the issue's Verification document that view keeps, with their
+// results. At a past time view.PlaceAtACut gives the JSON pointer in the answer of the check at an index
+// of those, or "" for one that the answer does not give. Without it they are the elements of /checks.
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
@@ -207,6 +211,10 @@ func (s *Server) discoverIssueChecks(
 			checks = checks[index : index+1]
 		}
 	}
+	placeAtACut := view.PlaceAtACut
+	if placeAtACut == nil {
+		placeAtACut = asof.ElementsOf("/checks")
+	}
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
@@ -214,7 +222,9 @@ func (s *Server) discoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
-			checkAtTheCut(ctx, check, index, ci)
+			if place := placeAtACut(index); place != "" {
+				checkAtTheCut(ctx, check, place, ci)
+			}
 		} else if view.Standing {
 			keepStandingResults(check)
 		}

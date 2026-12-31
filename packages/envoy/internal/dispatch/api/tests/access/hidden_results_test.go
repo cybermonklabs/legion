@@ -119,7 +119,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
 	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
-	list := "/api/v1/issues/" + results.parent + "/results"
+	list, checks := "/api/v1/issues/"+results.parent+"/results", "/api/v2/issues/"+results.parent+"/checks"
 	for _, read := range []struct {
 		path                 string
 		standingOnly, atPast bool
@@ -129,7 +129,9 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 		{path: list + "?" + past, atPast: true},
 		{path: list + "?results=standing&" + past, standingOnly: true, atPast: true},
 		{path: list + "?check=both&at=" + apitest.FormerA},
-		{path: "/api/v2/issues/" + results.parent + "/checks"},
+		{path: checks},
+		{path: checks + "?" + past, atPast: true},
+		{path: checks + "?results=standing&" + past, standingOnly: true, atPast: true},
 	} {
 		path := read.path
 		every, _ := results.checks(t, path, apitest.SightControl)

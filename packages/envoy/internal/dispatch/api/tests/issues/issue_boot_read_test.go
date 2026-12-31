@@ -11,13 +11,11 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -163,18 +161,32 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 
 	t.Run("read-only token carrying a cut", func(t *testing.T) {
 		caller := testserver.NewBrokerCaller(t)
-		cut := asof.CutAt(time.Now().Add(-time.Minute).UTC())
+		cut := apitest.DatabaseCut(t, rig.Database)
+		apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"title": "Renamed after the cut"}, "alice")
 		const cutToken = "boot-read-cut-token"
 		testserver.SayCutToken(t, rig, caller, cutToken, cut)
 		bootResp := rig.Serve(caller.Presenting(t, http.MethodGet, issueRowReadPath(child.Key), cutToken, nil))
 		fullResp := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/issues/"+child.Key, cutToken, nil))
-		bootCode := apitest.GateRefusalOf(bootResp).Code
-		fullCode := apitest.GateRefusalOf(fullResp).Code
-		if bootResp.Code != http.StatusForbidden || bootResp.Code != fullResp.Code ||
-			bootCode != contracts.DispatchAsOfTokenNotServed || bootCode != fullCode {
-			t.Errorf("cut token: boot=%d %s (%s), full=%d %s (%s); want matching 403 %s",
-				bootResp.Code, bootCode, bootResp.Body.String(),
-				fullResp.Code, fullCode, fullResp.Body.String(), contracts.DispatchAsOfTokenNotServed)
+		for name, resp := range map[string]*httptest.ResponseRecorder{"boot": bootResp, "full": fullResp} {
+			if resp.Code != http.StatusOK || resp.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+				t.Fatalf("cut token, the %s read: %d %s, want 200 as of %s", name, resp.Code, resp.Body.String(), cut)
+			}
+		}
+		if named := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues/"+child.Key, cut), nil, "alice"); !bytes.Equal(named.Body.Bytes(), fullResp.Body.Bytes()) {
+			t.Errorf("as_of answers %d %s, want what the token's cut answers, %s", named.Code, named.Body.String(), fullResp.Body.String())
+		}
+		boot := apitest.DecodeBody[map[string]json.RawMessage](t, bootResp)
+		full := apitest.DecodeBody[map[string]json.RawMessage](t, fullResp)
+		if string(full["title"]) != `"Boot read subject"` {
+			t.Errorf("cut token: the title is %s, want the one of the cut", full["title"])
+		}
+		if _, held := full["artifacts"]; !held {
+			t.Errorf("cut token: the full read holds no artifacts: %s", fullResp.Body.String())
+		}
+		delete(full, "artifacts")
+		if !maps.EqualFunc(boot, full, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+			t.Errorf("cut token: the boot read answers %s, want the full read's own fields, %s", bootResp.Body.String(), fullResp.Body.String())
 		}
 	})
 

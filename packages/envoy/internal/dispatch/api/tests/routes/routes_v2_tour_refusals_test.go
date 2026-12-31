@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
@@ -227,6 +228,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/issues/{key}/asks": {
+		{Name: "an artifact that is no id", Change: refusalQueryReplaced("artifact", "spec"), Code: apicode.InvalidQuery},
+		{Name: "the issue's open asks beside no artifact", Change: refusalQueryReplaced("include_issue_open", "true"), Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/issues/{key}/comment-threads": {
 		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
@@ -440,12 +445,7 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	first := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
-		if _, seen := first[step.Route()]; !seen {
-			first[step.Route()] = step
-		}
-	}
+	first := firstStepOfEachRoute(testserver.TourSteps())
 	inTourWalkGroups(t, func(t *testing.T, group int, steps []testserver.TourStep) {
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
@@ -484,10 +484,9 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 }
 
 func refusalGroup(refusals map[string][]testserver.TourRefusal, group, groups int) map[string][]testserver.TourRefusal {
-	routes := slices.Sorted(maps.Keys(refusals))
 	walk := map[string][]testserver.TourRefusal{}
-	for index := group; index < len(routes); index += groups {
-		walk[routes[index]] = refusals[routes[index]]
+	for _, route := range dealt(slices.Sorted(maps.Keys(refusals)), group, groups) {
+		walk[route] = refusals[route]
 	}
 	return walk
 }
@@ -778,9 +777,13 @@ func heldPlanSuggestionAccept(t *testing.T, tour *testserver.RouteTour, issue ap
 func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any) {
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
 		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
 	}, inserted)
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	storeInOneUpdate(t, tour.Database, plan.ID)
+	tour.Set(t, sidebyside.State{Evicted: plan.ID})
 	suggestion := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{
 		"body": "Add this step.", "anchor": map[string]string{"artifact": plan.Slug, "mark_id": mark},
 		"suggestion": map[string]string{"replace_with": inserted},
