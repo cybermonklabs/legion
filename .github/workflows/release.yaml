@@ -601,7 +601,8 @@ jobs:
           resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
           for f in pi_envoy:pi-envoy-v:packages/pi-envoy pi_legion:pi-legion-v:packages/pi-legion; do
             IFS=: read -r family prefix dir <<< "$f"
-            printf '%s=%s\n' "$family" "$("$resolve" --resolved "$family" "$prefix" "$dir")"
+            v=$("$resolve" --resolved "$family" "$prefix" "$dir") || exit 1
+            printf '%s=%s\n' "$family" "$v"
           done >> "$GITHUB_OUTPUT"
       - name: Read the worker image versions
         id: image
