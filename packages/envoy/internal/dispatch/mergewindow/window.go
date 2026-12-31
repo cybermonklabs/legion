@@ -1165,6 +1165,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		unread.add(reason, "", p.Number)
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
+	if p.Draft && slices.Contains(p.Unread, UnreadState) {
+		unread.add(fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number), p.UnreadCauses[UnreadState], p.Number)
+	}
 	subjectUnread := len(unread.names) > 0
 	runUnread := w.strictQueueUnread[i] && w.sharesHead(i)
 	if runUnread {
