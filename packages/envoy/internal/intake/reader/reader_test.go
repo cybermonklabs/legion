@@ -623,9 +623,12 @@ func TestReaderCountsAndLogsOneWarningForTheSameDelivery(t *testing.T) {
 	}
 	bad := testMessage("failing", "push", start)
 	warnings := make(chan delivery.Lane, 16)
+	failed := make(chan delivery.Message, 1)
 	logs := &logtest.Buffer{}
 	runReader(t, Config{
 		Clock: fake, Other: Lane{Queue: q, InHand: 1},
+		FailureLimit: 90 * time.Minute,
+		Failed:       &testQueue{put: func(_ context.Context, m delivery.Message) error { failed <- m; return nil }},
 		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
 		OnHourFailed: func(lane delivery.Lane) { warnings <- lane },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -642,7 +645,7 @@ func TestReaderCountsAndLogsOneWarningForTheSameDelivery(t *testing.T) {
 		checkSettlement(t, item, settlement{operation: "confirm"})
 	}
 	pass(0)
-	for step := 1; step <= 14; step++ {
+	for step := 1; step < 18; step++ {
 		fake.Advance(5 * time.Minute)
 		pass(step)
 		got := testwait.Receive(t, "failing delivery to be paused", enqueue(bad).settled)
@@ -652,8 +655,23 @@ func TestReaderCountsAndLogsOneWarningForTheSameDelivery(t *testing.T) {
 		if step < 12 && len(warnings) != 0 {
 			t.Fatalf("warning at %dm, before the delivery had failed for an hour", 5*step)
 		}
+		if step == 12 && (len(warnings) != 1 || <-warnings != delivery.LaneOther) {
+			t.Fatal("expected the other lane warning at one hour")
+		}
 	}
-	if len(warnings) != 1 || <-warnings != delivery.LaneOther || strings.Count(logs.String(), `"msg":"intake delivery failing for an hour"`) != 1 {
+	fake.Set(start.Add(90*time.Minute - time.Nanosecond))
+	pass(18)
+	if got := testwait.Receive(t, "failing delivery just before the limit", enqueue(bad).settled); got.operation != "give back" || len(failed) != 0 {
+		t.Fatalf("before the limit: settlement %+v, failed writes %d", got, len(failed))
+	}
+	fake.Set(start.Add(90 * time.Minute))
+	pass(19)
+	checkSettlement(t, enqueue(bad), settlement{operation: "confirm"})
+	written := testwait.Receive(t, "failed queue write", failed)
+	if written.Attributes[delivery.AttrID] != "failing" || written.Attributes[delivery.AttrFailure] != "retry_time_exceeded" {
+		t.Fatalf("failed-queue delivery: %v", written.Attributes)
+	}
+	if len(warnings) != 0 || strings.Count(logs.String(), `"msg":"intake delivery failing for an hour"`) != 1 {
 		t.Fatal("a persistent failure must warn and count only once for its lane")
 	}
 }

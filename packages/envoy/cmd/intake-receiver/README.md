@@ -29,6 +29,9 @@ Give the receiver's cloud identity permission to publish to those two resources.
 `check_run`, `check_suite`, `status`, `workflow_job`, and `workflow_run` go to the CI queue.
 All other GitHub events and Slack events go to the other queue.
 
+Set `ENVOY_INTAKE_FAILURE_LIMIT` on the listener to control its retry duration before it moves a delivery to the failed queue.
+See the [listener settings](../listener/README.md#cloud-webhook-intake) for the default and allowed values.
+
 ## Routes and storage
 
 The public port accepts HTTP/1.1 and cleartext HTTP/2 with prior knowledge.

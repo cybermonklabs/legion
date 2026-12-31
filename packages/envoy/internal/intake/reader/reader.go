@@ -41,6 +41,7 @@ type Config struct {
 	Other        Lane
 	Failed       queue.Queue
 	SetAside     []string
+	FailureLimit time.Duration // Zero or less uses DefaultFailureLimit.
 	Clock        clock.Clock
 	Logger       *slog.Logger
 	OnHourFailed func(delivery.Lane)
@@ -96,7 +97,7 @@ type pendingTake struct {
 
 func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) {
 	inHand := max(1, config.InHand)
-	retries := newRetryState(inHand)
+	retries := newRetryState(inHand, r.config.FailureLimit)
 	var handlers chan struct{}
 	if config.MaxHandlers > 0 && config.MaxHandlers < inHand {
 		handlers = make(chan struct{}, config.MaxHandlers)

@@ -233,6 +233,7 @@ Keep the listener's webhook secrets set for the providers it handles so it can s
 | Listener | `ENVOY_INTAKE_PUBSUB_REGION` | Google region for both work subscriptions, for example `us-west1`. |
 | Listener and resend command | `ENVOY_INTAKE_FAILED` | The failed queue's publish address for the listener and read address for the resend command. |
 | Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand. CI defaults to 8 and the other lane to 4. Pub/Sub CI decodes and handles at most 8 bodies at a time. |
+| Listener | `ENVOY_INTAKE_FAILURE_LIMIT` | Positive duration such as `90m`. Defaults to `12h` when unset. Empty, zero, negative and malformed values stop startup. |
 | Listener | `ENVOY_INTAKE_SET_ASIDE` | Delivery IDs separated by commas or whitespace. The listener moves those events into the failed queue without trying them. |
 
 On Google Cloud, use `pubsub://<project>/<topic>` for a publish address and `pubsub://<project>/<subscription>` for a read address.
@@ -253,6 +254,11 @@ Use `envoy-infra topology check --webhook-intake` to check the bucket configurat
 If a prerelease created the bucket without a byte limit, pause the webhook writers and inspect `KV_envoy_webhook_handled` in the account that owns it.
 Once retained bytes are below 25 GiB and the servers have room, update the existing stream's byte limit to `26843545600` in place. Keep its retention, history, replica count, and discard policy.
 Read the stream back and check that it kept its stored records before resuming the writers. `topology apply` refuses to lower an unlimited stream's byte limit.
+
+The failure limit counts retry time while other deliveries in the same lane succeed.
+The listener warns once after one hour of counted time if the delivery is still failing.
+A delivery that arrived more than three days ago uses the shorter of the configured limit and one hour.
+At the limit, the listener moves the delivery to the failed queue with reason `retry_time_exceeded`.
 
 Run `envoy-infra intake resend --limit 10` with the operator's queue settings to send up to ten failed deliveries again.
 The command prints IDs and reasons, and warns before sending a delivery older than 72 hours because an agent may receive it again.

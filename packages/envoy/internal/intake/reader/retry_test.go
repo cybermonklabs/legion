@@ -7,7 +7,7 @@ import (
 )
 
 func TestPauseStartsAtTenSecondsAndCapsAtTenMinutes(t *testing.T) {
-	state := newRetryState(4)
+	state := newRetryState(4, 0)
 	now := time.Unix(10_000, 0)
 	for i, want := range []time.Duration{10, 20, 40, 80, 160, 320, 600, 600} {
 		got := state.answered("event", http.StatusServiceUnavailable, now, now)
@@ -19,7 +19,7 @@ func TestPauseStartsAtTenSecondsAndCapsAtTenMinutes(t *testing.T) {
 }
 
 func TestFailureClockExcludesAnOutageAndOtherLanePasses(t *testing.T) {
-	ci, other := newRetryState(4), newRetryState(4)
+	ci, other := newRetryState(4, 0), newRetryState(4, 0)
 	start := time.Unix(100_000, 0)
 	ci.answered("stalled", http.StatusServiceUnavailable, start, start)
 	ci.answered("healthy-before-outage", http.StatusOK, start, start)
@@ -45,7 +45,7 @@ func TestFailedDeliveryThresholdsAndSingleWarning(t *testing.T) {
 		{"delivery older than three days", 96 * time.Hour, time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := newRetryState(4)
+			state := newRetryState(4, 0)
 			start := time.Unix(1_000_000, 0)
 			received := start.Add(-tc.age)
 			state.answered("healthy", 204, start.Add(-time.Minute), start)
@@ -63,7 +63,7 @@ func TestFailedDeliveryThresholdsAndSingleWarning(t *testing.T) {
 }
 
 func TestRestartAndResendGetNewTimeToPass(t *testing.T) {
-	state := newRetryState(2)
+	state := newRetryState(2, 0)
 	start := time.Unix(1_000_000, 0)
 	received := start.Add(-4 * 24 * time.Hour)
 	state.answered("retry", 503, start, received)
@@ -76,7 +76,7 @@ func TestRestartAndResendGetNewTimeToPass(t *testing.T) {
 		t.Fatalf("old delivery never reached the lowered threshold: %+v", got)
 	}
 	state.forget("retry")
-	for _, instance := range []*retryState{state, newRetryState(2)} {
+	for _, instance := range []*retryState{state, newRetryState(2, 0)} {
 		if got := instance.answered("retry", 503, start.Add(6*time.Hour), received); got.expired || got.warn || got.pause != 10*time.Second {
 			t.Fatalf("first failure on resend or restart: %+v, want a new 10s pause", got)
 		}
@@ -84,7 +84,7 @@ func TestRestartAndResendGetNewTimeToPass(t *testing.T) {
 }
 
 func TestTakeLimitFallsForBusyMajorityAndRecoversOnPass(t *testing.T) {
-	state := newRetryState(4)
+	state := newRetryState(4, 0)
 	now := time.Unix(20_000, 0)
 	for i, status := range []int{503, 200, 503, 503} {
 		state.answered(string(rune('a'+i)), status, now, now)
@@ -105,7 +105,7 @@ func TestTakeLimitFallsForBusyMajorityAndRecoversOnPass(t *testing.T) {
 func TestFailureIsSetAsideAfterThreeDaysWithSixHourlyRestarts(t *testing.T) {
 	received := time.Unix(1_000_000, 0)
 	for uptime := time.Duration(0); uptime <= 72*time.Hour; uptime += 6 * time.Hour {
-		state := newRetryState(4)
+		state := newRetryState(4, 0)
 		next := received.Add(uptime)
 		state.answered("healthy", 204, next, next)
 		state.answered("retry", 503, next, received)
@@ -122,4 +122,22 @@ func TestFailureIsSetAsideAfterThreeDaysWithSixHourlyRestarts(t *testing.T) {
 		}
 	}
 	t.Fatal("six-hour restarts prevented set-aside for a delivery that kept failing while others passed")
+}
+
+func TestOldDeliveryHonorsAShorterFailureLimit(t *testing.T) {
+	state := newRetryState(4, 30*time.Minute)
+	start := time.Unix(1_000_000, 0)
+	received := start.Add(-4 * 24 * time.Hour)
+	state.answered("healthy", 204, start, start)
+	state.answered("bad", 503, start, received)
+	before := start.Add(30*time.Minute - time.Nanosecond)
+	state.answered("healthy", 204, before, before)
+	if got := state.answered("bad", 503, before, received); got.expired {
+		t.Fatal("old delivery expired before the 30-minute limit")
+	}
+	at := start.Add(30 * time.Minute)
+	state.answered("healthy", 204, at, at)
+	if got := state.answered("bad", 503, at, received); !got.expired {
+		t.Fatal("old delivery did not expire at the 30-minute limit")
+	}
 }

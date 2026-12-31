@@ -831,7 +831,7 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	intakeCfg, err := readIntakeSettings(os.Getenv)
+	intakeCfg, err := readIntakeSettings(os.LookupEnv)
 	if err != nil {
 		fatalListener(err)
 	}

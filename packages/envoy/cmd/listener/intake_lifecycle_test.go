@@ -140,7 +140,8 @@ func TestListenerBoundsPubSubCIProcessingWhileConfirmationsWait(t *testing.T) {
 	t.Setenv(intakeReadOther, otherAddress)
 	t.Setenv(intakeFailed, failedAddress)
 	t.Setenv(intakeInHandCI, strconv.Itoa(deliveries))
-	settings, err := readIntakeSettings(os.Getenv)
+	t.Setenv(intakeFailureLimit, "90m")
+	settings, err := readIntakeSettings(os.LookupEnv)
 	if err != nil {
 		t.Fatal(err)
 	}

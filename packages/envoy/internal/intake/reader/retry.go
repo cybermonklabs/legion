@@ -9,11 +9,13 @@ import (
 const (
 	firstPause   = 10 * time.Second
 	maxPause     = 10 * time.Minute
-	failureLimit = 12 * time.Hour
 	warningAge   = time.Hour
 	oldDelivery  = 3 * 24 * time.Hour
 	maxRetention = 31 * 24 * time.Hour
 )
+
+// DefaultFailureLimit is the retry time allowed while other deliveries in the lane succeed.
+const DefaultFailureLimit = 12 * time.Hour
 
 type retryDecision struct {
 	pause   time.Duration
@@ -41,6 +43,7 @@ type failure struct {
 type retryState struct {
 	mu          sync.Mutex
 	capacity    int
+	failAfter   time.Duration
 	answers     []bool
 	nextAnswer  int
 	answerCount int
@@ -53,8 +56,11 @@ type retryState struct {
 	nextPrune   time.Time
 }
 
-func newRetryState(inHand int) *retryState {
-	return &retryState{capacity: inHand, answers: make([]bool, min(inHand, 32)), failures: make(map[string]*failure)}
+func newRetryState(inHand int, failAfter time.Duration) *retryState {
+	if failAfter <= 0 {
+		failAfter = DefaultFailureLimit
+	}
+	return &retryState{capacity: inHand, failAfter: failAfter, answers: make([]bool, min(inHand, 32)), failures: make(map[string]*failure)}
 }
 
 func (s *retryState) limit() int {
@@ -129,9 +135,9 @@ func (s *retryState) answered(id string, status int, now, received time.Time) re
 		}
 		elapsed -= before.Sub(f.interval.start)
 	}
-	limit := failureLimit
+	limit := s.failAfter
 	if now.Sub(received) > oldDelivery {
-		limit = warningAge
+		limit = min(limit, warningAge)
 	}
 	warn := elapsed >= warningAge && !f.warned
 	f.warned = f.warned || warn
