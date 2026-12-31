@@ -210,6 +210,31 @@ test("a line of file leads with the new issue, which files it", async () => {
   }
 });
 
+test("words that find nothing lead with Ask, so Enter takes them to the conversation", async () => {
+  const bar = openBar({ asks: true, hits: [] });
+  bar.lineAnswer.current = answers("search");
+  try {
+    await typeWords(bar, "draft a polite reply to the vendor");
+    await flush();
+    expect(leadId()).toBe("search-option-ask");
+    expect(box().getAttribute("aria-activedescendant")).toBe("search-option-ask");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words that find hits keep the first hit for Enter when the server names search", async () => {
+  const bar = openBar({ asks: true, hits: [hull] });
+  bar.lineAnswer.current = answers("search");
+  try {
+    await typeWords(bar, "hull plating survey");
+    await flush();
+    expect(box().getAttribute("aria-activedescendant")).not.toBe("search-option-ask");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("an arrow key keeps the row the person picked against the server's answer", async () => {
   const bar = openBar({ asks: true, hits: [hull] });
   const gate = held("ask");

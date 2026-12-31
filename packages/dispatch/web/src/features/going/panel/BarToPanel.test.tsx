@@ -73,6 +73,21 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
   }
 });
 
+test("words that find nothing and ask for no change go to the panel on Enter", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "draft a polite reply to the vendor");
+    expect(bar()).toBeNull();
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain(
+      "draft a polite reply to the vendor"
+    );
+    const asked = runsStarted(shell).map((one) => (one as { line: string; words: string }).line);
+    expect(asked).toEqual(["ask"]);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Enter on a change still plans in the bar, not in the panel", async () => {
   const shell = openShell();
   try {

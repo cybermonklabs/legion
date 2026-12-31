@@ -242,6 +242,53 @@ test("New leaves the conversation and asks for the next question", async () => {
   }
 });
 
+test("a new conversation takes a first question typed in the panel's box", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    expect(panel().textContent).not.toContain("Asking…");
+    await shell.user.click(panelBox());
+    await shell.user.paste("what waits on DEMO-3");
+    expect(panelBox().value).toBe("what waits on DEMO-3");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    const asked = runsStarted(shell).at(-1) as {
+      context: { issue: string };
+      level: string;
+      line: string;
+      words: string;
+    };
+    expect(runsStarted(shell).length).toBe(2);
+    expect([asked.context.issue, asked.level, asked.line, asked.words]).toEqual([
+      "DEMO-1",
+      "standard",
+      "do",
+      "what waits on DEMO-3",
+    ]);
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("what waits on DEMO-3");
+    expect(panelBox().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Shift+Enter in a new conversation's box makes a new line and sends nothing", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await shell.user.click(panelBox());
+    await shell.user.keyboard("first line{Shift>}{Enter}{/Shift}second line");
+    await flush();
+    expect(panelBox().value).toBe("first line\nsecond line");
+    expect(runsStarted(shell).length).toBe(1);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("the panel's head links to History", async () => {
   const shell = openShell();
   try {

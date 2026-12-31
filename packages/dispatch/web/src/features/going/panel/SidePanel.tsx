@@ -31,6 +31,7 @@ import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
 import { errorWords } from "../plan-card/useRun";
 import {
+  askInPanel,
   closePanel,
   dockPanel,
   newConversation,
@@ -49,6 +50,10 @@ const PAGE_ID = "main-content";
 const HISTORY_PATH = "/command-bar";
 
 const ASK_PLACEHOLDER = "Ask a follow-up…";
+
+const FIRST_PLACEHOLDER = "Ask a question, or say what to change…";
+
+const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const START_FAILED = "Dispatch could not start the question.";
 
@@ -94,6 +99,7 @@ function PanelBody({
   const taken = useRef<string | undefined>(undefined);
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const [retry, setRetry] = useState<(() => void) | undefined>(undefined);
+  const [firstDraft, setFirstDraft] = useState("");
   const follow = useFollowInPlace();
   const runView = useRunView();
   useEffect(() => {
@@ -165,9 +171,22 @@ function PanelBody({
 
   const wide = state.width === "wide";
   const title = headOf(taking, changeBar.head?.title);
+  const box = changeBar.box;
+  const starts = box === undefined && (taking === undefined || failed !== undefined);
+  const askFirst = () => {
+    const words = firstDraft.trim();
+    if (words === "") return;
+    setFirstDraft("");
+    askInPanel({ level: changeBar.controls?.level, line: "do", place: scope.place, words });
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) return;
     if (changeBar.onKeyDown(event)) return;
+    if (starts && event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) askFirst();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       document.getElementById(PAGE_ID)?.focus();
@@ -210,7 +229,7 @@ function PanelBody({
       <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-5xl" : ""}`}>
         {changeBar.view === undefined || runView === undefined ? (
           <p className={`flex-1 p-3 text-sm ${textMutedOnSurface}`} role="status">
-            {failed === undefined ? "Asking…" : failed}
+            {failed ?? (taking === undefined ? FIRST_WORDS : "Asking…")}
           </p>
         ) : (
           <runView.RunView {...changeBar.view} />
@@ -241,13 +260,17 @@ function PanelBody({
             <textarea
               aria-label="Ask the command bar"
               className={`max-h-[calc(8lh+8px)] min-h-[30px] min-w-0 flex-1 resize-none overflow-y-auto px-2 py-1 text-sm leading-prose outline-none field-sizing-content ${bgTransparent} ${textPrimaryOnSurface}`}
-              onChange={(event) => changeBar.box?.onChange(event.target.value)}
+              onChange={(event) =>
+                box === undefined
+                  ? setFirstDraft(event.target.value)
+                  : box.onChange(event.target.value)
+              }
               onKeyDown={onKeyDown}
-              placeholder={changeBar.box?.placeholder ?? ASK_PLACEHOLDER}
+              placeholder={box?.placeholder ?? (starts ? FIRST_PLACEHOLDER : ASK_PLACEHOLDER)}
               ref={inputRef}
               rows={1}
               spellCheck={false}
-              value={changeBar.box?.value ?? ""}
+              value={box?.value ?? firstDraft}
             />
             {changeBar.stop === undefined ? null : (
               <span className="flex min-h-[30px] shrink-0 items-center self-start">
