@@ -89,6 +89,11 @@ _LIVE_PARTS = {
         "TestAStopLeavesBehindASignInThatNoServerAnswers",
         "TestTheHealthPagesDoNotWaitForServersThatHang",
     ],
+    "needs_heartbeats": [
+        "TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds",
+        "TestNoRecordIsWrittenWhileNoHeartbeatMayBePublished",
+        "TestTheReplicaThatHearsSessionsKeepsTheRecordWhileTheOtherHoldsBack",
+    ],
     "renewals": [
         "TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue",
         "TestARenewalWithASlowStoreIsNoBreak",
