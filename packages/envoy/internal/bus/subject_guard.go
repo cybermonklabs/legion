@@ -66,7 +66,7 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		return nil
 	}
 	counter := registry.NewCounter("envoy_unreadable_subject_total",
-		"Reads of a value that the stream's leader lists and does not return, or that the reader cannot decode, by stream and writer")
+		"Reads of a value that the stream's leader lists and does not return, by stream and writer")
 	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
 		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
 		counter.Samples)
@@ -99,11 +99,6 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 
 func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
-}
-
-// CountUnreadable counts one value of stream that writer read and could not use.
-func (api JetStreamAPI) CountUnreadable(stream, writer string) {
-	api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 }
 
 func unreadableLabels(stream, writer string) [][2]string {
@@ -180,7 +175,7 @@ func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	stored, err = reads.once(ctx)
 	if LeaderReturnedNoMessage(err) {
-		api.CountUnreadable(stream, writer)
+		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return stored, err
