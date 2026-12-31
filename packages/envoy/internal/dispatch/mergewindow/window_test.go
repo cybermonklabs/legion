@@ -2405,6 +2405,30 @@ func TestTheTitleQuotesThePathOfTheOwnersAReadinessCannotCheck(t *testing.T) {
 	}
 }
 
+// A fork at the commit of a stack's bottom layer does not hide that layer from the replay. #1 is
+// the bottom layer, ready, and the bot takes it; #2, the layer above it at rank 5, has its checks
+// not read at its head; #3 at rank 20 is ready, the bot takes it, and its change conflicts with
+// #1's; #4 at rank 10 is a fork at #1's commit, not in the queue, with its reviews not read. If
+// #2's checks pass, #1 lands with #2's rank and holds #3, so #3 is Not judged on #2's checks, not
+// Free. Control: keeping one replay question for each conflict key drops #1's question, which
+// shares #4's commit, and #3 is Free.
+func TestAForkAtAStackBottomsCommitKeepsTheBottomInTheReplay(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(1, issueAt("ACME", 40), layerOf(7, "main")),
+		pull(2, issueAt("ACME", 5), layerOf(7, "b1"), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
+		pull(3, issueAt("ACME", 20)),
+		pull(4, issueAt("ACME", 10), atHead("h1"), func(p *mergewindow.PullRequest) {
+			p.CrossRepository, p.Unread = true, []string{mergewindow.UnreadReviews}
+		}),
+	)
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 3: {Take: true}}}
+	_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h3", "h1"})).Heads, 3)
+	if v.Kind != mergewindow.NotJudged || !slices.ContainsFunc(v.Unread, func(f string) bool { return strings.HasPrefix(f, "the checks of #2") }) {
+		t.Fatalf("#3 = kind %d on %q, want Not judged on the checks of #2", v.Kind, v.Unread)
+	}
+}
+
 // A holder that a fact it read already keeps from ready holds nothing, whatever the fact it did not
 // read turns out to say, so a lower pull request whose change conflicts with it is judged as though
 // it were not there, and the window asks nothing of their changes; the holder's own verdict still
