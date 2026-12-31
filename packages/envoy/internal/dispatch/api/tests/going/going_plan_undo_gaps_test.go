@@ -5,6 +5,7 @@ package going_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -319,5 +320,42 @@ func requireOwnUndoField(t *testing.T, line goingplan.UndoLine, field string, ok
 	if len(line.Fields) == 0 || line.Fields[0].Field != field || line.Fields[0].OK != ok || line.Fields[0].Message != message ||
 		!goingplan.BesideReceipt(line.Fields, 1) {
 		t.Fatalf("change %d undid %+v, want %s ok=%t %q and only named leftovers after it", line.Row+1, line.Fields, field, ok, message)
+	}
+}
+
+func TestAnUndoWhoseReadIsRefusedSaysItCouldNotCheckTheChangeAndTakesItBackWhenAskedAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		code apicode.Code
+	}{{"not_found", apicode.GoingRunNotFound}, {"conflict", apicode.ParentStatusConflict}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			path := w.CarryOutAll(t, "comment on the ferry", walkCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "The ferry is late."}))
+			landings, err := goingplan.Landings(t.Context(), w.Db.Pool, apitest.RunIDOf(path))
+			if err != nil || len(landings) != 1 || landings[0].Effect == nil || landings[0].Effect.Read == "" {
+				t.Fatalf("the run kept %+v (%v), want the landing of the comment with the read its Undo checks", landings, err)
+			}
+			read := landings[0].Effect.Read
+			w.RefuseTheNextReadOf(read, func(out http.ResponseWriter, r *http.Request) {
+				core.WriteErrorForTest(out, r, tc.code, "the read was refused")
+			})
+			line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
+			if len(line.Fields) == 0 || slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool {
+				return field.OK || field.Message != "not undone; Dispatch could not read it to check it, so Undo can try it again"
+			}) {
+				t.Fatalf("the Undo whose read of %s was refused answers %+v, want each field of the change not undone, because it could not be checked", read, line.Fields)
+			}
+			var standing bool
+			if err := w.Db.Pool.QueryRow(t.Context(), `select deleted_at is null from comments where id = $1::uuid`, landings[0].Effect.Item).Scan(&standing); err != nil || !standing {
+				t.Fatalf("after the unchecked Undo the comment %s stands %t (%v), want it there as the change made it", landings[0].Effect.Item, standing, err)
+			}
+			again := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
+			if len(again.Fields) == 0 || !again.Fields[0].OK {
+				t.Errorf("Undo asked again answers %+v, want the comment taken back", again.Fields)
+			}
+		})
 	}
 }

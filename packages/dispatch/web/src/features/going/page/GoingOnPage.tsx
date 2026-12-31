@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
@@ -9,7 +17,14 @@ import { panelRun, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
-import { forgetRun, keptChoices, keptRuns, subscribeKeptRuns } from "../plan-card/run-store";
+import {
+  endSeen,
+  forgetRun,
+  keptChoices,
+  keptRuns,
+  seeEnd,
+  subscribeKeptRuns,
+} from "../plan-card/run-store";
 import { useRun, useRunRead } from "../plan-card/useRun";
 import { chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
@@ -34,11 +49,15 @@ function titleOf(run: ChangeRun | undefined, typed: string): string {
 
 export function GoingOnPage({
   barOpen,
+  corner,
   onOpen,
 }: {
   readonly barOpen: boolean;
+  readonly corner?: RefObject<HTMLElement | null>;
   readonly onOpen: () => void;
 }): ReactNode {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setHost(corner?.current ?? null), [corner]);
   const login = useQuery(whoAmIQuery()).data?.login;
   const kept = useSyncExternalStore(subscribeKeptRuns, keptRuns);
   const mine = login === undefined ? undefined : kept.find((run) => run.login === login);
@@ -53,6 +72,11 @@ export function GoingOnPage({
   const run = live.run ?? read.run;
   const plan = run?.plan ?? undefined;
   useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
+  const seen = useSyncExternalStore(subscribeKeptRuns, () => endSeen(id));
+  const ended = run !== undefined && runEnded(run.state);
+  useEffect(() => {
+    if (hidden && ended && id !== undefined) seeEnd(id);
+  }, [ended, hidden, id]);
   const ticks = ticksOf(id, plan);
   useEffect(() => {
     setPagePlan(id === undefined || plan === undefined ? undefined : { plan, runId: id, ticks });
@@ -96,10 +120,10 @@ export function GoingOnPage({
       />
     );
   }
-  const kind = chipKind(run);
+  const kind = seen ? undefined : chipKind(run);
   const word = chipWord(run);
   if (kind === undefined || word === undefined) return null;
-  return (
+  const shown = (
     <RunChip
       kind={kind}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
@@ -111,4 +135,5 @@ export function GoingOnPage({
       word={word}
     />
   );
+  return host === null ? shown : createPortal(shown, host);
 }

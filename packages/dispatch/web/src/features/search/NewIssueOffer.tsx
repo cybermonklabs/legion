@@ -96,6 +96,7 @@ export function useNewIssueOffer({
     issue === "" || undone || listed.includes(issue)
       ? undefined
       : {
+          doing: "to open",
           id: NEW_ISSUE_OPTION_ID,
           kind: "offer",
           label: `Open ${issue}`,

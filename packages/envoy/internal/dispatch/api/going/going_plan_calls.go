@@ -25,6 +25,23 @@ func goingCallEffect(effect *goingplan.Effect) bool {
 	return effect != nil && (effect.Kind == "call" || effect.Kind == "made")
 }
 
+func goingCallFieldsSaying(effect *goingplan.Effect, words string) []goingplan.UndoField {
+	fields := make([]goingplan.UndoField, 0, max(len(effect.Fields), 1))
+	for _, field := range effect.Fields {
+		fields = append(fields, goingplan.UndoField{Field: field, Message: words})
+	}
+	if len(fields) == 0 {
+		fields = append(fields, goingplan.UndoField{Message: words})
+	}
+	return fields
+}
+
+func goingUnchecked(line goingplan.UndoLine) bool {
+	return len(line.Fields) != 0 && !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool {
+		return field.OK || field.Message != core.GoingUncheckedWords
+	})
+}
+
 func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	effect := l.Effect
@@ -32,12 +49,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return *l.Reversal, true, nil
 	}
 	if effect.Undo == nil {
-		for _, field := range effect.Fields {
-			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: goingSentNotUndoneWords})
-		}
-		if len(line.Fields) == 0 {
-			line.Fields = append(line.Fields, goingplan.UndoField{Message: goingSentNotUndoneWords})
-		}
+		line.Fields = goingCallFieldsSaying(effect, goingSentNotUndoneWords)
 		return line, true, s.keepCallReversal(ctx, id, model.CanonicalLogin(person.ID), signIn, l, line)
 	}
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
@@ -47,8 +59,9 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	read, err := goingplan.ReadUndo(ctx, reader.Lookups, effect)
 	var hidden goingplan.Refusal
 	switch {
-	case errors.As(err, &hidden):
-		return line, false, nil
+	case errors.As(err, &hidden) || errors.Is(err, goingplan.ErrUnread):
+		line.Fields = goingCallFieldsSaying(effect, core.GoingUncheckedWords)
+		return line, true, nil
 	case err != nil:
 		return line, false, err
 	}
@@ -126,8 +139,9 @@ func (s *Server) refusedGoingCall(ctx context.Context, id, login string, signIn 
 	read, err := goingplan.ReadUndo(ctx, reader.Lookups, l.Effect)
 	var hidden goingplan.Refusal
 	switch {
-	case errors.As(err, &hidden):
-		return line, false, nil
+	case errors.As(err, &hidden) || errors.Is(err, goingplan.ErrUnread):
+		line.Fields = append(line.Fields, goingCallFieldsSaying(l.Effect, core.GoingUncheckedWords)...)
+		return line, true, nil
 	case err != nil:
 		return line, false, err
 	case !read.Stands:

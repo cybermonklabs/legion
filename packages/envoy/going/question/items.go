@@ -191,23 +191,21 @@ func optional(value *string, otherwise string) string {
 }
 
 func (i issueRead) line() string {
-	return fmt.Sprintf("%s · %s · %s · assignee %s · %s", i.Key, statusWords(i.Status), priorityText(i),
-		optional(i.Assignee, "none"), i.Title)
+	return fmt.Sprintf("%s · %s, with %s · %s · %s", i.Key, statusWords(i.Status), optional(i.Assignee, "nobody"),
+		priorityText(i), i.Title)
 }
 
-func (i issueRead) whole(now time.Time) string {
+func (i issueRead) whole(now time.Time, route string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "issue %s: %s\n", i.Key, i.Title)
-	fmt.Fprintf(&b, "status %s; %s; assignee %s; labels %s; parent %s\n", statusWords(i.Status), priorityText(i),
-		optional(i.Assignee, "none"), joinedOr(i.Labels, "none"), optional(i.Parent, "none"))
+	fmt.Fprintf(&b, "status %s, with %s; %s; labels %s; parent %s\n", statusWords(i.Status), optional(i.Assignee, "nobody"),
+		priorityText(i), joinedOr(i.Labels, "none"), optional(i.Parent, "none"))
 	if i.Claim != nil {
 		fmt.Fprintf(&b, "claim held by %s since %s\n", i.Claim.Actor.named(), when(i.Claim.At, now))
 	} else {
 		b.WriteString("claim: nobody holds it\n")
 	}
-	if i.Route != nil && *i.Route != "" {
-		fmt.Fprintf(&b, "route: events go to %s\n", strings.TrimPrefix(*i.Route, "session:"))
-	}
+	fmt.Fprintf(&b, "route: %s\n", route)
 	if len(i.BlockedBy) > 0 {
 		fmt.Fprintf(&b, "blocked by %s\n", strings.Join(i.BlockedBy, ", "))
 	}
