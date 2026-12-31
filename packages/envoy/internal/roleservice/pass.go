@@ -70,7 +70,7 @@ func (e *Engine) passGroups(ctx context.Context) error {
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
-	if apart > ClockLimit {
+	if apart > clockLimit {
 		return errClock
 	}
 	return nil

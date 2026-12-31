@@ -137,19 +137,16 @@ func startCallout(t *testing.T, token string, entries ...string) *testnatscallou
 }
 
 // The auth service gives the end of a login by the hub's time, so its own clock does not matter.
-func TestTwoClocksThatDifferALittleKeepTheServiceReady(t *testing.T) {
+func TestAClockOfTheAuthServiceThatRunsAheadKeepsTheServiceReady(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		ahead time.Duration
-		says  string
-	}{{10 * time.Second, ""}, {13 * time.Second, ""}} {
-		t.Run("the auth service is "+row.ahead.String()+" ahead", func(t *testing.T) {
+	for _, ahead := range []time.Duration{0, time.Minute} {
+		t.Run(ahead.String()+" ahead", func(t *testing.T) {
 			t.Parallel()
 			issued := time.Now()
 			hub := testnatscallout.Start(t, "role-service/-/*=system:serviceaccount:example-ns:service", func(context.Context, string) (string, bool, time.Time, time.Time, error) {
 				return "system:serviceaccount:example-ns:service", false, issued, issued.Add(time.Hour), nil
 			}, func(_ testing.TB, deps *natscallout.Deps) {
-				deps.Now = func() time.Time { return time.Now().Add(row.ahead) }
+				deps.Now = func() time.Time { return time.Now().Add(ahead) }
 			})
 			shifts := inMemory(hub.URL(), roleservice.SideService)
 			dial := func() (*nats.Conn, error) {
@@ -161,8 +158,8 @@ func TestTwoClocksThatDifferALittleKeepTheServiceReady(t *testing.T) {
 				code, body := health(t, base, "/readyz")
 				return body.Error, code == http.StatusOK || strings.Contains(body.Error, "the hub ends the connection")
 			})
-			if !strings.Contains(said, row.says) || row.says == "" && said != "" {
-				t.Errorf("the service says %q, want %q", said, row.says)
+			if said != "" {
+				t.Errorf("the service says %q, want that it is ready", said)
 			}
 		})
 	}
