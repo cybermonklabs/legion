@@ -419,7 +419,7 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	prepared, sends, steps := preparedFirstCommitWrites(), callerWriteSends(), callerTourWrites()
+	prepared, sends, steps := preparedFirstCommitWrites(), callerWriteSends(), callerTourWrites(testserver.TourSteps())
 	mounted := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
