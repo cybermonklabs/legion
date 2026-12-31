@@ -30,6 +30,8 @@ func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return 
 
 var AgentListenerRecordReadForTest = (*AgentListener).recordRead
 
+var ServeGoingWriteForTest = (*Server).serveGoingWrite
+
 var AgentListenerCallForTest = (*AgentListener).call
 
 var AgentListenerFramesForTest = (*AgentListener).frames

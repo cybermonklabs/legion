@@ -284,7 +284,7 @@ func TestAChangeThatAChosenWriteMakesIsNotChosenTwiceAndTheNextIsStillRead(t *te
 	}{
 		"a second change of the same issue and a third write": {[]string{changeIssue, resolveAsk, noRoute}, []string{changeIssue, resolveAsk}, 4},
 		"a second change of the same issue alone":             {[]string{changeIssue, noRoute}, []string{changeIssue}, 3},
-		"no second change":                                    {[]string{noRoute}, []string{changeIssue}, 2},
+		"no second change": {[]string{noRoute}, []string{changeIssue}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

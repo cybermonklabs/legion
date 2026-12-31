@@ -197,8 +197,8 @@ function footWords(answer: GoingAnswer): string | undefined {
 }
 
 const GENERAL_KNOWLEDGE = [
-  "The full answer answers this from general knowledge.",
-  "The full answer answers the rest from general knowledge.",
+  "Press Enter for an answer from general knowledge.",
+  "Press Enter for the rest, from general knowledge.",
 ];
 
 const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/gu;

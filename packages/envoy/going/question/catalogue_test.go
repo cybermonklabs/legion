@@ -290,3 +290,39 @@ func TestACatalogueReadThatTheAnswerMadeAlreadyIsNeverMadeAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestACatalogueListWithoutATotalIsReadThroughItsLastPage(t *testing.T) {
+	rows := []string{memberRow("m-1"), memberRow("m-2"), memberRow("m-3"), memberRow("m-4"), memberRow("m-5")}
+	for _, c := range []struct {
+		name   string
+		hidden []string
+	}{
+		{name: "an asker who may not see some private project", hidden: []string{"m-3"}},
+		{name: "control: an asker who sees every project"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run, reads := membersRun(t, rows)
+			if c.hidden != nil {
+				run.lists[len(run.lists)-1] = servedOpen(run.lists[len(run.lists)-1], c.hidden...)
+			}
+			if _, err := Answer(t.Context(), run, Request{Words: "who are the members of FERRY", Now: time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), Reads: reads, Level: "deep"}); err != nil {
+				t.Fatal(err)
+			}
+			facts := factsOf(run)
+			for _, member := range []string{"m-1", "m-2", "m-3", "m-4", "m-5"} {
+				if strings.Contains(facts, member) == slices.Contains(c.hidden, member) {
+					t.Errorf("the answer holds the member %s %t, want %t:\n%.2000s", member, strings.Contains(facts, member), !slices.Contains(c.hidden, member), facts)
+				}
+			}
+			var made []string
+			for _, step := range slices.Sorted(maps.Keys(run.steps)) {
+				if path := run.steps[step]; strings.HasPrefix(path, "/api/v2/projects/FERRY/members") {
+					made = append(made, path)
+				}
+			}
+			if want := []string{"/api/v2/projects/FERRY/members?limit=3", "/api/v2/projects/FERRY/members?limit=3&offset=2"}; !slices.Equal(made, want) {
+				t.Errorf("the reads are %v, want %v", made, want)
+			}
+		})
+	}
+}

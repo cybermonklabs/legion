@@ -55,7 +55,7 @@ test("the chip opens its run", async () => {
         opened += 1;
       }}
       title="split DEMO-1"
-      word="Needs approval"
+      word="Needs you"
     />
   );
   await userEvent.setup().click(screen.getByTestId("going-chip-open"));

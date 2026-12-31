@@ -318,8 +318,8 @@ func (a *answer) claims(text string) []claim {
 		}
 		says := markdownLink.ReplaceAllString(written, "$2")
 		numbers := map[int64]bool{}
-		for number, unit := range going.AnswerUnits(says) {
-			if !years[number] && !heldWithUnit(number, unit, says, read) {
+		for number, phrase := range going.AnswerPhrases(says) {
+			if !years[number] && !heldWithUnit(number, phrase, says, read) {
 				numbers[number] = true
 			}
 		}
@@ -364,19 +364,24 @@ func (a *answer) itemSources(text string) (first, rest []source) {
 	return first, rest
 }
 
-// heldWithUnit says whether a sentence of what was read gives number with the same unit as says
-// and shares another word of its subject: code then knows what the number is for, and no model is
-// asked about it.
-func heldWithUnit(number int64, unit string, says string, read []source) bool {
-	unit, words := singular(unit), contentWords(says)
+// heldWithUnit says whether a sentence of what was read gives number for the same thing as says:
+// each word of what the one sentence says the number counts, its noun and each word that
+// qualifies it, is a word of the other sentence, a number that counts nothing named is held only
+// by another such, and the two share another word of their subject.
+// Code then knows what the number is for, and no model is asked about it; a number of another
+// noun, or of the same noun qualified otherwise, such as 3 open issues and 3 closed issues, is the
+// model's to judge.
+func heldWithUnit(number int64, phrase []string, says string, read []source) bool {
+	words, saysWords := contentWords(says), phraseWordsOf(says)
 	for _, from := range read {
 		for _, sentence := range from.sentences {
-			for held, heldUnit := range going.AnswerUnits(sentence) {
-				if held != number || singular(heldUnit) != unit {
+			for held, heldPhrase := range going.AnswerPhrases(sentence) {
+				if held != number || (len(phrase) == 0) != (len(heldPhrase) == 0) || !phraseIn(phrase, phraseWordsOf(sentence)) || !phraseIn(heldPhrase, saysWords) {
 					continue
 				}
+				counted := phraseWordsOf(strings.Join(heldPhrase, " "))
 				for word := range contentWords(sentence) {
-					if words[word] && word != unit && !unicode.IsDigit([]rune(word)[0]) {
+					if words[word] && !counted[word] && !unicode.IsDigit([]rune(word)[0]) {
 						return true
 					}
 				}
@@ -384,6 +389,26 @@ func heldWithUnit(number int64, unit string, says string, read []source) bool {
 		}
 	}
 	return false
+}
+
+func phraseWordsOf(text string) map[string]bool {
+	words := map[string]bool{}
+	if strings.Contains(text, "%") {
+		words["%"] = true
+	}
+	for _, word := range titleWord.FindAllString(strings.ToLower(text), -1) {
+		words[singular(word)] = true
+	}
+	return words
+}
+
+func phraseIn(phrase []string, words map[string]bool) bool {
+	for word := range phraseWordsOf(strings.Join(phrase, " ")) {
+		if !words[word] {
+			return false
+		}
+	}
+	return true
 }
 
 func citedSource(cited citation) source {

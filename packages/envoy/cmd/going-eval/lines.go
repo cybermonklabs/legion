@@ -135,36 +135,40 @@ func (r lineRun) all(ctx context.Context, cases []eval.LineCase, chosen []int, o
 func (r lineRun) read(ctx context.Context, c eval.LineCase) eval.LineTry {
 	var mu sync.Mutex
 	got := eval.LineTry{Nouls: map[string]float64{}}
-	took := map[string]time.Duration{}
+	var took time.Duration
 	var faults []string
+	asks := question.AsksQuestions()
 	decide := func(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-		batch := "w."
-		if _, intent := questions["op:create"]; !intent {
-			batch = "a."
-			questions = withExtra(questions, r.extra)
-		}
+		questions = withExtra(questions, r.extra)
 		started := time.Now()
 		result, err := agentloop.Decide(ctx, agentloop.DecideRequest{Model: r.model, State: state, Questions: questions, Bounds: agentloop.Bounds{Time: r.limit}})
 		mu.Lock()
 		defer mu.Unlock()
-		took[batch] = time.Since(started)
+		took = time.Since(started)
 		if err == nil && result.Fault != "" {
 			err = fmt.Errorf("the decision model answered with the fault %s", result.Fault)
 		}
 		if err != nil {
-			faults = append(faults, batch+" "+err.Error())
+			faults = append(faults, err.Error())
 			return nil, err
 		}
 		for id, decision := range result.Answers {
-			got.Nouls[batch+id] = decision.Noul
-			for option, probability := range decision.Probabilities {
-				got.Nouls[batch+id+"="+option] = probability
+			_, asked := asks[id]
+			_, extra := r.extra[id]
+			for batch, held := range map[string]bool{"a.": asked || extra, "w.": !asked && !extra || id == question.Drafts} {
+				if !held {
+					continue
+				}
+				got.Nouls[batch+id] = decision.Noul
+				for option, probability := range decision.Probabilities {
+					got.Nouls[batch+id+"="+option] = probability
+				}
 			}
 		}
 		return result.Answers, nil
 	}
 	request := changeplan.Request{Words: c.Words, Person: "robin@example.com", Now: time.Now(), Issue: c.Page.Issue, Project: c.Page.Project}
-	reading := changeplan.ReadLine(ctx, decide, request, func(doing, _ string, then func()) {
+	reading, _ := changeplan.ReadLine(ctx, decide, request, func(doing, _ string, then func()) {
 		if recovered := recover(); recovered != nil {
 			mu.Lock()
 			faults = append(faults, fmt.Sprintf("%s panicked: %v", doing, recovered))
@@ -177,14 +181,11 @@ func (r lineRun) read(ctx context.Context, c eval.LineCase) eval.LineTry {
 		got.Create, got.Change = reading.Writes.Create, reading.Writes.Change
 	}
 	served := reading
-	if took["w."] > lineBound {
-		served.Writes = nil
-	}
-	if took["a."] > lineBound {
-		served.Asked = nil
+	if took > lineBound {
+		served.Writes, served.Asked = nil, nil
 	}
 	got.Served, _ = question.FirstLine(served)
-	got.Millis = float64(max(took["w."], took["a."]).Microseconds()) / 1000
+	got.Millis = float64(took.Microseconds()) / 1000
 	got.Err = strings.Join(faults, "; ")
 	return got
 }

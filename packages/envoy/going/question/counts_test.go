@@ -63,7 +63,7 @@ func TestACutListTheServerCannotCountGivesNoNumberForThemAll(t *testing.T) {
 	l := a.shapeListing(decisions{pickShape: {Choice: shapeNumber}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "ana@example.com"},
 		pickLabel: {Choice: "any"}, pickWhen: {Choice: "created"}, pickSpan: {Choice: "none"}, pickGroup: {Choice: "none"}}, false, "", "")
 	l.source = listed{total: 931}
-	if err := a.countFact(t.Context(), l, 800); err != nil {
+	if err := a.countFact(t.Context(), l, make([]map[string]any, 800)); err != nil {
 		t.Fatal(err)
 	}
 	facts := strings.Join(a.facts, "\n")
