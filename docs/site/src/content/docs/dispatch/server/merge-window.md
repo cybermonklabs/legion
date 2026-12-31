@@ -59,8 +59,8 @@ The conflict worker checks its cached Git history for an ancestor base and the s
 When the worker cannot prove the history, the list stays on the capped REST path.
 The `dispatch: merge window file-list recovery` line counts lists restored from the scan, lists still pending for REST and reasons the scan could not restore them.
 A push whose body was too large for one message arrives as a marker.
-Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip, so the marker moves the branch as the whole push would.
-Where its fields name no `forced` flag, or another push, a changed tip is a move the window cannot judge: it drops the branch's saved file lists, which then wait for the catch-up allowance of `windowFileBootstrapRequests` requests an hour.
+Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would.
+Where its fields name no `forced` flag, or another push, a changed or missing new tip is a move the window cannot judge: it drops the branch's saved file lists, and those the open pull request scan cannot restore wait for the catch-up allowance of `windowFileBootstrapRequests` requests an hour.
 A marker to the default branch always marks its CODEOWNERS as owed a read, since the marker holds no commit paths that rule out a change to that file; the read itself follows the rules of the code-owner step.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
