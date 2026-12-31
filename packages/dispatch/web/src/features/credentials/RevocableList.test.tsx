@@ -532,9 +532,7 @@ for (const section of sections) {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
       await act(async () => {
-        render(
-          <QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>
-        );
+        render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
       });
       const region = within(await screen.findByRole("region", { name: section.heading }));
       await user.click(await region.findByRole("button", { name: "Revoke" }));
