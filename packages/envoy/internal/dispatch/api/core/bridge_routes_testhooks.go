@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
 var AnswerNotModifiedForTest = AnswerNotModified
 
 var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
@@ -172,8 +175,6 @@ var MarkCISupersessionForTest = markCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs
 
-const ModuleAPIForTest = ModuleAPI
-
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
@@ -192,10 +193,6 @@ func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
 }
 
-func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
-	return &RouteRef{Module: f.Module, Row: f.Row}
-}
-
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
@@ -208,7 +205,7 @@ const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
+const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
 
 const QuestionMapETagPrefixForTest = QuestionMapETagPrefix
 
@@ -238,11 +235,6 @@ const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
 
-type RouteRefFieldsForTest struct {
-	Module string
-	Row    bool
-}
-
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 
 func RouteRefModuleForTest(v *RouteRef) string { return v.Module }
@@ -261,8 +253,6 @@ type CommentRecoveryForTest = commentRecovery
 
 type UploadRecoveryForTest = uploadRecovery
 
-type SeenDocumentKeyForTest = seenDocumentKey
-
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
@@ -272,6 +262,8 @@ type ServerQuestionsStateFieldsForTest struct {
 }
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
+
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 

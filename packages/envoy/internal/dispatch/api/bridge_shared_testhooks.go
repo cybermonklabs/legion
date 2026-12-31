@@ -226,6 +226,8 @@ var RegisterWithForTest = registerWith
 
 const RoomReadIntervalForTest = roomReadInterval
 
+const DefaultSocketCheckBoundForTest = defaultSocketCheckBound
+
 var RouteContextForTest = routeContext
 
 var RouteFactsOfForTest = routeFactsOf
@@ -322,6 +324,10 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
+func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
+
+func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
+
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
 func ServerDeploysRefusalForTest(v *server) *string { return &v.DeploysRefusal }
@@ -391,6 +397,8 @@ func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.Heartbeat
 var ServerHeldByTheHiddenTargetCheckForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute) bool {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).HeldByTheHiddenTargetCheck(arg0)
 }
+
+var ServerHideAgentOriginsForTest = (*server).hideAgentOrigins
 
 var ServerHorizonForTest = (*server).Horizon
 
@@ -484,7 +492,7 @@ var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContex
 	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
 }
 
-func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
@@ -565,6 +573,8 @@ var ServerSettleRelayIntentForTest = func(apiMoveServer *server, arg0 apiMoveCon
 }
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+
+type KeySettlementForTest = keySettlement
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
