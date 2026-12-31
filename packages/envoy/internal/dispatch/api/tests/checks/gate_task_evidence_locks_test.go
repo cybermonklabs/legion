@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -110,7 +111,7 @@ func (r childResultJoin) Take(t *testing.T, rig testserver.DependencyPlanIssue, 
 
 // decide makes the parent's decision at the fixed head from a new snapshot, with GitHub's
 // answers held still (carriedEverywhere).
-func (r childResultJoin) decide(t *testing.T, gate *api.GateReader) (api.TaskGateResultForTest, workflowstore.MergeEvidence) {
+func (r childResultJoin) decide(t *testing.T, gate *delivery.GateReader) (delivery.TaskGateResultForTest, workflowstore.MergeEvidence) {
 	t.Helper()
 	snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), r.parent.Issue.Key)
 	if err != nil {
@@ -121,12 +122,12 @@ func (r childResultJoin) decide(t *testing.T, gate *api.GateReader) (api.TaskGat
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api.TaskGateResultOfForTest(w, decided), decided
+	return delivery.TaskGateResultOfForTest(w, decided), decided
 }
 
 // decideAdmitted is decide, and fails unless the decision is accepted, carries the join's receipt
 // alone, and locks the parent and the child.
-func (r childResultJoin) decideAdmitted(t *testing.T, gate *api.GateReader) api.TaskGateResultForTest {
+func (r childResultJoin) decideAdmitted(t *testing.T, gate *delivery.GateReader) delivery.TaskGateResultForTest {
 	t.Helper()
 	evidence, decided := r.decide(t, gate)
 	owners := []string{r.parent.Issue.Key, r.child.Issue.Key}
@@ -211,7 +212,7 @@ func requireCarryConflict(t *testing.T, err error, what string) {
 func TestTaskCarryLocksTheChildWhoseReadyResultItsJoinUses(t *testing.T) {
 	t.Run("child_correction_first", func(t *testing.T) {
 		r := newChildResultJoin(t)
-		evidence := r.decideAdmitted(t, api.NewGateReader((*api.ServerDepsForTest(r.tour.Served)), nil))
+		evidence := r.decideAdmitted(t, delivery.NewGateReader((*api.ServerDepsForTest(r.tour.Served)), nil))
 		r.correctChild(t)
 		childWriter, err := r.tour.Database.Pool.Begin(t.Context())
 		if err != nil {
@@ -224,10 +225,10 @@ func TestTaskCarryLocksTheChildWhoseReadyResultItsJoinUses(t *testing.T) {
 		callStore, pid := apitest.OneConnectionStoreOn(t, r.tour.Database.Pool.Config())
 		deps := (*api.ServerDepsForTest(r.tour.Served))
 		deps.Store = callStore
-		gate := api.NewGateReader(deps, nil)
+		gate := delivery.NewGateReader(deps, nil)
 		answered := make(chan error, 1)
 		go func() {
-			answered <- api.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true)
+			answered <- delivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true)
 		}()
 		if err, ended := storetest.WaitForQueuedBehind(t, childWriter, pid, answered); ended {
 			t.Fatalf("the parent's carry answered %v without waiting for the lock of %s, whose ready result its join uses", err, r.child.Issue.Key)
@@ -242,16 +243,16 @@ func TestTaskCarryLocksTheChildWhoseReadyResultItsJoinUses(t *testing.T) {
 	})
 	t.Run("parent_decision_first", func(t *testing.T) {
 		r := newChildResultJoin(t)
-		gate := api.NewGateReader((*api.ServerDepsForTest(r.tour.Served)), nil)
+		gate := delivery.NewGateReader((*api.ServerDepsForTest(r.tour.Served)), nil)
 		evidence := r.decideAdmitted(t, gate)
-		if err := api.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true); err != nil {
+		if err := delivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true); err != nil {
 			t.Fatalf("the parent's carry before the child's correction: %v", err)
 		}
 		if got, all := r.carriedJoin(t), r.carriedHeads(t); got != 1 || all != 1 {
 			t.Fatalf("the parent's carry recorded %d heads for %s (%d in all), want that one", got, r.joinReceipt, all)
 		}
 		r.correctChild(t)
-		requireCarryConflict(t, api.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true),
+		requireCarryConflict(t, delivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true),
 			"the same decision after the child's correction")
 		if got, all := r.carriedJoin(t), r.carriedHeads(t); got != 1 || all != 1 {
 			t.Fatalf("after the child's correction there are %d heads for %s (%d in all), want the one carried before it", got, r.joinReceipt, all)
@@ -272,9 +273,9 @@ func TestTaskCarryRestartsWhenItsLockSetChanges(t *testing.T) {
 	r := newChildResultJoin(t)
 	other := testserver.NewDependencyPlanIssue(t, r.tour, "work")
 	apitest.WantStatus(t, "select another child's task", r.tour.Serve(other.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work"))), http.StatusOK)
-	gate := api.NewGateReader((*api.ServerDepsForTest(r.tour.Served)), nil)
+	gate := delivery.NewGateReader((*api.ServerDepsForTest(r.tour.Served)), nil)
 	var owners [][]string
-	_, err := api.RestartOnNewOwnersForTest(func() (struct{}, error) {
+	_, err := delivery.RestartOnNewOwnersForTest(func() (struct{}, error) {
 		evidence, decided := r.decide(t, gate)
 		owners = append(owners, decided.Basis.Owners)
 		if len(owners) == 1 {
@@ -284,7 +285,7 @@ func TestTaskCarryRestartsWhenItsLockSetChanges(t *testing.T) {
 		if !decided.Accepted || len(decided.Missing) != 0 || len(decided.Carried) == 0 {
 			return struct{}{}, nil
 		}
-		return struct{}{}, api.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true)
+		return struct{}{}, delivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), r.parent.Issue.Key, r.repo, apitest.SettlementPull, r.base, r.head, evidence, true)
 	})
 	if len(owners) != 2 {
 		t.Fatalf("the carry made %d rounds with owners %v; want a second round after the owner set changed", len(owners), owners)
@@ -309,12 +310,12 @@ func TestTaskCarryRestartsWhenItsLockSetChanges(t *testing.T) {
 // 409 after maxEvidenceLockRounds rounds.
 func TestRestartOnNewOwnersEndsAfterItsBound(t *testing.T) {
 	rounds := 0
-	_, err := api.RestartOnNewOwnersForTest(func() (int, error) {
+	_, err := delivery.RestartOnNewOwnersForTest(func() (int, error) {
 		rounds++
-		return rounds, api.ErrEvidenceOwnersChangedForTest
+		return rounds, delivery.ErrEvidenceOwnersChangedForTest
 	})
-	if rounds != api.MaxEvidenceLockRoundsForTest {
-		t.Fatalf("made %d rounds, want %d", rounds, api.MaxEvidenceLockRoundsForTest)
+	if rounds != delivery.MaxEvidenceLockRoundsForTest {
+		t.Fatalf("made %d rounds, want %d", rounds, delivery.MaxEvidenceLockRoundsForTest)
 	}
 	requireCarryConflict(t, err, "the carry whose owners change in every round")
 }

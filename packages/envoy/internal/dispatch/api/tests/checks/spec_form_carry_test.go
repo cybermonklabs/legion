@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -185,11 +186,11 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	})
 }
 
-func specFormReadAtVersion(t *testing.T, tree testserver.SpecFormTree, artifactID string, version int) api.SpecFormReadForTest {
+func specFormReadAtVersion(t *testing.T, tree testserver.SpecFormTree, artifactID string, version int) documents.SpecFormReadForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, tree.Handler, "GET", fmt.Sprintf("/api/v1/artifacts/%s/spec-form?version=%d", artifactID, version), nil, "alice")
 	if response.Code != 200 {
 		t.Fatalf("read the form of version %d of %s: status=%d body=%s", version, artifactID, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.SpecFormReadForTest](t, response)
+	return apitest.DecodeBody[documents.SpecFormReadForTest](t, response)
 }

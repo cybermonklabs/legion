@@ -127,6 +127,97 @@ test("reasserts a role claimed after channel startup on the next heartbeat", asy
   }
 })
 
+const SUCCESSOR = "0f9e8d7c6b5a49382716a5b4c3d2e1f0"
+
+async function claimingSession(stateDirectory: string, clientInstanceID: string, holder?: string) {
+  const setRoles: unknown[] = []
+  const notices: string[] = []
+  const client: FakeClient = {
+    subscribe: async () => registered(),
+    getInterest: async () => interest(),
+    unsubscribe: async () => undefined,
+    unregisterSession: async () => undefined,
+    setRole: async (input) => {
+      setRoles.push(input)
+      return holder === undefined
+        ? { claimed: true, interest: interest(), warnings: [] }
+        : { claimed: false, holder }
+    },
+    getRole: async () => ({ role: "reviewer", holder: "ses_current", last_seen: 1, state: "live" }),
+  }
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 60_000,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID,
+      notifier: {
+        notification: async ({ content }) => {
+          notices.push(content)
+        },
+      },
+    }),
+  )
+  return { session, setRoles, notices }
+}
+
+test.each([
+  ["is free", undefined],
+  ["went to another session", "ses_other"],
+] as const)(
+  "a role granted just before a kill is claimed softly by the next process, which says so where it %s",
+  async (_, holder) => {
+    const stateDirectory = scratchState()
+    const granted = Promise.withResolvers<never>()
+    granted.promise.catch(() => undefined)
+    const killed = await claimingSession(stateDirectory, INSTANCE)
+    const claiming = Promise.withResolvers<void>()
+    const asked = killed.session.whileClaiming("reviewer", async () => {
+      claiming.resolve()
+      return await granted.promise
+    })
+    asked.catch(() => undefined)
+    await claiming.promise
+
+    const next = await claimingSession(stateDirectory, SUCCESSOR, holder)
+    try {
+      expect(next.setRoles).toEqual([
+        {
+          sessionID: "ses_current",
+          role: "reviewer",
+          soft: true,
+          previousSessionID: "ses_current",
+          clientInstanceID: SUCCESSOR,
+        },
+      ])
+      expect(next.session.role()).toBe(holder === undefined ? "held" : "none")
+      const told = next.notices.filter((notice) => notice.includes("reviewer"))
+      expect(told).toEqual(
+        holder === undefined ? [] : [expect.stringContaining("ses_other holds it")],
+      )
+    } finally {
+      await next.session.shutdown()
+      granted.reject(new Error("the test ended"))
+      await killed.session.shutdown()
+    }
+  },
+)
+
+test("a role that the listener refused is not claimed by the next process", async () => {
+  const stateDirectory = scratchState()
+  const first = await claimingSession(stateDirectory, INSTANCE)
+  const refused = first.session.whileClaiming("reviewer", async () => {
+    throw new Error("role reviewer is held by ses_other")
+  })
+  await expect(refused).rejects.toThrow("held by ses_other")
+  await first.session.shutdown()
+
+  const next = await claimingSession(stateDirectory, SUCCESSOR)
+  expect(next.setRoles).toEqual([])
+  await next.session.shutdown()
+})
+
 test("the record a remembered role writes names this process, so another one tells it from its own", async () => {
   const stateDirectory = scratchState()
   const client: FakeClient = {

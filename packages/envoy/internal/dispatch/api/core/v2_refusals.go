@@ -80,7 +80,6 @@ func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
 		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
 		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
-		apicode.Refusal{Condition: apicode.PlanHolderIssueLocked, Code: apicode.StateStale},
 		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 	)
 }
@@ -119,4 +118,17 @@ func AnchorRefusalAnswers() []RouteAnswer {
 
 func UploadPreconditionRefusalAnswers() []RouteAnswer {
 	return []RouteAnswer{{Status: http.StatusConflict, Body: EditPreconditionError{}}}
+}
+
+var (
+	SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
+)
+
+var (
+	documentOfIssueRefusal        = apicode.Refusal{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked}
+	documentOfConversationRefusal = apicode.Refusal{Condition: apicode.DocumentOfConversation, Code: apicode.ArtifactAgentOwned}
+)
+
+func ProjectDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, DocumentMissingRefusal, documentOfIssueRefusal, documentOfConversationRefusal)
 }

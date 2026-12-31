@@ -206,6 +206,59 @@ test("a finger in a scroller the browser pans no sideways steps, and in one it p
   }
 });
 
+test("a finger whose words the item removes under it opens the item that side all the same", () => {
+  const { box, words } = item();
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    finger(words, "touchstart", [60, 400]);
+    words.remove();
+    expect(finger(words, "touchmove", [200, 390]).defaultPrevented).toBe(true);
+    finger(words, "touchend");
+    expect(taken).toEqual(["previous"]);
+
+    finger(words, "touchmove", [340, 390]);
+    finger(words, "touchend");
+    expect(taken).toEqual(["previous"]);
+
+    box.append(words);
+    finger(words, "touchstart", [60, 400]);
+    words.remove();
+    finger(words, "touchmove", [200, 390]);
+    finger(words, "touchcancel");
+    finger(words, "touchend");
+    expect(taken).toEqual(["previous"]);
+
+    box.append(words);
+    finger(words, "touchstart", [60, 400]);
+    words.remove();
+    finger(words, "touchmove", [200, 390]);
+    stop();
+    finger(words, "touchend");
+    expect(taken).toEqual(["previous"]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
+test("a finger on the item's own box steps once for each swipe", () => {
+  const { box } = item();
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    for (const _ of [1, 2]) {
+      finger(box, "touchstart", [320, 400]);
+      finger(box, "touchmove", [240, 404]);
+      finger(box, "touchend");
+    }
+    expect(taken).toEqual(["next", "next"]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
 test("a block the item shows whole, and one that scrolls down alone, pan nowhere sideways", () => {
   const { box, words } = item();
   try {
