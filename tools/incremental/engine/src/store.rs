@@ -544,7 +544,11 @@ impl Store {
             } else if new.is_empty() {
                 return Ok(());
             } else {
-                new.iter().for_each(|name| self.read_one(dir, name, withdrawn.as_ref()));
+                for names in new.chunks(FILES_AT_ONCE) {
+                    for (name, file) in names.iter().zip(read_files(&records, names)) {
+                        self.take_file(dir, name, file, withdrawn.as_ref());
+                    }
+                }
                 // Also one that went before it was read: the next list says so.
                 read.extend(new);
             }
@@ -568,17 +572,9 @@ impl Store {
         others.iter().filter(|other| *other != dir).try_for_each(|other| self.also_from(other))
     }
 
-    fn read_one(&mut self, dir: &Path, name: &str, withdrawn: Option<&Rc<Withdrawn>>) {
-        let path = dir.join("records").join(name);
-        let file = match fs::read(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return,
-            Err(why) => Err(file::Refused { why: Error::new(why.to_string()), is_damaged: true }),
-            Ok(bytes) => {
-                profile::bytes(Class::Records, bytes.len());
-                profile::note("record_files_read", 1);
-                Unread::new(name.to_owned(), bytes)
-            }
-        };
+    fn take_file(&mut self, dir: &Path, name: &str, file: ReadFile, withdrawn: Option<&Rc<Withdrawn>>) {
+        // Another process took it out before it was read.
+        let Some(file) = file else { return };
         match file {
             Ok(file) => {
                 self.newest = self.newest.max(file.at_ms);
@@ -594,6 +590,7 @@ impl Store {
                 if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
             }
             Err(refused) => {
+                let path = dir.join("records").join(name);
                 // A whole file that another version wrote can have the latest record of a unit as well as a damaged one can
                 // (contract, case 52): an engine of a newer form of records, on the same store.
                 let what = match refused.is_damaged {
@@ -2016,6 +2013,44 @@ impl Store {
     }
 }
 
+/// A file of records that was read, or why it is refused. `None` where it was gone by then.
+type ReadFile = Option<std::result::Result<Unread, file::Refused>>;
+
+/// So many files are read before what they have is taken in: their bytes are all there at once.
+const FILES_AT_ONCE: usize = 1024;
+
+/// A thread is not started for fewer files than these: that costs about as much as to read two.
+const FILES_FOR_A_THREAD: usize = 32;
+
+/// Reads these files of records and checks each against its name, on several threads where there are many. That rests on nothing but
+/// the file, and is much of what it costs to open a store. In the order of the names.
+fn read_files(records: &Path, names: &[String]) -> Vec<ReadFile> {
+    let read = |name: &String| match fs::read(records.join(name)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(why) => Some(Err(file::Refused { why: Error::new(why.to_string()), is_damaged: true })),
+        Ok(bytes) => {
+            profile::bytes(Class::Records, bytes.len());
+            profile::note("record_files_read", 1);
+            Some(Unread::new(name.clone(), bytes))
+        }
+    };
+    let read = |names: &[String]| names.iter().map(read).collect::<Vec<_>>();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+    let mut parts = names.chunks(names.len().div_ceil(threads).max(FILES_FOR_A_THREAD));
+    let first = parts.next().unwrap_or_default();
+    std::thread::scope(|scope| {
+        let read = &read;
+        let begin = |part| (part, std::thread::Builder::new().spawn_scoped(scope, move || read(part)));
+        let others: Vec<_> = parts.map(begin).collect();
+        let mut files = read(first);
+        for (part, thread) in others {
+            // Where the system gives no more threads, this one reads them itself.
+            files.extend(thread.map_or_else(|_| read(part), |one| one.join().unwrap_or_else(|_| read(part))));
+        }
+        files
+    })
+}
+
 /// The name of the file that has a record.
 fn file_of(record: &Record) -> &str {
     record.id.split(':').next().unwrap_or_default()
@@ -2343,6 +2378,58 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::os::fd::FromRawFd;
+
+    /// However many files of records there are, a store has all of them.
+    #[test]
+    fn a_store_has_all_files_though_they_are_read_a_part_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("incremental-many-files-{}", std::process::id()));
+        fs::create_dir_all(dir.join("records")).unwrap();
+        let maker = Maker::default();
+        let count = FILES_AT_ONCE as u64 * 2 + 3;
+        for no in 0..count {
+            let (name, bytes) = file::write_records(&Facts::default(), &maker, no, &[]);
+            fs::write(dir.join("records").join(name), bytes).unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!((store.files.len() as u64, store.newest, store.refused.len()), (count, count - 1, 0));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files are read in the order of their names, however many threads read them, and each is what one read alone is: whole, damaged,
+    /// of another version, gone, or a directory.
+    #[test]
+    fn files_that_are_read_by_several_threads_come_in_the_order_of_their_names() {
+        let dir = std::env::temp_dir().join(format!("incremental-files-{}", std::process::id()));
+        fs::create_dir_all(dir.join("dir")).unwrap();
+        let maker = Maker { plugin: "test".to_owned(), version: "1".to_owned(), by: BTreeMap::new() };
+        let mut names = Vec::new();
+        for no in 0..FILES_FOR_A_THREAD as u64 * 3 + 7 {
+            let (name, mut bytes) = file::write_records(&Facts::default(), &maker, no, &[]);
+            match no % 7 {
+                3 => bytes.push(0),
+                5 => bytes = [b"incremental records 0 ".as_slice(), &bytes].concat(),
+                _ => {}
+            }
+            fs::write(dir.join(&name), bytes).unwrap();
+            names.push(name);
+        }
+        names[40] = "none".to_owned();
+        names[70] = "dir".to_owned();
+        let what = |file: ReadFile| match file {
+            None => "gone".to_owned(),
+            Some(Ok(file)) => format!("{} of {}", file.name, file.at_ms),
+            Some(Err(refused)) => format!("{} {}", refused.why, refused.is_damaged),
+        };
+        let all: Vec<String> = read_files(&dir, &names).into_iter().map(what).collect();
+        let alone: Vec<String> =
+            names.iter().flat_map(|name| read_files(&dir, std::slice::from_ref(name))).map(what).collect();
+        assert_eq!(all, alone);
+        let count = |of: &dyn Fn(&String) -> bool| all.iter().filter(|one| of(one)).count();
+        let (whole, gone) = (count(&|one| one.contains(" of ")), count(&|one| one == "gone"));
+        let refused = count(&|one| one.ends_with(" true") || one.ends_with(" false"));
+        assert!(whole > 60 && gone == 1 && refused > 25 && whole + gone + refused == names.len(), "{all:#?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Nobody looks whether something has the name of a scratch file already, so no two are the same, also in the copy after
     /// a `fork(2)`, which goes on with all that this process had.
