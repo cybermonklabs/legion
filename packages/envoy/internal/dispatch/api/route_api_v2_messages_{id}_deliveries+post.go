@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that attempt's urgency. An attempt owed in another mode is failed, whether or not its send went out, and the " +
 			"retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as the relay settled it within a second, " +
 			"or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
-		Going:    goingapi.Declared{Row: "Retry delivering", Words: map[string]string{"delivery": "delivery"}},
+		Going:    goingapi.Declared{Row: "Retry delivering", Words: map[string]string{"delivery": "delivery"}, Example: "deliver that message again"},
 		Handler:  (&server{Server: s}).createMessageDeliveryV2,
 		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createDeliveryInput{}},

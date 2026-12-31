@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"removed, so the listing answers without it while its acts still name who ended it and when. A priority " +
 			"already gone is 404 PRIORITY_NOT_FOUND, as is an id no priority carries; 204 otherwise. A credential scoped " +
 			"to one project is refused.",
-		Going:    goingapi.Declared{Row: "Delete"},
+		Going:    goingapi.Declared{Row: "Delete", Example: "remove the mobile app priority"},
 		Handler:  (&server{Server: s}).deletePriorityV2,
 		Resource: "priorities", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},

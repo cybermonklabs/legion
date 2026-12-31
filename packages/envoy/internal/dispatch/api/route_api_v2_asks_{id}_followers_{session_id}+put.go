@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
 			"the follower; following an ask the session already follows answers the same and writes " +
 			"nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
-		Going: goingapi.Declared{Row: "Make an agent session follow", Words: goingFollowWords},
+		Going: goingapi.Declared{Row: "Make an agent session follow", Words: goingFollowWords, Example: "have the reviewer agent follow this ask"},
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().FollowV2(w, r, core.V2Body[core.ActorInput](r).Actor)
 		},
