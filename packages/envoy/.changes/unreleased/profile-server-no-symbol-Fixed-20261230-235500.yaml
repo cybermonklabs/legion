@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  One request can no longer use up the memory or the disk of the listener or of Dispatch through
+  A large request can no longer use up the memory or the disk of the listener or of Dispatch through
   their profile servers (`ENVOY_PROFILE_PORT`, `DISPATCH_PPROF_PORT`). Both answer 404 to
   `/debug/pprof/symbol`, whose handler in `net/http/pprof` reads a request of any size and holds its
   whole answer in memory. Both read at most 1 KiB of a request's body: the other routes read a
