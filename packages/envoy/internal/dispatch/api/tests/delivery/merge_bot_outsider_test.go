@@ -228,6 +228,7 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 		{titled, hubConflictPull, mergebot.LeftConflict, "docs/plum_conflict.md"},
 		{unnamed, hubRankedPull, mergebot.LeftFailedAlone, "//shared:kudu_test"},
 		{visible, hubRankedPull, mergebot.LeftCancelledThrice, "the plum_cancelled job"},
+		{visible, hubConflictPull, mergebot.LeftOwnFailure, "//shared:plum_own_test"},
 		{conflicting, hubConflictPull, mergebot.LeftFailedAlone, "//shared:plum_alone_test"},
 		{visible, hubLeftPull, mergebot.LeftNotReady, "#907101 waits: VAULT-1 holds the jerboa check"},
 	} {
@@ -322,7 +323,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		"staging": append([]string{"dispatch://VAULT-1/comment/comment-narwhal", "dispatch://HUB-1/comment/comment-plum", `"target":"//shared:numbat_test"`, `"retried":["//shared:numbat_test"]`, "the numbat job", "narwhal",
 			`"target":"//shared:zorilla_test"`, `"retried":["//shared:zorilla_test"]`, "the zorilla job",
 			`"target":"//shared:dugong_test"`, `"retried":["//shared:dugong_test"]`, "the dugong job",
-			"the coati job", "caracal", "kudu", "olingo", "jerboa", "below the plum layer", "docs/plum_conflict.md", "the plum_cancelled job", "//shared:plum_alone_test"}, slices.Concat(leftWords(true), leftWords(false))...),
+			"the coati job", "caracal", "kudu", "olingo", "jerboa", "below the plum layer", "docs/plum_conflict.md", "the plum_cancelled job", "//shared:plum_alone_test", "//shared:plum_own_test"}, slices.Concat(leftWords(true), leftWords(false))...),
 		"shadow":      append([]string{"VAULT-1", `"test":"//vault:narwhal_test"`, `"tests":["//vault:narwhal_test"]`, `"test":"//hub:plum_test"`, `"tests":["//hub:plum_test"]`, "automation/merge-bot/VAULT-1-fix", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
 		"journal":     {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check", "the tarsier check"},
 		"tree-checks": {outsiderPullHead(vaultRankedPull)},
@@ -356,7 +357,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		t.Errorf("the journal tells bob of %d refusals whose words he may not see, want 3: %s", got, outside["journal"])
 	}
 	t.Run("the names of what is visible and the numbers, reasons and states of what is hidden stay", func(t *testing.T) {
-		kept := []string{"plum", "the lychee check", `"test":"//left:lychee_test"`, `"refused_kind":"github_refused"`, `"reason":"check_not_passed"`, `"reason":"own_failure"`,
+		kept := []string{"plum", "//shared:plum_own_test", "the lychee check", `"test":"//left:lychee_test"`, `"refused_kind":"github_refused"`, `"reason":"check_not_passed"`, `"reason":"own_failure"`,
 			`"kind":"left_own_failure"`, `"verdict":"leaves"`, outsiderStagingBranch, `"id":202`, fmt.Sprintf(`"number":%d`, vaultRankedPull)}
 		for _, pull := range outsiderLeftPulls {
 			kept = append(kept, fmt.Sprintf(`"number":%d`, pull.number))
