@@ -680,14 +680,20 @@ func (p *importedStart) told(worker supervise.Claim) {
 
 func (p *pacedLaunchRig) restartFrom(stored supervise.Claim) {
 	p.t.Helper()
-	p.sup.stop()
-	restarted := newSupervisor(p.ctx, p.st, "legion", "LEGION", p.t.TempDir(), quietLogger())
-	restarted.deps = p.sup.deps
-	p.t.Cleanup(restarted.stop)
-	if _, err := restarted.restore(p.ctx, []supervise.Claim{stored}); err != nil {
-		p.t.Fatal(err)
+	p.restart(p.st, p.w, stored)
+}
+
+// restart ends the supervisor and starts another, which restores the stored claim, as a new daemon does.
+func (r *issueRig) restart(st *store.Store, w *workflowRuntime, stored supervise.Claim) {
+	r.t.Helper()
+	r.sup.stop()
+	restarted := newSupervisor(r.ctx, st, "legion", "LEGION", r.t.TempDir(), quietLogger())
+	restarted.deps = r.sup.deps
+	r.t.Cleanup(restarted.stop)
+	if _, err := restarted.restore(r.ctx, []supervise.Claim{stored}); err != nil {
+		r.t.Fatal(err)
 	}
-	p.sup, p.w.outbox = restarted, &outbox{supervisor: restarted}
+	r.sup, w.outbox = restarted, &outbox{supervisor: restarted}
 }
 
 func (p *importedStart) restart() {

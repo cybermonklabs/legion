@@ -462,6 +462,16 @@ func (s *Store) NativeIssueTaskScopes(ctx context.Context, project, issue string
 	})
 }
 
+// LaunchRecordedAt is the time of the record that a process of the claim started, and nil without one.
+func (s *Store) LaunchRecordedAt(ctx context.Context, token claim.Token, generation uint64) (*time.Time, error) {
+	return ReadOnly(ctx, s.pool, "read when a launch was recorded", func(ctx context.Context, tx pgx.Tx) (*time.Time, error) {
+		var at *time.Time
+		err := tx.QueryRow(ctx, `select max(processed_at) from processed_events
+			where source = 'supervise' and event_id = 'launch-started:' || $1::text || ':' || $2::bigint::text`, token, generation).Scan(&at)
+		return at, err
+	})
+}
+
 const releasedTaskGrant = `exists (select 1 from task_outside_grants g where g.team_run = l.team_run and g.issue = l.issue
 	and g.task_key = l.task_key and g.attempt = l.attempt and g.release_id is not null)`
 

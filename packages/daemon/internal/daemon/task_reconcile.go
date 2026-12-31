@@ -63,6 +63,7 @@ type taskIssueQueue struct {
 	roster            chan struct{}
 	retryRoster       bool
 	retryReads        map[string]int64
+	soon              sync.Map
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
 	bootPass     int64
@@ -1879,6 +1880,31 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	for _, replay := range replays {
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
 	}
+}
+
+// retryNow reads one issue whose retry is owed, before the timer of all owed reads.
+func (q *taskIssueQueue) retryNow(issue string) {
+	q.mu.Lock()
+	revision, owed := q.retryReads[issue]
+	delete(q.retryReads, issue)
+	q.mu.Unlock()
+	hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
+	if owed && !q.offer(q.life, hint, q.retryAfter(q.life, hint)) {
+		q.deferRead(hint)
+	}
+}
+
+// readSoon owes a read of the issue and makes it after formerAgentRetry, also when more than one asks.
+// The timer of all owed reads grows to ten minutes.
+func (q *taskIssueQueue) readSoon(hint intake.IssueHint) {
+	q.deferRead(hint)
+	if _, set := q.soon.LoadOrStore(hint.Issue, true); set {
+		return
+	}
+	time.AfterFunc(formerAgentRetry, func() {
+		q.soon.Delete(hint.Issue)
+		q.retryNow(hint.Issue)
+	})
 }
 
 func (q *taskIssueQueue) retryAfter(ctx context.Context, hint intake.IssueHint) func(error) {

@@ -264,12 +264,17 @@ func (d *launchers) nativeScopeEnded(token claim.Token, podUID string, generatio
 	// A launcher can report an exit while it still owns a child awaiting
 	// namespace cleanup. Ordinary stop replies also update the process cache.
 	// Only the launcher's own drained state proves the native generation ended.
+	// It starts no generation before the last one has drained, so a newer one proves it too.
 	state := session.reported
-	if session.closed || session.state.Child != nil || state.Child != nil {
+	holds := func(child *shimwire.LauncherChild) bool { return child != nil && child.Generation <= generation }
+	if session.closed || holds(session.state.Child) || holds(state.Child) {
 		return false
 	}
+	if state.Child != nil {
+		return true
+	}
 	if state.LastExit != nil {
-		return state.LastExit.Generation == generation
+		return state.LastExit.Generation >= generation
 	}
 	if !restarted || session.state.LastExit != nil {
 		return false

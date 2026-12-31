@@ -254,7 +254,7 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 		programs []string
 		told     int
 	}{
-		{name: "a launcher that runs one tells each state", programs: []string{"claude-code"}, told: 2},
+		{name: "a launcher that runs one tells each state", programs: []string{"claude-code"}, told: 3},
 		{name: "control: a launcher that runs none tells nothing", told: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,6 +274,7 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 			for _, state := range []shimwire.LauncherState{
 				agentLoginState(7, nil),
 				agentLoginState(7, &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: "turn-1"}),
+				{LastExit: &shimwire.LauncherExit{Generation: 7}},
 			} {
 				if err := write.WriteFrame(state); err != nil {
 					t.Fatal(err)
@@ -294,8 +295,11 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 			if told[0].Generation != 7 || told[0].Agent != nil || told[0].AgentSecrets == nil {
 				t.Fatalf("the first state told %+v, want the run's login without a conversation", told[0])
 			}
-			if last := told[len(told)-1]; last.Agent == nil || last.Agent.Turn != "turn-1" {
-				t.Fatalf("the last state told %+v, want the open turn of the agent", last)
+			if turn := told[1]; turn.Agent == nil || turn.Agent.Turn != "turn-1" {
+				t.Fatalf("the second state told %+v, want the open turn of the agent", turn)
+			}
+			if gone := told[2]; gone.Generation != 0 {
+				t.Fatalf("the last state told %+v, want that the launcher holds no agent", gone)
 			}
 		})
 	}

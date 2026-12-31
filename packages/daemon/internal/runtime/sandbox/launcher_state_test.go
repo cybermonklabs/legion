@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,24 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	})
 	if r.launchers.nativeScopeEnded(rootToken, "replacement", 7, false) || r.launchers.nativeScopeEnded(rootToken, "pod", 8, false) {
 		t.Fatal("the launcher reported a drain for another pod or generation")
+	}
+	for _, later := range []shimwire.LauncherState{
+		{LastExit: &shimwire.LauncherExit{Generation: 7}, Child: &shimwire.LauncherChild{Generation: 8, PID: 43}},
+		{LastExit: &shimwire.LauncherExit{Generation: 8}},
+	} {
+		if err := writer.WriteFrame(later); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the launcher reports a generation after 7", func() bool {
+			state, connected := r.launchers.state(rootToken, "pod")
+			return connected && reflect.DeepEqual(state.Child, later.Child) && reflect.DeepEqual(state.LastExit, later.LastExit)
+		})
+		if !r.launchers.nativeScopeEnded(rootToken, "pod", 7, false) {
+			t.Errorf("the launcher started generation 8 after the end of 7, and in %+v generation 7 does not count as drained", later)
+		}
+		if ended := r.launchers.nativeScopeEnded(rootToken, "pod", 8, false); ended != (later.Child == nil) {
+			t.Errorf("in %+v generation 8 counts as drained: %t", later, ended)
+		}
 	}
 }
 
