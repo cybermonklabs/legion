@@ -661,8 +661,6 @@ func TestReadApprovalGate(t *testing.T) {
 	}
 }
 
-// TestReadAtACut: a read at a cut answers the asks open at the cut and their count, no thread and
-// no agent conversation, and names what it leaves out.
 func citeAsk(t *testing.T, s seeded, ask string) {
 	t.Helper()
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{
@@ -712,6 +710,8 @@ func TestReadTakesAnExactStoredCountWithoutReadingTheAsksLinks(t *testing.T) {
 	}
 }
 
+// TestReadAtACut: a read at a cut answers the asks open at the cut and their count, no thread and
+// no agent conversation, and names what it leaves out.
 func TestReadAtACut(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
