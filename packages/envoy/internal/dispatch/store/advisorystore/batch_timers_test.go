@@ -480,6 +480,57 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 	})
 }
 
+// A take that is the first statement of its own pgx batch, behind a first pgx batch that read its
+// start, observes no wait where pgx does not send that pgx batch, though in QueryExecModeExec pgx
+// reads it there and answers it the failure to send. In pgx's default mode and in
+// QueryExecModeExec, a sender cuts a part right before a try of project-copies: where the part's
+// context ended before the second pgx batch, the try's row observes no wait and no hold, counts one
+// cancellation, and the recorder takes nothing; where the connection closed before the second pgx
+// batch, the row observes no wait and no hold, nothing counts as cancelled, and the recorder takes
+// nothing.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestATakeFirstInAPgxBatchNeverSentObservesNoWait(t *testing.T) {
+	for _, mode := range execModes(t) {
+		for _, ended := range []bool{true, false} {
+			name := mode.name + "/its connection closed before the send"
+			if ended {
+				name = mode.name + "/its context ended before the send"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := instrumented(t, mode.pool)
+				recorded := recordTakes(t)
+				tx := r.tx()
+				ctx, cancel := context.WithCancel(r.ctx)
+				defer cancel()
+				between := func() { must(t, tx.Conn().Close(r.ctx)) }
+				if ended {
+					between = cancel
+				}
+				var locks Batch
+				batch := &pgx.Batch{}
+				locks.Queue(batch, TryProjectCopies("UNSENT"))
+				sender := cutSender{q: tx, between: between, cut: func(queued []*pgx.QueuedQuery) int {
+					return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.takes[q] != nil })
+				}}
+				if err := locks.Send(ctx, sender, batch).Close(); err == nil {
+					t.Error("the batch answered no error, want pgx's failure to send the try's pgx batch")
+				}
+				if ended {
+					must(t, tx.Rollback(r.ctx))
+					r.cancelledOnce(&ProjectCopies)
+				} else {
+					r.cancelledNone()
+				}
+				r.counts(&ProjectCopies, 0, 0)
+				if takes := recorded(); len(takes) != 0 {
+					t.Errorf("the recorder took %v from a try pgx never sent, want nothing", takes)
+				}
+			})
+		}
+	}
+}
+
 type sendsNothing struct{ t *testing.T }
 
 func (s sendsNothing) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {

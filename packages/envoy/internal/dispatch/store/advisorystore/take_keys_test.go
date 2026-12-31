@@ -1163,51 +1163,45 @@ func TestAPartThatHoldsAStatementOverKeysIsReadByCloseAlone(t *testing.T) {
 }
 
 type cutSender struct {
-	q    BatchSender
-	cut  func([]*pgx.QueuedQuery) int
-	goOn bool
+	q       BatchSender
+	cut     func([]*pgx.QueuedQuery) int
+	between func()
 }
 
 func (s cutSender) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	cut := s.cut(batch.QueuedQueries)
 	rest := &pgx.Batch{QueuedQueries: batch.QueuedQueries[cut:]}
-	return &cutResults{
+	return &splitResults{
 		BatchResults: s.q.SendBatch(ctx, &pgx.Batch{QueuedQueries: batch.QueuedQueries[:cut:cut]}),
-		next:         func() pgx.BatchResults { return s.q.SendBatch(ctx, rest) },
-		goOn:         s.goOn,
+		next: func() pgx.BatchResults {
+			if s.between != nil {
+				s.between()
+			}
+			return s.q.SendBatch(ctx, rest)
+		},
 	}
 }
 
-type cutResults struct {
-	pgx.BatchResults
-	next func() pgx.BatchResults
-	goOn bool
+func keysAt(locks *Batch) func([]*pgx.QueuedQuery) int {
+	return func(queued []*pgx.QueuedQuery) int {
+		return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.keys[q] != nil })
+	}
 }
 
-func (r *cutResults) Close() error {
-	err := r.BatchResults.Close()
-	if r.next == nil || err != nil && !r.goOn {
-		return err
-	}
-	r.BatchResults, r.next = r.next(), nil
-	if later := r.BatchResults.Close(); err == nil {
-		err = later
-	}
-	return err
-}
-
-// A statement over keys of a part that a sender sends as two pgx batches answers by its own pgx
-// batch: its probe counts only where it answers in that pgx batch, and where the probe went out in
-// an earlier one, the statement is the first of its own pgx batch and its own result is its answer.
-// In pgx's default mode and in QueryExecModeExec, a wait whose probe ends a first pgx batch that
-// ran; a wait behind a first pgx batch that pgx never sent, through a sender that goes on after it;
-// and a wait behind a first pgx batch whose callback failed on the client, which in pgx's default
-// mode hands its failure on to the probe, through a sender that goes on: each is granted its key,
-// answers no error, observes one wait and, at the rollback, one hold, and the recorder writes its
-// row. A wait whose own pgx batch pgx never sent, behind a first pgx batch that ran a callback,
-// answers ErrNotRun, lists and was granted nothing, and leaves the transaction no lock, its row
-// observes no wait and no hold, and nothing is recorded or counted as cancelled. No wait answers
-// ErrNotRun while its transaction holds its key.
+// A statement over keys of a part that a sender sends as two pgx batches, sending the second only
+// where the first answers no failure, answers by its own pgx batch: its probe counts only where it
+// answers in that pgx batch, and where the probe went out in an earlier one, the statement is the
+// first of its own pgx batch and its own result is its answer. In pgx's default mode and in
+// QueryExecModeExec, a wait whose probe ends a first pgx batch that ran, and in QueryExecModeExec a
+// wait behind a first pgx batch whose callback failed on the client, which pgx does not answer as
+// that pgx batch's failure, are each granted their key, answer no error, observe one wait and, at
+// the rollback, one hold, and the recorder writes their row. A wait behind a first pgx batch that
+// pgx never sent; in pgx's default mode, a wait behind a first pgx batch whose callback failed on
+// the client, which pgx hands on to the probe as that pgx batch's failure; and a wait whose own pgx
+// batch pgx never sent, behind a first pgx batch that ran a callback: each answers ErrNotRun, lists
+// and was granted nothing, and leaves the transaction no lock, its row observes no wait and no
+// hold, and nothing is recorded or counted as cancelled. No wait answers ErrNotRun while its
+// transaction holds its key.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysAnswersByItsOwnPgxBatch(t *testing.T) {
@@ -1223,27 +1217,28 @@ func TestAStatementOverKeysAnswersByItsOwnPgxBatch(t *testing.T) {
 	}
 	for _, mode := range execModes(t) {
 		for _, c := range []struct {
-			name    string
-			queue   func(*pgx.Batch)
-			before  int
-			goOn    bool
-			failure error
-			runs    bool
+			name         string
+			queue        func(*pgx.Batch)
+			before       int
+			failure      error
+			runs         bool
+			handsOnStops bool
 		}{
-			{"its probe ending a first pgx batch that ran", func(*pgx.Batch) {}, 0, false, nil, true},
-			{"behind a first pgx batch that pgx never sent, and a sender that goes on", func(batch *pgx.Batch) {
+			{"its probe ending a first pgx batch that ran", func(*pgx.Batch) {}, 0, nil, true, false},
+			{"behind a first pgx batch that pgx never sent", func(batch *pgx.Batch) {
 				batch.Queue(`select $1::text`, unencodable{})
-			}, 0, true, errUnencodable, true},
-			{"behind a first pgx batch whose callback failed on the client, and a sender that goes on", readsANumber, 0, true, notANumber, true},
+			}, 0, errUnencodable, false, false},
+			{"behind a first pgx batch whose callback failed on the client", readsANumber, 0, notANumber, true, true},
 			{"its own pgx batch never sent, behind a first pgx batch that ran a callback", func(batch *pgx.Batch) {
 				batch.Queue(`select 1`).Fn = func(results pgx.BatchResults) error {
 					_, err := results.Exec()
 					return err
 				}
 				batch.Queue(`select $1::text`, unencodable{})
-			}, 2, false, errUnencodable, false},
+			}, 2, errUnencodable, false, false},
 		} {
 			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
+				handsOn := mode.pool.Config().ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeExec
 				r := instrumented(t, mode.pool)
 				dir := recordInto(t)
 				tx := r.tx()
@@ -1251,9 +1246,8 @@ func TestAStatementOverKeysAnswersByItsOwnPgxBatch(t *testing.T) {
 				batch := &pgx.Batch{}
 				c.queue(batch)
 				answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("APART").Keys(), []Mode{Exclusive}))
-				sender := cutSender{q: tx, goOn: c.goOn, cut: func(queued []*pgx.QueuedQuery) int {
-					return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.keys[q] != nil }) - c.before
-				}}
+				keys := keysAt(&locks)
+				sender := cutSender{q: tx, cut: func(queued []*pgx.QueuedQuery) int { return keys(queued) - c.before }}
 				if err := locks.Send(r.ctx, sender, batch).Close(); !errors.Is(err, c.failure) || (c.failure == nil) != (err == nil) {
 					t.Errorf("the batch answered %v, want %v", err, c.failure)
 				}
@@ -1261,7 +1255,7 @@ func TestAStatementOverKeysAnswersByItsOwnPgxBatch(t *testing.T) {
 				if errors.Is(answer.Err(), ErrNotRun) && len(held) != 0 {
 					t.Errorf("the wait answered %v while its transaction holds %+v", answer.Err(), held)
 				}
-				if c.runs {
+				if c.runs && !(c.handsOnStops && handsOn) {
 					if got, err := answer.Granted(), answer.Err(); !slices.Equal(got, []int{0}) || err != nil {
 						t.Errorf("the wait was granted %v and answered %v, want [0] and no error", got, err)
 					}
@@ -1291,6 +1285,70 @@ func TestAStatementOverKeysAnswersByItsOwnPgxBatch(t *testing.T) {
 				r.cancelledNone()
 				if got := r.records(dir); len(got) != 0 {
 					t.Errorf("records %+v, want none", got)
+				}
+			})
+		}
+	}
+}
+
+// A statement over keys that is the first statement of its own pgx batch, behind a first pgx batch
+// that ran its probe, did not run where pgx does not send that pgx batch, though in
+// QueryExecModeExec pgx reads it there and answers it the failure to send. In pgx's default mode
+// and in QueryExecModeExec: where the part's context ended before the second pgx batch, a wait
+// answers ErrNotRun, in which errors.As finds no *pgconn.PgError, lists and was granted nothing,
+// and leaves the transaction no lock, its row observes no wait and no hold, it counts one
+// cancellation, and nothing is recorded; where the connection closed before the second pgx batch, a
+// wait behind a try of project-copies, which the first pgx batch ran against the part's T0, answers
+// ErrNotRun alone and lists and was granted nothing, its row observes no wait and no hold, nothing
+// counts as cancelled, and the recorder writes the try alone.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestAStatementOverKeysFirstInAPgxBatchNeverSentDidNotRun(t *testing.T) {
+	for _, mode := range execModes(t) {
+		for _, ended := range []bool{true, false} {
+			name := mode.name + "/its connection closed before the send"
+			if ended {
+				name = mode.name + "/its context ended before the send"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := instrumented(t, mode.pool)
+				dir := recordInto(t)
+				tx := r.tx()
+				ctx, cancel := context.WithCancel(r.ctx)
+				defer cancel()
+				between := func() { must(t, tx.Conn().Close(r.ctx)) }
+				var locks Batch
+				batch := &pgx.Batch{}
+				if ended {
+					between = cancel
+				} else {
+					locks.Queue(batch, TryProjectCopies("UNSENT"))
+				}
+				answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("UNSENT").Keys(), []Mode{Exclusive}))
+				if err := locks.Send(ctx, cutSender{q: tx, cut: keysAt(&locks), between: between}, batch).Close(); err == nil {
+					t.Error("the batch answered no error, want pgx's failure to send the wait's pgx batch")
+				}
+				var server *pgconn.PgError
+				if !errors.Is(answer.Err(), ErrNotRun) || errors.Is(answer.Err(), ErrNotRead) || errors.As(answer.Err(), &server) {
+					t.Errorf("the unsent wait answered %v, want %v alone", answer.Err(), ErrNotRun)
+				}
+				if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
+					t.Errorf("the unsent wait listed %v and was granted %v, want nothing", listed, granted)
+				}
+				var want []recordLine
+				if ended {
+					if held := r.held(tx); len(held) != 0 {
+						t.Errorf("the transaction holds %+v, want no lock from a pgx batch pgx never sent", held)
+					}
+					must(t, tx.Rollback(r.ctx))
+					r.cancelledOnce(&SpecTerms)
+				} else {
+					r.cancelledNone()
+					want = []recordLine{{ProjectCopies.Name, "", true}}
+				}
+				r.counts(&SpecTerms, 0, 0)
+				if got := r.records(dir); !slices.Equal(got, want) {
+					t.Errorf("records %+v, want %+v", got, want)
 				}
 			})
 		}
