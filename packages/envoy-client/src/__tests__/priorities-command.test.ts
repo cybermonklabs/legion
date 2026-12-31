@@ -196,6 +196,12 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
+    if (pathname === "/api/v1/issues/DSP-1/status-change" && request.method === "POST") {
+      if (body?.status !== "done" || body?.dry_run !== true) {
+        throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
+      }
+      return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
+    }
     if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
       return Response.json({ id: "message-1", issue_key: "DSP-1" });
     }
@@ -343,6 +349,12 @@ describe("the priorities an issue advances", () => {
     expect(stdout).toContain(
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
     );
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "POST /api/v1/issues/DSP-1/status-change",
+      "POST /api/v1/issues/DSP-1/messages",
+      "PATCH /api/v1/issues/DSP-1",
+    ]);
   });
 
   test("another refusal of the update reads as Dispatch wrote it", async () => {

@@ -1,0 +1,37 @@
+# Compare against the parent branch's d1c963bd.
+# Guards: the keyed-write ISSUE_CHECKS_CHANGED and ordinary 503 retry rows pass on the base.
+# The header's 409 rows and board's 409 row guard server-message rendering. Removing
+# refusedLine's server message or moveFailure's server message, respectively, makes them fail.
+# The going catalogue refusal pin passes on the base: the catalogue already relays the HTTP response.
+# The CLI's include_children parent-conflict test also stays unchanged and green on the base.
+# Finish's concurrency test guards the old write behavior; its dry run fixture answers the
+# read separately.
+# Browser cmd rows need the usual isolated Playwright DATABASE_URL and installed Chromium.
+bun packages/envoy-client a\sclose\sthe\sdry\srun\srefuses\swith\s409\sISSUE_CHECKS_NOT_PASSING packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sclose\sthe\sdry\srun\srefuses\swith\s503\sISSUE_CHECKS_UNREADABLE packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sclose\swhose\slink\schange\sthe\sdry\srun\srefuses\sfor\sits\sbasis packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\splain\sclose\swhose\sdry\srun\spasses packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\splain\sclose\swhose\sdry\srun\sanswers\sPARENT_STATUS_CONFLICT packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sclose\swhose\sfinal\sPATCH\sDispatch\skeeps\sanswering\s503\sISSUE_CHECKS_CHANGED packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sfinal\sPATCH\srefused\swith\s409\sISSUE_CHECKS_NOT_PASSING packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sfinal\sPATCH\srefused\swith\s409\sISSUE_CLOSE_BASIS_CHANGED packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sfinal\sPATCH\srefused\swith\s503\sISSUE_CHECKS_UNREADABLE packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client an\sinclude-children\sclose\srefused\safter\spreview packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+cmd packages/dispatch keyed-unreadable-refusal packages/dispatch/web/src/features/writes/keyed-write.test.ts -- bun run test:web web/src/features/writes/keyed-write.test.ts -t ISSUE_CHECKS_UNREADABLE
+cmd packages/dispatch header-unreadable-refusal packages/dispatch/web/src/features/issue/IssueHeader.test.tsx -- bun run test:web web/src/features/issue/IssueHeader.test.tsx -t ISSUE_CHECKS_UNREADABLE
+cmd packages/dispatch board-unreadable-refusal packages/dispatch/web/src/features/project/IssueBoard.test.tsx -- bun run test:web web/src/features/project/IssueBoard.test.tsx -t ISSUE_CHECKS_UNREADABLE
+cmd packages/dispatch merge-close-refusal packages/dispatch/e2e/issues-table.e2e.ts -- bun run e2e -- e2e/issues-table.e2e.ts --project=chromium --workers=1 --grep close.the.checks.refuse
+cmd packages/dispatch resume-merge-close-refusal packages/dispatch/e2e/issues-table.e2e.ts -- bun run e2e -- e2e/issues-table.e2e.ts --project=chromium --workers=1 --grep reload.mid.merge
+cmd packages/dispatch resume-close-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t Finish.of.a.merge.whose.close.of.its.source.was.refused
+cmd packages/dispatch merge-preflight-before-reopen packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t Finish.of.a.merge.whose.source.closed.since.drops.its.refused.reopen
+cmd packages/dispatch merge-open-target-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t ^Merge.over.an.issue.in.progress
+cmd packages/dispatch finish-closed-target-preview packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t Finish.of.a.merge.whose.target.closed.since
+cmd packages/dispatch finish-open-target-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t Finish.of.a.merge.whose.target.is.on.the.backlog
+cmd packages/dispatch resend-merge-move-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t Finish.of.a.merge.whose.issue.s.move.was.refused
+cmd packages/dispatch keep-existing-merge-reason packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.resumed.merge.posts.no.second.reason
+cmd packages/dispatch replace-discarded-merge-reason packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.resumed.merge.whose.discarded.reason.never.landed
+cmd packages/dispatch keep-renamed-target-merge-reason packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.resumed.merge.whose.target.was
+cmd packages/dispatch cross-project-open-child-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.merge.whose.source.holds.an.open.child
+cmd packages/dispatch cross-project-open-grandchild-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.merge.whose.source.holds.a.closed.child
+cmd packages/dispatch refused-member-move-preview packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.refused.merge.move.leaves.the.source.open
+cmd packages/dispatch late-source-check-refusal packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.merge.whose.source.fails.its.checks.after.the.moves
