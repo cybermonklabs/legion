@@ -682,20 +682,37 @@ function codexTests(group: "exec" | "terminal"): void {
 
     function typist({
       running,
+      screen,
       terminal,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal">) {
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "screen" | "terminal">) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
-        terminal.write(words)
-        let enterAt = performance.now() + PASTE_ENDS_MS
-        return until(what, async () => {
-          running()
-          const found = await read()
-          if (found === undefined && performance.now() >= enterAt) {
-            terminal.write("\r")
-            enterAt = performance.now() + ENTER_AGAIN_MS
-          }
-          return found
-        })
+        const refused = `'${words.split(" ", 1)[0]}' is disabled while a task is in progress.`
+        let typedFrom = 0
+        let enterAt = 0
+        const write = () => {
+          typedFrom = screen().length
+          terminal.write(words)
+          enterAt = performance.now() + PASTE_ENDS_MS
+        }
+        write()
+        try {
+          return await until(what, async () => {
+            running()
+            const found = await read()
+            if (found !== undefined) return found
+            if (screen().slice(typedFrom).includes(refused)) write()
+            else if (performance.now() >= enterAt) {
+              terminal.write("\r")
+              enterAt = performance.now() + ENTER_AGAIN_MS
+            }
+            return undefined
+          })
+        } catch (error) {
+          throw new Error(
+            `${(error as Error).message}\nThe screen ends with: ${screen().slice(-2_000)}`,
+            { cause: error },
+          )
+        }
       }
     }
 
