@@ -83,9 +83,12 @@ export function useRequestDocuments(
     queries.map(({ queryKey }) => queryKey),
     results
   );
-  const texts = useReadStates(
-    documents.map(({ artifact_id, version }) => versionTextQuery(artifact_id, version).queryKey)
-  );
+  const named = documents.map(({ artifact_id, version }) => ({
+    ...versionTextQuery(artifact_id, version),
+    enabled: false,
+  }));
+  useQueries({ queries: named });
+  const texts = useReadStates(named.map(({ queryKey }) => queryKey));
   return documents.map((document, index): RequestDocument => {
     const read = reads[index] as PageRead;
     const asked = { document, read, textRefused: texts[index]?.kind === "refused" };

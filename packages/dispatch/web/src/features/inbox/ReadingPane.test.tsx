@@ -5163,8 +5163,9 @@ test("the Inbox holds Approve and Request changes once Dispatch refuses the text
   const user = userEvent.setup();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   const client = neverStale();
-  const { view } = renderPane({
-    ask: { ...twoDocumentApproval(), ...APPROVAL_OPTIONS },
+  const ask = { ...twoDocumentApproval(), ...APPROVAL_OPTIONS };
+  const { rerender, view } = renderPane({
+    ask,
     client,
     seed: seedAwaitingPair,
   });
@@ -5172,7 +5173,9 @@ test("the Inbox holds Approve and Request changes once Dispatch refuses the text
   try {
     await screen.findByRole("region", { name: "Document version 4" });
     await approveOnceShown();
-    client.removeQueries({ queryKey: ["artifact", "artifact-v", "version", 2] });
+    const pickedText = ["artifact", "artifact-v", "version", 2];
+    client.setQueryDefaults(pickedText, { gcTime: 0 });
+    client.removeQueries({ queryKey: pickedText });
     defaultGetArtifactVersion.mockRejectedValue(refusal());
     await pick(/verification/);
     await screen.findByText("Could not open that version of the document.");
@@ -5183,6 +5186,8 @@ test("the Inbox holds Approve and Request changes once Dispatch refuses the text
     await waitFor(() =>
       expect(screen.queryByText("Could not open that version of the document.")).toBeNull()
     );
+    await afterFrameAndTasks();
+    rerender({ ...ask });
     expectHeldFor(UNREADABLE_OTHER);
     await user.click(screen.getByRole("button", { name: "Approve" }));
     expect(answerAsk).not.toHaveBeenCalled();
