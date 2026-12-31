@@ -150,6 +150,13 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
   },
 };
 
+const USAGES: Readonly<Record<string, readonly string[]>> = {
+  dispatch_search: [
+    "Usage: dispatch search <words> [flags]",
+    "       dispatch search --query <text> [flags]",
+  ],
+};
+
 let toolsByCommand: ReadonlyMap<string, string> | undefined;
 function commandTools(): ReadonlyMap<string, string> {
   toolsByCommand ??= new Map(dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name]));
@@ -209,12 +216,14 @@ function surfaceFor(tool: string): CommandSurface {
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
   const positional = POSITIONAL_SURFACES[tool];
+  const usage = USAGES[tool];
   const surface: CommandSurface = {
     spec,
     command: commandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
     ...(positional === undefined ? {} : { positional }),
+    ...(usage === undefined ? {} : { usage }),
   };
   surfaces.set(tool, surface);
   return surface;
@@ -494,7 +503,13 @@ const DASH_OR_SHORT_FLAG = /^-[a-z]?$/i;
 
 function leadingSearchWords(tool: string, given: readonly string[]): readonly string[] {
   if (tool !== "dispatch_search") return [];
-  const end = given.findIndex((token) => token.startsWith("--") || DASH_OR_SHORT_FLAG.test(token));
+  const { flags } = surfaceFor(tool);
+  const end = given.findIndex(
+    (token) =>
+      token.startsWith("--") ||
+      DASH_OR_SHORT_FLAG.test(token) ||
+      flags.has(`-${token.split("=", 1)[0]}`)
+  );
   return end === -1 ? given : given.slice(0, end);
 }
 

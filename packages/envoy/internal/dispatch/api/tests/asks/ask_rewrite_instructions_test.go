@@ -99,6 +99,7 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 func TestARewriteTakesNoBody(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
+	contract, rewrites := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/asks/{id}/rewrites")
 	for _, row := range []struct {
 		name, body string
 		names      []string
@@ -115,6 +116,7 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(refused, apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/rewrites", row.body, "alice"))
+		contract.HoldStatusOrDefault(t, rewrites, refused)
 		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused)
 		for _, name := range row.names {
 			if refused.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" || !strings.Contains(refusal.Error, name) {
@@ -129,7 +131,6 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		t.Fatalf("the refused Rewrites asked the model %d times, want none", asked)
 	}
 
-	contract, rewrites := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/asks/{id}/rewrites")
 	for _, row := range []struct{ name, body string }{{"an empty body", ""}, {"white space alone", " \n\t "}} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		started := httptest.NewRecorder()
