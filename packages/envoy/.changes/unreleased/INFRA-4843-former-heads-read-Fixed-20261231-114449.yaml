@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch keeps a pull request's head as a former head (`pull_request_former_heads`) also when a
+  read of GitHub, not a push event, shows that a later head replaced it, as the delivery
+  reconcile's refresh and a results read-through do. Before, only a push that named its `before`
+  kept one, so a fail at the head of a merger's first merge of `main` could go unseen at the next
+  head: the merge bot's waiver of a check with no result there did not find the fail, and a carry
+  from that head was refused. A read keeps the head only where it is newer than the stored row,
+  the pull request was open before the read and stays open, and the read comes after the pull
+  request last closed or reopened; a former head already kept keeps its time.
+time: 2026-12-31T11:44:49Z
+custom:
+  Issue: INFRA-4843

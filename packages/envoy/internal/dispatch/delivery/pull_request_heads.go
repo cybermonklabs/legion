@@ -435,8 +435,11 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // is strictly after the later of the two. GitHub's updated_at counts whole seconds, so a push of
 // the very second a pull request closed or reopened cannot be told from one before it without a
 // read of GitHub, and the strict rule records no former head for it in any order of arrival: its
-// head stays the open head, and a push one second later keeps its former head. A head the
-// delivery reconcile or a read-through learns, which carry no `before`, records no former head.
+// head stays the open head, and a push one second later keeps its former head. A read of GitHub
+// that moves an open pull request's head, as the delivery reconcile's refresh and a read-through
+// do, which carry no `before`, keeps the head the row held as a former head at the read's event
+// time by the same rule: only where the read is newer than the row and the row was open before
+// it too, and a former head already kept keeps its time. An event without `before` keeps none.
 // A merge ends settlement at those heads but keeps them as sources for carried passes.
 //
 // After an error nothing of the row, the seed and the events was written, and the caller may write
@@ -546,6 +549,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.creditableByID = head.creditableByID || again.creditableByID
 		}
 	}
+	var replaced string
+	if !head.FromEvent {
+		if replaced, err = openHeadBefore(ctx, tx, head); err != nil {
+			return headWritten{}, err
+		}
+	}
 	applied, marked, issue, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
@@ -555,6 +564,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		head.AttributionReason = "GitHub's id shows another pull request than the one credited to " + *left
 	}
 	written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
+	if !applied {
+		replaced = ""
+	}
 	if applied {
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
@@ -585,7 +597,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, err
 		}
 	}
-	if err := writeHeadLifetime(ctx, tx, head); err != nil {
+	if err := writeHeadLifetime(ctx, tx, head, replaced); err != nil {
 		return headWritten{}, err
 	}
 	if seedsBranch {
@@ -645,7 +657,26 @@ func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, 
 	return readVia, own, nil
 }
 
-func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+func openHeadBefore(ctx context.Context, tx pgx.Tx, head PullRequestHead) (string, error) {
+	if head.EventAt == nil {
+		return "", nil
+	}
+	var stored string
+	err := tx.QueryRow(ctx, `
+		select head_sha from pull_request_heads
+		where repo = $1 and number = $2 and state = 'open' and head_sha <> $3
+			and (event_at is null or event_at < $4::timestamptz)
+	`, head.Repo, head.Number, head.HeadSHA, head.EventAt).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the head %s#%d holds before its read: %w", head.Repo, head.Number, err)
+	}
+	return stored, nil
+}
+
+func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead, replaced string) error {
 	if head.State != "open" || head.Reopened {
 		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, head.State, head.Reopened, head.EventAt); err != nil {
 			return fmt.Errorf("bound the open lifetime of %s#%d: %w", head.Repo, head.Number, err)
@@ -654,6 +685,11 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) err
 	if head.Before != "" {
 		if _, err := tx.Exec(ctx, recordFormerHead, head.Repo, head.Number, head.Before, head.EventAt); err != nil {
 			return fmt.Errorf("record the head %s#%d left: %w", head.Repo, head.Number, err)
+		}
+	}
+	if replaced != "" {
+		if _, err := tx.Exec(ctx, recordReadFormerHead, head.Repo, head.Number, replaced, head.EventAt); err != nil {
+			return fmt.Errorf("record the head %s#%d held before its read: %w", head.Repo, head.Number, err)
 		}
 	}
 	return nil
@@ -680,13 +716,19 @@ const endHeadLifetime = `
 		and $3::text <> 'merged'
 		and bounds.cutoff is not null and (f.event_at is null or f.event_at <= bounds.cutoff)`
 
-const recordFormerHead = `
+const formerHeadOfOpenLifetime = `
 	insert into pull_request_former_heads (repo, number, head_sha, event_at)
 	select h.repo, h.number, $3, $4::timestamptz from pull_request_heads h
 	where h.repo = $1 and h.number = $2 and h.state = 'open'
-		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
+		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))`
+
+const recordFormerHead = formerHeadOfOpenLifetime + `
 	on conflict (repo, number, head_sha) do update
 		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`
+
+const recordReadFormerHead = formerHeadOfOpenLifetime + `
+		and h.head_sha <> $3
+	on conflict (repo, number, head_sha) do nothing`
 
 func (head PullRequestHead) seedsBranch() bool {
 	return head.State == "merged" && head.BaseRef != "" && head.MergeCommitSHA != ""
