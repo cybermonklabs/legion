@@ -13,7 +13,7 @@ import { createIssue, createProject, requestApproval, withOpenedAsk } from "./ap
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions } from "./inbox-layout-widths";
-import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
+import { backToList, inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -551,7 +551,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         swiped.add(cards.get(id)?.kind ?? id);
       };
 
-      await page.goto(`/?item=${start}`, committed);
+      await selectRow(page, start);
       await opened("the first item of the walk is open", start);
       await swipeTo("left", "a swipe to the left opens the next item", next);
       await swipeTo("left", "a second swipe to the left opens the item after it", after);
@@ -564,7 +564,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
       await opened("Previous opens the item a swipe to the right opens", start);
 
-      await page.goto("/", committed);
+      await backToList(page);
       await expect(page.locator("[data-inbox-row]")).toHaveCount(8);
       const order = await drawnIds(page);
       const [firstReply, secondReply] = order.filter((id) => replyIds.includes(id));
@@ -613,7 +613,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
 
       // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
       // the item and opens nothing.
-      await page.goto(`/?item=${wide}`, committed);
+      await selectRow(page, wide);
       await opened("the item that holds the wide blocks is open", wide);
       const box = await boxOf(paneScroller(page), "the opened item");
       const across = box.x + box.width / 2;
