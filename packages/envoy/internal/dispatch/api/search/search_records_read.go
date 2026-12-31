@@ -50,8 +50,10 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
 	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
-	own := `(` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession + ` or ` + kind + ` in (` +
-		store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` + store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson + `)`
+	ofSession := kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession
+	ofPerson := access.ViewerFlag(viewerParam, "own_sign_in") + ` and ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
+		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
+	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
 		else ` + open + ` end)
@@ -319,7 +321,7 @@ func (s *Server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 		if row.id == nil {
 			continue
 		}
-		record, err := row.read()
+		record, err := row.read(viewer)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -349,7 +351,7 @@ func (row *searchRecordRow) targets() []any {
 		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.degraded, &row.degradedCause, &row.realCaller}
 }
 
-func (row *searchRecordRow) read() (searchRecordRead, error) {
+func (row *searchRecordRow) read(viewer model.Viewer) (searchRecordRead, error) {
 	record := searchRecordRead{
 		ID: *row.id, SearchedAt: *row.searchedAt, Source: *row.source, CallerKind: *row.callerKind,
 		CallerID: *row.callerID, Client: *row.client, Words: *row.words, WordsCut: *row.wordsCut, KeywordsOnly: *row.keywordsOnly,
@@ -365,6 +367,9 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 	}
 	if err := json.Unmarshal(row.steps, &record.Steps); err != nil {
 		return searchRecordRead{}, fmt.Errorf("decode the steps of search record %s: %w", record.ID, err)
+	}
+	for index := range record.Steps {
+		record.Steps[index].Dropped.KeepReadable(viewer)
 	}
 	if wait := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepEmbedWait }); wait >= 0 {
 		record.LessEmbedUS -= record.Steps[wait].US

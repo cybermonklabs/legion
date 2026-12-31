@@ -122,6 +122,7 @@ const tables = [
   "embedding_window_states",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "meaning_vectors_repeat_queue",
   "embedding_queue",
   "search_upkeep_marks",
   "search_upkeep_mark_texts",
@@ -380,7 +381,7 @@ const kept: Readonly<Record<string, string>> = {
   ci_event_positions:
     "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
   ci_event_projections:
-    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
+    "the highest handler version of each CI-lane kind that a live process recorded (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would record each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/queue.go, reserveTokens)",
@@ -400,6 +401,12 @@ const kept: Readonly<Record<string, string>> = {
     "the one turn the file text extractor's backlog lanes share, which its migration inserts and the server only updates: without it no lane takes a turn, so no file of the backlog is read (internal/dispatch/store/file_text.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
+  meaning_vectors_residency:
+    "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/core/meaning_vectors_residency.go)",
+  meaning_vectors_stale_sweep:
+    "the one row of the sweep of vector copies an earlier release left unreadable (migration 20261222230009), its cursor and whether it is done, which its migration inserts: without it each maintenance pass's sweep fails on its first read (internal/dispatch/store/meaning_vectors_stale_sweep.go)",
+  meaning_vectors_residency_epochs:
+    "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   session_projects_filled: "marks a fill done",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:

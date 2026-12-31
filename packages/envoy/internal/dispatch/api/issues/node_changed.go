@@ -7,12 +7,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,15 +25,23 @@ type nodeSnapshot struct {
 	state, text, underKind, underID, place, revision string
 	author                                           model.Actor
 	fields                                           map[string]string
-	serves                                           []string
+	serves, informedBy                               []string
+	siblings                                         []graphstore.Sibling
+}
+
+func (n nodeSnapshot) parent(issue string) conversationKey {
+	if n.underKind == "" {
+		return conversationKey{graphstore.KindIssue, issue}
+	}
+	return conversationKey{n.underKind, n.underID}
 }
 
 var nodeSnapshotSQL = `
-	select key.kind, key.id, node.state, node.made_by,
+	select key.kind, key.id, node.state, coalesce(post.author, node.made_by),
 	       coalesce((select t.to_id from graph_tuples t
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.AttributeText + `'
 	                   and t.to_kind = '` + graphstore.KindValue + `' and t.asserted
-	                 order by t.seq desc limit 1), ''),
+	                 order by t.seq desc limit 1), post.words, ''),
 	       coalesce(place.to_kind, ''), coalesce(place.to_id, ''),
 	       coalesce((select r.to_id from graph_tuples r
 	                 where r.from_kind = key.kind and r.from_id = key.id and r.kind = '` + graphstore.AttributePlace + `'
@@ -50,13 +57,24 @@ var nodeSnapshotSQL = `
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleServes + `'
 	                   and t.to_kind = '` + graphstore.KindRequirement + `'
 	                 order by t.to_id, t.seq desc) s where s.asserted), '{}'::text[]),
+	       coalesce((select array_agg(i.source order by i.source) from (
+	                 select distinct on (t.to_kind, t.to_id) t.to_kind || '/' || t.to_id as source, t.asserted from graph_tuples t
+	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleInformedBy + `'
+	                 order by t.to_kind, t.to_id, t.seq desc) i where i.asserted), '{}'::text[]),
 	       coalesce(` + graphstore.NodeRevisionSQL("key.kind", "key.id") + `, '')
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 	join graph_nodes node on node.kind = key.kind and node.id = key.id
 	left join lateral (
+		select c.body as words, c.author from comments c
+		where c.id = (case when key.kind = '` + graphstore.KindComment + `' then key.id end)::uuid
+		union all
+		select a.question, a.author from ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author) + ` a
+		where a.id = (case when key.kind = '` + graphstore.KindAsk + `' then key.id end)::uuid
+	) post on true
+	left join lateral (
 		select placed.to_kind, placed.to_id from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
-	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+graphstore.TuplePartOf+`'`) + `
+	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind in (`+graphstore.TreeUnderKindsSQL+`)`) + `
 		) placed
 		where placed.asserted
 		order by placed.seq desc
@@ -75,7 +93,7 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 	}
 	rows, err := q.Query(ctx, nodeSnapshotSQL, kinds, ids, conversationnodes.FieldNames())
 	if err != nil {
-		return nil, fmt.Errorf("read the requirements and checks a write changed: %w", err)
+		return nil, fmt.Errorf("read the nodes a write changed: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -83,8 +101,8 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 		var node nodeSnapshot
 		var author, fields []byte
 		if err := rows.Scan(&key.kind, &key.id, &node.state, &author, &node.text, &node.underKind, &node.underID, &node.place,
-			&fields, &node.serves, &node.revision); err != nil {
-			return nil, fmt.Errorf("read a requirement or check a write changed: %w", err)
+			&fields, &node.serves, &node.informedBy, &node.revision); err != nil {
+			return nil, fmt.Errorf("read a node a write changed: %w", err)
 		}
 		if err := json.Unmarshal(author, &node.author); err != nil {
 			return nil, fmt.Errorf("decode the author of %s/%s: %w", key.kind, key.id, err)
@@ -95,21 +113,9 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 		read[key] = node
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the requirements and checks a write changed: %w", err)
+		return nil, fmt.Errorf("read the nodes a write changed: %w", err)
 	}
 	return read, nil
-}
-
-func namedConversationNode(address string) (conversationKey, bool) {
-	rest, ok := strings.CutPrefix(address, "dispatch://")
-	if !ok {
-		return conversationKey{}, false
-	}
-	kind, id, ok := strings.Cut(rest, "/")
-	if !ok || !graphstore.IsConversationKind(kind) || uuid.Validate(id) != nil || strings.ToLower(id) != id {
-		return conversationKey{}, false
-	}
-	return conversationKey{kind: kind, id: id}, true
 }
 
 func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []conversationnodes.NodeOperation) ([]conversationnodes.Written, []model.Event, error) {
@@ -118,12 +124,15 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	}
 	var named []conversationKey
 	for _, op := range ops {
-		if key, ok := namedConversationNode(op.Node); ok && !slices.Contains(named, key) {
-			named = append(named, key)
+		if kind, id, ok := conversationnodes.NamedNode(issue, op.Node); ok && !slices.Contains(named, conversationKey{kind, id}) {
+			named = append(named, conversationKey{kind, id})
 		}
 	}
 	before, err := readNodeSnapshots(ctx, tx, named)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := readSiblingsOfMoves(ctx, tx, issue, ops, before); err != nil {
 		return nil, nil, err
 	}
 	written, err := conversationnodes.Apply(ctx, tx, writer, issue, ops)
@@ -132,12 +141,56 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	}
 	var keys []conversationKey
 	for _, node := range written {
-		if key := (conversationKey{kind: node.Kind, id: node.ID}); graphstore.IsConversationKind(node.Kind) && !slices.Contains(keys, key) {
+		if key := (conversationKey{kind: node.Kind, id: node.ID}); !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}
 	changed, err := s.queueNodeChanged(ctx, tx, writer, issue, keys, before)
 	return written, changed, err
+}
+
+func readSiblingsOfMoves(ctx context.Context, q store.Queryer, issue string, ops []conversationnodes.NodeOperation, held map[conversationKey]nodeSnapshot) error {
+	var moved []conversationKey
+	for _, op := range ops {
+		if kind, id, ok := conversationnodes.NamedNode(issue, op.Node); ok && op.Op == conversationnodes.OpMove {
+			moved = append(moved, conversationKey{kind, id})
+		}
+	}
+	if len(moved) < 2 {
+		return nil
+	}
+	for _, key := range moved {
+		node, found := held[key]
+		if !found || node.siblings != nil {
+			continue
+		}
+		parent := node.parent(issue)
+		siblings, err := graphstore.Siblings(ctx, q, parent.kind, parent.id)
+		if err != nil {
+			return err
+		}
+		node.siblings = siblings
+		held[key] = node
+	}
+	return nil
+}
+
+func standsAsBefore(before, after []graphstore.Sibling, key conversationKey) bool {
+	was, now := siblingPlaces(before), siblingPlaces(after)
+	for sibling, place := range was {
+		if other, stays := now[sibling]; stays && (place < was[key]) != (other < now[key]) {
+			return false
+		}
+	}
+	return true
+}
+
+func siblingPlaces(siblings []graphstore.Sibling) map[conversationKey]string {
+	places := make(map[conversationKey]string, len(siblings))
+	for _, sibling := range siblings {
+		places[conversationKey{sibling.Kind, sibling.ID}] = sibling.Place
+	}
+	return places
 }
 
 func (s *Server) queueNodeStateChanged(ctx context.Context, tx pgx.Tx, writer model.Actor, issue, kind, id, previous string) ([]model.Event, error) {
@@ -166,6 +219,16 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 			continue
 		}
 		was, existed := snapshots[key]
+		if was.siblings != nil && was.place != now.place && was.parent(issue) == now.parent(issue) {
+			parent := now.parent(issue)
+			siblings, err := graphstore.Siblings(ctx, tx, parent.kind, parent.id)
+			if err != nil {
+				return nil, err
+			}
+			if standsAsBefore(was.siblings, siblings, key) {
+				was.underKind, was.underID, was.place = now.underKind, now.underID, now.place
+			}
+		}
 		var act string
 		if existed {
 			act = nodeAct(&was, now, writer)
@@ -176,8 +239,11 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 			continue
 		}
 		node := model.ChangedNode{
-			Address: conversationnodes.Address(key.kind, key.id), Kind: key.kind, Text: now.text,
+			Address: conversationnodes.Written{Kind: key.kind, ID: key.id, Issue: issue}.Address(), Kind: key.kind, Text: now.text,
 			Under: underReference(issue, now.underKind, now.underID), StateAfter: now.state, Act: act, Author: now.author,
+		}
+		if node.Under == "" && !graphstore.IsConversationKind(key.kind) {
+			node.Under = underReference(issue, graphstore.KindIssue, issue)
 		}
 		var before nodeSnapshot
 		if existed {
@@ -207,7 +273,7 @@ func nodeAct(was *nodeSnapshot, now nodeSnapshot, writer model.Actor) string {
 		return model.NodeActAccepted
 	case was == nil:
 		return model.NodeActProposed
-	case was.state == now.state && was.revision == now.revision:
+	case was.state == now.state && (was.revision == now.revision || now.state == graphstore.StateGone || sameContent(*was, now)):
 		return ""
 	case now.state == graphstore.StateGone && was.state != graphstore.StateGone:
 		if graphstore.SameWriter(now.author, writer) {
@@ -226,6 +292,11 @@ func nodeAct(was *nodeSnapshot, now nodeSnapshot, writer model.Actor) string {
 		return model.NodeActProposed
 	}
 	return model.NodeActEdited
+}
+
+func sameContent(was, now nodeSnapshot) bool {
+	return was.text == now.text && was.underKind == now.underKind && was.underID == now.underID && was.place == now.place &&
+		maps.Equal(was.fields, now.fields) && slices.Equal(was.serves, now.serves) && slices.Equal(was.informedBy, now.informedBy)
 }
 
 func underReference(issue, kind, id string) string {

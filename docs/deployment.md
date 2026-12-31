@@ -1419,8 +1419,8 @@ Under `runtime: kubernetes` an issue pod is built with a launcher and a role Sec
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
 The round opens when the agent has to start, not when the plan names it.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and no idle time ends the pod; the project's controller is told once where the decline of the pod on record holds it ([Releasing a pod nothing uses](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
+Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and then replaces the pod without a read of its workspace.
+Where no claim records the pod, no round opens, and no idle time ends the pod; the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 
 ## Phase workers on Claude Code
 
@@ -1979,7 +1979,6 @@ A name in no row of this table is the pane's as the daemon holds it.
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
   refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
   default work task's text to change".
-  `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,

@@ -1,3 +1,4 @@
+import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
@@ -508,6 +509,11 @@ export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): 
   if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
 }
 
+export function focusPanelOnPress(panel: HTMLElement | null, target: EventTarget): void {
+  if (panel === null || panel.contains(document.activeElement)) return;
+  if (target instanceof Node && panel.contains(target)) focusNoScroll(panel);
+}
+
 export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
   const press = armed;
   const landing = press?.redraw;
@@ -867,6 +873,7 @@ interface ArmedPress {
   readonly holds: (pressed: Element) => boolean;
   left: Element | null;
   note: { readonly element: Element; readonly region: Element | null } | null;
+  readonly placesAtArm: WeakSet<Element>;
   readonly regionAtArm: Element | null;
   readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
@@ -1243,6 +1250,10 @@ function armPress(
 ): ArmedPress {
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
+  const placesAtArm = new WeakSet<Element>();
+  for (let place = control.parentElement; place !== null; place = place.parentElement) {
+    placesAtArm.add(place);
+  }
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
   let markedList: Element | null = null;
@@ -1489,6 +1500,7 @@ function armPress(
     holds,
     left: null,
     note: null,
+    placesAtArm,
     regionAtArm: madeIn,
     roots,
     sight: null,
@@ -1561,7 +1573,7 @@ function pressPlaces(element: Element): Element[] {
 }
 
 function madeInPlace(press: ArmedPress, place: Element): boolean {
-  if (place.contains(press.control)) return true;
+  if (place.contains(press.control) || press.placesAtArm.has(place)) return true;
   for (const root of press.roots.keys()) {
     if (place.contains(root)) return true;
   }
@@ -1622,11 +1634,18 @@ interface Spot {
   readonly previous: Node | null;
 }
 
+function besideNode(node: Node, side: "nextSibling" | "previousSibling"): Node | null {
+  let beside = node[side];
+  while (beside instanceof Element && isPopupStop(beside)) beside = beside[side];
+  return beside;
+}
+
 function spotsOf(element: Element, within: Element): Spot[] {
   const spots: Spot[] = [];
   let node: Node = element;
   for (let parent = node.parentNode; parent !== null && node !== within; parent = node.parentNode) {
-    spots.push({ next: node.nextSibling, node, parent, previous: node.previousSibling });
+    const next = besideNode(node, "nextSibling");
+    spots.push({ next, node, parent, previous: besideNode(node, "previousSibling") });
     node = parent;
   }
   return spots;
