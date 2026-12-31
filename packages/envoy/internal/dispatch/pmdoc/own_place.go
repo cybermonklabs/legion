@@ -91,6 +91,8 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed
 // Else the place is the first of these: the only place; of several, the one in the named block that contains the quote, where
 // no second one there does; where no place contains the quote, all the marked text of the named block together, or of the
 // document where the row names no block that stands, or of the one textblock that holds it all.
+// Where only places outside the named block contain the quote, all the marked text of that block together is the place, if it
+// and the quote share more than half of the words of each.
 // Where marked text stands in two blocks of the named id, only the first of the three counts.
 // A place outside the named block that does not contain the quote is not the row's own while the named block holds the quote.
 func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
@@ -161,6 +163,14 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 		for _, place := range places {
 			if place.quoted && len(holding) == 1 && overlap(place.Range, holding[0].Content) {
 				own = append(own, place)
+			}
+		}
+		if len(own) == 0 && len(holding) == 1 {
+			inside := slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return !overlap(part.Range, holding[0].Content) })
+			known := map[string]int32{}
+			if alike, _ := ShareMoreThanHalf(WordsOf(joinedText(inside), known), WordsOf(row.Quote, known)); alike {
+				place, err := f.together(runs, inside)
+				return candidatePlace{OwnPlace: place}, err == nil, err
 			}
 		}
 		if len(own) != 1 {

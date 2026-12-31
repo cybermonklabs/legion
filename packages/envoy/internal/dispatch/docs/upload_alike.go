@@ -3,8 +3,6 @@ package docs
 import (
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -45,12 +43,12 @@ func newAlikeBlocks(u uploadAnchors) *alikeBlocks {
 		text := pmdoc.QuotableText(span.Node)
 		alike.liveTexts[text] = struct{}{}
 		alike.liveAt[span.Node] = len(alike.live)
-		alike.live = append(alike.live, alikeBlock{BlockSpan: span, text: text, words: wordsOf(text, known)})
+		alike.live = append(alike.live, alikeBlock{BlockSpan: span, text: text, words: pmdoc.WordsOf(text, known)})
 	}
 	blocks := make(map[*pmdoc.Node]alikeBlock)
 	for _, span := range everyTextblock(u.target) {
 		text := pmdoc.QuotableText(span.Node)
-		uploaded := alikeBlock{BlockSpan: span, text: text, words: wordsOf(text, known)}
+		uploaded := alikeBlock{BlockSpan: span, text: text, words: pmdoc.WordsOf(text, known)}
 		alike.uploaded = append(alike.uploaded, uploaded)
 		blocks[span.Node] = uploaded
 	}
@@ -132,50 +130,13 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 }
 
 func (a *alikeBlocks) moreThanHalf(one, other alikeBlock) bool {
-	half := max(len(one.words), len(other.words)) / 2
-	return a.shared(one, other, half+1) > half
+	alike, read := pmdoc.ShareMoreThanHalf(one.words, other.words)
+	a.left -= read
+	return alike
 }
 
 func (a *alikeBlocks) shared(one, other alikeBlock, needed int) int {
-	shared, i, j := 0, 0, 0
-	for i < len(one.words) && j < len(other.words) && shared+min(len(one.words)-i, len(other.words)-j) >= needed {
-		switch {
-		case one.words[i] < other.words[j]:
-			i++
-		case one.words[i] > other.words[j]:
-			j++
-		default:
-			shared, i, j = shared+1, i+1, j+1
-		}
-	}
-	a.left -= i + j
+	shared, read := pmdoc.SharedWords(one.words, other.words, needed)
+	a.left -= read
 	return shared
 }
-
-func wordsOf(text string, known map[string]int32) []int32 {
-	var words []int32
-	for from := 0; from < len(text); {
-		first, width := utf8.DecodeRuneInString(text[from:])
-		to := from + width
-		for isWordRune(first) && to < len(text) {
-			next, width := utf8.DecodeRuneInString(text[to:])
-			if !isWordRune(next) {
-				break
-			}
-			to += width
-		}
-		if !unicode.IsSpace(first) {
-			number, seen := known[text[from:to]]
-			if !seen {
-				number = int32(len(known))
-				known[text[from:to]] = number
-			}
-			words = append(words, number)
-		}
-		from = to
-	}
-	slices.Sort(words)
-	return words
-}
-
-func isWordRune(char rune) bool { return unicode.IsLetter(char) || unicode.IsDigit(char) }
