@@ -118,9 +118,10 @@ type RoleSendHolder struct {
 // and stored alone, and on a repeat that of the first try. A delivered answer has no Holder only
 // where the listener hides the holder from the caller. RoleUnavailableMaybeStored says that the
 // message may be stored: the caller repeats the send under the same id. RoleSendRefusalKeyTaken
-// says that the id already holds another sender's message. RoleSendOutcomeEnded says that the first
-// message under this id has ended unread, so the caller must not send it again; it has a Reason and
-// no Holder, EventID or RetryAfterMS.
+// says that the id already holds another message: another sender's, or one of the same session or
+// daemon with other words. RoleSendOutcomeEnded says that the first message under this id has ended
+// unread, so the caller must not send it again; it has a Reason and no Holder, EventID or
+// RetryAfterMS.
 type RoleSendAnswer struct {
 	PublicationID string
 	Outcome       string
