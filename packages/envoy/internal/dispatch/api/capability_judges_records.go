@@ -219,7 +219,7 @@ func resultIndexAtCall(err error) (*core.RuleAtCall, error) {
 }
 
 func (s *server) resolveResultCheckForStep(ctx context.Context, q core.Queryer, caller core.RuleCaller, key, value string) (apiissues.ResolvedCheck, error) {
-	if caller.Project == "" || caller.Viewer.Reads(caller.Project) {
+	if caller.Project.Key() == "" || caller.Viewer.Reads(caller.Project.Key()) {
 		return (&apiissues.Server{Server: s.Server}).ResolveCheckRows(ctx, q, key, caller.Project, value)
 	}
 	read, readErr := (&apiissues.Server{Server: s.Server}).ResolveCheckRows(core.WithHeldViewer(ctx, caller.Viewer), q, key, caller.Project, value)
