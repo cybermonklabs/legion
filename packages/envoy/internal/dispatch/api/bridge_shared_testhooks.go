@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -606,6 +607,8 @@ type ReferenceReadForTest = referenceRead
 
 const ReferencesClosureBoundForTest = referencesClosureBound
 
+var RegisterAuthSecondsForTest = registerAuthSeconds
+
 var RegisterForTest = register
 
 var RegisterWithForTest = registerWith
@@ -710,6 +713,8 @@ var ServerApplyAskRewriteForTest = (*server).applyAskRewrite
 var ServerAskReadsForTest = (*server).AskReads
 
 var ServerAskRoutesForTest = (*server).askRoutes
+
+func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
 
 var ServerBackgroundForTest = (*server).background
 

@@ -385,6 +385,12 @@ function isRealtimeDelegation(words: string): boolean {
 
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
   const card = agentStreamCard(words)
   return {
@@ -484,14 +490,19 @@ function hookEvents(
   return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
 }
 
+const PROMPT_TAGS = ["<model_switch>", "<personality_spec>"]
+const PROMPT_OPENINGS = [
+  "<model_switch>\nThe user was previously using a different model.",
+  "<personality_spec> The user has requested a new communication style.",
+]
+
 function holdsPrompt(role: "developer" | "user", words: string, kind: string | undefined): boolean {
-  const start = words.trimStart()
+  const openings = kind === "unknown" ? PROMPT_OPENINGS : PROMPT_TAGS
   return (
     kind === "model.base_instructions" ||
     kind === "model_switch.instructions" ||
     kind === "personality.spec_instructions" ||
-    (role === "developer" &&
-      (start.startsWith("<model_switch>") || start.startsWith("<personality_spec>")))
+    (role === "developer" && openings.some((opening) => words.trimStart().startsWith(opening)))
   )
 }
 
@@ -690,24 +701,24 @@ function contextEvents(
         },
       ]
     }
+    const unclassified = kind === undefined || kind === "unknown"
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
         kind === "permissions.instructions" ||
-        (kind === undefined && words.trimStart().startsWith("<permissions instructions>"))
+        (unclassified && words.trimStart().startsWith("<permissions instructions>"))
       ) {
         named.push(...permissionsPaths(words))
       }
-      const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
-      const delivered =
-        kind === "hooks.additional_context" || kind === undefined
-          ? deliveries.context(words)
-          : undefined
-      return delivered === undefined
-        ? [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
-        : hookEvents(delivered, itemId, at)
+      if (kind !== "hooks.additional_context" && !unclassified) {
+        const origin = "Codex instructions"
+        return [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
+      }
+      const delivered = kind === "unknown" ? undefined : deliveries.context(words)
+      if (delivered !== undefined) return hookEvents(delivered, itemId, at)
+      const origin = unclassified ? DEVELOPER_SENDERS_NOT_RECORDED : HOOK_SENDERS_NOT_RECORDED
+      return [{ at, content: words, id: itemId, kind: "event", origin }]
     }
-    const origin =
-      kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
+    const origin = unclassified ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
     const notice = noticeBody(role, kind, words)

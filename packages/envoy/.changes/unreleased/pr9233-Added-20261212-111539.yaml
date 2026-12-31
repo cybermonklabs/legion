@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Package `rolegeneration` keeps a role's holder generation in one Cloud Storage object outside the
-  NATS store, which a recovery raises before the role service serves again. Its body is JSON of
+  NATS store. The role service takes its epoch from the clock and never reads it. Its body is JSON of
   five fields: `generation`, from 1 to 2^53-1, `recovery_id`, `state`, `from` and `stamp`. Every
   update is a compare-and-set on the object's Cloud Storage generation, a 412 makes the writer read
   again and decide again, a body it cannot read whole is refused, and a write whose body would be
