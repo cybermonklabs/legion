@@ -15,13 +15,14 @@ import (
 )
 
 const (
-	relayCaptureDepth  = 64
-	relayCaptureBytes  = 64 << 20
-	relayCaptureQueue  = 1 << 16
-	relayCaptureMaxAge = bus.SessionConsumerAckWait
-	relayHeldWait      = 250 * time.Millisecond
-	relayHeldPoll      = 10 * time.Millisecond
-	relayAdoptMargin   = 5 * time.Second
+	relayCaptureDepth          = 64
+	relayCaptureBytes          = 64 << 20
+	relayCaptureQueueBytes     = 16 << 20
+	relayCaptureDefaultPayload = 1 << 20
+	relayCaptureMaxAge         = bus.SessionConsumerAckWait
+	relayHeldWait              = 250 * time.Millisecond
+	relayHeldPoll              = 10 * time.Millisecond
+	relayAdoptMargin           = 5 * time.Second
 )
 
 type relayCapture struct {
@@ -30,11 +31,11 @@ type relayCapture struct {
 	clock     clock.Clock
 	logger    *logging.Logger
 	copies    chan *nats.Msg
+	heldBytes int
 	drains    chan chan struct{}
 
 	mu        sync.Mutex
 	token     string
-	since     time.Time
 	wanted    map[string]bool
 	held      map[string]*capturedConsumer
 	bytes     int
@@ -60,16 +61,26 @@ type capturedCopy struct {
 }
 
 func newRelayCapture(consumers *bus.SessionConsumers, prefix string, clk clock.Clock, logger *logging.Logger) *relayCapture {
+	queue, heldBytes := relayCaptureQueue(consumers.PayloadLimit())
 	return &relayCapture{
 		consumers: consumers,
 		prefix:    prefix,
 		clock:     clk,
 		logger:    logger,
-		copies:    make(chan *nats.Msg, relayCaptureQueue),
+		copies:    make(chan *nats.Msg, queue),
+		heldBytes: heldBytes,
 		drains:    make(chan chan struct{}),
 		wanted:    map[string]bool{},
 		held:      map[string]*capturedConsumer{},
 	}
+}
+
+func relayCaptureQueue(maxPayload int64) (deliveries, heldBytes int) {
+	if maxPayload <= 0 {
+		maxPayload = relayCaptureDefaultPayload
+	}
+	queued := max(1, relayCaptureQueueBytes/maxPayload)
+	return int(queued), int(max(0, relayCaptureBytes-queued*maxPayload))
 }
 
 func (c *relayCapture) run(ctx context.Context) {
@@ -139,10 +150,10 @@ func (c *relayCapture) record(msg *nats.Msg) {
 	}
 	held.last = meta.Sequence.Consumer
 	size := msg.Size()
-	for len(held.copies) > 0 && (len(held.copies) >= relayCaptureDepth || c.bytes+size > relayCaptureBytes) {
+	for len(held.copies) > 0 && (len(held.copies) >= relayCaptureDepth || c.bytes+size > c.heldBytes) {
 		c.dropFirstLocked(held)
 	}
-	if c.bytes+size > relayCaptureBytes {
+	if c.bytes+size > c.heldBytes {
 		return
 	}
 	held.copies = append(held.copies, capturedCopy{msg: msg, sequence: meta.Sequence.Consumer, stream: meta.Sequence.Stream, size: size, at: now})
@@ -176,15 +187,11 @@ func (c *relayCapture) trim() {
 	}
 }
 
-func (c *relayCapture) follow(token string, since time.Time) {
-	if token == "" {
-		return
-	}
+func (c *relayCapture) follow(token string) {
 	now := c.clock.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if token == c.token {
-		c.since = since
 		return
 	}
 	for consumer, held := range c.held {
@@ -194,7 +201,7 @@ func (c *relayCapture) follow(token string, since time.Time) {
 		delete(c.held, consumer)
 	}
 	c.bytes = 0
-	c.token, c.since = token, since
+	c.token = token
 	for consumer := range c.wanted {
 		c.subscribeLocked(consumer, now)
 	}
@@ -317,7 +324,7 @@ func (c *relayCapture) inbox(consumer string, before time.Time) (subject string,
 		return "", false
 	}
 	held := c.held[consumer]
-	adopt = !c.since.IsZero() && !c.since.After(before) && held != nil && held.sub != nil && held.sub.IsValid() && !held.since.After(before)
+	adopt = held != nil && held.sub != nil && held.sub.IsValid() && !held.since.After(before)
 	return c.subjectLocked(consumer), adopt
 }
 
@@ -347,6 +354,7 @@ func (c *relayCapture) copiesHeld(consumer string, pending bus.PendingDeliveries
 	if held == nil || held.sub == nil {
 		return nil, false, false
 	}
+	c.trimLocked(held, c.clock.Now())
 	next, stream := pending.FloorConsumer+1, pending.FloorStream
 	first := map[uint64]int{}
 	for _, copied := range held.copies {

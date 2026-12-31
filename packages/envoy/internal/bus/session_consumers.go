@@ -287,6 +287,10 @@ func (s *SessionConsumers) SubscribeCopies(subject string, copies chan *nats.Msg
 	return s.client.Connection().ChanSubscribe(subject, copies)
 }
 
+// PayloadLimit is the largest message the server takes, as the client last read it from the
+// connection the pulls send on, 0 before the client's first connect.
+func (s *SessionConsumers) PayloadLimit() int64 { return s.client.PayloadLimit() }
+
 // FixedNames says whether the session consumers have fixed names (SessionConsumerName): a relay
 // knows a fixed name before its restart reads the consumer.
 func (s *SessionConsumers) FixedNames() bool { return s.fresh == nil }
@@ -345,26 +349,27 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 }
 
 type SessionConsumerStart struct {
-	Name           string
-	CreatedAt      time.Time
-	Created        bool
-	Adopted        bool
-	Updated        bool
-	StartSeq       uint64
-	Gap            bool
-	Clamped        bool
-	StreamID       string
-	AckFloor       uint64
-	Redeliver      bool
-	FirstSeq       uint64
-	Requeued       int
-	HeldThrough    uint64
-	ReadDelivered  uint64
-	LastSeq        uint64
-	PriorDelivered uint64
-	PriorCreated   time.Time
-	PriorSent      uint64
-	Position       SessionPosition
+	Name            string
+	CreatedAt       time.Time
+	Created         bool
+	Adopted         bool
+	AdoptedRequests bool
+	Updated         bool
+	StartSeq        uint64
+	Gap             bool
+	Clamped         bool
+	StreamID        string
+	AckFloor        uint64
+	Redeliver       bool
+	FirstSeq        uint64
+	Requeued        int
+	HeldThrough     uint64
+	ReadDelivered   uint64
+	LastSeq         uint64
+	PriorDelivered  uint64
+	PriorCreated    time.Time
+	PriorSent       uint64
+	Position        SessionPosition
 }
 
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
@@ -530,7 +535,8 @@ func restartOptionsOf(options []RestartOption) restartOptions {
 // that replicates reports its last delivery as its replicas applied it, which can trail the messages
 // it counts as awaiting an acknowledgement; where the read counts more of them than deliveries above
 // its ack floor, the restart reads the consumer again, every 10 ms for up to 250 ms, before it asks
-// held. The option implies RestartDeferred.
+// held. The option implies RestartDeferred, and a start that keeps the consumer under it has
+// AdoptedRequests set.
 func RestartAdopting(held func(ctx context.Context, pending PendingDeliveries) bool) RestartOption {
 	return func(opts *restartOptions) { opts.held, opts.deferred = held, true }
 }
@@ -830,7 +836,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	}
 	s.setPendingStart(name, 0)
 	s.takeBackRestartRecord(ctx, sessionID, name, 0)
-	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, HeldThrough: heldThrough}.withPrior(info)
+	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, HeldThrough: heldThrough, AdoptedRequests: opts.held != nil}.withPrior(info)
 	if heldThrough != 0 {
 		start.Requeued = 0
 	}

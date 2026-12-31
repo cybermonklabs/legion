@@ -75,19 +75,18 @@ func (a leaseAcquisition) String() string {
 }
 
 type leaseStatus struct {
-	Holding         bool
-	Term            uint64
-	How             leaseAcquisition
-	ActiveInstance  string
-	ServiceSince    time.Time
-	Settle          bool
-	StaleBinding    bool
-	ValidUntil      time.Time
-	Ready           bool
-	Failing         time.Duration
-	FailingReason   string
-	RelayInbox      string
-	RelayInboxSince time.Time
+	Holding        bool
+	Term           uint64
+	How            leaseAcquisition
+	ActiveInstance string
+	ServiceSince   time.Time
+	Settle         bool
+	StaleBinding   bool
+	ValidUntil     time.Time
+	Ready          bool
+	Failing        time.Duration
+	FailingReason  string
+	RelayInbox     string
 }
 
 type leaseSighting struct {
@@ -154,38 +153,37 @@ type lease struct {
 	absentLost       bool
 	absentSince      time.Time
 
-	mu              sync.Mutex
-	kv              bus.KeyValue
-	held            bool
-	validUntil      time.Time
-	term            uint64
-	how             leaseAcquisition
-	settle          bool
-	ready           bool
-	record          leaseRecord
-	seen            leaseSighting
-	bindingKnown    bool
-	knownRev        uint64
-	bucketCreated   time.Time
-	lastRead        time.Time
-	claim           *leaseClaim
-	forsaken        string
-	released        leaseRecord
-	releasedRev     uint64
-	drained         bool
-	drainedUnbound  bool
-	deliverSubject  string
-	relayInbox      string
-	relayInboxSince time.Time
-	giveUpTerm      uint64
-	relaysStopped   func(context.Context) bool
-	receiveUp       func() bool
-	reopen          func(context.Context) (bus.KeyValue, error)
-	disconnect      func()
-	reopening       bool
-	runCtx          context.Context
-	stop            context.CancelFunc
-	done            chan struct{}
+	mu             sync.Mutex
+	kv             bus.KeyValue
+	held           bool
+	validUntil     time.Time
+	term           uint64
+	how            leaseAcquisition
+	settle         bool
+	ready          bool
+	record         leaseRecord
+	seen           leaseSighting
+	bindingKnown   bool
+	knownRev       uint64
+	bucketCreated  time.Time
+	lastRead       time.Time
+	claim          *leaseClaim
+	forsaken       string
+	released       leaseRecord
+	releasedRev    uint64
+	drained        bool
+	drainedUnbound bool
+	deliverSubject string
+	relayInbox     string
+	giveUpTerm     uint64
+	relaysStopped  func(context.Context) bool
+	receiveUp      func() bool
+	reopen         func(context.Context) (bus.KeyValue, error)
+	disconnect     func()
+	reopening      bool
+	runCtx         context.Context
+	stop           context.CancelFunc
+	done           chan struct{}
 }
 
 func newLeaseID() string {
@@ -285,9 +283,9 @@ func (l *lease) Status() leaseStatus {
 		status.ActiveInstance = l.record.Holder
 	}
 	if l.held && l.claim != nil {
-		status.RelayInbox, status.RelayInboxSince = l.claim.record.RelayInbox, l.claim.record.RelayInboxSince
+		status.RelayInbox = l.claim.record.RelayInbox
 	} else {
-		status.RelayInbox, status.RelayInboxSince = l.relayInbox, l.relayInboxSince
+		status.RelayInbox = l.relayInbox
 	}
 	return status
 }
@@ -952,8 +950,9 @@ func (l *lease) sightLocked(record leaseRecord, rev uint64, at time.Time) (moved
 }
 
 func (l *lease) noteRelayInboxLocked(record leaseRecord) {
-	if record.RelayInbox != "" && record.RelayInboxBoot == record.Boot {
-		l.relayInbox, l.relayInboxSince = record.RelayInbox, record.RelayInboxSince
+	l.relayInbox = ""
+	if record.RelayInboxBoot == record.Boot {
+		l.relayInbox = record.RelayInbox
 	}
 }
 
@@ -1154,7 +1153,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	record.Unsettled = record.Unsettled || record.StaleBinding || how == leaseTakenExpired
 	record.Subscribed, record.Released, record.AcquiredAt = false, false, time.Time{}
 	if record.RelayInbox == "" || record.RelayInboxBoot != record.Boot {
-		record.RelayInbox, record.RelayInboxSince = newRelayInbox(), l.now()
+		record.RelayInbox = newRelayInbox()
 	}
 	record.RelayInboxBoot = l.boot
 	record.Holder, record.Boot, record.AcquisitionID = l.instance, l.boot, newLeaseID()

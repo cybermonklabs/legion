@@ -609,6 +609,10 @@ var selfHealthIntervalBuild string
 
 var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild", selfHealthIntervalBuild, 30*time.Second)
 
+var relayAdoptMarginBuild string
+
+var listenerRelayAdoptMargin = listenerBuildDuration("relayAdoptMarginBuild", relayAdoptMarginBuild, relayAdoptMargin)
+
 var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string

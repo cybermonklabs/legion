@@ -24,17 +24,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const mpNodeLossSessions = "ENVOY_TEST_NODE_LOSS_SESSIONS"
+const (
+	mpNodeLossSessions     = "ENVOY_TEST_NODE_LOSS_SESSIONS"
+	mpNodeLossPullExpires  = "ENVOY_TEST_NODE_LOSS_PULL_EXPIRES"
+	mpNodeLossAdoptMargin  = time.Second
+	mpNodeLossBuiltExpires = 30 * time.Second
+)
 
 // The node of the active pod of a pair on three NATS servers, whose stores replicate three times,
 // is lost while ENVOY_TEST_NODE_LOSS_SESSIONS sessions are idle, each with its relay's pull request
 // on the server, once the standby has followed each session's lineage for longer than a pull
 // request lives and relayAdoptMargin. Messages go to one session after the other every 10 ms from
-// the loss until 35 s after it, and another client stores a message every 20 ms on another subject
-// all through. Each message must reach its session once, in order and within 15 s of the loss or of
-// its publish, whichever is later, no publish of either client may take a second, and the standby
-// makes no session's consumer again: a take-over that writes each session's consumer again makes
-// the servers' disks the queue of both.
+// the loss until a request's life and 5 s after it, and another client stores a message every 20 ms
+// on another subject all through. Each message must reach its session once, in order and within
+// 15 s of the loss or of its publish, whichever is later, no publish of either client may take a
+// second, and the standby makes no session's consumer again: a take-over that writes each
+// session's consumer again makes the servers' disks the queue of both. With
+// ENVOY_TEST_NODE_LOSS_PULL_EXPIRES set, the pods' pull requests last that long and their adoption
+// margin is mpNodeLossAdoptMargin, so the standby adopts within a CI test's minute; a request then
+// still outlives the take-over.
 func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
 	mpIdleSessionsAtScaleTakenOver(t, mpNodeLoss)
 }
@@ -52,7 +60,21 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	if err != nil || count <= 0 {
 		t.Skipf("%s is not a positive count of sessions", mpNodeLossSessions)
 	}
-	binary := cmdtest.Build(t, "envoy-listener")
+	expires, margin := mpNodeLossBuiltExpires, relayAdoptMargin
+	var binary string
+	if raw := os.Getenv(mpNodeLossPullExpires); raw != "" {
+		takeOver := leaseTTL + leaseMargin + leaseStandbyPoll
+		if expires, err = time.ParseDuration(raw); err != nil || expires <= takeOver {
+			t.Fatalf("%s is %q, want a duration longer than a take-over's %s, so a request outlives the take-over", mpNodeLossPullExpires, raw, takeOver)
+		}
+		margin = mpNodeLossAdoptMargin
+		binary = listenertest.Binary(t, listenertest.Build{X: []string{
+			"main.sessionPullExpiresBuild=" + expires.String(),
+			"main.relayAdoptMarginBuild=" + margin.String(),
+		}})
+	} else {
+		binary = cmdtest.Build(t, "envoy-listener")
+	}
 	cluster := testnats.StartCluster(t, 3)
 	urls := cluster.URLs()
 	listenertest.Provision(t, strings.Join(urls, ","), []string{"ENVOY_NATS_REPLICAS=3"})
@@ -96,7 +118,7 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 		publisher.mustPublish(t, sessionID)
 	}
 	serving.awaitAll(t, publisher.all(), 60*time.Second)
-	time.Sleep(time.Until(began.Add(registered + 30*time.Second + relayAdoptMargin + time.Second)))
+	time.Sleep(time.Until(began.Add(registered + expires + margin + time.Second)))
 
 	var storedMu sync.Mutex
 	var storedMax time.Duration
@@ -136,7 +158,7 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	stop := publisher.every(10*time.Millisecond, sessions...)
 	mpWaitActive(t, b, mpHardBound)
 	active := time.Since(lost)
-	publisher.awaitPublishedThrough(t, lost.Add(35*time.Second))
+	publisher.awaitPublishedThrough(t, lost.Add(expires+5*time.Second))
 	stop()
 	messages := publisher.since(lost)
 	testwait.Holds(mpHardBound, 100*time.Millisecond, func() bool { return serving.tookAll(messages) })
@@ -149,10 +171,25 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 			madeAgain = append(madeAgain, line)
 		}
 	}
-	t.Logf("%d sessions registered in %s; %s was active %s after the loss; %d consumers made again",
-		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond), len(madeAgain))
+	adopted := map[string]bool{}
+	for _, record := range linesIn(b.Output.String(), relayLogRecord, map[string]any{"event": relayEventStart}) {
+		if id, _ := record["session_id"].(string); record["adopted_requests"] == true {
+			adopted[id] = true
+		}
+	}
+	var unadopted []string
+	for _, sessionID := range sessions {
+		if !adopted[sessionID] {
+			unadopted = append(unadopted, sessionID)
+		}
+	}
+	t.Logf("%d sessions registered in %s; %s was active %s after the loss; %d consumers made again; %d of %d relays started adopting their lineage's requests",
+		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond), len(madeAgain), count-len(unadopted), count)
 	if len(madeAgain) > 0 {
 		t.Errorf("%s made %d session consumers again, want each kept with its waiting request; the first of its lines:\n%s", b.instance, len(madeAgain), strings.Join(madeAgain[:min(len(madeAgain), 10)], "\n"))
+	}
+	if len(unadopted) > 0 {
+		t.Errorf("%s started %d of %d sessions' relays without adopting their lineage's requests, want each relay_start with adopted_requests: %v", b.instance, len(unadopted), count, unadopted[:min(len(unadopted), 10)])
 	}
 	t.Log(serving.deliveryTable(messages, mpHardBound, lost))
 	every := publisher.all()
@@ -232,6 +269,7 @@ func mpStartUngrantedPod(t *testing.T, binary, dial, instance string) *mpPod {
 		"NATS_URLS=" + dial,
 		"ENVOY_API_TOKEN=" + mpToken,
 		"ENVOY_NATS_REPLICAS=3",
+		"ENVOY_RELAY_LOG=1",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	pod := &mpPod{Process: cmdtest.Start(t, "the listener "+instance, cmd), instance: instance, port: held.Port}

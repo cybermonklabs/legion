@@ -196,6 +196,7 @@ type relayStartRecord struct {
 	sessionID, relayID, runID string
 	cause                     relayStartCause
 	lastSeq                   uint64
+	adoptedRequests           bool
 	move                      relayMoveJudgment
 }
 
@@ -215,6 +216,7 @@ func (l *relayLog) relayStart(r relayStartRecord) {
 	attrs := append(relayIDs(r.sessionID, r.relayID, r.runID),
 		slog.String("cause", listedCause(string(r.cause), relayStartCauses)),
 		slog.Uint64("last_seq", r.lastSeq),
+		slog.Bool("adopted_requests", r.adoptedRequests),
 		slog.String("move_kind", startMoveKind(r.move.kind)))
 	if bind := r.move.bind; bind != nil {
 		attrs = append(attrs,

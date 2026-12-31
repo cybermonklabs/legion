@@ -47,7 +47,7 @@ func TestARelayOnAYoungCaptureLosesNoMessageToARequestLeftOnItsInbox(t *testing.
 			if rig.relays.capture == nil {
 				t.Fatal("UNKNOWN: the relays hold no capture")
 			}
-			rig.relays.capture.follow(captureTestToken, time.Now())
+			rig.relays.capture.follow(captureTestToken)
 			rig.relays.capture.want(consumer, true)
 			if err := rig.deps.consumers.consumers.ReadDelivered(ctx); err != nil {
 				t.Fatalf("flush the capture's subscription: %v", err)

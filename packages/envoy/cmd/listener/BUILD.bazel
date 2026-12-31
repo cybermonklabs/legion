@@ -439,6 +439,19 @@ listener_variant(
     x_defs = dict([_MULTIPROCESS_CUTOFF_DEF]),
 )
 
+_MULTIPROCESS_SHORT_ADOPTION_DEFS = [
+    ("main.sessionPullExpiresBuild", "8s"),
+    ("main.relayAdoptMarginBuild", "1s"),
+]
+
+# keep
+listener_variant(
+    name = "listener_test_short_adoption",
+    testonly = True,
+    program = ":listener_test_plain",
+    x_defs = dict(_MULTIPROCESS_SHORT_ADOPTION_DEFS),
+)
+
 # keep
 go_binary(
     name = "listener_test_twobuild",
@@ -462,6 +475,13 @@ _MULTIPROCESS_BINARIES = json.encode([
                     "-X %s=%s" % _MULTIPROCESS_CUTOFF_DEF,
                 ],
                 "path": "$(rlocationpath :listener_test_short_durable_cutoff)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % x_def for x_def in _MULTIPROCESS_SHORT_ADOPTION_DEFS]),
+                ],
+                "path": "$(rlocationpath :listener_test_short_adoption)",
             },
         ],
     },
@@ -1814,6 +1834,7 @@ go_test_part(
     data = [
         ":listener_test_plain",
         ":listener_test_short_durable_cutoff",
+        ":listener_test_short_adoption",
         ":listener_test_twobuild",
     ],
     deadline = 60,
@@ -1986,6 +2007,35 @@ go_test_part(
             "stop_with_frames",
             ["TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder"],
         ),
+    ]
+]
+
+# keep
+[
+    go_test_part(
+        name = "listener_multiprocess_idle_" + group + "_at_scale_test",
+        size = "small",
+        timeout = "short",
+        of = "listener_multiprocess_state_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        env = {
+            "ENVOY_TEST_BINARIES": _MULTIPROCESS_BINARIES,
+            "ENVOY_TEST_NODE_LOSS_PULL_EXPIRES": dict(_MULTIPROCESS_SHORT_ADOPTION_DEFS)["main.sessionPullExpiresBuild"],
+            "ENVOY_TEST_NODE_LOSS_SESSIONS": "81",
+        },
+        shared = True,
+        tags = [
+            "exclusive-if-local",
+            "x86_64",
+        ],
+    )
+    for group, case in [
+        ("hand_back", "TestTwoPodsAHandBackAtScaleTakesNoMessageOfAnIdleSession"),
+        ("node_loss", "TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession"),
     ]
 ]
 

@@ -73,7 +73,7 @@ func (m *sessionRelays) followLease(status leaseStatus) {
 	if m == nil || m.capture == nil {
 		return
 	}
-	m.capture.follow(status.RelayInbox, status.RelayInboxSince)
+	m.capture.follow(status.RelayInbox)
 }
 
 func (m *sessionRelays) followLeaseOf(l *lease) {
@@ -103,7 +103,7 @@ func (m *sessionRelays) relayInbox(sessionID string) (consumer, subject string, 
 	if !ok {
 		return "", "", false
 	}
-	before := m.clk().Now().Add(-(m.delivery.consumers.PullExpires() + relayAdoptMargin))
+	before := m.clk().Now().Add(-(m.delivery.consumers.PullExpires() + listenerRelayAdoptMargin))
 	subject, adopt = m.capture.inbox(consumer, before)
 	return consumer, subject, adopt
 }

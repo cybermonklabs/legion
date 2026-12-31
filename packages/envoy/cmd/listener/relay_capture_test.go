@@ -37,7 +37,7 @@ func runningCapture(t *testing.T, consumers *bus.SessionConsumers, clk clock.Clo
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go c.run(ctx)
-	c.follow(captureTestToken, clk.Now())
+	c.follow(captureTestToken)
 	return c
 }
 
@@ -122,8 +122,9 @@ func TestTheRelayCaptureAnswersEachCopyOfARangeOrNone(t *testing.T) {
 }
 
 // The capture keeps the copies of each consumer's last relayCaptureDepth deliveries, none older
-// than relayCaptureMaxAge, at most relayCaptureBytes of them in all. A range that reaches past what
-// it keeps is not held, so the relay's restart does not adopt the consumer's requests on it
+// than relayCaptureMaxAge, and holds at most relayCaptureBytes in all: the copies it keeps, and the
+// deliveries its channel can hold at the server's max payload. A range that reaches past what it
+// keeps is not held, so the relay's restart does not adopt the consumer's requests on it
 // (TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain).
 func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 	t.Parallel()
@@ -131,7 +132,26 @@ func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 		t.Fatalf("the capture keeps %d copies for %s in %d bytes, want 64 for 60s in 64 MiB, the bound cmd/listener/README.md names", relayCaptureDepth, relayCaptureMaxAge, relayCaptureBytes)
 	}
 	fake := clocktest.New(time.Now())
-	c := runningCapture(t, captureConsumers(t, testnats.URL(t)), fake)
+	consumers := captureConsumers(t, testnats.URL(t))
+	c := runningCapture(t, consumers, fake)
+
+	t.Run("queue", func(t *testing.T) {
+		payload := consumers.PayloadLimit()
+		if payload <= 0 {
+			t.Fatalf("UNKNOWN: the connection reports a max payload of %d, so the channel's size checks nothing", payload)
+		}
+		if queued := int64(cap(c.copies)) * payload; queued+int64(c.heldBytes) > relayCaptureBytes || cap(c.copies) < 1 {
+			t.Fatalf("the capture's channel holds %d deliveries of up to %d bytes beside %d bytes of copies, want at least one and %d bytes in all at most", cap(c.copies), payload, c.heldBytes, relayCaptureBytes)
+		}
+		for _, row := range []struct {
+			payload         int64
+			queue, holdsMiB int
+		}{{0, 16, 48}, {1 << 20, 16, 48}, {8 << 20, 2, 48}, {32 << 20, 1, 32}, {64 << 20, 1, 0}} {
+			if queue, held := relayCaptureQueue(row.payload); queue != row.queue || held != row.holdsMiB<<20 {
+				t.Errorf("at a max payload of %d the channel holds %d deliveries and the copies %d bytes, want %d and %d MiB", row.payload, queue, held, row.queue, row.holdsMiB)
+			}
+		}
+	})
 
 	t.Run("depth", func(t *testing.T) {
 		const consumer = "s-ses_deep"
@@ -151,6 +171,7 @@ func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 			c.record(deliveryCopy(t, c, consumer, seq, []byte("copy")))
 		}
 		fake.Advance(relayCaptureMaxAge + time.Second)
+		requireCopies(t, c, consumer, 0, 3, false)
 		c.record(deliveryCopy(t, c, consumer, 4, []byte("copy")))
 		requireCopies(t, c, consumer, 0, 4, false)
 		requireCopies(t, c, consumer, 3, 4, true)
@@ -172,8 +193,8 @@ func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
 		c.mu.Lock()
 		kept := c.bytes
 		c.mu.Unlock()
-		if kept > relayCaptureBytes || kept < 40<<20 {
-			t.Fatalf("the capture keeps %d bytes, want the one copy of 40 MiB and no more than %d", kept, relayCaptureBytes)
+		if kept > c.heldBytes || kept < 40<<20 {
+			t.Fatalf("the capture keeps %d bytes, want the one copy of 40 MiB and no more than %d", kept, c.heldBytes)
 		}
 	})
 }
@@ -342,7 +363,7 @@ func TestAClosedRelayCaptureEndsItsSubscriptions(t *testing.T) {
 	}
 	c.close()
 	c.want("s-ses_after_close", true)
-	c.follow("fedcba9876543210fedcba9876543210", time.Now())
+	c.follow("fedcba9876543210fedcba9876543210")
 	c.trim()
 	c.mu.Lock()
 	held, size := len(c.held), c.bytes
@@ -352,5 +373,37 @@ func TestAClosedRelayCaptureEndsItsSubscriptions(t *testing.T) {
 	}
 	if _, adopt := c.inbox(consumer, time.Now().Add(time.Hour)); adopt {
 		t.Fatalf("a closed capture answers that a relay of %s adopts its requests", consumer)
+	}
+}
+
+// A capture told that no lineage holds the lease, as a standby is once an earlier build's pod holds
+// it, ends every subscription and drops every copy, names no inbox, and subscribes again once told
+// of a lineage.
+func TestARelayCaptureThatFollowsNoLineageEndsItsSubscriptions(t *testing.T) {
+	t.Parallel()
+	const consumer = "s-ses_unfollowed"
+	c := runningCapture(t, captureConsumers(t, testnats.URL(t)), clock.Real())
+	c.want(consumer, true)
+	c.record(deliveryCopy(t, c, consumer, 1, []byte("copy")))
+	c.mu.Lock()
+	sub := c.held[consumer].sub
+	c.mu.Unlock()
+	if sub == nil || !sub.IsValid() {
+		t.Fatalf("the capture holds no subscription to %s while it follows a lineage", consumer)
+	}
+	c.follow("")
+	c.trim()
+	c.mu.Lock()
+	held, size := len(c.held), c.bytes
+	c.mu.Unlock()
+	if sub.IsValid() || held != 0 || size != 0 {
+		t.Fatalf("after it follows no lineage the capture's subscription is valid %v, it holds %d consumers and %d bytes; want none", sub.IsValid(), held, size)
+	}
+	if subject, adopt := c.inbox(consumer, time.Now().Add(time.Hour)); subject != "" || adopt {
+		t.Fatalf("a capture that follows no lineage names inbox %q for %s, adopt %v; want none", subject, consumer, adopt)
+	}
+	c.follow(captureTestToken)
+	if subject, _ := c.inbox(consumer, time.Now()); subject == "" {
+		t.Fatalf("a capture that follows a lineage again names no inbox for %s", consumer)
 	}
 }

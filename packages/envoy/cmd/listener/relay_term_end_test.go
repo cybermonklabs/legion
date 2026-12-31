@@ -43,7 +43,7 @@ func TestTheRelaysStopClosesTheirCapture(t *testing.T) {
 		t.Fatal("the relays hold no capture")
 	}
 	const consumer = "s-ses_stop_capture"
-	capture.follow(captureTestToken, time.Now())
+	capture.follow(captureTestToken)
 	capture.want(consumer, true)
 	capture.mu.Lock()
 	sub := capture.held[consumer].sub
