@@ -1892,6 +1892,24 @@ test("after a press on its title the keys still work in the Open agents sheet, b
   }
 });
 
+test("after a press on a free place in the navigation drawer Tab and Shift+Tab stay in it, below xl", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.goto(liveAddress(first));
+  await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Navigation", exact: true });
+  await expect(drawer.getByRole("button", { name: "Close navigation", exact: true })).toBeFocused();
+  const inHand = drawer.locator("a:focus, button:focus");
+  for (const key of ["Tab", "Shift+Tab"]) {
+    await drawer.click({ position: { x: 160, y: 880 } });
+    await expect(inHand).toHaveCount(0);
+    await page.keyboard.press(key);
+    await expect.soft(inHand, `${key} after a press in the drawer`).toHaveCount(1);
+  }
+});
+
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
 test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
   page,
