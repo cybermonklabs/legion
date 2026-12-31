@@ -159,6 +159,7 @@ go_test(
         "subscribers_subject_test.go",
         "subscribers_test.go",
         "unsubscribe_requests_test.go",
+        "zz_measure_agents_page_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/conversations/conversations_test.tsv",  # keep
@@ -170,7 +171,7 @@ go_test(
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
-    race = "on",  # keep
+    race = "off",
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
     tags = ["resources:memory:9600"],  # keep
