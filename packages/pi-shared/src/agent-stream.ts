@@ -101,7 +101,7 @@ import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
-export { type AgentStreamCard, agentStreamCard } from "./agent-stream-render";
+export { type AgentStreamCard, agentStreamCard, copied } from "./agent-stream-render";
 
 export interface AgentStreamEvent {
   readonly role: "event";

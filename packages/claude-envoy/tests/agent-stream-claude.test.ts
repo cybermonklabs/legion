@@ -1,7 +1,9 @@
+import { heapStats } from "bun:jsc"
 import { expect, jest, test } from "bun:test"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamMessage,
   type AgentStreamReplay,
@@ -31,6 +33,7 @@ import {
   type ClaudeRowIdentity,
   claudeAgentStreamCommands,
   createClaudeAgentStream,
+  type StreamInput,
   writtenCardText,
 } from "../src/agent-stream-claude"
 import { modSession } from "../src/mod-session"
@@ -2273,6 +2276,66 @@ test("a row with nothing to show records nothing, and the rows around it still p
   expect(toolResults(replayed).map((result) => [result.toolCallId, result.output])).toEqual([
     ["toolu_1", ""],
   ])
+})
+
+function heldHeap(): number {
+  for (let pass = 0; pass < 3; pass += 1) Bun.gc(true)
+  return heapStats().heapSize
+}
+
+test("a tool result row keeps only what the view shows of its output, so rows that wait to publish stay small, and the view shows them as it shows whole outputs", () => {
+  const RESULT_CHARS = 512 * 1024
+  const output = (index: number) =>
+    `${index} `.padEnd(RESULT_CHARS, String.fromCharCode(65 + (index % 26)))
+  const held: [string, StreamInput, boolean, string | undefined][] = []
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    now: () => 1_000,
+    record: (subject, message, streaming, dispatchId) => {
+      held.push([subject, message as StreamInput, streaming, dispatchId])
+      return undefined
+    },
+  })
+  const before = heldHeap()
+  for (let index = 0; index < 32; index += 1) {
+    stream.record(
+      SUBJECT,
+      appendRow(
+        "tool-result",
+        [{ content: output(index), tool_use_id: `toolu_${index}`, type: "tool_result" }],
+        { origin: { kind: "tool", tool: "Bash" }, uuid: `row-${index}` },
+      ),
+    )
+  }
+  const holding = heldHeap() - before
+  expect(held).toHaveLength(32)
+  expect(holding).toBeLessThan(4 * 1024 * 1024)
+  for (const [, message] of held) {
+    const content = "content" in message ? message.content : undefined
+    expect(typeof content === "string" ? content.length : Number.NaN).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.toolChars + AGENT_STREAM_TRUNCATION_SUFFIX.length,
+    )
+  }
+  const drawn = (whole: boolean) => {
+    const publisher = new AgentStreamPublisher({
+      now: () => 1_000,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    })
+    publisher.noteViewer()
+    for (const [index, [subject, message, streaming, dispatchId]] of held.entries()) {
+      publisher.record(
+        subject,
+        whole ? { ...message, content: output(index) } : message,
+        streaming,
+        dispatchId,
+      )
+    }
+    return toolResults(publisher.replay(SESSION))
+  }
+  const shown = drawn(false)
+  expect(shown).toHaveLength(32)
+  expect(shown).toEqual(drawn(true))
 })
 
 test("Claude tool messages show their words, and an engine delivery its source alone, before the response", () => {

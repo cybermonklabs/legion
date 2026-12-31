@@ -4,6 +4,7 @@ import {
   type AgentStreamPublisher,
   agentStreamKey,
   conversationPlace,
+  copied,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
 import type { ModEvent } from "../hooks/mod-protocol"
@@ -41,8 +42,14 @@ function heldRow(row: ProjectedRow): ProjectedRow {
   if (message.role !== "toolResult" || typeof message.content !== "string") return row
   const shown = capAgentStreamText(message.content, AGENT_STREAM_LIMITS.toolChars)
   if (shown === message.content) return row
-  const content = Buffer.from(shown, "utf16le").toString("utf16le")
-  return [subject, { ...message, content }, streaming, dispatchId, anchor, waitsForLine]
+  return [
+    subject,
+    { ...message, content: copied(shown) },
+    streaming,
+    dispatchId,
+    anchor,
+    waitsForLine,
+  ]
 }
 
 export class ClaudePlacement {

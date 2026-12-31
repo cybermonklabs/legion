@@ -12,6 +12,7 @@ import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,
   agentStreamCard,
+  copied,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
 import {
@@ -573,7 +574,15 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         const toolCallId = block["tool_use_id"]
         if (typeof toolCallId !== "string") continue
         yield {
-          content: mode === "metadata" ? "" : claudeRowText(block["content"]),
+          content:
+            mode === "metadata"
+              ? ""
+              : copied(
+                  capAgentStreamText(
+                    claudeRowText(block["content"]),
+                    AGENT_STREAM_LIMITS.toolChars,
+                  ),
+                ),
           isError: block["is_error"] === true,
           role: "toolResult",
           timestamp: at,

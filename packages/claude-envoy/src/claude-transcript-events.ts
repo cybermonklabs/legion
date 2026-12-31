@@ -11,6 +11,7 @@ import {
   type AgentStreamEvent,
   type AgentStreamPosition,
   conversationPlace,
+  copied,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
 import { rememberBoundedEntry } from "./bounded-set"
@@ -744,7 +745,7 @@ function shownEvent(event: AgentStreamEvent): AgentStreamEvent {
   if (typeof content !== "string" || Buffer.byteLength(content) <= historyBytes) return event
   const { read } = encoder.encodeInto(content, new Uint8Array(historyBytes))
   const cut = `${content.slice(0, read)}${AGENT_STREAM_TRUNCATION_SUFFIX}`
-  return { ...event, content: Buffer.from(cut, "utf16le").toString("utf16le") }
+  return { ...event, content: copied(cut) }
 }
 
 export function followClaudeTranscriptEvents({
