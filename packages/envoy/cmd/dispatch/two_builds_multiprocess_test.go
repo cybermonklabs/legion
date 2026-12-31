@@ -64,18 +64,10 @@ func TestTwoBuildsNotifyAnIdlePreviousRoom(t *testing.T) {
 	setProcessRoomFaults(t, previous, processRoomFaults{RereadOff: true})
 	rooms := connectRoomBus(t, builds.nats, "idle-room-readiness", auth.SingleSigningKey(multiprocessSigningKey))
 	asker := roombus.New(roombus.Over(rooms), "idle-room-readiness", roombus.Options{})
+	roles := logLine("dispatch: roles")
 	for _, process := range []*dispatchProcess{previous, current} {
-		process.WaitForOutput(t, `msg="dispatch: roles"`)
-		var id string
-		for line := range strings.SplitSeq(process.Output.String(), "\n") {
-			if !strings.Contains(line, ` msg="dispatch: roles"`) {
-				continue
-			}
-			if _, fields, ok := strings.Cut(line, " process="); ok {
-				id, _, _ = strings.Cut(fields, " ")
-				id = strings.Trim(id, `"`)
-			}
-		}
+		process.awaitLoggedLine(t, roles)
+		id, _ := process.linesMatching(roles)[0].Field("process")
 		if id == "" {
 			t.Fatalf("the %s's roles log has no room process id", builds.buildName(process))
 		}

@@ -301,14 +301,8 @@ func (f forgery) requireForgedQueryChangesNothing(t *testing.T, deliver deliverF
 	subject := roomSubject(t, room.artifactID, roombus.KindQuery)
 	for i, form := range forms {
 		forger := fmt.Sprintf("forger-%d", i)
-		judged := func(process *dispatchProcess) bool {
-			for _, line := range strings.Split(process.Output.String(), "\n") {
-				if strings.Contains(line, "asker="+forger) && strings.Contains(line, room.artifactID) {
-					return true
-				}
-			}
-			return false
-		}
+		answered := logLineStarting("", "room", room.artifactID, "asker", forger)
+		judged := func(process *dispatchProcess) bool { return len(process.linesMatching(answered)) > 0 }
 		drops := f.roomDrops(t, roombus.KindQuery)
 		deliver(t, subject, "query", form.wire(t, subject, encodeRoomMessage(t, roombus.Query{
 			ID: "forged-" + forger, Sender: forger, Room: room.artifactID, Kind: roombus.QueryShare,
