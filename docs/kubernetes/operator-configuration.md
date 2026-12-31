@@ -133,10 +133,11 @@ each issue's pod (every role of it alike) and the image probe's.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
-  `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
-  The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
+  Set `LEGION_ALERT_TOPIC` to the full Google Pub/Sub topic name or `LEGION_ALERT_SNS_TOPIC_ARN` to the ARN of a standard Amazon Simple Notification Service topic.
+  Grant the daemon's identity `roles/pubsub.publisher` on the Google topic or `sns:Publish` on the Amazon topic.
+  [Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) describes the message and how the daemon handles publish errors.
   The daemon never tells the controller an alert.
-  With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
+  With both variables unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`).
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
   A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses.

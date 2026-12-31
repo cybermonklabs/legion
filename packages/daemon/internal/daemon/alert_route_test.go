@@ -136,6 +136,7 @@ func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
 	// Not parallel: it sets an environment variable of the whole process.
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	t.Setenv(alertline.TopicVariable, "")
+	t.Setenv(alertline.SNSTopicVariable, "")
 	route, err := alertRouteFromEnvironment(context.Background(), logger, "LEGION")
 	if err != nil || route.Topic() != "" {
 		t.Fatalf("with %s unset the route is %v with topic %q, want a route with none", alertline.TopicVariable, err, route.Topic())
@@ -150,4 +151,90 @@ func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
 		!strings.Contains(err.Error(), alertline.TopicVariable) {
 		t.Fatalf("with %s naming no topic the route = %v, want a refusal naming the variable", alertline.TopicVariable, err)
 	}
+}
+
+func TestTheAmazonAlertRouteReportsARefusalAndPublishesTheAlert(t *testing.T) {
+	const topic = "arn:aws:sns:us-west-2:111122223333:legion-alerts"
+	var mu sync.Mutex
+	var messages []map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("read SNS request: %v", err)
+			http.Error(w, "malformed request", http.StatusBadRequest)
+			return
+		}
+		if r.Form.Get("Action") != "Publish" || r.Form.Get("TopicArn") != topic {
+			t.Errorf("SNS action %q and topic %q, want Publish to %s", r.Form.Get("Action"), r.Form.Get("TopicArn"), topic)
+		}
+		var message map[string]string
+		if err := json.Unmarshal([]byte(r.Form.Get("Message")), &message); err != nil {
+			t.Errorf("decode SNS message: %v", err)
+			http.Error(w, "malformed message", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		messages = append(messages, message)
+		w.Header().Set("Content-Type", "text/xml")
+		if len(messages) == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>AuthorizationError</Code><Message>topic refused the publish</Message></Error></ErrorResponse>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<PublishResponse><PublishResult><MessageId>test-message</MessageId></PublishResult></PublishResponse>`)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LEGION_ALERT_TOPIC", "")
+	t.Setenv("LEGION_ALERT_SNS_TOPIC_ARN", topic)
+	t.Setenv("AWS_ENDPOINT_URL_SNS", server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "example-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "example-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+
+	route, err := alertRouteFromEnvironment(t.Context(), slog.New(slog.NewJSONHandler(io.Discard, nil)), "LEGION")
+	if err != nil {
+		t.Fatalf("open the alert route: %v", err)
+	}
+	alert := alertline.Alert{Project: "LEGION", Kind: "claim-write-refused", Issue: "LEGION-208",
+		Role: "implementer", Key: "outbox/7/1", Text: "the store refused the claim"}
+	if err := route.Deliver(t.Context(), alert); err == nil || !strings.Contains(err.Error(), "topic refused the publish") {
+		t.Fatalf("delivery = %v, want the refusal from SNS", err)
+	}
+	if err := route.Deliver(t.Context(), alert); err != nil {
+		t.Fatalf("retry an alert: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(messages) != 2 {
+		t.Fatalf("SNS got %d messages, want the first attempt and its retry", len(messages))
+	}
+	for _, message := range messages {
+		if message["origin"] != "legion" || message["key"] != "legion/LEGION/"+alert.Key || message["instructions"] != alert.Text {
+			t.Errorf("SNS received %v, want a Legion notification with the original alert key and instructions", message)
+		}
+	}
+}
+
+func TestTheAmazonAlertRouteRefusesAmbiguousOrFIFOConfiguration(t *testing.T) {
+	const topic = "arn:aws:sns:us-west-2:111122223333:legion-alerts"
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	t.Run("two destinations", func(t *testing.T) {
+		t.Setenv("LEGION_ALERT_TOPIC", "projects/example-project/topics/legion-alerts")
+		t.Setenv("LEGION_ALERT_SNS_TOPIC_ARN", topic)
+		route, err := alertRouteFromEnvironment(t.Context(), log, "LEGION")
+		if route != nil || err == nil {
+			t.Fatalf("configured both destinations: route = %v, error = %v", route, err)
+		}
+	})
+	t.Run("FIFO topic", func(t *testing.T) {
+		t.Setenv("LEGION_ALERT_TOPIC", "")
+		t.Setenv("LEGION_ALERT_SNS_TOPIC_ARN", topic+".fifo")
+		route, err := alertRouteFromEnvironment(t.Context(), log, "LEGION")
+		if route != nil || err == nil {
+			t.Fatalf("configured a FIFO topic: route = %v, error = %v", route, err)
+		}
+	})
 }

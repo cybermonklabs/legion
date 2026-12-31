@@ -11,7 +11,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -819,4 +822,126 @@ func randomContent(t *testing.T, n int) []byte {
 		t.Fatal(err)
 	}
 	return content
+}
+
+func TestS3CompletesLargePacksWithTheFullChecksumAndCreateCondition(t *testing.T) {
+	const size = 129 << 20
+	file := filepath.Join(t.TempDir(), "large-pack")
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, firstWrite := f.WriteAt([]byte{2}, 0)
+	_, lastWrite := f.WriteAt([]byte{1}, size-1)
+	if err := errors.Join(firstWrite, lastWrite, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	local, err := localObjectOf(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checksum := base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, local.CRC32C))
+	const key = "acme/widgets/objects/pack/pack-1234567890123456789012345678901234567890.pack"
+	var completed atomic.Bool
+	var sent atomic.Int64
+	var failPart, aborted atomic.Bool
+	var receivedMu sync.Mutex
+	received := crc32.New(crc32.MakeTable(crc32.Castagnoli))
+	endpoint := serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/example-legion-packs/"+key {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		query := r.URL.Query()
+		switch {
+		case r.Method == http.MethodHead:
+			if !completed.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+			if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
+				w.Header().Set("X-Amz-Checksum-Crc32c", checksum)
+			}
+			w.Header().Set("X-Amz-Meta-Sha256", local.SHA256)
+		case r.Method == http.MethodPost && query.Has("uploads"):
+			if r.Header.Get("X-Amz-Checksum-Algorithm") != "CRC32C" || r.Header.Get("X-Amz-Checksum-Type") != "FULL_OBJECT" ||
+				r.Header.Get("X-Amz-Meta-Sha256") != local.SHA256 {
+				http.Error(w, "missing the full-object checksum configuration", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><UploadId>upload</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && query.Get("uploadId") == "upload":
+			n, err := strconv.Atoi(query.Get("partNumber"))
+			if failPart.Load() && n == 2 {
+				http.Error(w, "second part refused", http.StatusBadRequest)
+				return
+			}
+			digest := crc32.New(crc32.MakeTable(crc32.Castagnoli))
+			receivedMu.Lock()
+			bytes, copied := io.Copy(io.MultiWriter(digest, received), r.Body)
+			receivedMu.Unlock()
+			if err != nil || n < 1 || copied != nil || bytes < 1 {
+				http.Error(w, "invalid part", http.StatusBadRequest)
+				return
+			}
+			sent.Add(bytes)
+			w.Header().Set("ETag", fmt.Sprintf(`"%032d"`, n))
+			w.Header().Set("X-Amz-Checksum-Crc32c", base64.StdEncoding.EncodeToString(digest.Sum(nil)))
+		case r.Method == http.MethodPost && query.Get("uploadId") == "upload":
+			receivedMu.Lock()
+			actualChecksum := base64.StdEncoding.EncodeToString(received.Sum(nil))
+			receivedMu.Unlock()
+			var body struct {
+				Parts []struct {
+					Number int    `xml:"PartNumber"`
+					ETag   string `xml:"ETag"`
+				} `xml:"Part"`
+			}
+			if err := xml.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Parts) < 2 ||
+				sent.Load() != size || r.Header.Get("If-None-Match") != "*" ||
+				r.Header.Get("X-Amz-Mp-Object-Size") != strconv.Itoa(size) || r.Header.Get("X-Amz-Checksum-Crc32c") != actualChecksum {
+				http.Error(w, "completion must assemble the whole pack and create its key conditionally", http.StatusBadRequest)
+				return
+			}
+			for i, part := range body.Parts {
+				if part.Number != i+1 || part.ETag != fmt.Sprintf(`"%032d"`, i+1) {
+					http.Error(w, "completion did not name the uploaded parts in order", http.StatusBadRequest)
+					return
+				}
+			}
+			completed.Store(true)
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"00000000000000000000000000000000-3"</ETag></CompleteMultipartUploadResult>`)
+		case r.Method == http.MethodDelete && query.Get("uploadId") == "upload":
+			aborted.Store(true)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Setenv("AWS_ENDPOINT_URL_S3", endpoint)
+	t.Setenv("AWS_REGION", "us-west-2")
+	t.Setenv("AWS_ACCESS_KEY_ID", "cache-writer")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "stand-in-key")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	opts := Options{Bucket: "s3://example-legion-packs", Repo: testRepo, Log: func(line string) { t.Log(line) }}
+	c := newCache(opts, filepath.Join(t.TempDir(), "absent.git"))
+	t.Cleanup(c.closeStore)
+	ctx := testwait.Context(t)
+	if err := c.publishPacks(ctx); c.store == nil {
+		t.Fatalf("open the cache store: %v", err)
+	}
+	if uploaded, err := c.store.put(ctx, key, local); err != nil || !uploaded || !completed.Load() {
+		t.Fatalf("large S3 pack was not committed by conditional multipart completion: uploaded = %t, error = %v", uploaded, err)
+	}
+	completed.Store(false)
+	sent.Store(0)
+	receivedMu.Lock()
+	received.Reset()
+	receivedMu.Unlock()
+	failPart.Store(true)
+	if uploaded, err := c.store.put(ctx, key, local); err == nil || uploaded || !aborted.Load() || completed.Load() || sent.Load() == 0 {
+		t.Fatalf("a refused later part must abort without committing: uploaded=%t, error=%v, aborted=%t, completed=%t, uploaded bytes=%d",
+			uploaded, err, aborted.Load(), completed.Load(), sent.Load())
+	}
 }

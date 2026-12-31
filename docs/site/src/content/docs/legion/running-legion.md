@@ -10,6 +10,8 @@ keeps it healthy. The daemon runs on a host (or in a pod) that the agents' pods 
 issue it starts runs as one [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) pod
 in your cluster, from one published worker image, and every agent of that issue runs in it.
 
+For an Amazon deployment, prepare the cluster and worker nodes with [Running Legion on Amazon EKS](/legion/legion/running-legion-on-amazon/).
+
 ## What you need
 
 | Piece | What Legion needs from it |
@@ -1674,7 +1676,7 @@ leave a wrapper process running. If `legiond` is missing, the command names its 
 
 Validate the file first. `legion config check` checks the configuration, environment and files
 without starting anything, running a key command or writing a file. It does not check the
-boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
+boot-only alert or quota settings (`LEGION_ALERT_TOPIC`, `LEGION_ALERT_SNS_TOPIC_ARN`, and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
 Daemon startup checks those settings and binds the quota port when enabled.
 
 ```sh
@@ -2435,9 +2437,10 @@ Each alert is one WARN line of the daemon's log, `legion alert`, with the fields
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
 `key`, and `text`, the whole alert.
 
-That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
-Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
-alert to that topic as a program notification.
+Set one alert destination in the daemon's environment.
+For Google Pub/Sub, set `LEGION_ALERT_TOPIC` to `projects/<project>/topics/<topic>`.
+For Amazon Simple Notification Service (SNS), set `LEGION_ALERT_SNS_TOPIC_ARN` to a standard topic's Amazon Resource Name.
+The daemon publishes each alert to its topic as a program notification.
 Configure the receiver to accept the `legion` origin before updating the daemon.
 The message is a JSON object of nine strings (`programNotification` in
 `packages/daemon/internal/alertline/alertline.go`):
@@ -2446,16 +2449,15 @@ summary; `url`, this section; `program`, `Legion daemon of <KEY>`; `key`,
 `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then `, role <role>`
 where the alert names a role; and `instructions`, the whole text.
 
-The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
-its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
-that is not a topic's full name stops the daemon at boot, naming the variable;
+On Google, the daemon uses Application Default Credentials and needs `roles/pubsub.publisher` on the topic.
+On Amazon, the daemon uses the AWS SDK's default credential chain and needs `sns:Publish` on the named topic.
+An invalid topic or two configured topics stop the daemon at boot.
 `legion config check` does not read it. A publish that fails is tried again, so no alert is lost
 to it: a notice's outbox row stays for its backoff, and the alert of a claim's fact left
 unapplied is tried again, at waits from five seconds doubling up to five minutes, until it lands
 or the daemon stops.
-With the variable unset, alerts reach no one and never the controller.
-Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
-naming the alert and the variable.
+Leave both variables unset for log-only alerts.
+Each alert line is followed by `legion alert has no recipient: no alert topic is set` at ERROR level.
 Neither a notice's outbox row nor a fact's alert is tried again then.
 Set the variable before upgrading.
 

@@ -503,6 +503,26 @@ func TestRepositoryCacheBucketSettings(t *testing.T) {
 	}
 }
 
+func TestAnS3CacheUsesASeparateServiceAccount(t *testing.T) {
+	const bucket = "s3://example-legion-packs"
+	const account = "legion-cache"
+	body := kubernetesFile + "    pod: {service_account: legion-worker}\n" +
+		"    repository_cache: {bucket: " + bucket + ", service_account: " + account + "}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+	if err != nil {
+		t.Fatalf("load S3 cache settings: %v", err)
+	}
+	cache := cfg.Runtime.Kubernetes.RepositoryCache
+	if cache.Bucket != bucket || cache.ServiceAccount != account {
+		t.Fatalf("S3 cache read bucket %q and account %q, want %q and %q", cache.Bucket, cache.ServiceAccount, bucket, account)
+	}
+	sameAccount := strings.Replace(body, "service_account: "+account, "service_account: legion-worker", 1)
+	_, err = LoadForValidation(writeConfigFile(t, sameAccount), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.repository_cache.service_account") {
+		t.Fatalf("cache using the issue account returned %v, want a cache account refusal", err)
+	}
+}
+
 func serviceAccountRefusal(named string) string {
 	return named + " is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.'," +
 		" starting and ending with a letter or digit, in at most 253 characters"
@@ -1191,9 +1211,10 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: sessionStoreRefusal,
 		},
 		{
-			name: "session_store none of the two it takes, told neither pvc nor its own name",
-			body: kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
-			want: "runtime.kubernetes.session_store must be 'postgres' or 'cloudsql-iam'",
+			name:     "unknown session_store",
+			body:     kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
+			want:     `runtime.kubernetes.session_store "s3" must name a supported database store`,
+			contains: true,
 		},
 		{
 			name: "session_store postgres without its key",

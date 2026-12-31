@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -95,6 +96,16 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 	}
 	if opts.DispatchProject != cfg.Project {
 		t.Errorf("sandboxOptions gives the Dispatch project %q, want the configuration's project %q", opts.DispatchProject, cfg.Project)
+	}
+}
+
+func TestTheAgentSandboxRuntimeRefusesRDSSessions(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	cfg.Runtime.Kubernetes.SessionStore = ompsessions.Store{Kind: ompsessions.StoreRDSIAM}
+	_, err := readSandbox(cfg, "test", sandbox.DispatchCredential{}, "", lookup(nil), quietLogger())
+	if err == nil || !strings.Contains(err.Error(), "rds-iam requires the Agent Substrate runtime") {
+		t.Fatalf("readSandbox = %v, want the RDS runtime refusal", err)
 	}
 }
 

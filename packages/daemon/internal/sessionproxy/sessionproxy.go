@@ -1,8 +1,10 @@
 package sessionproxy
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,8 @@ import (
 	"time"
 
 	"cloud.google.com/go/cloudsqlconn"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
 	"google.golang.org/api/impersonate"
@@ -48,6 +52,7 @@ type Config struct {
 	Drain                     time.Duration
 	Log                       io.Writer
 	Admit                     func(Peer) error
+	RDS                       ompsessions.Database
 }
 
 type Signer struct {
@@ -60,10 +65,11 @@ type Peer struct {
 }
 
 type Proxy struct {
-	instance string
-	listener net.Listener
-	dialer   Dialer
-	admit    func(Peer) error
+	instance   string
+	listener   net.Listener
+	dialer     Dialer
+	connectRDS func(context.Context, net.Conn) (net.Conn, error)
+	admit      func(Peer) error
 
 	cancel   context.CancelFunc
 	inFlight sync.WaitGroup
@@ -83,6 +89,16 @@ type Proxy struct {
 func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	if !filepath.IsAbs(cfg.Socket) {
 		return nil, fmt.Errorf("sessionproxy: Socket %q is not an absolute path", cfg.Socket)
+	}
+	if cfg.RDS != (ompsessions.Database{}) {
+		if cfg.Admit == nil {
+			return nil, errRDSAdmission
+		}
+		login, err := ompsessions.NewRDSLogin(ctx, cfg.RDS)
+		if err != nil {
+			return nil, err
+		}
+		return startRDS(ctx, cfg, login.Connect)
 	}
 	if !ompsessions.ValidInstance(cfg.Instance) {
 		return nil, fmt.Errorf("sessionproxy: Instance %q is not the Cloud SQL instance's connection name, project:region:instance, or domain:project:region:instance for a domain-scoped project", cfg.Instance)
@@ -171,6 +187,156 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	return p, nil
 }
 
+var errRDSAdmission = errors.New("sessionproxy: RDS IAM requires a Unix peer admission check")
+
+type rdsSocket struct {
+	database ompsessions.Database
+	bound    time.Duration
+	connect  func(context.Context, map[string]string) (*pgconn.PgConn, error)
+	cancels  sync.Map
+}
+
+type rdsCancel struct {
+	pid uint32
+	key string
+}
+
+type rdsConn struct {
+	net.Conn
+	release func()
+}
+
+func (c *rdsConn) Close() error {
+	c.release()
+	return c.Conn.Close()
+}
+
+func startRDS(ctx context.Context, cfg Config, connect func(context.Context, map[string]string) (*pgconn.PgConn, error)) (*Proxy, error) {
+	if cfg.ProofTimeout <= 0 {
+		return nil, fmt.Errorf("sessionproxy: ProofTimeout %s is not positive", cfg.ProofTimeout)
+	}
+	if cfg.Drain < 0 {
+		return nil, fmt.Errorf("sessionproxy: Drain %s is negative", cfg.Drain)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: cfg.Socket, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("sessionproxy: listen on %s: %w", cfg.Socket, err)
+	}
+	proofCtx, cancelProof := context.WithTimeout(ctx, cfg.ProofTimeout)
+	proof, err := connect(proofCtx, nil)
+	if err != nil {
+		cancelProof()
+		_ = listener.Close()
+		return nil, fmt.Errorf("sessionproxy: prove RDS IAM login: %w", err)
+	}
+	_ = proof.Close(proofCtx)
+	cancelProof()
+	listener.SetUnlinkOnClose(false)
+
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	rds := &rdsSocket{database: cfg.RDS, bound: cfg.ProofTimeout, connect: connect}
+	p := &Proxy{
+		instance: cfg.RDS.Host, listener: listener, connectRDS: rds.open,
+		admit: cfg.Admit, cancel: cancel, drain: cfg.Drain, log: cfg.Log,
+		conns: make(map[net.Conn]net.Conn),
+	}
+	p.logf("sessionproxy: serving RDS IAM for %s on %s", p.instance, cfg.Socket)
+	p.inFlight.Add(1)
+	go p.accept(runCtx)
+	return p, nil
+}
+
+func (s *rdsSocket) open(ctx context.Context, client net.Conn) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.bound)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := client.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = client.SetDeadline(time.Now()) })
+	defer stop()
+
+	message, err := readRDSStartup(client)
+	if err != nil {
+		return nil, err
+	}
+	switch request := message.(type) {
+	case *pgproto3.CancelRequest:
+		if upstream, ok := s.cancels.Load(rdsCancel{request.ProcessID, string(request.SecretKey)}); ok {
+			return nil, upstream.(*pgconn.PgConn).CancelRequest(ctx)
+		}
+		return nil, nil
+	case *pgproto3.StartupMessage:
+		if request.ProtocolVersion != pgproto3.ProtocolVersion30 ||
+			request.Parameters["user"] != s.database.User || request.Parameters["database"] != s.database.Name {
+			return nil, errors.New("RDS IAM startup must name the configured database and user using PostgreSQL protocol 3.0")
+		}
+		delete(request.Parameters, "user")
+		delete(request.Parameters, "database")
+		return s.authenticate(ctx, client, request.Parameters, stop)
+	default:
+		return nil, errors.New("RDS IAM needs a PostgreSQL startup message on the local socket")
+	}
+}
+
+func readRDSStartup(client net.Conn) (pgproto3.FrontendMessage, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(client, header[:]); err != nil {
+		return nil, err
+	}
+	length := binary.BigEndian.Uint32(header[:])
+	if length < 8 || length > 10004 {
+		return nil, errors.New("invalid PostgreSQL startup message length")
+	}
+	// The relay reads the socket directly after startup. Keep pgproto3 from buffering later messages.
+	packet := io.MultiReader(bytes.NewReader(header[:]), io.LimitReader(client, int64(length)-4))
+	return pgproto3.NewBackend(packet, client).ReceiveStartupMessage()
+}
+
+func (s *rdsSocket) authenticate(ctx context.Context, client net.Conn, params map[string]string, stop func() bool) (net.Conn, error) {
+	conn, err := s.connect(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.SyncConn(ctx); err != nil {
+		_ = conn.Close(ctx)
+		return nil, errors.New("synchronize the authenticated RDS connection")
+	}
+	state, err := conn.Hijack()
+	if err != nil {
+		_ = conn.Close(ctx)
+		return nil, errors.New("detach the authenticated RDS connection")
+	}
+	cancelConn, err := pgconn.Construct(state)
+	if err != nil {
+		_ = state.Conn.Close()
+		return nil, errors.New("prepare cancellations for the authenticated RDS connection")
+	}
+	key := rdsCancel{state.PID, string(state.SecretKey)}
+	upstream := &rdsConn{Conn: state.Conn, release: func() { s.cancels.CompareAndDelete(key, cancelConn) }}
+	s.cancels.Store(key, cancelConn)
+	backend := pgproto3.NewBackend(client, client)
+	backend.Send(&pgproto3.AuthenticationOk{})
+	for name, value := range state.ParameterStatuses {
+		backend.Send(&pgproto3.ParameterStatus{Name: name, Value: value})
+	}
+	backend.Send(&pgproto3.BackendKeyData{ProcessID: state.PID, SecretKey: state.SecretKey})
+	backend.Send(&pgproto3.ReadyForQuery{TxStatus: state.TxStatus})
+	if err := backend.Flush(); err != nil {
+		_ = upstream.Close()
+		return nil, err
+	}
+	if !stop() {
+		_ = upstream.Close()
+		return nil, ctx.Err()
+	}
+	if err := client.SetDeadline(time.Time{}); err != nil {
+		_ = upstream.Close()
+		return nil, err
+	}
+	return upstream, nil
+}
+
 func (p *Proxy) Close() error {
 	first := false
 	p.closeOnce.Do(func() {
@@ -179,8 +345,10 @@ func (p *Proxy) Close() error {
 		p.closing = true
 		p.connsMu.Unlock()
 		err := p.listener.Close()
-		if dialerErr := p.dialer.Close(); err == nil {
-			err = dialerErr
+		if p.dialer != nil {
+			if dialerErr := p.dialer.Close(); err == nil {
+				err = dialerErr
+			}
 		}
 		p.cancel()
 
@@ -257,10 +425,20 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 	if p.admit != nil && !p.admitted(client) {
 		return
 	}
-	upstream, err := p.dialer.Dial(ctx, p.instance)
+	var upstream net.Conn
+	var err error
+	if p.connectRDS == nil {
+		upstream, err = p.dialer.Dial(ctx, p.instance)
+	} else {
+		upstream, err = p.connectRDS(ctx, client)
+	}
 	if err != nil {
 		_ = client.Close()
 		p.logf("sessionproxy: could not dial %s for a connection: %v", p.instance, err)
+		return
+	}
+	if upstream == nil {
+		_ = client.Close()
 		return
 	}
 	if !p.track(client, upstream) {
