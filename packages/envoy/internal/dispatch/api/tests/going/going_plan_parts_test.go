@@ -202,6 +202,45 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 	}
 }
 
+func TestALostReaderOfAMessageRowReadsNeitherItsReadersNameNorItsMessageInItsHead(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reader, message = "Tester of the hidden page", partSecret + "message"
+	call := goingapi.Call{Method: http.MethodPost, Path: "/api/v2/issues/DEMO-18/messages",
+		Body: map[string]any{"body": message, "delivery": "steer", "target": "session:session-tester-01"}}
+	operation, path, held := catalogue.Match(call.Method, call.Path, call.Body)
+	if !held || operation.Heading == "" {
+		t.Fatalf("control: the catalogue holds no headed message route for %s: %+v", call.Path, operation)
+	}
+	values := catalogue.Values(operation, call, path)
+	for at := range values {
+		if values[at].Name == "target" {
+			values[at].Shown = "“" + reader + "”"
+		}
+	}
+	raw, err := call.Raw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: raw}
+	row.Values, row.Says = values, goingapi.Said(operation, values)
+	if !strings.Contains(row.Says, reader) || !strings.Contains(row.Says, message) || !strings.HasPrefix(row.Says, "Message to") {
+		t.Fatalf("control: the row says %q to its reader, want its head with the reader's name and the message", row.Says)
+	}
+	says := core.RowWithoutWords(catalogue, row).Says
+	for _, words := range []string{reader, message, "session-tester-01"} {
+		if strings.Contains(says, words) {
+			t.Errorf("a reader who lost a source reads %q in the row's head: %q", words, says)
+		}
+	}
+	if !strings.Contains(says, core.GoingWordsHiddenForTest) {
+		t.Errorf("the row says %q to a reader who lost a source, want it to say that its words are hidden", says)
+	}
+}
+
 func TestWhatARowCallsItsRecordIsAmongTheWordsJudgedForItsReader(t *testing.T) {
 	t.Parallel()
 	row := goingplan.Row{Observation: goingplan.Observation{Values: []goingapi.Value{
