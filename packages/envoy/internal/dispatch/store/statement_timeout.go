@@ -182,7 +182,7 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // statement_timeout in force, which the caller sets around it (QueueStatementTimeout, or a lift
 // and its restore); s's failure is SendBatch's, and the answer's Err.
 func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {
-	return advisorystore.QueueKeys(&pgx.Batch{}, s)
+	return advisorystore.QueueKeys(&b.batch, s)
 }
 
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to

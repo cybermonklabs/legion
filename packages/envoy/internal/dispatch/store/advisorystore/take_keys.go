@@ -272,7 +272,9 @@ var keyStatements = func() map[keyForm]string {
 		if len(row.Statements) == 0 || inputPart(row.Key.First) && inputPart(row.Key.Second) {
 			continue
 		}
-		first, second := keyNumbers(row.Key, "k.input")
+		untransformed := row.Key
+		untransformed.First.Transform, untransformed.Second.Transform = 0, 0
+		first, second := keyNumbers(untransformed, "k.input")
 		for _, statement := range row.Statements {
 			if statement.Scope != Transaction {
 				continue
@@ -308,7 +310,7 @@ func waitKeysSQL(first, second string) string {
 	return `with sorted as materialized (
 	select k.n - 1 as i, ` + numbers + `, k.shared as shared
 	from unnest($1::text[], $2::bool[]) with ordinality as k(input, shared, n)
-	order by ` + key + `, shared, i
+	order by i
 )
 select i, clock_timestamp() from sorted
 union all
@@ -373,9 +375,6 @@ func (a *KeyAnswer) grants(member string) bool {
 func QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 	a := &KeyAnswer{statement: s}
 	mode := Exclusive
-	if s.tries {
-		mode = Tried
-	}
 	a.attempt = attempt{
 		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes},
 		metrics: activeMetrics.Load(),
