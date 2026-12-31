@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -298,10 +299,14 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 					scene := borrowedScene(t, rig, project, template.Name)
 					operation := borrowedOperations("/api/"+version, scene)[index]
 					borrowedTie(t, rig, false)
-					for _, row := range []struct{ name, epoch, code string }{
-						{"below", "ACME/1", contracts.StaleEpochCode},
-						{"missing", "", contracts.StaleEpochCode},
-						{"above", "ACME/3", contracts.EpochNotRaisedCode},
+					for _, row := range []struct {
+						name, epoch string
+						code        apicode.Code
+					}{
+						{"below", "ACME/1", apicode.StaleEpoch},
+						{"missing", "", apicode.StaleEpoch},
+						{"above", "ACME/3", apicode.EpochNotRaised},
+						{"malformed", "ACME-2", apicode.EpochInput},
 					} {
 						t.Run(row.name, func(t *testing.T) {
 							borrowedTie(t, rig, false)
@@ -309,7 +314,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 							response := rig.Serve(borrowedRequest(t, rig, operation, row.epoch, key+"-"+row.name))
 							borrowedUnchanged(t, rig, before)
 							borrowedTie(t, rig, false)
-							requireFenceRefusal(t, operation.Name, response, http.StatusConflict, row.code, "")
+							requireFenceRefusal(t, operation.Name, response, row.code.Status(), row.code.Name(), "")
 						})
 					}
 					t.Run("at the fence after refusal", func(t *testing.T) {
