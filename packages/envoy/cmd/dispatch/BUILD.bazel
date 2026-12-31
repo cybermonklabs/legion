@@ -1843,11 +1843,15 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
+        # The two added cases run with no other case beside them, before a shard's parallel cases start.
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+            "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
+            "TestTwoReleasesEditAPictureAfterEachOther",
+        ]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 20,
+    shard_count = 22,
     tag = "twobuild",
     tags = [
         "cpu:2",
