@@ -2379,7 +2379,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		})
 		slots[slot.Key] = slot
 	}
-	if local.newWorkOwed {
+	if false && local.newWorkOwed {
 		facts.SelectedWork, facts.AllTasksCancelled = nil, false
 	}
 	return facts, slots, waitingOn
