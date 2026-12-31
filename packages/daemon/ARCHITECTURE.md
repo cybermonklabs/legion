@@ -450,7 +450,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reviewer posts its own GitHub review; the daemon posts none.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
-  The task brief names the working copy and the exact checkout it should use.
+  Dispatch confirms the placement of a task before its worker starts.
+  On tmux a separate placement opens the task's working copy at the confirmed revision on its first launch.
+  Later launches in that copy preserve its revision, files and unpushed work.
+  The worker starts in the selected copy and `LEGION_WORKSPACE` continues to name the issue's working copy for commands that act on it.
+  If tmux cannot open the selected copy it returns the checkout mismatch to Dispatch without starting a pane.
   In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
   The daemon's delivery of a task changes no working copy.
   Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
