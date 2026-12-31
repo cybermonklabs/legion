@@ -363,7 +363,7 @@ func (s *Server) fillEventPage(ctx context.Context, who model.Actor, events []mo
 			return err
 		}
 	}
-	if route, mounted := mountedRoute(ctx); mounted && route.Version == ApiV1 {
+	if route, mounted := MountedRoute(ctx); mounted && route.Version == ApiV1 {
 		return dropIssueEligibility(events)
 	}
 	return nil
