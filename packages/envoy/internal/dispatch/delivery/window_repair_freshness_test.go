@@ -900,30 +900,34 @@ func TestAnUnansweredRepairReadIsLeftFailed(t *testing.T) {
 }
 
 // TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair: during a rollout the release before this
-// one still applies pull request events, and on each open one whose mergeable answer it lacks it
-// upserts a repair with reason "mergeable" that replaces the reason of the row already there and
-// adds a microsecond to its owed time (older is its statement). Nothing owes that answer any more:
-// a row only the release before wrote makes no pull request unread, owes no read and stays for
-// that release, also where the repair pass reads its pull request for another cause. Its write
-// over a repair this release owes keeps the read owed from that repair's time, so #7 is unread
-// past the bound, and the pass reads #7 and ends the repair. A repair this release owes over a row
-// only the release before wrote is owed from its own time, with its own reason.
+// one still applies events. Each repair it owes is an upsert (older is its statement) that adds a
+// microsecond to the owed time of a row already there and, for its reason "mergeable", which it
+// owes on each open pull request whose mergeable answer it lacks, replaces the row's reason.
+// Nothing owes that answer any more: a row only the release before wrote with reason "mergeable"
+// makes no pull request unread, owes no read and stays for that release, also where the repair
+// pass reads its pull request for another cause. A row only it wrote with another reason is a
+// repair this release owes too: #7 is unread from that row's time, and the pass reads #7 and ends
+// the repair. Its write over a repair this release owes keeps the read owed from that repair's
+// time, so #7 is unread past the bound, and the pass reads #7 and ends the repair. A repair this
+// release owes over a row only the release before wrote is owed from its own time, with its own
+// reason.
 //
-// Fails where this release owes every row whatever wrote it (the release before's own row makes
-// #7 unread, and the pass reads and ends it), where it tells the rows apart by their reason (the
-// release before's write hides this release's repair), or where a new repair keeps the older
-// row's time and reason (#7 is unread at once).
+// Fails where this release owes every row whatever wrote it (the release before's "mergeable" row
+// makes #7 unread, and the pass reads and ends it), where it passes over every row only the
+// release before wrote (its "head_moved" repair is hidden), where it tells the rows apart by
+// their reason alone (the release before's write hides this release's repair), or where a new
+// repair keeps the older row's time and reason (#7 is unread at once).
 func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 	t.Parallel()
 	const older = `insert into merge_window_repairs (repo, number, reason, owed_at)
-		values ('acme/widgets', 7, 'mergeable', clock_timestamp() - $1::interval)
+		values ('acme/widgets', 7, $2, clock_timestamp() - $1::interval)
 		on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
 			reason = case when excluded.reason = 'mergeable' then excluded.reason else merge_window_repairs.reason end`
 	type write = func(context.Context, *WindowReconcile) error
 	past := mergewindow.GitHubReadBound + time.Minute
-	olderWrite := func(age time.Duration) write {
+	olderWrite := func(reason string, age time.Duration) write {
 		return func(ctx context.Context, r *WindowReconcile) error {
-			_, err := r.pool.Exec(ctx, older, age)
+			_, err := r.pool.Exec(ctx, older, age, reason)
 			return err
 		}
 	}
@@ -948,10 +952,11 @@ func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 		reads  int
 		left   []int
 	}{
-		{"the release before's write over this release's repair", []write{oweMarker, agePastTheBound, olderWrite(0)}, true, "mergeable", 1, nil},
-		{"the release before's own row", []write{olderWrite(past), olderWrite(0)}, false, "mergeable", 0, []int{7}},
-		{"this release's repair over the release before's row", []write{olderWrite(past), oweMarker}, false, windowRepairMarker, 1, nil},
-		{"the release before's row of a pull request read for another cause", []write{olderWrite(past), markStateUnread}, false, "mergeable", 1, []int{7}},
+		{"the release before's write over this release's repair", []write{oweMarker, agePastTheBound, olderWrite("mergeable", 0)}, true, "mergeable", 1, nil},
+		{"the release before's own row", []write{olderWrite("mergeable", past), olderWrite("mergeable", 0)}, false, "mergeable", 0, []int{7}},
+		{"the release before's own repair of a reason this release owes", []write{olderWrite(windowRepairHeadMoved, past)}, true, windowRepairHeadMoved, 1, nil},
+		{"this release's repair over the release before's row", []write{olderWrite("mergeable", past), oweMarker}, false, windowRepairMarker, 1, nil},
+		{"the release before's row of a pull request read for another cause", []write{olderWrite("mergeable", past), markStateUnread}, false, "mergeable", 1, []int{7}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
