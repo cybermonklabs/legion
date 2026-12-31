@@ -245,22 +245,27 @@ func TestAnIDRecordedBetweenAReadAndItsWriteLeavesThePullRequestDue(t *testing.T
 	r.want("after the refresh that knows both ids", &creditedIssue, AttributionRuleVersion, false)
 }
 
-// A title names an issue only while a repository id holds it, so once the issue moves to another
-// repository the event's inputs, which are the stored read's, no longer show the name.
+// A commit names an issue only while the id of the issue's own repository holds it, so once the
+// issue moves to another repository the event's inputs, which are the stored read's, no longer show
+// the name. A title's one key names an issue while its project records the pull request's
+// repository id (rule 22, INFRA-6481), so the move leaves it credited.
 func TestAnEventReusesNoReadOfAnIssueThatItsRepositoryIDHoldsNoMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		id   int64
-		want *string
-		rule int
+		name          string
+		title, commit string
+		id            int64
+		want          *string
+		rule          int
 	}{
-		{name: "the other repository's id differs", id: creditedRepository + 1, rule: attributionRuleUncredited},
-		{name: "the other repository's id is absent", want: &creditedIssue, rule: attributionRuleUnidentified},
+		{name: "a commit names it, the other repository's id differs", title: "the work", commit: creditedIssue, id: creditedRepository + 1, rule: attributionRuleUncredited},
+		{name: "a commit names it, the other repository's id is absent", title: "the work", commit: creditedIssue, want: &creditedIssue, rule: attributionRuleUnidentified},
+		{name: "the title names it, the other repository's id differs", title: creditedIssue, commit: "the work", id: creditedRepository + 1, want: &creditedIssue, rule: AttributionRuleVersion},
+		{name: "the title names it, the other repository's id is absent", title: creditedIssue, commit: "the work", want: &creditedIssue, rule: AttributionRuleVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newArrivingPullRig(t, deliveryRepo, creditedIssue, "the work")
+			r := newArrivingPullRig(t, deliveryRepo, tc.title, tc.commit)
 			r.recordProjectID(creditedRepository)
 			r.arrive(creditedRepository)
 			r.refresh()

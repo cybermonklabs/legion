@@ -1,13 +1,15 @@
 kind: Fixed
 body: |-
-  Dispatch credits a pull request to the issue its head branch or title names, as its one key, also
-  when that issue's repository is another repository of the same project, often the project's
-  default. Before, Dispatch passed over that key and credited the pull request to an issue the body
-  only mentioned. An issue's external link to the pull request now credits it the same way. A key in
-  a body trailer, a commit trailer or a mention still credits only an issue of the pull request's own
-  repository, and a key of a project that names no repository of the pull request still answers as a
-  key that names no issue. Attribution rule 22 re-judges every open and merged pull request stored
-  under an older rule, at most 50 in each reconcile pass.
+  Dispatch credits a pull request to the issue that its head branch or title names as its one key,
+  also when that issue's repository is another repository of the same project, often the project's
+  default. Before, Dispatch passed over that key and credited the pull request to an issue that the
+  body only mentioned. An issue's external link to the pull request now credits it the same way. A
+  key in a body trailer, a commit trailer or a mention still credits only an issue of the pull
+  request's own repository. A key of a project that names no repository of the pull request, and a
+  private project's key on a merge window repository that is not known to be private, still answer
+  as a key that names no issue, so the public merge window check tells no reader whether such a key
+  exists. Attribution rule 22 judges again every open and merged pull request stored under an older
+  rule, at most 50 in each reconcile pass.
 time: 2026-12-31T05:34:50Z
 custom:
   Issue: INFRA-6481

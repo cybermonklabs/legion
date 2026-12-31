@@ -2239,9 +2239,11 @@ type headAttributionResult struct {
 
 var readIssueUnidentified = `with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
 	select exists (select from issues i ` + refs.IssueRepoJoin + ` where i.key = $1 and not ` + anotherPullRequest("$3::bigint", "$4::bigint") + `
-		and ` + issueUnidentified("$2::bigint") + `)`
+		and ` + storedIssueUnidentified("$5::text", "$2::bigint", "$6::text[]", "$7::text[]") + `)`
 
-func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attributionFacts) (*creditBefore, error) {
+// unidentifiedCredit is the issue the pull request of facts is credited to where the pull request
+// keeps it for a GitHub id still unknown (storedIssueUnidentified), judged with inputs, the read's.
+func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attributionFacts, inputs AttributionInputs) (*creditBefore, error) {
 	before, err := attributionBefore(ctx, db, facts.row.Repo, facts.row.Number)
 	if err != nil {
 		return nil, err
@@ -2250,7 +2252,9 @@ func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attribution
 		return nil, nil
 	}
 	var unidentified bool
-	if err := db.QueryRow(ctx, readIssueUnidentified, before.issue, facts.ids.heldID(), before.pullID, facts.ids.pullID).Scan(&unidentified); err != nil {
+	narrow := slices.Concat(inputs.TitleKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.CommitKeys)
+	if err := db.QueryRow(ctx, readIssueUnidentified, before.issue, facts.ids.heldID(), before.pullID, facts.ids.pullID,
+		facts.Repo, narrow, inputs.CitedIssues).Scan(&unidentified); err != nil {
 		return nil, fmt.Errorf("read whether the stored issue of %s#%d has its GitHub repository ids: %w", facts.row.Repo, facts.row.Number, err)
 	}
 	if !unidentified {
@@ -2298,7 +2302,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	var kept *creditBefore
 	if attributed.ownHead {
 		var err error
-		if kept, err = unidentifiedCredit(ctx, db, facts); err != nil {
+		if kept, err = unidentifiedCredit(ctx, db, facts, inputs); err != nil {
 			return attributed, err
 		}
 	}

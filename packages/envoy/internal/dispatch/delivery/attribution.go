@@ -77,13 +77,17 @@ import (
 // inputs are read again from GitHub rather than judged by this rule.
 // Rule 20 also refreshes stored pull requests to collect the repository and pull request IDs, and
 // holds an issue only for the GitHub repository id its project recorded (attributionHeld).
-// 22 is the rule of 20 with a key the head branch or the title names, and an issue's exact external
-// link to the pull request, held by any repository id the issue's project recorded, not only the
-// id of the repository the issue resolves to (attributionProjectHeld): an issue's repository is
-// often only its project's default, and one issue's work spans its project's repositories, so the
-// key a branch or a title names wins over a key that only the body or a commit names. A key of an
-// issue whose project recorded no such id still answers as a key that names no issue (rule 16).
-// It is 22, not 21, because cybermonklabs/legion#4230 numbers its own rules odd.
+// 22 is the rule of 20 with the head branch's one key, the title's one key, and an issue's exact
+// external link to the pull request, held by any repository id the issue's project recorded, not
+// only the id of the repository the issue resolves to (attributionProjectHeld): an issue's
+// repository is often only its project's default, and one issue's work spans its project's
+// repositories, so the key a branch or a title names wins over a key that only the body or a commit
+// names. A branch that names two such keys is held as under 20. A key of an issue whose project
+// recorded no such id, and a private project's key where a public merge window check shows the pull
+// request, still answer as a key that names no issue (rule 16). An issue its project holds this way
+// is kept for an unknown id of its own repository only while a trailer, a mention or a citation names
+// it (storedIssueUnidentified). It is 22, not 21, because cybermonklabs/legion#4230 numbers its own
+// rules odd.
 //
 // A pull request already credited to an issue keeps it while an id that would hold it is unknown:
 // the pull request's own, or the one the issue's project records. Dispatch learns each id from a
@@ -302,7 +306,9 @@ func attributionCandidates(c attributionColumns) string {
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
 		union all
 		select b.key, '` + string(sourceBranch) + `', ` + strconv.Itoa(rankBranch) + `, b.n
-			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) where b.key = any(` + c.DeclaredKeys + `)
+			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) where b.key = any(case
+				when (select count(distinct d.key) from unnest(` + c.BranchKeys + `) d(key) where d.key = any(` + c.DeclaredKeys + `)) = 1
+				then ` + c.DeclaredKeys + ` else ` + c.HeldKeys + ` end)
 		union all
 		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankSingleTitle) + `, 1
 			from (select coalesce(
@@ -377,7 +383,7 @@ func attributionKeysHeld(c attributionColumns) string {
 			from named n
 				join issues i on i.key = n.key
 				` + refs.IssueRepoJoin + `
-			where ` + held + ` or ` + attributionProjectHeld("n.pr_repo_id") + `
+			where ` + held + ` or ` + attributionProjectHeld("n.pr_repo", "n.pr_repo_id") + `
 		)
 		select h.pr_repo, h.pr_number, pg_catalog.array_agg(h.key) filter (where h.held) as keys,
 			pg_catalog.array_agg(h.key) as declared
@@ -401,6 +407,18 @@ func attributionHeld(_, repoID string) string {
 
 func issueUnidentified(repoID string) string {
 	return `(` + issueNamesRepository + ` and (` + repoID + ` <= 0 or ` + issueRepositoryIDUnrecorded + `))`
+}
+
+// storedIssueUnidentified is issueUnidentified for the issue a pull request is credited to, which
+// the pull request keeps while it holds (AttributionRuleVersion). Where the issue's project holds
+// the pull request's repository id (attributionProjectHeld), the id still unknown, that of the
+// issue's own repository, holds the issue only for a trailer, a mention or a citation: narrowKeys,
+// the keys of the title's and body's mentions, of both trailers and of the commits, and citedURLs,
+// the GitHub issues the body cites. An issue none of them names is judged by the verdict as it is.
+func storedIssueUnidentified(repo, repoID, narrowKeys, citedURLs string) string {
+	return `(` + issueUnidentified(repoID) + ` and (not ` + attributionProjectHeld(repo, repoID) + ` or i.key = any(` + narrowKeys + `)
+		or exists (select from issue_external_links l where l.issue_key = i.key
+			and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
 }
 
 var issueNamesRepository = `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null, false)`
@@ -428,15 +446,24 @@ func attributionNamed(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
-// attributionProjectHeld holds an issue's key for a pull request whose held id (attributionHeld)
-// is any repository id the issue's project recorded, whatever repository the issue resolves to.
-// Its project recorded the id because the project, or one of its issues, names that repository
-// (recordProjectRepositoryIDs), so the hold tells a pull request's author nothing of a project that
-// does not name the repository: a key of such a project's issue answers as a key that names no
-// issue, as under attributionHeld.
-func attributionProjectHeld(repoID string) string {
+// attributionProjectHeld holds an issue's key for a pull request of repo whose held id
+// (attributionHeld) is any repository id the issue's project recorded, whatever repository the
+// issue resolves to. Its project recorded the id because the project, or one of its issues, names
+// that repository (recordProjectRepositoryIDs), so the hold tells a pull request's author nothing of
+// a project that does not name the repository: a key of such a project's issue answers as a key
+// that names no issue, as under attributionHeld.
+//
+// It holds no key of a private project's issue for a pull request of a merge window repository
+// that no read found private: GitHub shows that repository's merge window check to anyone, and the
+// check prints the same words for an issue of a private project as for no issue (rule 16,
+// mergewindow readsAsNoPublicIssue), so a key the hold credits there would tell the author that the
+// key names an issue. A merge window repository no read has recorded as private counts as public,
+// as the check counts it.
+func attributionProjectHeld(repo, repoID string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + repoID + ` > 0 and exists (
-		select from project_repository_ids b where b.project = i.project_key and b.repository_id = ` + repoID + `), false)`
+		select from project_repository_ids b where b.project = i.project_key and b.repository_id = ` + repoID + `)
+		and (exists (select from projects p where p.key = i.project_key and p.visibility <> 'private')
+			or not exists (select from merge_window_repositories w where lower(w.repo) = lower(` + repo + `) and w.private is not true)), false)`
 }
 
 // declaredRanks are the sources whose key attributionProjectHeld holds: an issue's exact external
@@ -450,7 +477,7 @@ var declaredRanks = strconv.Itoa(rankExternalLink) + `, ` + strconv.Itoa(rankBra
 // repository is the project's own. A candidate of declaredRanks, rank being its rank's column, is
 // held by any repository id its issue's project recorded too (attributionProjectHeld).
 func attributionCandidateHeld(repo, repoID, rank string) string {
-	return `(` + attributionHeld(repo, repoID) + ` or ` + rank + ` in (` + declaredRanks + `) and ` + attributionProjectHeld(repoID) + `)`
+	return `(` + attributionHeld(repo, repoID) + ` or ` + rank + ` in (` + declaredRanks + `) and ` + attributionProjectHeld(repo, repoID) + `)`
 }
 
 // RepositoryIDHeld answers whether issue's project recorded repositoryID, GitHub's id of a pull
@@ -562,7 +589,7 @@ func attributionBatchQuery() string {
 				join stored s on s.repo = src.repo and s.number = src.number
 				join issues i on i.key = s.key
 				` + refs.IssueRepoJoin + `
-			where ` + issueUnidentified(attributionRowColumns.HeldRepositoryID) + `
+			where ` + storedIssueUnidentified("src.repo", attributionRowColumns.HeldRepositoryID, storedNarrowKeys, "src.attribution_cited_issues") + `
 		), judged as (
 			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld("c.pr_repo", "c.pr_repo_id", "c.rank") + ` as held
 			from candidates c
@@ -589,6 +616,11 @@ func attributionBatchQuery() string {
 		order by lower(src.repo), src.number, ` + spellingOrder("src.repo", "") + `
 	`
 }
+
+// storedNarrowKeys is a stored pull request's keys that hold an issue by the repository it resolves
+// to alone (storedIssueUnidentified): its title's and body's mentions, both trailers and its commits.
+const storedNarrowKeys = `coalesce(src.attribution_title_keys || src.attribution_body_trailer_keys ||
+	src.attribution_commit_trailer_keys || src.attribution_commit_keys, '{}')`
 
 func spellingOrder(column, anchor string) string {
 	if anchor == "" {
@@ -642,7 +674,8 @@ func resolvedCandidatesQuery() string {
 		), ` + attributionRowTerms(attributionSubjects) + `
 		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
 			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
-			` + refs.IssueRepoTooDeep + `
+			` + refs.IssueRepoTooDeep + `,
+			coalesce(c.rank in (` + declaredRanks + `), false) and ` + attributionProjectHeld("c.pr_repo", "c.pr_repo_id") + `
 		from candidates c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
@@ -821,11 +854,14 @@ type PullRequestKey struct {
 // repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
 // nearest ancestor of its project that names one), as it is stored, "" where none does,
 // so the issue resolves to its project's default repository; whether that repository is the pull
-// request's, as attributionHeld compares them; and whether the chain's walk ran out of depth,
-// which every reader of a resolved repository refuses.
+// request's, as attributionHeld compares them; whether the chain's walk ran out of depth,
+// which every reader of a resolved repository refuses; and whether the candidate is an external
+// link's, the head branch's or the title's single key that its project holds for the pull request
+// whatever repository the issue resolves to (attributionProjectHeld), which holds it as OwnedHere
+// does.
 type ResolvedCandidate struct {
-	Key, Project, Owned string
-	OwnedHere, TooDeep  bool
+	Key, Project, Owned             string
+	OwnedHere, TooDeep, ProjectHeld bool
 }
 
 // ResolvedCandidates reads through q, from the database alone, the ranked candidates of each of
@@ -863,7 +899,7 @@ func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pu
 		var pull PullRequestKey
 		var key, project *string
 		var candidate ResolvedCandidate
-		if err := rows.Scan(&pull.Repo, &pull.Number, &key, &project, &candidate.Owned, &candidate.OwnedHere, &candidate.TooDeep); err != nil {
+		if err := rows.Scan(&pull.Repo, &pull.Number, &key, &project, &candidate.Owned, &candidate.OwnedHere, &candidate.TooDeep, &candidate.ProjectHeld); err != nil {
 			return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
 		}
 		if key == nil {
