@@ -530,7 +530,7 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 		}{Seq: seq}, leaderReadTry)
 		switch {
 		case err == nil && stored.Sequence != seq:
-			return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+			return StoredMessage{}, otherSequence(seq, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):
 			return stored, err
 		}
@@ -724,7 +724,7 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 }
 
 func otherSequence(asked, answered uint64) error {
-	return fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, asked, answered)
+	return fmt.Errorf("bus: %w: the stored-message answer from %s for sequence %d names sequence %d", ErrOtherAnswer, Stream, asked, answered)
 }
 
 // ResumeStoredReads lets reads by number start again after one got no answer. Until this call every such read answers
