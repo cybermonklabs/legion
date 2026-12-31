@@ -16,6 +16,9 @@ interface Member {
 interface Told {
   readonly status?: string;
   readonly routes?: readonly { readonly remote_name?: string }[];
+  readonly meta_cluster?: {
+    readonly replicas?: readonly { readonly current: boolean; readonly offline?: boolean }[];
+  };
 }
 
 function freePorts(hostname: string): number[] {
@@ -54,10 +57,21 @@ export class NatsCluster {
 
   async start(): Promise<void> {
     for (const index of SERVERS) if (!this.#members.has(index)) await this.startServer(index);
-    if (this.#hasStore)
+    if (this.#hasStore) {
       await until("each server to have its streams", async () =>
         (await this.#read("healthz", ({ status }) => status === "ok")).every(Boolean)
       );
+      await until("a leader that can place a copy on each server", async () =>
+        (
+          await this.#read(
+            "jsz",
+            ({ meta_cluster: { replicas = [] } = {} }) =>
+              replicas.length === SERVERS.length - 1 &&
+              replicas.every(({ current, offline }) => current && !offline)
+          )
+        ).some(Boolean)
+      );
+    }
   }
 
   async startServer(index: ServerIndex): Promise<void> {
