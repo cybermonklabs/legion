@@ -1153,7 +1153,7 @@ Keep the current `--recipient` and `--evidence-prefix` together where the superv
 A `--recipient` that is a lower-case session UUID gets each notice as a direct message (`envoy session send SESSION --message-file -`); any other recipient is a topic (`envoy topic publish TOPIC --message-file -`).
 Both need the Go `envoy` on the supervisor's `PATH`: the bash `envoy` has neither command, so each notice fails.
 The collector logs each failure and tries the previous hour's notice again in the next hourly cycle.
-An hour that still has a deferred record is tried again in every cycle until its notice is sent.
+Under `watch`, each cycle also tries the hours that still have a deferred record, oldest first, until each notice is sent; a failed notice ends that cycle's pass over them.
 Replace only the collector process.
 The Dispatch report writer is a separate process that writes each hour's `report.json` and shares the collector's ledger.
 Keep it running: the collector merges its Actions section into that file, and only then sends the exception notice and clears the hour's deferred record.

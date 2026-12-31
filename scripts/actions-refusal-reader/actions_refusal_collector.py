@@ -699,8 +699,8 @@ SESSION_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 def envoy_send_command(recipient):
     """A lower-case session UUID gets a direct message; any other recipient is a topic."""
     if SESSION_ID.fullmatch(recipient):
-        return ['session', 'send', recipient]
-    return ['topic', 'publish', recipient]
+        return ['envoy', 'session', 'send', recipient, '--message-file', '-', '--json']
+    return ['envoy', 'topic', 'publish', recipient, '--message-file', '-', '--json']
 
 
 def notify_exception(slot, recipient, evidence_prefix):
@@ -737,7 +737,7 @@ def notify_exception(slot, recipient, evidence_prefix):
                f"{counts['job_log_scan_refusals']} structured refusal records. "
                f"{counts['job_log_scans_unavailable']} job-log scans unavailable. "
                f"{result['charged_requests']} charged requests. Report {link}\n")
-    sent = subprocess.run(['envoy', *envoy_send_command(recipient), '--message-file', '-', '--json'],
+    sent = subprocess.run(envoy_send_command(recipient),
                           input=message, capture_output=True, text=True, timeout=30)
     if sent.returncode:
         raise RuntimeError(f'Actions exception notification exited {sent.returncode}')
