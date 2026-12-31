@@ -163,7 +163,6 @@ type workflowRuntime struct {
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueRepairs                                            atomic.Uint64
-	priorityReads                                           priorityReads
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex
 	heldReads                                               map[string]limitedRead
@@ -525,10 +524,16 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole = change.Actor.ID, change.StatusRole
+						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+						if change.Parks {
+							fact.StatusMoveSeq = change.Seq
+						}
 					}
 					if change.Requester != "" {
 						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+					}
+					if change.Parks {
+						fact.ParkSeq = change.Seq
 					}
 				}
 			}
@@ -558,11 +563,8 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		return nil, nil, err
 	}
 	var refused []string
-	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactKept(ctx, w.pool, "reconcile admission", func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
-		if err := store.LockAdmission(ctx, tx); err != nil {
-			return err
-		}
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
 			if err := w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject); err != nil {
