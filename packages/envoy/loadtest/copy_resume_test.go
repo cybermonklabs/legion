@@ -270,6 +270,16 @@ func writeSourceOfTwoHNSWIndexes(t *testing.T, ctx context.Context, database *st
 			t.Fatal(err)
 		}
 	}
+	// A recorded migration whose index is absent makes the copy build that index before its multiply.
+	owed, err := database.OwedIndexes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range owed {
+		if _, err := database.Pool.Exec(ctx, `delete from public.schema_migrations where version = $1`, int64(index.Version)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, kind := range []string{"issue", "comment"} {
 		if _, err := database.Pool.Exec(ctx, `create index loadtest_hnsw_`+kind+` on public.embeddings
 			using hnsw (embedding vector_cosine_ops) where kind = '`+kind+`' and embedding is not null`); err != nil {
