@@ -55,6 +55,7 @@ type Config struct {
 	SessionDatabase                                   ompsessions.Database
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
+	ProbeAddress                                      string
 	Workspace                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
@@ -83,6 +84,7 @@ type Config struct {
 	launcherExecutable                                   func() (string, error)
 	resumeLookup                                         resumeLookup
 	keeperSaved                                          func()
+	probeServed                                          func(address string)
 	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error
 	leakCheckTag                                         string
 	credentialPoll                                       time.Duration
@@ -135,6 +137,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if err := cfg.validate(); err != nil {
 		return err
+	}
+	if cfg.ProbeAddress != "" {
+		defer serveProbe(cfg)()
 	}
 	var address string
 	network := "tcp"
