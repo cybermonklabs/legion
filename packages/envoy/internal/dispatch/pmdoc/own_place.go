@@ -103,11 +103,11 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 
 func (f *PlaceFinder) quoteLeftBehind(row PlaceRow, place Range) (bool, error) {
 	blocks := f.blocksNamed(row.BlockID)
-	if slices.ContainsFunc(blocks, func(block Range) bool { return overlap(place, block) }) {
+	if slices.ContainsFunc(blocks, func(block BlockSpan) bool { return overlap(place, block.Content) }) {
 		return false, nil
 	}
 	for _, block := range blocks {
-		if matches, err := f.text.EachPlainIn(row.Quote, block); err != nil || len(matches) > 0 {
+		if matches, err := f.text.EachPlainIn(row.Quote, block.Content); err != nil || len(matches) > 0 {
 			return true, err
 		}
 	}
@@ -128,8 +128,8 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 		return places[0], true, nil
 	}
 	blocks := f.blocksNamed(row.BlockID)
-	holding := slices.DeleteFunc(slices.Clone(blocks), func(block Range) bool {
-		return !slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, block) })
+	holding := slices.DeleteFunc(slices.Clone(blocks), func(block BlockSpan) bool {
+		return !slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, block.Content) })
 	})
 	if len(holding) > 1 {
 		return candidatePlace{}, false, nil
@@ -137,7 +137,7 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 	if slices.ContainsFunc(places, func(place candidatePlace) bool { return place.quoted }) {
 		var own []candidatePlace
 		for _, place := range places {
-			if place.quoted && len(holding) == 1 && overlap(place.Range, holding[0]) {
+			if place.quoted && len(holding) == 1 && overlap(place.Range, holding[0].Content) {
 				own = append(own, place)
 			}
 		}
@@ -148,7 +148,7 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 	}
 	switch {
 	case len(holding) == 1:
-		parts = slices.DeleteFunc(parts, func(part markedPart) bool { return !overlap(part.Range, holding[0]) })
+		parts = slices.DeleteFunc(parts, func(part markedPart) bool { return !overlap(part.Range, holding[0].Content) })
 	case len(blocks) > 0 && parts[0].block != parts[len(parts)-1].block:
 		return candidatePlace{}, false, nil
 	}
@@ -307,7 +307,7 @@ func (f *PlaceFinder) together(runs []MarkFound, parts []markedPart) (OwnPlace, 
 	return place, nil
 }
 
-func (f *PlaceFinder) blocksNamed(id string) []Range {
+func (f *PlaceFinder) blocksNamed(id string) []BlockSpan {
 	if id == "" {
 		return nil
 	}

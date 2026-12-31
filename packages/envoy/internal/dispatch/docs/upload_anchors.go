@@ -105,7 +105,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 		}
 		held[*row.anchor.BlockID] = struct{}{}
 	}
-	holders := blocksHoldingIDs(u.live, held)
+	holders := pmdoc.BlockIDSpans(u.live, held)
 	for _, row := range rows {
 		ref := row.markRef()
 		if len(places[ref]) > 0 {
@@ -119,7 +119,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 				orphans++
 			}
 		} else if row.anchor.BlockID != nil {
-			if blocks := holders[*row.anchor.BlockID]; len(blocks) == 1 && u.aligned.Unread(blocks[0]) {
+			if blocks := holders[*row.anchor.BlockID]; len(blocks) == 1 && u.aligned.Unread(blocks[0].Node) {
 				orphans++
 			}
 		}
@@ -213,7 +213,7 @@ func followsIn(order map[*pmdoc.Node]int, previous, next *pmdoc.Node) bool {
 }
 
 func (u uploadAnchors) keptBlock(row anchoredMark, marked bool,
-	stands map[*pmdoc.Node]*pmdoc.Node, holders map[string][]*pmdoc.Node,
+	stands map[*pmdoc.Node]*pmdoc.Node, holders map[string][]pmdoc.BlockSpan,
 ) markRecord {
 	kept, lost := markRecord{kind: markKeptByUpload}, markRecord{kind: markLostByUpload}
 	id := ""
@@ -228,7 +228,7 @@ func (u uploadAnchors) keptBlock(row anchoredMark, marked bool,
 	case marked:
 		return lost
 	case len(holders[id]) == 1:
-		block = holders[id][0]
+		block = holders[id][0].Node
 	default:
 		return lost
 	}
@@ -240,22 +240,4 @@ func (u uploadAnchors) keptBlock(row anchoredMark, marked bool,
 		return lost
 	}
 	return kept
-}
-
-func blocksHoldingIDs(tree *pmdoc.Node, ids map[string]struct{}) map[string][]*pmdoc.Node {
-	holders := make(map[string][]*pmdoc.Node, len(ids))
-	if len(ids) == 0 {
-		return holders
-	}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		id, carried := node.Attrs.BlockID.Get()
-		if !carried {
-			return true
-		}
-		if _, wanted := ids[id]; wanted {
-			holders[id] = append(holders[id], node)
-		}
-		return true
-	})
-	return holders
 }
