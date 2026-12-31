@@ -147,6 +147,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 			"Run: none (the merge bot does not stage code from a fork)\n", left.Number, left.Head, left.Staging, left.Repo, left.Repo), nil
 	}
 	var reason string
+	ran := left.Run > 0 || left.BuildPush > 0
 	switch left.Reason {
 	case mergebot.LeftOwnFailure:
 		reason = "the failed test reads a file that this pull request changes"
@@ -154,6 +155,9 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "the staging work was cancelled 3 times"
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
+		if ran {
+			reason = "it conflicts with main, as git found just before its merge"
+		}
 	case mergebot.LeftUnknown:
 		reason = "this unit failed when tested alone on main. The cause is unknown"
 	case mergebot.LeftStalled:
@@ -173,7 +177,12 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\nFiles:\n"
+		if ran {
+			body += mergeBotTellRunLine(left)
+		} else {
+			body += "Run: none (no commit was built)\n"
+		}
+		body += "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -189,7 +198,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftCancelledThrice:
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	case mergebot.LeftNotReady:
-		if left.Run > 0 || left.BuildPush > 0 {
+		if ran {
 			body += mergeBotTellRunLine(left)
 		}
 		body += "Not ready:\n"
@@ -198,7 +207,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
 	case mergebot.LeftOwnFailure:
-		if left.Run > 0 || left.BuildPush > 0 {
+		if ran {
 			body += mergeBotTellRunLine(left)
 		}
 		body += "Failed test:\n"

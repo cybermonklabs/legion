@@ -324,7 +324,7 @@ In event serving the results routes, `?at=` included, read the same record as th
 
 ## Mergeability freshness
 
-The bot rejects a head GitHub reports as conflicting. `UNKNOWN`, null, or a
+To choose a group, the bot rejects a head GitHub reports as conflicting. `UNKNOWN`, null, or a
 missing conflict result does not admit a head. The observation must name the
 current head and the target branch. To choose a group, the last observation
 before a push to the default branch counts until a newer one replaces it, and
@@ -333,9 +333,11 @@ target branch counts for about 10 minutes of such reads. To land a member, and
 for a stacked layer, the observation must also name the target branch's current
 commit.
 
-A landing does not need that result to send a merge, because GitHub decides at the merge call. It
-waits at most one minute for the result of the unit that it merges next (`mergebot.MergeCallWait`),
-and the result of a later member holds no earlier one. Every other fact of the member still counts,
+A landing does not need that result to send a merge: the conflict worker merges the tested head just
+before the merge call, and GitHub decides at the call. A conflict that GitHub alone reports holds no
+merge. Where GitHub gives no result, the landing waits at most one minute for the one of the unit
+that it merges next (`mergebot.MergeCallWait`), and the result of a later member holds no earlier
+one. Every other fact of the member still counts,
 and a required check that the member's head does not show still holds its merge.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
@@ -793,6 +795,10 @@ each unit not merged yet it:
    merge made.
    If the observed facts use an older base or the recorded window input changed, the bot waits
    for a new evaluation. It posts no success in that step.
+   Then the conflict worker merges the unit's tested heads into that head of the default branch, with
+   no push. A member that it finds in conflict leaves before its merge call (see "Members that
+   leave"). GitHub's own conflict result decides nothing here: where the worker merges cleanly, the
+   merge call goes out, also while GitHub reports a conflict.
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
@@ -954,13 +960,16 @@ member's issue says that the staging ended without a result that lets it merge, 
 A member that cannot merge leaves the landing, and the others merge from the same staging with no
 new test, those before it and those after it. A layer of a stack takes the layers above it with it.
 The bot logs the warning `dispatch: merge bot: a member leaves its landing` with the reason, and
-tells the member's issue once. A member that left can enter the next group once the merge window
-reads it ready.
+tells the member's issue once. A member that left for another reason than a conflict can enter the
+next group once the merge window reads it ready.
 
 A member leaves:
 
 - at once, where its head, state or base changed, or the bot reads it not ready, for example with a
-  conflict, a failed required check or a withdrawn approval;
+  failed required check or a withdrawn approval;
+- before its merge call, where the conflict worker finds a conflict of its tested head with the
+  default branch as it stands. It leaves as `conflict`, with the files in conflict as the reason, and
+  the bot takes that head into no other group: a new head can enter one;
 - at GitHub's second refusal of its merge. A refusal is a 4xx answer that is not a rate limit, a 429
   or the airlock proxy's 407, or a stack merge that GitHub failed. After the first one the bot takes
   its `merge-bot` success back, with GitHub's words on the check, waits one minute

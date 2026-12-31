@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -76,18 +77,45 @@ func (l *landing) testedTree(ctx context.Context, at int, merged MergeLayer) (st
 }
 
 func (l *landing) changeOn(ctx context.Context, m Member, parent string) (string, error) {
-	access, ok := l.b.membersAccess(ctx, l.s.Repo, []Member{m})
-	if !ok {
-		return "", fmt.Errorf("the merge bot has no access to stage #%d", m.Number)
-	}
-	below := ""
-	if lower, stacked := memberNumber(l.s.Members, m.Lower); m.Lower != 0 && stacked {
-		below = lower.Head
-	}
-	answer, err := l.b.Builder.Stage(ctx, conflicts.StageRequest{Repo: l.s.Repo, Token: access.Token, Proxy: access.Proxy, Base: parent,
-		Members: []conflicts.StageMember{{Number: m.Number, Head: m.Head, Below: below}}})
-	if err == nil && answer.Tree == "" {
+	answer, err := l.gitMerge(ctx, []Member{m}, parent)
+	if err == nil && answer.Conflict != nil {
 		err = fmt.Errorf("git does not merge #%d into %s", m.Number, parent)
 	}
 	return answer.Tree, err
+}
+
+func (l *landing) mergesInGit(ctx context.Context, unit []Member, base, branch string) error {
+	top := unit[len(unit)-1]
+	answer, err := l.gitMerge(ctx, unit, base)
+	if err != nil {
+		return memberWait(top, fmt.Sprintf("git has not merged the tested head of #%d into %s", top.Number, branch), err)
+	}
+	if answer.Conflict == nil {
+		return nil
+	}
+	m, found := memberNumber(unit, answer.Conflict.Number)
+	if !found {
+		return fmt.Errorf("git names a conflict of #%d, which is not in the unit of #%d", answer.Conflict.Number, top.Number)
+	}
+	return memberLeft(l.leave(ctx, m, m.Head, LeftConflict, strings.Join(answer.Conflict.Files, ", "), nil))
+}
+
+func (l *landing) gitMerge(ctx context.Context, members []Member, base string) (conflicts.StageAnswer, error) {
+	access, ok := l.b.membersAccess(ctx, l.s.Repo, members)
+	if !ok {
+		return conflicts.StageAnswer{}, fmt.Errorf("the merge bot has no access to stage #%d", members[0].Number)
+	}
+	req := conflicts.StageRequest{Repo: l.s.Repo, Token: access.Token, Proxy: access.Proxy, Base: base}
+	for _, m := range members {
+		below := ""
+		if lower, stacked := memberNumber(l.s.Members, m.Lower); m.Lower != 0 && stacked {
+			below = lower.Head
+		}
+		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
+	}
+	answer, err := l.b.Builder.Stage(ctx, req)
+	if err == nil && answer.Conflict == nil && answer.Tree == "" {
+		err = fmt.Errorf("git gives no tree of #%d on %s", members[len(members)-1].Number, base)
+	}
+	return answer, err
 }

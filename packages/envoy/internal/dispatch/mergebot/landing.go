@@ -655,7 +655,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if waits != nil {
 		return false, "", waits
 	}
-	if err := l.awaitMergeCall(ctx, unit, slices.IndexFunc(unit, func(m Member) bool { return noConflictResult(prs[m.Number]) })); err != nil {
+	if err := l.awaitMergeCall(ctx, unit, slices.IndexFunc(unit, func(m Member) bool { return awaitsConflictResult(prs[m.Number]) })); err != nil {
 		return false, "", err
 	}
 	if l.s.Tester == TesterBuild {
@@ -663,6 +663,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		if err != nil || !ok {
 			return false, "", err
 		}
+	}
+	if err := l.mergesInGit(ctx, unit, mainAt, seen.snapshot.DefaultBranch); err != nil {
+		return false, "", err
 	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", &landWait{reason: "each pass of the merge window leaves the merge bot too little time for a merge"}
@@ -1440,7 +1443,7 @@ func (l *landing) leave(ctx context.Context, member Member, head, reason, test s
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, reason, run, test, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	l.b.log().Warn("dispatch: merge bot: a member leaves its landing", "repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "reason", test)
+	l.b.log().Warn("dispatch: merge bot: a member leaves its landing", "repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "departure", reason, "reason", test)
 	return l.store.RecordLandingDepartures(ctx, l.withLayersAbove([]StagingLeft{left}, run))
 }
 

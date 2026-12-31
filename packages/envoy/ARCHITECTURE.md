@@ -2051,7 +2051,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No clock ends it: after a time without a merge the bot only says what it waits for, in its log and in the staging answer.
   A pull request that cannot merge leaves the landing alone, and the others merge from the same test.
   Each member's change was tested, so a member that left takes nothing from the others, and a new test would only delay them.
-  GitHub decides a merge at the merge call, so a fact that only predicts its answer, such as a missing conflict result, holds the call for a short time only.
+  Dispatch's git worker decides whether a pull request conflicts with the default branch, just before its merge, and a conflict takes that pull request out.
+  GitHub's own conflict result is late and can be wrong, so it stops no merge: a missing one holds the merge call for a short time only, and GitHub's answer to that call counts.
 
 - The parts of a GitHub event fail each on its own.
   A head that is not stored does not stop the read of the merged head's CI record, because an earlier read can have stored that head.

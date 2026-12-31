@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,21 +11,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 const notMergeable = `HTTP 405: {"message":"Pull Request is not mergeable"}`
 
 func (w *waitingLanding) noConflictResult(numbers ...int) {
-	e := &w.readiness.Evaluation
 	for _, number := range numbers {
-		o := *w.pull(number).GitHubReadiness
-		o.Conflict, o.MergeabilityPending, o.MergeCommit, o.MergeChecks = mergewindow.MergeableUnknown, true, "", nil
-		w.pull(number).GitHubReadiness = &o
-		e.Admissions = slices.DeleteFunc(slices.Clone(e.Admissions), func(a mergewindow.Admission) bool { return a.Number == number })
-		e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: w.pull(number).Head, PullRequests: []mergewindow.PullRequestVerdict{
-			{Number: number, Kind: mergewindow.NotJudged, Unread: []string{fmt.Sprintf("GitHub's conflict result for #%d", number)}}}})
+		w.conflictAtGitHub(number, mergewindow.MergeableUnknown, mergewindow.PullRequestVerdict{
+			Number: number, Kind: mergewindow.NotJudged, Unread: []string{fmt.Sprintf("GitHub's conflict result for #%d", number)}})
 	}
+}
+
+func (w *waitingLanding) conflictAtGitHub(number int, conflict string, verdict mergewindow.PullRequestVerdict) {
+	e := &w.readiness.Evaluation
+	o := *w.pull(number).GitHubReadiness
+	o.Conflict, o.MergeabilityPending, o.MergeCommit, o.MergeChecks = conflict, conflict == mergewindow.MergeableUnknown, "", nil
+	w.pull(number).GitHubReadiness = &o
+	e.Admissions = slices.DeleteFunc(slices.Clone(e.Admissions), func(a mergewindow.Admission) bool { return a.Number == number })
+	e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: w.pull(number).Head, PullRequests: []mergewindow.PullRequestVerdict{verdict}})
 }
 
 func (w *waitingLanding) requireMerges(t *testing.T, when string, want ...string) {
@@ -226,21 +232,113 @@ func TestAStackThatGitHubRefusesTwiceLeavesWithItsLayers(t *testing.T) {
 	}
 }
 
-// A conflict that GitHub reports after it refused a call takes the member out at the next step, with
-// no second call.
-func TestALandingEndsForAMemberThatGitHubFindsInConflictAfterARefusal(t *testing.T) {
+// GitHub's own conflict result decides nothing: git merges the tested head cleanly, so the merge call
+// goes out at once. The merge window reads such a pull request not ready and admits it nowhere.
+func TestALandingMergesWhereGitHubAloneFindsAConflict(t *testing.T) {
+	for name, kind := range map[string]mergewindow.VerdictKind{"held by nothing": mergewindow.Free, "in conflict with the base": mergewindow.ConflictsWithBase} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 2)
+			for number := 1; number <= 2; number++ {
+				w.conflictAtGitHub(number, mergewindow.MergeableConflicting, mergewindow.PullRequestVerdict{Number: number, Kind: kind})
+			}
+			w.step(t)
+			w.requireMerges(t, "in the first step", "merge #1 head-1")
+			w.landSteps(t, w.g, 2)
+			w.requireMerges(t, "right after the first merge", "merge #1 head-1", "merge #2 head-2")
+			if left := departures(t, w.stagingRig, w.staging); !landed(t, w.stagingRig) || len(left) != 0 {
+				t.Fatalf("left %+v; want both merged\n%s", left, w.logs.String())
+			}
+		})
+	}
+}
+
+// GitHub can refuse the call for the conflict that it alone finds. That is a refusal as any other: one
+// more call a minute later, and then the member leaves in GitHub's words.
+func TestAMemberThatGitHubAloneFindsInConflictLeavesAtTheSecondRefusal(t *testing.T) {
+	const call = "merge #1 head-1"
 	w := newWaitingLanding(t, 2)
-	w.noConflictResult(1)
+	w.conflictAtGitHub(1, mergewindow.MergeableConflicting, mergewindow.PullRequestVerdict{Number: 1, Kind: mergewindow.Free})
 	w.g.refuse[1] = notMergeable
 	w.step(t)
-	w.stepAfter(t, mergebot.MergeCallWait)
-	w.requireOpen(t, "after a refusal with no conflict result")
-	o := *w.pull(1).GitHubReadiness
-	o.Conflict, o.MergeabilityPending = mergewindow.MergeableConflicting, false
-	w.pull(1).GitHubReadiness = &o
+	w.requireOpen(t, "after one refusal")
+	w.stepAfter(t, mergebot.MergeCallWait-time.Second)
+	w.requireMerges(t, "in the minute after the refusal", call)
 	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "after the conflict", "merge #1 head-1", "merge #2 head-2")
-	w.requireLeft(t, 1, "member #1 is not ready: ")
+	w.requireMerges(t, "in the step of the second refusal", call, call, "merge #2 head-2")
+	w.requireLeft(t, 1, "GitHub refused the merge of #1: "+notMergeable)
+}
+
+// Just before each merge git merges the tested head into the default branch as it stands. A member
+// that git finds in conflict leaves with the files as its reason, and no merge call goes out for it,
+// also where GitHub finds no conflict (dispatch://INFRA-7964/spec#b-r-land).
+func TestAMemberThatGitFindsInConflictLeavesBeforeItsMergeCall(t *testing.T) {
+	for number := 1; number <= 3; number++ {
+		t.Run(fmt.Sprintf("#%d of 3", number), func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3)
+			w.builder.landConflict = &conflicts.StageConflict{Number: number, Files: []string{"pkg/x.go", "pkg/y.go"}}
+			w.landSteps(t, w.g, 4)
+			var want []string
+			for other := 1; other <= 3; other++ {
+				if other != number {
+					want = append(want, fmt.Sprintf("merge #%d head-%d", other, other))
+				}
+			}
+			w.requireMerges(t, "after the conflict", want...)
+			left := departures(t, w.stagingRig, w.staging)
+			if len(left) != 1 || left[number].reason != mergebot.LeftConflict || left[number].test != "pkg/x.go, pkg/y.go" {
+				t.Fatalf("left %+v; want #%d alone, with the files in conflict\n%s", left, number, w.logs.String())
+			}
+			if w.g.check(fmt.Sprintf("head-%d", number)) == "success" || !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+				t.Fatalf("the member in conflict shows a success, or the landing did not end after its last merge: stagings=%d\n%s", len(w.all(t)), w.logs.String())
+			}
+		})
+	}
+}
+
+// A layer that git finds in conflict takes the layers above it out, and never the ones below it.
+func TestALayerThatGitFindsInConflictLeavesWithTheLayersAboveIt(t *testing.T) {
+	for _, row := range []struct {
+		number int
+		left   map[int]string
+		merges []string
+	}{
+		{1, map[int]string{1: mergebot.LeftConflict, 2: mergebot.LeftLayerBelow}, []string{"merge #3 head-3"}},
+		{2, map[int]string{2: mergebot.LeftConflict}, []string{"merge-async #1 head-1", "merge #3 head-3"}},
+	} {
+		t.Run(fmt.Sprintf("layer #%d of 2", row.number), func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3, 1, 2)
+			w.builder.landConflict = &conflicts.StageConflict{Number: row.number, Files: []string{"pkg/x.go"}}
+			w.landSteps(t, w.g, 5)
+			w.requireMerges(t, "after the conflict", row.merges...)
+			got := map[int]string{}
+			for number, left := range departures(t, w.stagingRig, w.staging) {
+				got[number] = left.reason
+			}
+			if !maps.Equal(got, row.left) || !landed(t, w.stagingRig) {
+				t.Fatalf("left %v, want %v; landed=%t\n%s", got, row.left, landed(t, w.stagingRig), w.logs.String())
+			}
+		})
+	}
+}
+
+// A git worker that does not answer says nothing of the member, so the landing sends no merge call,
+// waits, and goes on once the worker answers.
+func TestALandingWaitsForTheGitWorkerBeforeAMerge(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	w.builder.changeFails = 1
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.requireMerges(t, "with no answer of git")
+	w.requireOpen(t, "with no answer of git")
+	if w.warnings("git has not merged the tested head of #1 into main") != 1 {
+		t.Fatalf("the log does not say once what the landing waits for:\n%s", w.logs.String())
+	}
+	w.builder.changeFails = 0
+	w.landSteps(t, w.g, 2)
+	w.requireMerges(t, "after the answer", "merge #1 head-1", "merge #2 head-2")
 }
 
 // The journal holds the refusals, so a bot that restarts after one waits a minute again and then
