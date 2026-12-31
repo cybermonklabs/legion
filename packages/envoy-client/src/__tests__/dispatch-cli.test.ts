@@ -49,7 +49,7 @@ import {
 import { hostedDispatch } from "../dispatch-commands/host-session";
 import { dispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
-import { readFileText } from "../dispatch-file-text";
+import { type ReadBound, readFileText } from "../dispatch-file-text";
 import {
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
@@ -782,7 +782,9 @@ async function refusedAlike(
   name: string,
   env: Record<string, string | undefined> = omp
 ): Promise<void> {
-  const reader = { readText: (path: string) => readFileText(path, () => stdin) };
+  const reader = {
+    readText: (path: string, bound: ReadBound) => readFileText(path, bound, () => stdin),
+  };
   const named = `${name}: ${argv.join(" ")}`;
   requests.length = 0;
   const dry = await run([...argv, "--dry-run"], env, "", reader);
@@ -799,7 +801,9 @@ async function commentPostedAsRead(file: string, body: string): Promise<void> {
     ["-", Buffer.from(body)],
   ] as const) {
     const argv = ["comment", "--issue", "DSP-1", "--body-file", path];
-    const reader = { readText: (read: string) => readFileText(read, () => stdin) };
+    const reader = {
+      readText: (read: string, bound: ReadBound) => readFileText(read, bound, () => stdin),
+    };
     requests.length = 0;
     const dry = await run([...argv, "--dry-run"], omp, "", reader);
     expect(dry, path).toEqual({

@@ -19,7 +19,7 @@ import {
   ENVOY_CREDENTIAL_SENTENCE,
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
-import { NotUtf8Error } from "./dispatch-file-text";
+import { NotUtf8Error, REQUEST_BOUND, type ReadBound, UPLOAD_BOUND } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
@@ -117,6 +117,11 @@ const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.
 const OPTION_SEPARATOR = ": ";
 
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
+
+const UPLOAD_BOUND_FIELDS: readonly { readonly tool: string; readonly field: string }[] = [
+  { tool: "dispatch_artifact", field: "content" },
+  { tool: "dispatch_api", field: "body" },
+];
 
 const LOCAL_PICTURES_FIELD = "images";
 
@@ -485,7 +490,7 @@ const RETIRED_FLAGS: readonly {
 
 export function parseCommand(
   argv: readonly string[],
-  io: { readText(path: string): string }
+  io: { readText(path: string, bound: ReadBound): string }
 ): ParsedCommand {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
@@ -534,7 +539,12 @@ export function parseCommand(
   const read = (flag: string, field: string, path: string): string | undefined => {
     if (STDIN_PATHS.has(path) && !takesStdin(`${flag} ${path}`)) return undefined;
     try {
-      return io.readText(path);
+      return io.readText(
+        path,
+        UPLOAD_BOUND_FIELDS.some((row) => row.tool === tool && row.field === field)
+          ? UPLOAD_BOUND
+          : REQUEST_BOUND
+      );
     } catch (error) {
       if (error instanceof NotUtf8Error) {
         claim(field, flag, false);

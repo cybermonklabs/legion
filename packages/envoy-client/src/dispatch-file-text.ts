@@ -1,5 +1,6 @@
 import { isUtf8 } from "node:buffer";
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
+import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
@@ -80,11 +81,60 @@ function utf8Text(bytes: Uint8Array): string {
   }
 }
 
+export const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
+export interface ReadBound {
+  readonly bytes: number;
+  readonly carrier: string;
+}
+
+export const REQUEST_BOUND: ReadBound = {
+  bytes: JSON_REQUEST_MAX_BYTES,
+  carrier: "the most one Dispatch request carries",
+};
+
+export const UPLOAD_BOUND: ReadBound = {
+  bytes: UPLOAD_MAX_BYTES,
+  carrier: "the most one Dispatch upload takes",
+};
+
+export class FileTooLongError extends Error {
+  override readonly name = "FileTooLongError";
+
+  constructor(bound: ReadBound) {
+    super(`it holds more than ${bound.bytes.toLocaleString("en-US")} bytes, ${bound.carrier}`);
+  }
+}
+
+function readAtMost(fd: number, limit: number): Uint8Array {
+  const buffer = Buffer.alloc(limit);
+  let length = 0;
+  while (length < limit) {
+    const read = readSync(fd, buffer, length, limit - length, null);
+    if (read === 0) break;
+    length += read;
+  }
+  return buffer.subarray(0, length);
+}
+
+function readPathAtMost(path: string, limit: number): Uint8Array {
+  const fd = openSync(path, "r");
+  try {
+    return readAtMost(fd, limit);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function readFileText(
   path: string,
-  readStdin: () => Uint8Array = () => readFileSync(0)
+  bound: ReadBound = REQUEST_BOUND,
+  readStdin: (limit: number) => Uint8Array = (limit) => readAtMost(0, limit)
 ): string {
-  return utf8Text(path === "-" ? readStdin() : readFileSync(path));
+  const limit = bound.bytes + 1;
+  const bytes = path === "-" ? readStdin(limit) : readPathAtMost(path, limit);
+  if (bytes.length > bound.bytes) throw new FileTooLongError(bound);
+  return utf8Text(bytes);
 }
 
 export function fileTextBytes(text: string): Uint8Array {

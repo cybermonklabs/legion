@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `dispatch` reads at most 1,048,576 bytes, the most one Dispatch request carries, through a `-file`
+  flag such as `--body-file` or `--anchor-json-file`, from a file or from standard input, and at
+  most 26,214,400 bytes (25 MiB, the most one upload takes) through `artifact --content-file` and
+  `api --body-file`. A longer input exits 2 before any request, and the refusal names the flag and
+  its bound. Before, the command read the whole input first, so `--body-file /dev/zero` read until
+  memory ran out. `artifact --path` and `--image` keep their own bounds.
+time: 2026-12-31T04:14:23Z
+custom:
+  Issue: INFRA-3469

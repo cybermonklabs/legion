@@ -228,6 +228,12 @@ EOF
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
 `--body-file -`.
 
+A `-file` flag reads at most 1,048,576 bytes, the most one Dispatch request carries, from a file or
+from stdin. `artifact --content-file` and `api --body-file` read at most 26,214,400 bytes (25 MiB),
+the most one upload takes, because an upload and some routes `dispatch api` reaches take more than
+1,048,576 bytes. A longer input, such as `--body-file /dev/zero`, exits 2 before any request, and
+the refusal names the flag and its bound. `artifact --path` and `--image` keep their own bounds.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.

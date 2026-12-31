@@ -43,7 +43,7 @@ import {
   type ExecuteDispatchToolInput,
   executeDispatchTool,
 } from "./dispatch-execute";
-import { unstorableBytes } from "./dispatch-file-text";
+import { type ReadBound, unstorableBytes } from "./dispatch-file-text";
 import {
   DispatchClient,
   DispatchWriteLandedError,
@@ -83,7 +83,7 @@ export interface DispatchCliIo {
   stdout(text: string): void;
   stdoutBytes?(bytes: Uint8Array): void;
   stderr(text: string): void;
-  readText(path: string): string;
+  readText(path: string, bound: ReadBound): string;
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch;
   readonly userAgent?: string;

@@ -4,8 +4,9 @@ import {
   pictureCaption,
   pictureSyntax,
 } from "@legion/contracts";
+import { UPLOAD_MAX_BYTES } from "./dispatch-file-text";
 
-export const PICTURE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+export const PICTURE_UPLOAD_MAX_BYTES = UPLOAD_MAX_BYTES;
 
 const pictureShownMaxText = `${PICTURE_SHOWN_MAX_BYTES.toLocaleString("en-US")} bytes (5 MB of base64)`;
 
