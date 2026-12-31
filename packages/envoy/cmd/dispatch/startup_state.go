@@ -56,7 +56,6 @@ type startupState struct {
 	stopSignals context.CancelFunc
 	lines       eventline.StopWindow
 	grace       time.Duration
-	marks       []eventline.Option
 	holds       testHolds
 	ctx         context.Context
 	cancel      context.CancelFunc
