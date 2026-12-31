@@ -218,7 +218,7 @@ func (s *Server) tryIntent(
 		}
 		outcome = s.SendResolvedDelivery(ctx, prepared)
 		*sendMade = *sendMade || outcome.sendMade
-		if outcome.leftUnsent() {
+		if outcome.notSent {
 			return s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
 		}
 		outcome.observeDelivered(fence)

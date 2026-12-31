@@ -208,12 +208,7 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 	t.Parallel()
 	server, seed, _ := outboxInboxServer(t, "outbox-whole-start", false)
 	_, js := streamCheckBus(t, server.AdminURL)
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatal(err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,

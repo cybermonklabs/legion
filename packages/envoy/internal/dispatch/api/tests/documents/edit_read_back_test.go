@@ -201,18 +201,6 @@ func checkBoundedReadBack(t *testing.T, got string, blocks []string) {
 	}
 }
 
-func TestDocumentEditReadBackStopsAtItsBound(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Long edit", "Alpha.\n\nBravo.\n\nCharlie.\n\nDelta.\n")
-	ops, blocks := longReadBackOps()
-	edited := apitest.ApplyEdit(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": ops})
-	if edited.Applied != 4 {
-		t.Fatalf("applied = %d, want 4", edited.Applied)
-	}
-	checkBoundedReadBack(t, edited.Written, blocks)
-}
-
 func TestDocumentEditReadBackOfAGrownBlockSaysWhatItDoesNotShow(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

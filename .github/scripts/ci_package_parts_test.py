@@ -463,6 +463,20 @@ class RoutingTest(unittest.TestCase):
         for packages in [{daemon}, {cipherd}, {cipherd, 'packages/daemon-old'}, {daemon, cipherd + '-old'}]:
             self.assertEqual(ROUTER['plan'](packages), [])
 
+    def test_api_tests_and_document_tests_run_apart_without_the_dispatch_command(self):
+        docs = '//packages/envoy/internal/dispatch/docs:docs_norace_rebuild_past_cap_test'
+        issues = '//packages/envoy/internal/dispatch/api/tests/issues:issue_list_test'
+        routes = '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test'
+        vet = '//packages/envoy:go_vet_linux'
+        subjects = '//packages/envoy/checks/subject-order:subject_order_test'
+        contracts = '//packages/contracts:bun_test'
+        self.assert_parts(api=[issues, routes, API], vets=[vet], other=[contracts, subjects, docs])
+        packages = {label[2:].partition(':')[0] for label in (docs, issues, routes, vet)}
+        for missing in packages:
+            with self.subTest(missing=missing):
+                self.assertEqual([], ROUTER['plan'](packages - {missing}))
+        self.assertIn('programs', ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch', API[2:].partition(':')[0]}))
+
     def test_small_jobs_stay_together(self):
         for packages in [set(), {'', 'scripts', 'packages/envoy-client'}, {'packages/envoy/infra'},
                          {'packages/envoy/cmd/dispatch'}, {'packages/envoy/internal/dispatch/api'},
@@ -569,7 +583,7 @@ class PackagePartsCommandTest(unittest.TestCase):
     def take_parts(self, groups):
         selected = ''.join(label + '\n' for label in selection(groups))
         for name, labels in groups.items():
-            folder = self.results / f'bazel-bep-part-2-{name}'
+            folder = self.results / f'ci-report-part-2-{name}'
             self.selected.write_text(selected)
             self.command('take', LEGION_PACKAGE_PART=name, BEP_DIR=str(folder))
             self.assertEqual(self.selected.read_text().splitlines(), labels)
@@ -631,19 +645,19 @@ class PackagePartsCommandTest(unittest.TestCase):
         groups = {'controls': controls, 'other': rest}
         self.selection = ''.join(label + '\n' for label in selection(groups))
         self.take_parts(groups)
-        self.assertEqual(self.command('check').splitlines(), ['bazel-bep-part-2-controls', 'bazel-bep-part-2-other'])
+        self.assertEqual(self.command('check').splitlines(), ['ci-report-part-2-controls', 'ci-report-part-2-other'])
 
     def test_check_recovers_exact_nonempty_lists(self):
         self.take_parts(self.groups)
         folders = self.command('check').splitlines()
-        expected = {f'bazel-bep-part-2-{name}': labels for name, labels in self.groups.items() if labels}
+        expected = {f'ci-report-part-2-{name}': labels for name, labels in self.groups.items() if labels}
         self.assertCountEqual(folders, expected.keys())
         for folder in folders:
             self.assertEqual((self.root / f'{folder}.txt').read_text().splitlines(), expected[folder])
 
     def test_wrong_stale_or_duplicate_manifest(self):
         self.take_parts(self.groups)
-        path = self.results / 'bazel-bep-part-2-web/part.json'
+        path = self.results / 'ci-report-part-2-web/part.json'
         valid = json.loads(path.read_text())
         for change in [{'labels': []}, {'labels': [WRITER]}, {'labels': [WEB, WEB]}, {'part': 'writer'},
                        {'head': self.base}, {'base': self.merge}, {'run': '122'}, {'attempt': '1'}]:
@@ -657,7 +671,7 @@ class PackagePartsCommandTest(unittest.TestCase):
 
     def test_missing_or_extra_artifact_even_for_empty_part(self):
         self.take_parts(self.groups)
-        empty = self.results / 'bazel-bep-part-2-other'
+        empty = self.results / 'ci-report-part-2-other'
         shutil.copytree(empty, self.results / 'duplicate')
         self.command('check', fails=True)
         shutil.rmtree(self.results / 'duplicate')
@@ -667,7 +681,7 @@ class PackagePartsCommandTest(unittest.TestCase):
         self.command('check', fails=True)
 
     def test_cannot_narrow_the_plan(self):
-        folder = self.results / 'bazel-bep-part-2-other'
+        folder = self.results / 'ci-report-part-2-other'
         self.env['LEGION_PACKAGE_PARTS'] = '["other"]'
         self.command('take', fails=True, LEGION_PACKAGE_PART='other', BEP_DIR=str(folder))
         self.assertEqual(self.selected.read_text(), self.selection)
