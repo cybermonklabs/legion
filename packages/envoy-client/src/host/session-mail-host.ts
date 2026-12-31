@@ -1435,7 +1435,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const silentRoles = new Map<string, RoleSilence>();
   const givenUpRoles = new Map<string, "released" | "claimed" | "answered">();
   const lostRoles = new Set<string>();
-  const awaitRole = (key: string, waiting: RoleSilence): void => {
+  const awaitRole = (waiting: RoleSilence): void => {
     if (waiting.isTold || isSilent()) return;
     waiting.cancel = clock.setTimer(ROLE_SILENCE_WAIT_MS, () => {
       waiting.isTold = true;
@@ -1468,7 +1468,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (openRefusal === undefined) noteSilence(movingWords());
     else oweRefusal(`${REFUSED_OVER}:${openRefusal}`, movingWords());
     openRefusal = undefined;
-    for (const [key, waiting] of silentRoles) awaitRole(key, waiting);
+    for (const waiting of silentRoles.values()) awaitRole(waiting);
   };
   const move = (side: SilentSide): void => {
     if (silent.delete(side)) endSilence();
@@ -1547,7 +1547,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           if (isTold) givenUpRoles.set(key, "claimed");
           const waiting: RoleSilence = { role: role.role, since: notice.since, isTold };
           silentRoles.set(key, waiting);
-          awaitRole(key, waiting);
+          awaitRole(waiting);
           return;
         }
         case "answers":
