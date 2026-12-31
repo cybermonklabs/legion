@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -385,7 +386,7 @@ func (b *bridge) callStartup(ctx context.Context, method string, params any) (js
 			}
 			if m.Error != nil {
 				if m.Error.Message != "" {
-					return nil, fmt.Errorf("Codex %s refused with error code %d: %q", method, m.Error.Code, m.Error.Message)
+					return nil, fmt.Errorf("Codex %s refused with error code %d: %q", method, m.Error.Code, redact.Ends(m.Error.Message, MaxRefusalMessageBytes))
 				}
 				return nil, fmt.Errorf("Codex %s refused with error code %d", method, m.Error.Code)
 			}
