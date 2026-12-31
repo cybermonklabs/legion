@@ -466,7 +466,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if err != nil || running {
 					return err
 				}
-				if err := w.bootStore.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
+				if err := w.bootStore.ClearUnstartedTaskProcess(ctx, launch, c.Generation); errors.Is(err, store.ErrTaskCustodyChanged) {
+					w.log.Info("supervise: the failed child architect's unstarted task launch moved on before its binding was cleared, so it is left as it stands",
+						"claim", c.Token, "generation", c.Generation, "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch)
+					return nil
+				} else if err != nil {
 					return err
 				}
 				launch.ProcessGeneration = 0
