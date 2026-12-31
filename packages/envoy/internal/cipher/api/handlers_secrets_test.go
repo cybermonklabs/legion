@@ -154,9 +154,11 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 	}
 	fake := gcptest.NewFake(map[string]gcptest.Stored{id: fixture})
 	store := &staleVersionListing{Store: gcp.New(gcptest.Start(t, fake), gcpKeyName)}
+	var validationErr error
 	loader := policy.Loader{
 		Store: store, Configuration: policy.Configuration{Prefix: prefix},
-		Profiles: policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
+		Profiles:   policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
+		CheckValue: func(context.Context, string, string, string) error { return validationErr },
 	}
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -177,9 +179,13 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 		t.Errorf("settings do not advertise version readback: %s", settings.Body)
 	}
 	const path = "/v1/secrets/APP_KEY/reread"
-	reread := func(t *testing.T, signed bool, status int, want string) {
+	reread := func(t *testing.T, signed, confirm bool, status int, want string) {
 		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)
+		requestPath := path
+		if confirm {
+			requestPath += "?confirm_version=true"
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, requestPath, nil)
 		if signed {
 			req.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
 		}
@@ -191,21 +197,34 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 		}](t, got.Body.Bytes())
 		if got.Code != status || reply.Version != want || (want != "" && !reply.Served) ||
 			(want == "" && strings.Contains(got.Body.String(), `"version"`)) {
-			t.Errorf("reread signed=%t: got %d %s; want %d with version %q", signed, got.Code, got.Body, status, want)
+			t.Errorf("reread signed=%t confirm=%t: got %d %s; want %d with version %q", signed, confirm, got.Code, got.Body, status, want)
 		}
 	}
-	reread(t, true, http.StatusOK, id+"/versions/1")
+	fake.Mu.Lock()
+	accesses := fake.Accesses
+	fake.Mu.Unlock()
+	reread(t, true, false, http.StatusOK, "")
+	fake.Mu.Lock()
+	ordinaryReads := fake.Accesses - accesses
+	fake.Mu.Unlock()
+	if ordinaryReads != 0 {
+		t.Errorf("ordinary reread of the already validated version made %d payload reads; want 0", ordinaryReads)
+	}
+	reread(t, true, true, http.StatusOK, id+"/versions/1")
 	fixture.Number = "2"
 	fake.Mu.Lock()
 	fake.Secrets[id] = fixture.Secret(id)
 	fake.Mu.Unlock()
 	store.version = "1"
-	reread(t, true, http.StatusOK, "")
+	reread(t, true, true, http.StatusOK, "")
 	store.version = "3"
-	reread(t, true, http.StatusOK, "")
+	reread(t, true, true, http.StatusOK, "")
 	store.version = ""
-	reread(t, true, http.StatusOK, id+"/versions/2")
-	reread(t, false, http.StatusAccepted, "")
+	validationErr = errors.New("upstream value check unavailable")
+	reread(t, true, true, http.StatusOK, "")
+	validationErr = nil
+	reread(t, true, true, http.StatusOK, id+"/versions/2")
+	reread(t, false, true, http.StatusAccepted, "")
 	if err := detached.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}

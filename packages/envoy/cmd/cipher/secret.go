@@ -462,7 +462,7 @@ var errSignedRereadMissingProof = errors.New("the broker received no Proof heade
 func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, unsigned, err error) {
 	signer, unsigned := s.rereadSigner()
 	if signer != nil {
-		r, err = s.broker.RereadSecret(ctx, signer, name)
+		r, err = s.broker.RereadSecret(ctx, signer, name, false)
 		switch {
 		case err == nil && !r.Told:
 			return r, errSignedRereadMissingProof, nil
@@ -471,7 +471,7 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 		}
 		unsigned = fmt.Errorf("the signed reread failed: %w", err)
 	}
-	r, err = s.broker.RereadSecret(ctx, nil, name)
+	r, err = s.broker.RereadSecret(ctx, nil, name, false)
 	return r, unsigned, err
 }
 
@@ -1285,7 +1285,7 @@ func verifyAppKeyTarget(s *secretSession, path, name, slug, value string) error 
 }
 
 func confirmWrittenVersion(s *secretSession, signer proofSigner, stdout, stderr io.Writer, form, name, secretType, written string) int {
-	r, err := s.broker.RereadSecret(s.ctx, signer, name)
+	r, err := s.broker.RereadSecret(s.ctx, signer, name, true)
 	switch {
 	case err != nil:
 		return secretFail(stderr, form, fmt.Errorf("the write to %s stands, but its signed reread failed: %w", name, err))

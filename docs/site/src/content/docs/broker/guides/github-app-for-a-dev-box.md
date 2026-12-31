@@ -81,21 +81,16 @@ profile names. An installation on any other account gets no token.
 
 The deployment creates `GITHUB_APP_<PERSON>` with the `type: github-app` and `github-owners` tags.
 Sign in to Google Cloud as the person the secret records as its owner with `gcloud auth login '<your email>'`.
-Run the script from the infrastructure repository in a session signed in to the broker.
-Use an `agent-secrets` release that supports `--confirm-version` and `--expect-app-key-target`, with a broker that confirms the version.
+Run your deployment's App key setup command from a session signed in to the broker.
+The setup command uses `agent-secrets secret set` with `--confirm-version`.
+It deletes the local key only when the `broker version:` receipt matches the `version:` written to the verified secret.
 
-```sh
-bash box-identity/setup/store-github-app-key.sh \
-  --person '<person>' --app-id '<app-id>' --key '<private key file>.pem' \
-  --account '<your email>' --revoke
-```
-
-Use `--configuration '<your gcloud configuration>'` if you have more than one configuration for your account.
-For a first upload with no version history, run the command as shown.
-If any version already exists, including a disabled version, pass `--replace` to authorize another version.
-The script deletes the local key after the broker confirms the exact new version the script wrote.
-If the script cannot confirm that version, it exits with an error and prints where it kept the key.
-`--revoke` removes the Google Cloud sign-in at exit.
+At Theorem, use [`store-github-app-key.sh`](https://github.com/theorem-labs/agent-infra/blob/main/box-identity/setup/store-github-app-key.sh) from the infrastructure checkout.
+Supply your person name, App ID, `.pem` file and Theorem Google account.
+Use `--configuration` if you have more than one Google Cloud CLI configuration for that account.
+Pass `--revoke` on a development box or VM to remove your Google Cloud sign-in when the script exits.
+When the secret already has version history, including a disabled or destroyed version, pass `--replace` to authorize a new version.
+If the write returns an unexpected version or the script cannot confirm it, the script exits with an error and prints where it kept the key.
 
 The broker returns a JSON value with one entry for each active installation. The account name of
 each installation is the entry key.

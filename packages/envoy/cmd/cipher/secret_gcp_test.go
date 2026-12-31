@@ -160,18 +160,22 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 	const id = testGCPPrefix + "app-key"
 	for _, row := range []struct {
-		name, confirmedVersion, diagnostic string
-		supportsVersion                    bool
-		wantWrites, wantExit               int
-		targetChange                       string
+		name, confirmedVersion, diagnostic      string
+		supportsVersion                         bool
+		wantWrites, wantExit                    int
+		targetChange, storeChange, brokerChange string
 	}{
 		{name: "match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1},
 		{name: "another version", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1},
 		{name: "no version", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "broker returns another name", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "name"},
+		{name: "broker returns another type", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "type"},
+		{name: "type tag changes during confirmation", confirmedVersion: id + "/versions/2", diagnostic: "type tag", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "retag"},
+		{name: "untyped secret", diagnostic: "requires a typed secret", supportsVersion: true, wantExit: 1, storeChange: "untyped"},
 		{name: "old broker", diagnostic: "broker does not support", wantExit: 1},
 		{name: "target-bound match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match"},
 		{name: "first write", confirmedVersion: id + "/versions/1", supportsVersion: true, wantWrites: 1, targetChange: "empty"},
-		{name: "different recorded owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "owner"},
+		{name: "different target owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "owner"},
 		{name: "different Google sign-in", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "sign-in"},
 		{name: "different App", diagnostic: "App ID changed", supportsVersion: true, wantExit: 1, targetChange: "app"},
 		{name: "different person", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "person"},
@@ -181,15 +185,23 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 		{name: "unknown creation time", diagnostic: "creation time is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-creation"},
 		{name: "no replacement decision", diagnostic: "owner must authorize replacement", supportsVersion: true, wantExit: 1, targetChange: "no-replace"},
 		{name: "empty target path", diagnostic: "requires --confirm-version and a target file", supportsVersion: true, wantExit: 2, targetChange: "empty-path"},
+		{name: "missing target value state", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-value-state"},
+		{name: "different recorded owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "owner"},
+		{name: "store GitHub accounts changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "accounts"},
+		{name: "store GitHub accounts missing", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "no-accounts", storeChange: "no-accounts"},
+		{name: "store type changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "type"},
+		{name: "store returned another resource", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "other-store-resource", storeChange: "resource"},
+		{name: "store creation time changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "creation"},
+		{name: "store creation time missing", diagnostic: "creation time is unknown", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "no-creation"},
+		{name: "store versions changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "versions"},
+		{name: "store history unreadable", diagnostic: "confirm the App key target metadata", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "history"},
+		{name: "store current value changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "value"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			isolateChain(t)
 			value := policytest.TypeValue(policy.TypeGitHubApp)
 			created := time.Now().UTC()
-			if row.targetChange == "no-creation" {
-				created = time.Time{}
-			}
-			fake := gcptest.NewFake(map[string]gcptest.Stored{id: {
+			fixture := gcptest.Stored{
 				Annotations: map[string]string{
 					policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent,
 					policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
@@ -198,7 +210,11 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 				State: secretmanagerpb.SecretVersion_ENABLED, Value: []byte(value),
 				Created:   created,
 				NoVersion: row.targetChange == "empty",
-			}})
+			}
+			if row.storeChange == "untyped" {
+				delete(fixture.Annotations, policy.TagType)
+			}
+			fake := gcptest.NewFake(map[string]gcptest.Stored{id: fixture})
 			stores := newTestStores(t)
 			gcptest.UseFake(t, &stores.gcp, fake)
 			login := "ada@example.com"
@@ -219,7 +235,21 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
-				writeJSON(w, map[string]any{"name": "APP_KEY", "served": true, "type": policy.TypeGitHubApp, "version": row.confirmedVersion})
+				if r.URL.Query().Get("confirm_version") != "true" {
+					t.Error("the signed reread did not request version confirmation")
+				}
+				name, kind := "APP_KEY", policy.TypeGitHubApp
+				switch row.brokerChange {
+				case "name":
+					name = "APP_OTHER"
+				case "type":
+					kind = policy.TypeGoogleLogin
+				case "retag":
+					fake.Mu.Lock()
+					fake.Secrets[id].Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
+					fake.Mu.Unlock()
+				}
+				writeJSON(w, map[string]any{"name": name, "served": true, "type": kind, "version": row.confirmedVersion})
 			})
 			broker := httptest.NewServer(mux)
 			t.Cleanup(broker.Close)
@@ -258,6 +288,12 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					delete(target, "versions")
 				case "no-creation":
 					delete(target, "created")
+				case "no-value-state":
+					delete(target, "has_value")
+				case "no-accounts":
+					delete(target, "github_owners")
+				case "other-store-resource":
+					target["secret_name"] = testGCPPrefix + "app-other"
 				case "no-replace":
 					target["replace"] = false
 				}
@@ -271,7 +307,53 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 				}
 				args = append(args, "--expect-app-key-target", path)
 			}
-			useStdin(t, value)
+			if row.storeChange == "untyped" {
+				refuseValueReads(t)
+			} else {
+				useStdinThen(t, value, func() {
+					fake.Mu.Lock()
+					defer fake.Mu.Unlock()
+					stored := fake.Secrets[id]
+					switch row.storeChange {
+					case "owner":
+						stored.Secret.Annotations[policy.TagOwner] = "grace@example.com"
+					case "accounts":
+						stored.Secret.Annotations[policy.TagGitHubOwners] = "another-org"
+					case "no-accounts":
+						delete(stored.Secret.Annotations, policy.TagGitHubOwners)
+					case "type":
+						stored.Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
+					case "resource":
+						stored.Secret.Name = testGCPPrefix + "app-other"
+						fake.Secrets[stored.Secret.Name] = stored
+					case "creation":
+						changed := fixture
+						changed.Created = created.Add(time.Hour)
+						fake.Secrets[id] = changed.Secret(id)
+					case "no-creation":
+						stored.Secret.CreateTime = nil
+					case "versions":
+						changed := fixture
+						changed.Number = "2"
+						second := changed.Secret(id)
+						stored.Versions = append(stored.Versions, second.Versions[0])
+						stored.Payloads = append(stored.Payloads, second.Payloads[0])
+					case "history":
+						fake.RefuseMethods = map[string]codes.Code{"ListSecretVersions": codes.PermissionDenied}
+					case "value":
+						disabled := fixture
+						disabled.State = secretmanagerpb.SecretVersion_DISABLED
+						fake.Secrets[id] = disabled.Secret(id)
+						fake.BeforeCall = func(method string) {
+							if method == "ListSecretVersions" {
+								fake.Mu.Lock()
+								fake.Secrets[id] = stored
+								fake.Mu.Unlock()
+							}
+						}
+					}
+				})
+			}
 
 			stdout, stderr, code := runSecretOn(t, stores, args...)
 			if code != row.wantExit || !strings.Contains(stderr, row.diagnostic) {
@@ -287,6 +369,25 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 				t.Errorf("set stdout = %q; want the version the broker answered", stdout)
 			}
 		})
+	}
+}
+
+func TestSettingsRoundTripsNullJudgeKeys(t *testing.T) {
+	t.Parallel()
+	var settings Settings
+	if err := json.Unmarshal([]byte(`{"store":"gcp-secret-manager","secrets_prefix":"projects/1/secrets/a-","judge_keys":null,"gcp_project":"1"}`), &settings); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip Settings
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatalf("decode marshaled settings %s: %v", raw, err)
+	}
+	if roundTrip.JudgeKeys != nil || roundTrip.Fields["gcp_project"] != "1" {
+		t.Fatalf("round-trip settings = %+v; want no judge keys and the store's project field", roundTrip)
 	}
 }
 

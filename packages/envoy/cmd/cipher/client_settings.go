@@ -53,7 +53,7 @@ type Settings struct {
 
 type settingsJSON Settings
 
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "secret_version_readback": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "secret_version_readback": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
 
 func (s *Settings) UnmarshalJSON(data []byte) error {
 	var fixed settingsJSON
@@ -145,8 +145,11 @@ type Reread struct {
 	Told    bool   `json:"-"`
 }
 
-func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name string) (Reread, error) {
+func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name string, confirmVersion bool) (Reread, error) {
 	path := "/v1/secrets/" + name + "/reread"
+	if confirmVersion {
+		path += "?confirm_version=true"
+	}
 	var status int
 	var raw []byte
 	var err error

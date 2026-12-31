@@ -951,6 +951,14 @@ the exit 0 then says:
 with the signed `curl` that checks it. The command exits 0: the write stands and nothing
 contradicts it.
 
+On Google Secret Manager, `secret set` prints `version: <resource>` for the version the store added.
+Use `--confirm-version` on a typed secret to require a signed reread of that version.
+The command refuses before writing if it cannot sign or the broker does not advertise `secret_version_readback`.
+After the write it prints `broker version: <resource>` when the broker reports a version for the expected name and type.
+It exits 0 only when the two versions match and the store still reports the expected type.
+A missing or different broker version causes exit 1 and leaves the write in the store.
+Keep the local key and check the version history before considering another write.
+
 A write that leaves a type (`create --type`, `set` on a type secret, a `retag` that leaves one)
 also reads the secret's type tag back from the store, under the sign-in it wrote with, whatever
 the broker answers, a refused or unreachable reread included. When the store holds another type,

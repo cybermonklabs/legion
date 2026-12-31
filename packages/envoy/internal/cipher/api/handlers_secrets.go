@@ -41,7 +41,9 @@ type settingsResponse struct {
 	// old kind tag only where type is absent. A broker from before the type tag sends no such
 	// field and reads no type tag, so it serves a secret that carries type alone as a stored
 	// secret, and `agent-secrets` writes no typed secret through a broker that does not say this.
-	SecretTypeTag         bool `json:"secret_type_tag"`
+	SecretTypeTag bool `json:"secret_type_tag"`
+	// True when the store can report the exact version returned with a fresh value read.
+	// Omitted when the store cannot confirm a version.
 	SecretVersionReadback bool `json:"secret_version_readback,omitempty"`
 	// Always true: this broker takes approver_issuer, approver_subject and
 	// approver_session_generation in a machine login's approve (decideBody), records the account on
@@ -175,7 +177,9 @@ type rereadResponse struct {
 	// absent for a stored secret, whose grants release its stored value. A person who retags a
 	// secret to a type reads it here before storing the key the type mints from: a stale store read
 	// can still serve the secret as stored.
-	Type    string `json:"type,omitempty"`
+	Type string `json:"type,omitempty"`
+	// The full store version resource read fresh and validated by the answering broker.
+	// Omitted unless an authenticated caller asks for confirmation and the broker can confirm it.
 	Version string `json:"version,omitempty"`
 }
 
@@ -277,7 +281,9 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	resp := rereadResponse{Name: name, Served: lk.Served, Reason: lk.Reason}
 	if lk.Served {
 		resp.Type = lk.Secret.Type()
-		resp.Version = s.deps.Policy.ConfirmedVersion(r.Context(), name, lk)
+		if r.URL.Query().Get("confirm_version") == "true" {
+			resp.Version = s.deps.Policy.ConfirmedVersion(r.Context(), name, lk)
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
