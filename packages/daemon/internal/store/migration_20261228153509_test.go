@@ -167,18 +167,30 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 			}
 			t.Run(tc.name+"/"+at, func(t *testing.T) {
 				t.Parallel()
+				phaseStart := time.Now()
+				phase := func(name string) {
+					t.Logf("PHASE %s %.3f", name, time.Since(phaseStart).Seconds())
+					phaseStart = time.Now()
+				}
 				st := emptyStore(t)
+				phase("emptyStore")
+				_ = migratedStore(t)
+				phase("cloneProbe")
 				if at == ownVersion {
 					migrateThrough(t, st, IssueStoppedByVersion)
 				} else if _, err := st.Migrate(context.Background()); err != nil {
 					t.Fatalf("migrate: %v", err)
 				}
+				phase("migrate")
 				execAll(t, st, tc.seed...)
 				if at != ownVersion {
 					execAll(t, st, `insert into issue_stops_seen (issue, by_key, by_seq) select key, 'OTHER-1', 5 from issues order by key limit 1`)
 				}
+				phase("seed")
 				before := stopMarkSnapshot(t, st)
+				phase("snapshot")
 				conn := openWayBackConn(t, st)
+				phase("conn")
 				var err error
 				switch at {
 				case ownVersion:
@@ -189,8 +201,11 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 					_, err = conn.run(t, releaseBeforeWayBack(t), "")
 				case separately:
 					runTheWaysBack(t, conn, IssueStoppedByVersion, 0, "LEGION")
+					phase("newerWaysBackSeparately")
 					_, err = conn.run(t, wayBackOf(t, IssueStoppedByVersion, issueStoppedByRelease), "")
 				}
+				phase("wayBack")
+				defer phase("checks")
 				columns := rowsAsText(t, st, `select table_name || '.' || column_name from information_schema.columns
 					where table_schema = current_schema() and column_name in ('stopped_by', 'stopped_start_row') order by 1`)
 				if at == releaseBefore {
