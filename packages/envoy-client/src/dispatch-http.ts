@@ -17,6 +17,7 @@ import type {
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
+  AskMentionResponse,
   AskRead,
   AskWithTrees,
   CarryCheckResultInput,
@@ -167,6 +168,8 @@ import {
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
+  type NodeOperationsInput,
+  type NodeOperationsWritten,
   type PageOfArtifactV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
@@ -226,6 +229,12 @@ function ownerAndName(repo: string): [string, string] {
     throw new Error(`repository must be owner/name, got ${JSON.stringify(repo)}`);
   }
   return [owner, name];
+}
+
+export interface UnsubscribeRequest {
+  readonly event_id: string;
+  readonly topics: readonly string[];
+  readonly requested_at: string;
 }
 
 export interface ArtifactFileVersion {
@@ -551,11 +560,15 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
+export function answeredByOlderBuild(error: unknown): boolean {
+  return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
 export function refusedForGood(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
+    !answeredByOlderBuild(error) &&
     error.status !== 401 &&
     !outage(error.status)
   );
@@ -1970,7 +1983,7 @@ export class DispatchClient {
   async ask(
     issue: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "asks"],
@@ -2277,9 +2290,13 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
-  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+  async issueTreeViewPage(
+    key: string,
+    view: NonNullable<IssueTreeRead["view"]>,
+    cursor: string | undefined
+  ): Promise<IssueTreeRead> {
     return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
-      view: "plan",
+      view,
       ...(cursor === undefined ? {} : { cursor }),
     });
   }
@@ -2340,7 +2357,7 @@ export class DispatchClient {
   async artifactAsk(
     id: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "artifacts", id, "asks"],
@@ -2970,6 +2987,25 @@ export class DispatchClient {
     return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
   }
 
+  async unsubscribeRequests(
+    sessionID: string,
+    page: { readonly limit: number; readonly offset: number }
+  ): Promise<readonly UnsubscribeRequest[]> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests"];
+    const { items } = await this.#json<{ readonly items: readonly UnsubscribeRequest[] | null }>(
+      "GET",
+      path,
+      undefined,
+      page
+    );
+    return items ?? [];
+  }
+
+  async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
+    await this.#json("PUT", path, { actor: { kind: "session", id: sessionID } });
+  }
+
   async writePersonWait(
     issue: string,
     id: string,
@@ -3058,16 +3094,7 @@ export class DispatchClient {
               signal
             );
     } catch (error) {
-      if (
-        receiptId === undefined &&
-        (error instanceof DispatchNoRouteError ||
-          isNoRoute(error) ||
-          (error instanceof DispatchServiceError &&
-            error.fromDispatch &&
-            error.status === 404 &&
-            error.code === "NO_ROUTE" &&
-            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
-      ) {
+      if (receiptId === undefined && answeredByOlderBuild(error)) {
         throw new Error(
           "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
         );
@@ -3186,6 +3213,18 @@ export class DispatchClient {
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
       WRITE_ROWS.writeConstraint,
+      input
+    );
+  }
+
+  async applyConversationNodes(
+    issue: string,
+    input: NodeOperationsInput
+  ): Promise<WithWriteRecipients<NodeOperationsWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
+      WRITE_ROWS.conversationNodes,
       input
     );
   }
@@ -3562,7 +3601,7 @@ export class DispatchClient {
     path: readonly string[],
     refuse: (route: string) => DispatchServiceError
   ): unknown {
-    if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) return error;
+    if (!answeredByOlderBuild(error)) return error;
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 

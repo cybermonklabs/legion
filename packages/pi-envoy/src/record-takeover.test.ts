@@ -33,11 +33,14 @@ afterEach(() => {
   for (const runtime of open.splice(0)) runtime.close();
 });
 
-function runtimeOver(journal: ConfirmedJournal): RecordRuntime {
+type SessionHeader = ReturnType<NonNullable<SessionContext["sessionManager"]["getHeader"]>>;
+
+function runtimeOver(journal: ConfirmedJournal, header: SessionHeader = null): RecordRuntime {
   const manager = {
     ensureOnDisk: async () => undefined,
     flushSyncThenConfirm: () => journal.save(),
     getEntries: () => [...journal.rows],
+    getHeader: () => header,
     getLeafId: () => journal.rows.at(-1)?.id ?? null,
     getSessionId: () => journal.sessionId,
   } as unknown as SessionContext["sessionManager"];
@@ -183,8 +186,11 @@ function leftByAnOlderPlugin(order: string, at: number): ConfirmedJournal {
   return new ConfirmedJournal(order.split(" ").map((left) => rows[left as Left]()));
 }
 
-const upgraded = async (journal: ConfirmedJournal): Promise<RecordRuntime> => {
-  const runtime = runtimeOver(journal);
+const upgraded = async (
+  journal: ConfirmedJournal,
+  header?: SessionHeader
+): Promise<RecordRuntime> => {
+  const runtime = runtimeOver(journal, header);
   expect((await runtime.open()).kind).toBe("found");
   return runtime;
 };
@@ -279,6 +285,22 @@ test.each([
     }
   }
 );
+
+test("an empty topic in an earlier plugin's follows is left out", async () => {
+  const older = (id: string) =>
+    earlierRow("custom", {
+      customType: REPLAY_STATE_ENTRY,
+      data: { topics: ["", `notifications.team.${id}`], unfollowed: [""] },
+    });
+  const journal = new ConfirmedJournal([
+    acceptedByAnOlderPlugin(Date.now() - HOUR),
+    earlierRow("message", { message: typedWords }),
+    older("alpha"),
+    older("beta"),
+  ]);
+  const runtime = await upgraded(journal);
+  expect(savedFollows(await runtime.view()).state?.topics).toEqual(["notifications.team.beta"]);
+});
 
 test("a start keeps the follows that changed since the upgrade, and takes those that changed after a rollback", async () => {
   const journal = new ConfirmedJournal([
@@ -419,28 +441,39 @@ test("a fork imports a legacy take and line that name that fork", async () => {
   expect((await current.view()).completions.length).toBeGreaterThan(0);
 });
 
-test("a fork of a conversation that only an older plugin wrote takes over its own attempt and none of its parent", async () => {
-  const own = "55555555-5555-4555-8555-555555555555";
-  const parent = new ConfirmedJournal([
-    acceptedByAnOlderPlugin(Date.now() - HOUR),
-    earlierRow("message", { message: typedWords }),
-    earlierRow("custom", {
-      customType: CONSUMER_STATE_ENTRY,
-      data: { session_id: RECORDED_SESSION },
-    }),
-  ]);
-  expect(await decision(await upgraded(parent.reopened("all")), post(1))).toBe("handled");
+test.each([
+  ["that a later entry names the parent's", true],
+  ["that no later entry names the parent's", false],
+])(
+  "a fork of a conversation that only an older plugin wrote takes over its own attempt and none %s",
+  async (_, isNamed) => {
+    const own = "55555555-5555-4555-8555-555555555555";
+    const parent = new ConfirmedJournal([
+      acceptedByAnOlderPlugin(Date.now() - HOUR),
+      earlierRow("message", { message: typedWords }),
+      ...(isNamed
+        ? [
+            earlierRow("custom", {
+              customType: CONSUMER_STATE_ENTRY,
+              data: { session_id: RECORDED_SESSION },
+            }),
+          ]
+        : []),
+    ]);
+    expect(await decision(await upgraded(parent.reopened("all")), post(1))).toBe("handled");
 
-  const fork = new ConfirmedJournal(parent.reopened("all").rows, "ses_fork");
-  fork.append("custom", {
-    customType: HANDLED_ATTEMPT_ENTRY,
-    data: { message_id: own, attempt: 1 },
-  });
-  fork.append("message", { message: { ...typedWords, tag: own } });
-  const view = await (await upgraded(fork)).view();
-  const handled = [...view.completions, ...[...view.attempts.values()].map((row) => row.payload)];
-  expect(new Set(handled.map(({ identity }) => identity.person?.id))).toEqual(new Set([own]));
-});
+    const fork = new ConfirmedJournal(parent.reopened("all").rows, "ses_fork");
+    const header = { parentSession: RECORDED_SESSION, timestamp: new Date().toISOString() };
+    fork.append("custom", {
+      customType: HANDLED_ATTEMPT_ENTRY,
+      data: { message_id: own, attempt: 1 },
+    });
+    fork.append("message", { message: { ...typedWords, tag: own } });
+    const view = await (await upgraded(fork, header)).view();
+    const handled = [...view.completions, ...[...view.attempts.values()].map((row) => row.payload)];
+    expect(new Set(handled.map(({ identity }) => identity.person?.id))).toEqual(new Set([own]));
+  }
+);
 
 test.each(["github", "slack"])(
   "an older %s card hides the same source event under another envelope id",

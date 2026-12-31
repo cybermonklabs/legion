@@ -339,7 +339,7 @@ func writeMessage(t *testing.T, p *process, body string) model.Event {
 	t.Helper()
 	event := appendEvent(t, p.store, p.broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body}},
 	})
 	p.broker.Publish(event)
 	return event
@@ -466,7 +466,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	// Committed on another process's pool, and published to no broker this outbox hears.
 	fresh := appendEvent(t, other, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"}},
 	})
 	// The 12 s window above showed this outbox scans on nothing periodic, so a claim at all after
 	// this commit is the notification's.
@@ -549,7 +549,7 @@ func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duratio
 	defer tx.Rollback(ctx)
 	event, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "backed-off", IssueKey: new("T-1"), Body: "backed off"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "backed-off", IssueKey: new("T-1"), Body: "backed off"}},
 	})
 	if err != nil {
 		t.Fatalf("append event: %v", err)
@@ -1081,7 +1081,7 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 	for index := range 3 {
 		appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "fenced"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "fenced"}},
 		})
 	}
 	publisher := &fenceAfterFirstSend{}
@@ -1344,7 +1344,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	deadline := hold.Deadline()
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"}},
 	})
 
 	began := renewals.Now()
