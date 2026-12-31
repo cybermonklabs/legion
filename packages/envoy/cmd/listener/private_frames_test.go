@@ -402,6 +402,37 @@ func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 	}
 }
 
+func TestAStaleProjectCheckIsAMissingAnswerWhereverAFrameNeedsIt(t *testing.T) {
+	t.Parallel()
+	rig, private := newPrivateRig(t), listedCopy("PRIV")
+	for id, checkedAt := range map[string]int64{
+		"ses_check_stale": private.now().Add(-mailProjectCheckLifetime).UnixMilli(),
+		"ses_check_never": 0,
+	} {
+		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: checkedAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: private}
+	record := privateRecordMessage(t, "PRIV")
+	noticeSubject, notice := undeliveredFrame(t, "INFRA", "PRIV")
+	for sessionID, want := range map[string]frameVerdict{
+		"ses_check_stale": frameWaits(), "ses_check_never": frameWaits(), "ses_check_unrecorded": frameGivesBack(),
+	} {
+		own := contracts.LegacyAgentSubject(sessionID)
+		for name, msg := range map[string]bus.SessionMessage{
+			"a private record":                             {Subject: record.Subject, Data: record.Data},
+			"an event of a private project":                {Subject: privEvent},
+			"an item that names no readable project":       {Subject: own, Data: marshalListenerEnvelope(t, judgedItem(own, "unplaced"))},
+			"a notice about an event of a private project": {Subject: noticeSubject, Data: notice},
+		} {
+			if got := relays.privateWithholds(sessionID, msg); got != want {
+				t.Errorf("%s for %s: action %d (%q, unanswered %t), want action %d (unanswered %t)", name, sessionID, got.action, got.reason, got.unanswered, want.action, want.unanswered)
+			}
+		}
+	}
+}
+
 func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
