@@ -469,6 +469,7 @@ func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testi
 	if got.Tree != root || got.Phase != phase.Admitted || got.Generation != 2 {
 		t.Fatalf("child after its root is promoted = %#v, want phase admitted, generation 2, kept in %s's tree", got, root)
 	}
+	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
 func reconcileStrandedTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission, summary dispatch.IssueSummary, move int64, generation uint64) {

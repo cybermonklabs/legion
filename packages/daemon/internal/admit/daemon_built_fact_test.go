@@ -53,6 +53,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			got.LastDispatchSeq != 20 || got.Status != "todo" || got.Parent == nil || *got.Parent != root {
 			t.Fatalf("child after its todo is proved = %#v, want phase admitted, generation 2, todo under %s at 20", got, root)
 		}
+		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 		if got := copiedRow(t, pool, child); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the copy's row of %s after the re-entry = %+v, want %+v as the reading at 10 wrote it", child, got, want)
 		}
