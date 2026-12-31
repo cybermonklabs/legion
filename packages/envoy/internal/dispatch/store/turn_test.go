@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -230,7 +231,7 @@ func backendsAtAnAdvisoryLock(t *testing.T, database *Store, name string) int {
 	t.Helper()
 	var waiting int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-		where application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory'`, name).Scan(&waiting); err != nil {
+		where application_name = $1 and `+lockwaittest.WaitingOn("advisory"), name).Scan(&waiting); err != nil {
 		t.Fatalf("count the backends at a lock: %v", err)
 	}
 	return waiting
