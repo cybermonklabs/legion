@@ -198,8 +198,9 @@ A picture in your message reaches an Oh My Pi session and a Claude Code session 
 It does not reach a Claude Code session at a terminal, which gets the message's text alone:
 Claude Code gives a plugin no way to put a picture into a terminal session.
 It does not reach a Codex CLI session either, which gets the message's text alone.
-An Oh My Pi session keeps the pictures of the messages it has not yet given its agent in at most 16 MiB.
+An Oh My Pi session keeps the pictures of the messages that wait for its agent in at most 16 MiB.
 A message whose pictures would pass that is not run, and its reply says that Oh My Pi's picture queue was full.
+While the session reads the pictures of its next message from Dispatch, that message can hold up to 10 MiB more of picture data beside them.
 
 ## Broadcasts
 

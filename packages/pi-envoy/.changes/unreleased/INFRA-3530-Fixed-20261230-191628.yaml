@@ -3,7 +3,7 @@ body: |-
   After a resume, the live view's older pages now reach each message of the session's branch that the view no longer holds.
   Before, a report the extension had written outside the branch stayed in the view when it was older than such a message, and the view's older pages started at that report, so they skipped every message between the report and the newest message the view no longer held.
   The view now drops that older report too.
-  A live view now shows the conversation from its first replay: the session arms its view before it answers, and while it still reads its transcript, as after a resume, it answers once that read ends, waiting at most 1.5 seconds; after an empty answer at that limit it tells the view to replay again.
+  A live view now gets the conversation in its first replay when the session can read its transcript in time: the session arms its view before it answers, and while it still reads its transcript, as after a resume, it waits for that read, at most 1.5 seconds. When the read takes longer, or when eight replays already wait, it answers with no rows and tells the view to replay again once the read ends.
   Before, the session answered a replay that came while nobody watched its view, such as the first one, before it armed the view, so that answer was empty, and the view stayed empty until the session sent a later notice to replay.
 time: 2026-12-30T19:16:28Z
 custom:
