@@ -1,5 +1,13 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_API_DOCUMENT = [
+    "TestEachCallMatchesDispatchsDocument",
+    "TestEachCallUnderV1StillGoesThere",
+    "TestEachMethodOfTheClientIsComparedWithDispatchsDocument",
+    "TestEachPathOutsideTheClientIsNamed",
+    "TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument",
+]
 
 # gazelle:build_tags e2e
 
@@ -44,6 +52,9 @@ exports_files(
 go_test(
     name = "dispatch_test",
     srcs = [
+        "api_calls_test.go",
+        "api_coverage_test.go",
+        "api_document_test.go",
         "approval_readers_test.go",
         "artifact_changes_test.go",
         "broker_test.go",
@@ -52,6 +63,7 @@ go_test(
         "client_step_test.go",
         "client_test.go",
         "credential_tail_test.go",
+        "export_test.go",
         "hash_gate_test.go",
         "issue_event_test.go",
         "keyed_test.go",
@@ -66,6 +78,10 @@ go_test(
         "status_kept_test.go",
         "unreachable_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_API_DOCUMENT),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/dispatch/dispatch_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -81,6 +97,7 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",
@@ -93,7 +110,28 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/steprecord",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_document_test",
+    size = "small",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(_API_DOCUMENT),
+    ],
+    data = [
+        "//packages/contracts:api_documents",
+        "//packages/daemon:go_files_tree",
+        "//packages/envoy/internal/contracts:go_files",
+        "//packages/envoy/steprecord:go_files",
+    ],
+    services = [],
+    shared = True,
+    tags = [],
 )
 
 # keep

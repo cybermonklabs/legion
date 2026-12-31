@@ -1,0 +1,379 @@
+package dispatch_test
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
+
+const (
+	daemonModule  = "github.com/sjawhar/legion/daemon"
+	envoyModule   = "github.com/sjawhar/envoy"
+	clientPackage = daemonModule + "/internal/dispatch"
+)
+
+type goSources struct {
+	t         *testing.T
+	constants map[string]map[string]goConstant
+}
+
+type goConstant struct {
+	value   ast.Expr
+	imports map[string]string
+}
+
+func (s *goSources) files(dir string) map[string]*ast.File {
+	s.t.Helper()
+	names, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	files := map[string]*ast.File{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		files[name] = file
+	}
+	return files
+}
+
+func importsOf(file *ast.File) map[string]string {
+	imports := map[string]string{}
+	for _, spec := range file.Imports {
+		target, _ := strconv.Unquote(spec.Path.Value)
+		name := path.Base(target)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		imports[name] = target
+	}
+	return imports
+}
+
+func (s *goSources) constantsOf(pkg string) map[string]goConstant {
+	s.t.Helper()
+	if found, read := s.constants[pkg]; read {
+		return found
+	}
+	dir := "../../" + strings.TrimPrefix(pkg, daemonModule)
+	if rest, ok := strings.CutPrefix(pkg, envoyModule); ok {
+		dir = "../../../envoy" + rest
+	}
+	found := map[string]goConstant{}
+	for _, file := range s.files(dir) {
+		imports := importsOf(file)
+		ast.Inspect(file, func(node ast.Node) bool {
+			if spec, ok := node.(*ast.ValueSpec); ok && len(spec.Names) == len(spec.Values) {
+				for i, name := range spec.Names {
+					found[name.Name] = goConstant{value: spec.Values[i], imports: imports}
+				}
+			}
+			return true
+		})
+	}
+	s.constants[pkg] = found
+	return found
+}
+
+func (s *goSources) text(expr ast.Expr, pkg string, imports map[string]string) (string, bool) {
+	s.t.Helper()
+	name := ""
+	switch expr := expr.(type) {
+	case *ast.BasicLit:
+		value, err := strconv.Unquote(expr.Value)
+		return value, err == nil && expr.Kind == token.STRING
+	case *ast.Ident:
+		name = expr.Name
+	case *ast.SelectorExpr:
+		of, ok := expr.X.(*ast.Ident)
+		if !ok || !strings.HasPrefix(imports[of.Name], daemonModule+"/") && !strings.HasPrefix(imports[of.Name], envoyModule+"/") {
+			return "", false
+		}
+		pkg, name = imports[of.Name], expr.Sel.Name
+	}
+	constant, ok := s.constantsOf(pkg)[name]
+	if !ok {
+		return "", false
+	}
+	return s.text(constant.value, pkg, constant.imports)
+}
+
+func readsCode(expr ast.Expr) bool {
+	selector, ok := expr.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Code" {
+		return false
+	}
+	_, ok = selector.X.(*ast.Ident)
+	return ok
+}
+
+func (s *goSources) refusalCodes(file *ast.File, pkg string) []string {
+	s.t.Helper()
+	imports := importsOf(file)
+	if pkg != clientPackage && !slices.Contains(slices.Collect(maps.Values(imports)), clientPackage) {
+		return nil
+	}
+	var codes []string
+	read := func(exprs ...ast.Expr) {
+		for _, expr := range exprs {
+			switch code, ok := s.text(expr, pkg, imports); {
+			case !ok:
+				s.t.Errorf("%s compares a refusal code with an expression this test cannot read", pkg)
+			case code != "":
+				codes = append(codes, code)
+			}
+		}
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.BinaryExpr:
+			switch {
+			case node.Op != token.EQL && node.Op != token.NEQ:
+			case readsCode(node.X):
+				read(node.Y)
+			case readsCode(node.Y):
+				read(node.X)
+			}
+		case *ast.SwitchStmt:
+			if node.Tag != nil && readsCode(node.Tag) {
+				for _, clause := range node.Body.List {
+					read(clause.(*ast.CaseClause).List...)
+				}
+			}
+		case *ast.CallExpr:
+			if called, ok := node.Fun.(*ast.Ident); ok && called.Name == "refusedAs" {
+				read(node.Args[1])
+			}
+		}
+		return true
+	})
+	return codes
+}
+
+func eachDaemonFile(t *testing.T, visit func(pkg, name string, file *ast.File)) {
+	t.Helper()
+	sources := &goSources{t: t}
+	for _, root := range []string{"../../internal", "../../cmd"} {
+		err := filepath.WalkDir(root, func(dir string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return err
+			}
+			if entry.Name() == "testdata" {
+				return fs.SkipDir
+			}
+			for name, file := range sources.files(dir) {
+				visit(daemonModule+"/"+filepath.ToSlash(strings.TrimPrefix(dir, "../../")), name, file)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func readRefusalCodes(t *testing.T) map[string][]string {
+	t.Helper()
+	sources := &goSources{t: t, constants: map[string]map[string]goConstant{}}
+	found := map[string][]string{}
+	eachDaemonFile(t, func(pkg, name string, file *ast.File) {
+		for _, code := range sources.refusalCodes(file, pkg) {
+			found[code] = append(found[code], name)
+		}
+	})
+	return found
+}
+
+var callsUnderV1 = map[string][]string{
+	"Approval":              nil,
+	"ApprovedVersionBefore": {dispatch.ArtifactNotFound},
+	"ArtifactChanges":       nil,
+	"Artifacts":             nil,
+	"Ask":                   nil,
+	"AskThread":             nil,
+	"CheckIssueAdmission":   nil,
+	"CheckProjectRead":      {dispatch.ProjectNotFound},
+	"DeliveryRank":          {"NOT_FOUND"},
+	"DocumentVersion":       nil,
+	"EventsAfter":           nil,
+	"EventsPage":            nil,
+	"HandOver":              nil,
+	"IssueEvent":            nil,
+	"ListChildren":          nil,
+	"ListIssues":            nil,
+	"NoticeBodiesSince":     nil,
+	"ParkedLabelled":        nil,
+	"PlanDocument":          {"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
+	"PostComment":           {dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
+	"ProjectDefaultRepo":    nil,
+	"ProjectEvent":          nil,
+	"PutAttestation":        nil,
+	"PutDesignGates":        nil,
+	"PutGatedSteps":         nil,
+	"PutPlan":               {steprecord.CodePlanOtherIssue},
+	"PutProjectController":  nil,
+	"PutStep":               {steprecord.CodeWriter, steprecord.CodeOtherIssue},
+	"PutStepCommits":        nil,
+	"PutStepExperiment":     nil,
+	"PutStepRating":         nil,
+	"ReleaseClaim":          {dispatch.IssueClaimed, dispatch.ClaimContended},
+	"ReplyInThread":         nil,
+	"ReplyOnAsk":            nil,
+	"ReplyToComment":        nil,
+	"ReplyToMessage":        nil,
+	"Reviews":               {dispatch.ArtifactNotFound},
+	"SetStatusAt":           {"ISSUE_CHANGED", dispatch.ParentContended, "INVALID_JSON"},
+	"SetStatusAtKeyed":      nil,
+	"Thread":                nil,
+	"UploadArtifact":        nil,
+	"VersionBlocks":         {"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
+	"Whoami":                nil,
+}
+
+const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
+
+func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
+	t.Parallel()
+	client := reflect.TypeFor[*dispatch.HTTPClient]()
+	methods := map[string]bool{}
+	for method := range client.Methods() {
+		methods[method.Name] = true
+		_, compared := documentedCalls[method.Name]
+		_, old := callsUnderV1[method.Name]
+		switch {
+		case method.Name == "ReplyToDirectPost":
+			if readAPIDocument(t).paths[directRepliesPath] != nil {
+				t.Errorf("the document has %s now: compare %s with it", directRepliesPath, method.Name)
+			}
+		case compared && old:
+			t.Errorf("%s is compared: delete it from callsUnderV1", method.Name)
+		case !compared && !old:
+			t.Errorf("documentedCalls does not compare %s with Dispatch's document", method.Name)
+		}
+	}
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(documentedCalls)), slices.Collect(maps.Keys(callsUnderV1))) {
+		if !methods[name] {
+			t.Errorf("the client has no method %s: delete it here", name)
+		}
+	}
+}
+
+func TestEachCallUnderV1StillGoesThere(t *testing.T) {
+	t.Parallel()
+	for _, name := range slices.Sorted(maps.Keys(callsUnderV1)) {
+		t.Run(name, func(t *testing.T) {
+			var sent []string
+			client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+				sent = append(sent, r.URL.Path)
+				w := httptest.NewRecorder()
+				http.NotFound(w, r)
+				return w.Result()
+			}))
+			call := reflect.ValueOf(client).MethodByName(name)
+			args := []reflect.Value{reflect.ValueOf(t.Context())}
+			for i := 1; i < call.Type().NumIn(); i++ {
+				args = append(args, filled(call.Type().In(i)))
+			}
+			call.Call(args)
+			if len(sent) == 0 || !strings.HasPrefix(sent[0], "/api/v1/") {
+				t.Errorf("%s sends to %v, not to /api/v1: compare it in documentedCalls and delete it from callsUnderV1", name, sent)
+			}
+		})
+	}
+}
+
+func filled(t reflect.Type) reflect.Value {
+	value := reflect.New(t).Elem()
+	switch t.Kind() {
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if t.Field(i).IsExported() {
+				value.Field(i).Set(filled(t.Field(i).Type))
+			}
+		}
+	case reflect.Pointer:
+		value.Set(reflect.New(t.Elem()))
+	case reflect.Slice:
+		value.Set(reflect.MakeSlice(t, 1, 1))
+		value.Index(0).Set(filled(t.Elem()))
+	case reflect.String:
+		value.SetString("sample")
+	case reflect.Int, reflect.Int64:
+		value.SetInt(1)
+	}
+	return value
+}
+
+var pathsOutsideTheClient = map[string]string{
+	"cmd/legion/rank_readers.go":            "legion rank-readers reads the admission blocks with an HTTP client of its own",
+	"cmd/legion/tree_waits.go":              "legion tree-waits reads an issue and a comment through the command dispatch api",
+	"internal/daemon/daemon_credentials.go": "the text of a fault names the route of Whoami",
+	"internal/daemon/task_launch_brief.go":  "an agent reads the receipt that its brief names",
+}
+
+func TestEachPathOutsideTheClientIsNamed(t *testing.T) {
+	t.Parallel()
+	found := map[string]bool{}
+	eachDaemonFile(t, func(pkg, name string, file *ast.File) {
+		ast.Inspect(file, func(node ast.Node) bool {
+			if text, ok := node.(*ast.BasicLit); ok && text.Kind == token.STRING && pkg != clientPackage &&
+				(strings.Contains(text.Value, "/api/v1/") || strings.Contains(text.Value, "/api/v2/")) {
+				found[filepath.ToSlash(strings.TrimPrefix(name, "../../"))] = true
+			}
+			return true
+		})
+	})
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		if pathsOutsideTheClient[name] == "" {
+			t.Errorf("%s names a path of Dispatch: give the client a method for the call, or name the file in pathsOutsideTheClient", name)
+		}
+	}
+	for name := range pathsOutsideTheClient {
+		if !found[name] {
+			t.Errorf("%s names no path of Dispatch: delete it from pathsOutsideTheClient", name)
+		}
+	}
+}
+
+func TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument(t *testing.T) {
+	t.Parallel()
+	known := map[string]bool{"NO_ROUTE": true}
+	for _, call := range documentedCalls {
+		for _, code := range call.refusals {
+			known[code] = true
+		}
+	}
+	for _, code := range slices.Concat(slices.Collect(maps.Values(callsUnderV1))...) {
+		known[code] = true
+	}
+	read := readRefusalCodes(t)
+	for _, code := range slices.Sorted(maps.Keys(read)) {
+		if !known[code] {
+			t.Errorf("%s reads the refusal code %s: give it to the row of documentedCalls whose call it answers", read[code][0], code)
+		}
+	}
+	for _, code := range slices.Sorted(maps.Keys(known)) {
+		if read[code] == nil {
+			t.Errorf("the daemon does not read the refusal code %s: delete it here", code)
+		}
+	}
+}

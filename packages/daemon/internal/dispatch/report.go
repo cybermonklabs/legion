@@ -134,7 +134,7 @@ func ForwardReportKey(issue, run string, write report.Submission) (string, error
 }
 
 func (c *HTTPClient) ApplyRunReport(ctx context.Context, issue, run, receipt string) error {
-	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-applications/"+url.PathEscape(receipt), struct{}{}, nil)
+	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-applications/"+url.PathEscape(receipt), nil, nil)
 }
 
 func (c *HTTPClient) ReturnRunReport(ctx context.Context, issue, run, receipt, reason string) error {

@@ -39,6 +39,8 @@ type HTTPClient struct {
 	session      string
 	log          *slog.Logger
 	contract     string
+	encode       func(any) ([]byte, error)
+	decode       func([]byte, any) error
 }
 
 type Option func(*HTTPClient)
@@ -82,6 +84,8 @@ func New(baseURL string, contract int, transport http.RoundTripper, options ...O
 		}},
 		log:      slog.Default(),
 		contract: strconv.Itoa(contract),
+		encode:   json.Marshal,
+		decode:   json.Unmarshal,
 	}
 	for _, option := range options {
 		option(c)
@@ -1050,7 +1054,7 @@ func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, me
 	if into == nil {
 		return nil
 	}
-	if err := json.Unmarshal(payload, into); err != nil {
+	if err := c.decode(payload, into); err != nil {
 		failure := fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
 		if method == http.MethodGet {
 			return failedRead(path, "the response does not match the expected JSON", failure)
@@ -1085,7 +1089,7 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 
 	var encoded []byte
 	if body != nil {
-		encoded, err = json.Marshal(body)
+		encoded, err = c.encode(body)
 		if err != nil {
 			return nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
 		}
