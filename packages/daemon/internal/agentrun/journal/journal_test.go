@@ -1101,6 +1101,38 @@ func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 	}
 }
 
+func TestLostWorkIsHeardWhenATurnOfWorkHasCompletedOrWasStopped(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, conversation string, lost bool) {
+		t.Helper()
+		r.reopen()
+		if got := r.LostWork(conversation); got != lost {
+			t.Errorf("%s: the journal says that work of %s is gone: %t, want %t", when, conversation, got, lost)
+		}
+	}
+	want("at first", "conversation-1", false)
+	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped} {
+		r.must(r.LoseWork("conversation-1"))
+		for _, other := range []launcherwire.EndReason{launcherwire.EndReasonInterrupted, launcherwire.EndReasonFailed} {
+			r.end(r.begin(""), other)
+			want("after a turn that ended as "+string(other), "conversation-1", true)
+		}
+		for _, kind := range []Kind{KindCompact, KindProgram} {
+			turn, err := r.BeginTurn(kind, "")
+			r.must(err)
+			r.end(turn.ID, launcherwire.EndReasonCompleted)
+			want("after a turn of the kind "+string(kind), "conversation-1", true)
+		}
+		want("for another conversation", "conversation-2", false)
+		r.end(r.begin(""), reason)
+		want("after a turn of work that ended as "+string(reason), "conversation-1", false)
+	}
+	r.must(r.LoseWork("conversation-2"))
+	r.end(r.begin(""), launcherwire.EndReasonCompleted)
+	want("after a turn of another conversation", "conversation-2", true)
+}
+
 func TestANewWorkspaceIsHeardWhenATurnOfWorkHasCompleted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

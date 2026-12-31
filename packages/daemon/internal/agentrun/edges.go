@@ -202,12 +202,16 @@ type Program interface {
 // program gave the result of the turn that runs. What follows before Idle is a late message of that
 // turn, unless it begins another turn. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
+//
+// LostWork says that work which an earlier process of the program did in the background ended with that
+// process. The program has put a notice of it into the conversation, and starts no turn of the model for it.
 type Signal struct {
-	Running bool
-	Idle    bool
-	Working bool
-	Took    string
-	Result  bool
+	Running  bool
+	Idle     bool
+	Working  bool
+	Took     string
+	Result   bool
+	LostWork bool
 }
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program

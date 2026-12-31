@@ -53,6 +53,9 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 	if err := r.saveStart(t); err != nil {
 		return err
 	}
+	if kind == journal.KindWork {
+		r.lostWork = false
+	}
 	r.prompts.Go(func() { r.prompt(t) })
 	return nil
 }
