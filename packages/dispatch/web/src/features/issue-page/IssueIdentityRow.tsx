@@ -26,7 +26,8 @@ export function IssueIdentityRow({
   const detailsInViewRow = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 any-pointer-coarse:min-[761px]:pt-1 ${CONTROL_CLEARANCE}`}
+      // biome-ignore lint/plugin/literal-style: 10 px over and under a button of 24 px make its press area of 44 px, and the header has a limit of height
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 any-pointer-coarse:max-[761px]:pt-0.5 any-pointer-coarse:max-[761px]:pb-2.5 any-pointer-coarse:min-[761px]:pt-1 ${CONTROL_CLEARANCE}`}
     >
       <PaletteScope name="page">
         <ShellNavigationButton variant="secondary-small" />

@@ -329,7 +329,7 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   return reading;
 }
 
-const WORST_HEADER_AT_390 = { height: 280, lines: 9 } as const;
+const WORST_HEADER_AT_390 = { height: 292, lines: 9 } as const;
 
 function headerLimitOf(width: number, longTitle: boolean): { height: number; lines: number } {
   const limit = longTitle && width === IPHONE_13.width ? WORST_HEADER_AT_390 : headerLimit(width);
@@ -570,12 +570,10 @@ test("by touch the title's top edge opens the title and each button above it wor
       expect.soft(edge.taken, `above the title a button takes its press, ${where}`).toEqual([]);
       expect.soft(edge.lost, `a button's lowest pixel misses it, ${where}`).toEqual([]);
       expect.soft(edge.narrow, `a button's press area is under 44 px wide, ${where}`).toEqual([]);
-      if (width > 760) {
-        expect.soft(edge.low, `a button's press area is under 44 px high, ${where}`).toEqual([]);
-      }
+      expect.soft(edge.low, `a button's press area is under 44 px high, ${where}`).toEqual([]);
       expect
         .soft(edge.gap, `the room over the title, ${where}`)
-        .toBeCloseTo(width > 760 ? 12 : 1, 0);
+        .toBeCloseTo(width > 760 ? 12 : 11, 0);
     };
     for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a short title", []);
     await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });

@@ -662,7 +662,7 @@ export function headerLimit(
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === DESKTOP.width) return { height: 130, lines: gatedSteps >= 2 ? 4 : 3 };
   if (width !== IPHONE_13.width) return undefined;
-  return requestWaiting ? { height: 280, lines: 9 } : { height: 250, lines: 8 };
+  return requestWaiting ? { height: 292, lines: 9 } : { height: 262, lines: 8 };
 }
 
 export async function expectHeaderWithinItsLimit(
