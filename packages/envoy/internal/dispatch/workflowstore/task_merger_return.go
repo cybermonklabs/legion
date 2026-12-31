@@ -57,11 +57,27 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 	return nil
 }
 
-func (w *TaskWorkflow) mergedWork(merger *TaskAttempt) *TaskAttempt {
+// MergedWork returns the work a merger attempt merges: a generated merger's input of the task it
+// serves (MergerSource), or the producer whose result binds a converted merger's pull request
+// (MergeProducer). It is nil for any other attempt.
+func (w *TaskWorkflow) MergedWork(merger *TaskAttempt) *TaskAttempt {
 	if source := w.MergerSource(merger); source != nil || !w.ConvertedMerger(merger) {
 		return source
 	}
 	return w.MergeProducer(merger.Definition.Repository, merger.Definition.PullRequest)
+}
+
+// MergerMergeDelivers reports whether the protected merge of pull delivers source, the work that
+// merger merges (MergedWork), so that the merger's report of the merge commit stands. The merge
+// delivers work that an observation of pull delivered. A converted merger's producer that
+// finished before the import may have a launch with no GitHub ids of its pull request
+// (UnanchoredLegacyPull): no observation delivers it (R34), so the merge carries it when the
+// merged head holds its report, and the producer stays undelivered.
+func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *TaskPull) bool {
+	if source == nil || pull == nil || w.ReportedPull(source) != pull {
+		return false
+	}
+	return source.Delivered || w.ConvertedMerger(merger) && w.UnanchoredLegacyPull(source) && w.pullHoldsReport(pull, source.Report)
 }
 
 // mergerHolds reports whether source's unmerged work is held from a separate CI fix. A launched
@@ -79,7 +95,7 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 		if !merger.Current || merger.Report != nil {
 			continue
 		}
-		if served := w.mergedWork(merger); served == nil || served.ID != source.ID {
+		if served := w.MergedWork(merger); served == nil || served.ID != source.ID {
 			continue
 		}
 		if launch := merger.LatestLaunch(); launch != nil && !launch.Retired && launch.Session != "" {
@@ -137,7 +153,7 @@ func (w *TaskWorkflow) workMergers(task PlanTask, known map[string]workMerger) w
 	return merger
 }
 
-// MergerReturnChecks returns the work a generated or converted merger merges (mergedWork), that
+// MergerReturnChecks returns the work a generated or converted merger merges (MergedWork), that
 // work's pull request and the required CI checks that failed at the pull request's head. It names
 // failed checks only while the work is current, passing and undelivered and the open pull request
 // still stands at the work's reported head (R13, R23).
@@ -184,7 +200,7 @@ func (w *TaskWorkflow) mergerConflictPullIdentity(source *TaskAttempt) ReportPul
 }
 
 func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *TaskPull, []TaskCheck) {
-	source := w.mergedWork(merger)
+	source := w.MergedWork(merger)
 	if source == nil || source.Report == nil {
 		return source, nil, nil
 	}
@@ -246,7 +262,7 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 // no launched merger holds it, so a failure the merger held starts its fix (R7a). It returns the
 // slug of the task whose fix started, or "".
 func (w *TaskWorkflow) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, run string) (string, error) {
-	source := w.mergedWork(w.Attempt(run))
+	source := w.MergedWork(w.Attempt(run))
 	if source == nil {
 		return "", nil
 	}

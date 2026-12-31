@@ -12,10 +12,10 @@ import (
 // TaskFailureTargets names the attested input attempts that a failing report
 // failed, or the attempt itself when it attests none. It refuses a named task
 // that is not an attested input, or one named twice. A generated or converted
-// merger fails only the work it merges (mergedWork), named by slug or task key
+// merger fails only the work it merges (MergedWork), named by slug or task key
 // or not at all.
 func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]string, bool) {
-	if source := w.mergedWork(a); source != nil {
+	if source := w.MergedWork(a); source != nil {
 		return []string{source.ID}, len(named) == 0 || len(named) == 1 && (named[0] == source.Task || named[0] == source.TaskKey)
 	}
 	targets := make([]string, 0, len(a.Inputs))

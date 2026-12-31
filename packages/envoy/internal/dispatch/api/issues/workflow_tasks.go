@@ -718,22 +718,11 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return core.Errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
-	var source *workflowstore.TaskAttempt
-	if converted {
-		source = workflow.MergeProducer(placement.Repository, placement.PullRequest)
-	} else {
-		source = workflow.TaskResultAttempt(workflow.Slot(*slot.Serves))
-	}
+	source := workflow.MergedWork(attempt)
 	if source != nil && workflow.JoinedDeliveryOwed(pull, source.Report) {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
 	}
-	delivers := func(source *workflowstore.TaskAttempt) bool {
-		return source != nil && source.Delivered && workflow.ReportedPull(source) == pull
-	}
-	if converted && !delivers(source) || !converted && !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
-		source := workflow.Attempt(input.Attempt)
-		return source != nil && source.TaskKey == *slot.Serves && delivers(source)
-	}) {
+	if !workflow.MergerMergeDelivers(attempt, source, pull) {
 		return core.ErrReportStale
 	}
 	var attributed bool
