@@ -750,20 +750,40 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 
 	t.Run("the read of the repository answers 500, so every result no basis names reads unknown for read_failed and so does each check whose heads its discovery could add to, and the read after GitHub recovers asks the repository again", func(t *testing.T) {
 		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
+		observe := func(t *testing.T, rig *discoveryRig, caller discoveryCaller) [2]string {
+			t.Helper()
+			rig.requireSeededRepository(t, "FDQ")
+			before := rig.stack.calls.Snapshot()
+			head := rig.prepareIssue(t, false)
 			rig.recordUnheaded(t)
+			calls := rig.stack.calls.Since(before)
+			if calls[parityCommit] == 0 || calls[parityInstallation] != 0 || calls[parityToken] != 0 {
+				t.Errorf("recording results made GitHub calls %v, want commit reads with the repository's installation and token already cached", calls)
+			}
 			repository := parityRepository + " of " + parityRepo
 			rig.github.Answer(repository, discoveryServerError)
 			read, asked := rig.Read(t, caller, "the read whose read of the repository GitHub answers 500")
 			wantAsked(t, asked, repository, 1)
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
 			notKnown(t, rig, read, head)
+			failed := rig.summary(read)
 			rig.github.Answer(repository, parityRepositoryAnswered)
 			read, asked = rig.Read(t, caller, "the read once GitHub answers the repository again")
 			wantAsked(t, asked, repository, 1)
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
 			keptAnswer(t, rig, read, head)
+			return [2]string{failed, rig.summary(read)}
+		}
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			cloned := newDiscoveryRig(t, appKey, "FDQ")
+			got := observe(t, cloned, caller)
+			if caller == discoveryWriter {
+				live := openDiscoveryRig(t, appKey, nil)
+				live.issue = testserver.IssueInRepository(t, live.stack.rig.Handler, "FDQ", parityRepo, discoveryIssueTitle).Key
+				if want := observe(t, live, caller); got != want {
+					t.Errorf("the cloned issue answered %q across the repository failure and recovery, want %q from the issue made on this server", got, want)
+				}
+			}
 		})
 	})
 
@@ -1511,28 +1531,28 @@ type discoveryRig struct {
 	names  map[string]string
 }
 
+const discoveryIssueTitle = "Work whose commits GitHub is asked about"
+
 func discoveryIssueSeed(t *testing.T, appKey, project string) (*store.Store, string) {
 	t.Helper()
-	const title = "Work whose commits GitHub is asked about"
 	key := project + "-1"
 	database := storetest.OpenFilled(t, storetest.Filled{
 		Key: "checks/discovery-issue/" + project,
 		Fill: func(_ context.Context, database *store.Store) error {
 			upstream := parityStandIn(t, &parityGitHub{}, &parityCalls{counts: map[string]int{}})
 			documentClock := clocktest.New(time.Now())
-			handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
+			handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
 				Store:         database,
 				App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: appKey},
 				GithubAPIBase: upstream.URL(),
 				DocumentClock: documentClock,
 			})
 			defer stop()
-			issue := testserver.IssueInRepository(t, handler, project, parityRepo, title)
+			issue := testserver.IssueInRepository(t, handler, project, parityRepo, discoveryIssueTitle)
 			if issue.Key != key {
 				return fmt.Errorf("discovery fixture created %s, want %s", issue.Key, key)
 			}
-			apitest.AwaitNoSettlementOwedOn(t, database, documentClock)
-			testserver.AwaitBackgroundWrites(t, served)
+			testserver.AwaitSettledDocuments(t, database)
 			return nil
 		},
 	})
@@ -1542,19 +1562,47 @@ func discoveryIssueSeed(t *testing.T, appKey, project string) (*store.Store, str
 func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
 	t.Helper()
 	database, issue := discoveryIssueSeed(t, appKey, project)
+	rig := openDiscoveryRig(t, appKey, database)
+	rig.issue = issue
+	return rig
+}
+
+func openDiscoveryRig(t *testing.T, appKey string, database *store.Store) *discoveryRig {
+	t.Helper()
 	identity := newParityIdentity(t, appKey)
 	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, database)
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]apitest.DiscoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
 	return &discoveryRig{
 		stack: stack, served: stack.rig.Served, caller: identity.caller, clock: identity.clock,
-		github: github, issue: issue, ids: map[string]string{}, names: map[string]string{},
+		github: github, ids: map[string]string{}, names: map[string]string{},
+	}
+}
+
+func (r *discoveryRig) requireSeededRepository(t *testing.T, project string) {
+	t.Helper()
+	var id int64
+	var branch string
+	if err := r.stack.rig.Database.Pool.QueryRow(t.Context(), `
+		select repository_id, default_branch
+		from project_repository_ids join repository_default_branches using (repo)
+		where project = $1 and repo = $2
+	`, project, parityRepo).Scan(&id, &branch); err != nil {
+		t.Fatalf("read the GitHub repository of %s: %v", project, err)
+	}
+	if want := apitest.TestRepositoryIDOf(parityRepo); id != want || branch != "main" {
+		t.Fatalf("the GitHub repository of %s has id %d and default branch %q, want %d and main", project, id, branch, want)
 	}
 }
 
 func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
 	t.Helper()
 	rig := newDiscoveryRig(t, appKey, "FDQ")
+	return rig, rig.prepareIssue(t, merged)
+}
+
+func (rig *discoveryRig) prepareIssue(t *testing.T, merged bool) string {
+	t.Helper()
 	rig.Upload(t, siblingChecks)
 	head := fmt.Sprintf("pull request 41 at %.7s", apitest.HeadCommit)
 	if merged {
@@ -1565,7 +1613,7 @@ func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig,
 	}
 	rig.Record(t, passAtHead, "k1", "pass", apitest.HeadCommit)
 	rig.Record(t, failAtHead, "k3", "fail", apitest.HeadCommit)
-	return rig, head
+	return head
 }
 
 func newStoreFailureRig(t *testing.T, appKey string, pulls func(issue string) string) *discoveryRig {

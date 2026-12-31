@@ -1323,7 +1323,7 @@ func (p *parityPair) stackOn(t *testing.T, who, token string, database *store.St
 	pageWaits.MoveAtEachArm(t)
 	stack.rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Store:           database,
-		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: database != nil},
 		App:             &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		GithubAPIBase:   stack.counter.URL(),
 		DocumentClock:   stack.documentClock,
