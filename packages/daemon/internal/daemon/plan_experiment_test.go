@@ -282,11 +282,20 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	bound := testwait.Remaining(t)
 	var status int
 	var body []byte
-	if !testwait.Holds(bound, testwait.Poll, func() bool {
+	started := time.Now()
+	var reads, missing int
+	var readTime time.Duration
+	// A missing record still opens a daemon snapshot. Give admission time to
+	// write it before asking again.
+	if !testwait.Holds(bound, 200*time.Millisecond, func() bool {
+		began := time.Now()
 		status, body = r.d.request(http.MethodGet, path, nil, true)
+		readTime += time.Since(began)
+		reads++
 		if status == http.StatusNotFound {
 			var failure api.Failure
 			if err := json.Unmarshal(body, &failure); err == nil && failure.Code == "RECORD_NOT_FOUND" {
+				missing++
 				return false
 			}
 		}
@@ -305,6 +314,7 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	}) {
 		t.Fatalf("the daemon did not commit the issue record of %s within %s; last response HTTP %d %s", key, bound, status, body)
 	}
+	t.Logf("experiment record wait %s: %d reads, %d missing, %s in reads over %s", key, reads, missing, readTime, time.Since(started))
 }
 
 func (r *personHandoverRig) givePlan(key, document string, grant func() string) planAnswer {
