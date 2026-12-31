@@ -193,9 +193,7 @@ type Reconciler struct {
 	verifyPaceMu    sync.Mutex
 	verifySlotAt    time.Time
 	verifyStartedAt time.Time
-	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
-	// Reconciler but a test's.
-	hooks *passHooks
+	hooks           passHooks
 	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
 	headWriteLimit time.Duration
 	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
@@ -268,9 +266,7 @@ func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, 
 	if r.Limits == nil {
 		return nil
 	}
-	if hooks := r.hooks; hooks != nil && hooks.ledgerRead != nil {
-		hooks.ledgerRead(under)
-	}
+	r.hooks.runBeforeLedgerRead(under)
 	limit, found, err := read(r.Limits, ctx, under...)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not read the shared GitHub rate limits", "scopes", under, "error", err)

@@ -699,7 +699,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
-	h.reconciler.Open = h.openWriter(h.ciClock.Now, cirecordtest.WithWatchStreamProbeInterval(0))
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, cirecordtest.WithoutWatchStreamProbe())
 	old := h.waitForRequest(0)
 	before, _, _ := h.record()
 	writer := h.interposeProofWriter()

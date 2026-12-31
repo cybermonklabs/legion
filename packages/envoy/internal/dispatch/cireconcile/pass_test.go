@@ -1472,7 +1472,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				t.Fatalf("the head is %+v before the pass, want it stamped", got)
 			}
 			ctx, cancel := context.WithCancel(h.ctx)
-			h.reconciler.hooks = &passHooks{expiryChecked: cancel}
+			setAfterExpiryCheck(t, h.reconciler, cancel)
 			mark, sent := h.lastMark(), h.github.count()
 
 			h.reconciler.Pass(ctx)
@@ -1517,7 +1517,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		refreshed := false
-		h.reconciler.hooks = &passHooks{beforeClear: func(cleared unreadHead) {
+		setBeforeClear(t, h.reconciler, func(cleared unreadHead) {
 			if cleared.sha != pull.sha || refreshed {
 				return
 			}
@@ -1525,7 +1525,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			h.post("check_run", webhookFor("check_run", runAt(pull, 2, "ci-ok", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
 			h.exec(`update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, now() + interval '1 hour') where repo = $1 and number = $2`,
 				gitHubRepository, pull.number)
-		}}
+		})
 		mark := h.lastMark()
 
 		h.pass()
@@ -1538,7 +1538,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			t.Fatalf("the head after the clear is %+v, want its stamp and the refreshed record's deadline untouched", row)
 		}
 
-		h.reconciler.hooks = nil
+		setBeforeClear(t, h.reconciler, nil)
 		h.expireRecord(gitHubRepository, pull.number, pull.sha)
 		mark = h.lastMark()
 		h.pass()
@@ -2169,10 +2169,10 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, pull.number, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 		}
 		var listed []unreadHead
-		h.reconciler.hooks = &passHooks{headsListed: func(heads []unreadHead) {
+		setAfterHeadsListed(t, h.reconciler, func(heads []unreadHead) {
 			listed = heads
 			h.push(gitHubRepository, moved.number, moved.sha, pushed.sha)
-		}}
+		})
 		sent := h.github.count()
 
 		h.pass()
@@ -2227,11 +2227,11 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 		h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 		var done <-chan error
 		early := false
-		h.reconciler.hooks = &passHooks{headLocked: func(_ string, number int, sha string) {
+		setAfterHeadLocked(t, h.reconciler, func(_ string, number int, sha string) {
 			if sha == pull.sha {
 				early, done = h.pushWhileLocked(gitHubRepository, int64(number), pull.sha, pushed.sha)
 			}
-		}}
+		})
 
 		h.pass()
 

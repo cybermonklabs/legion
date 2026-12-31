@@ -276,9 +276,7 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 }
 
 func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp bool) {
-	if hooks := r.hooks; hooks != nil && hooks.beforeClear != nil {
-		hooks.beforeClear(head)
-	}
+	r.hooks.runBeforeClear(head)
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_record_expires_at = case when $5::boolean and ci_record_expires_at <= now() then `+passedForGood+` end,
 		  ci_read_sha = case when $5::boolean then null else ci_read_sha end
@@ -386,9 +384,7 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err != nil || !current {
 		return false, err
 	}
-	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
-		hooks.headLocked(repo, number, sha)
-	}
+	r.hooks.runAfterHeadLocked(repo, number, sha)
 	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
 		write(ctx)
 		return ctx.Err()
@@ -433,16 +429,6 @@ func (r *Reconciler) recordExpiry(writer Writer, created time.Time) pgtype.Times
 		return pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
 	}
 	return pgtype.Timestamptz{Time: created.Add(age), Valid: true}
-}
-
-type passHooks struct {
-	expiryChecked func()
-	headsListed   func(heads []unreadHead)
-	headLocked    func(repo string, number int, sha string)
-	beforeClear   func(head unreadHead)
-	ledgerRead    func(scopes []string)
-	answersWait   func(running int)
-	takenUp       func(head contracts.CIHead, read bool)
 }
 
 const leaveUnreadTimeout = 2 * time.Second
@@ -513,9 +499,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	now := r.clock()
 	c.marks = r.besideMarks(now)
 	expired := r.checkExpired(ctx, writer, &c, true)
-	if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
-		hooks.expiryChecked()
-	}
+	r.hooks.runAfterExpiryCheck()
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
 	var where string
 	windowHeld := map[int64]bool{}
@@ -554,9 +538,7 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 		}
 	}
 	r.forgetRepairs(at, shared)
-	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
-		hooks.headsListed(heads)
-	}
+	r.hooks.runAfterHeadsListed(heads)
 	return heads
 }
 

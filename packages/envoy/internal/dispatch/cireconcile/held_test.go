@@ -424,14 +424,12 @@ func TestThePassReadsTheAppsRowOnceBeforeAHeadsToken(t *testing.T) {
 	installation := githubapp.InstallationScope(h.github.installationID())
 	var reads [][]string
 	taking := false
-	h.reconciler.hooks = &passHooks{
-		headsListed: func([]unreadHead) { taking = true },
-		ledgerRead: func(scopes []string) {
-			if taking {
-				reads = append(reads, slices.Clone(scopes))
-			}
-		},
-	}
+	setAfterHeadsListed(t, h.reconciler, func([]unreadHead) { taking = true })
+	setBeforeLedgerRead(t, h.reconciler, func(scopes []string) {
+		if taking {
+			reads = append(reads, slices.Clone(scopes))
+		}
+	})
 
 	h.pass()
 

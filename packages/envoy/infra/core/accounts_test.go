@@ -175,8 +175,8 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		}
 	}
 	withoutCopyInfo := strings.Join(lines, "\n")
-	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
-	require.Equal(t, 1, strings.Count(withoutCopyInfo, reads), "the render's lists that end in the two reads")
+	reads := `, "` + strings.Join(controlReads, `", "`) + `"`
+	require.Equal(t, 1, strings.Count(withoutCopyInfo, reads), "the render's lists that hold the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
 	require.Equal(t, 1, strings.Count(withoutCopyInfo, replies), "the render's subscribes of Dispatch's reply prefix")
 	listeners := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}
@@ -185,7 +185,7 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		require.Equal(t, 1, strings.Count(withoutCopyInfo, own), "the render's subscribes of %s's account replies", listener)
 		withoutCopyInfo = strings.Replace(withoutCopyInfo, own, "", 1)
 	}
-	defaultText := strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutCopyInfo), "  timeout: 2\n", "", 1)
+	defaultText := strings.Replace(strings.NewReplacer(reads, "", replies, "").Replace(withoutCopyInfo), "  timeout: 2\n", "", 1)
 	if *updateStepGoldens {
 		require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(defaultText), 0o644))
 		main = defaultText
