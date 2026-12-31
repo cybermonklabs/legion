@@ -275,6 +275,16 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 
 func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			agentUploadRefusesAnotherBodySessionBeforeKeys(t, "/api/"+version)
+		})
+	}
+}
+
+func agentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T, mount string) {
+	t.Helper()
 	memory := &apitest.AgentUploadRepeatFiles{Memory: filestest.NewMemory()}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Files: memory})
 	caller := testserver.NewBrokerCaller(t)
@@ -283,7 +293,7 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = sessionA
 	rig.Broker.Says(token, answer)
-	target := "/api/v1/agents/" + sessionA + "/artifacts"
+	target := mount + "/agents/" + sessionA + "/artifacts"
 	content := apitest.PngBytes(strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)))
 	multipartBody := func(name, session string) ([]byte, string) {
 		t.Helper()
@@ -360,7 +370,7 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body))
 		request.Header.Set("Content-Type", contentType)
 		request.SetPathValue("session_id", sessionA)
-		want := testserver.RequestDigestOf(t, request, "/api/v1/agents/{session_id}/artifacts")
+		want := testserver.RequestDigestOf(t, request, mount+"/agents/{session_id}/artifacts")
 		var digest string
 		if err := rig.Database.Pool.QueryRow(context.Background(), `
 			select request_digest from request_keys where login = $1 and idempotency_key = $2
@@ -381,7 +391,7 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 			made.Artifact.CreatedBy.Kind != actorKind || made.Artifact.CreatedBy.ID != actorID || made.Version.Number != 1 {
 			t.Fatalf("stored upload = %+v, want version 1 in %s by %s %s", made, sessionA, actorKind, actorID)
 		}
-		served := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
+		served := rig.AsPerson(t, http.MethodGet, mount+"/artifacts/"+made.Artifact.ID+"/versions/1", nil)
 		if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), content) {
 			t.Fatalf("read the uploaded file: status=%d bytes=%d, want all %d uploaded bytes",
 				served.Code, served.Body.Len(), len(content))
@@ -494,4 +504,63 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 			t.Errorf("the JSON document left %d agent artifacts, want none", rows)
 		}
 	})
+}
+
+func TestAKeyedAgentUploadKeepsItsInvocationPastTheActorCheck(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	caller := testserver.NewBrokerCaller(t)
+	const token = "agent-upload-invocation"
+	const sessionA, sessionB = "ses_invocation-a", "ses_invocation-b"
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session = sessionA
+	rig.Broker.Says(token, answer)
+	target := "/api/v2/agents/" + sessionA + "/artifacts"
+	send := func(session, digest string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, contentType, err := apitest.MultipartUpload(map[string]string{
+			"name": "step.png", "actor": `{"kind":"session","id":"` + session + `"}`,
+		}, "step.png", "image/png", apitest.PngBytes("step"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := caller.Presenting(t, http.MethodPost, target, token, nil)
+		request.Body, request.ContentLength = io.NopCloser(body), int64(body.Len())
+		request.Header.Set("Content-Type", contentType)
+		request.Header.Set("Dispatch-Invocation-Id", "upload-run")
+		request.Header.Set("Dispatch-Invocation-Digest", digest)
+		request.Header.Set(contracts.IdempotencyKeyHeader, "upload-step")
+		return rig.Serve(request)
+	}
+	kept := func() (keys int, steps int64) {
+		t.Helper()
+		return apitest.CountRequestKeys(t, rig.Database), apitest.CountRows(t, rig.Database, `
+			select count(*) from request_invocation_steps s
+			join request_keys k on k.login = s.login and k.idempotency_key = s.physical_key
+			where s.login = $1 and s.step_key = 'upload-step' and s.physical_key <> s.step_key
+		`, apitest.BrokerTestPerson)
+	}
+	digest := strings.Repeat("a", 64)
+
+	foreign := send(sessionB, digest)
+	if code, _ := testserver.RefusalOf(t, foreign); foreign.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" {
+		t.Errorf("another session's actor: %d %s, want 403 ACTOR_SESSION_MISMATCH", foreign.Code, foreign.Body)
+	}
+	if keys, steps := kept(); keys != 0 || steps != 0 {
+		t.Errorf("the refused upload left %d keys and %d steps, want none", keys, steps)
+	}
+	malformed := send(sessionA, "short")
+	if code, _ := testserver.RefusalOf(t, malformed); malformed.Code != http.StatusBadRequest || code != "KEY_INVALID" {
+		t.Errorf("a malformed invocation: %d %s, want 400 KEY_INVALID", malformed.Code, malformed.Body)
+	}
+	made := send(sessionA, digest)
+	if made.Code != http.StatusCreated || apitest.Replayed(made) {
+		t.Fatalf("the session's own upload: %d %s, want a new 201", made.Code, made.Body)
+	}
+	if keys, steps := kept(); keys != 1 || steps != 1 {
+		t.Errorf("the upload left %d keys and %d steps of its invocation, want one of each", keys, steps)
+	}
+	if again := send(sessionA, digest); again.Code != http.StatusCreated || !apitest.Replayed(again) || again.Body.String() != made.Body.String() {
+		t.Errorf("the repeated step: %d %s, want the saved 201", again.Code, again.Body)
+	}
 }
