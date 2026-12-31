@@ -19,6 +19,9 @@ const PALETTE = `[data-palette="sample"] {
   --color-text-muted: var(--color-danger);
   --color-primary: var(--color-text);
   --color-surface-muted-strong: var(--color-surface-recessed);
+  --color-surface-hover: var(--color-surface-recessed);
+  --color-border: var(--color-border-choice);
+  --color-ink-muted-strong: var(--color-text);
   --color-on-primary: var(--color-bg);
 }`;
 
@@ -46,6 +49,21 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       <div className={CONTROL_WRAP} data-row="stated">
         <Chip label="3 new replies" onClick={onPress} size="page" />
         <Chip label="Owner" onClick={onPress} size="page" value="Ada" wrap />
+        <Chip
+          label="Planner"
+          onClick={onPress}
+          removable={{ title: "Remove Planner" }}
+          size="page"
+          tone="muted"
+        />
+        <Chip
+          label="Silent"
+          onClick={onPress}
+          removable={{ title: "Remove Silent" }}
+          size="page"
+          tone="danger"
+          wrap
+        />
       </div>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={LONG_NAME} wrap />

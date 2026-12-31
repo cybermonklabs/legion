@@ -1,11 +1,11 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, Chip } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -184,7 +184,7 @@ export function BroadcastComposer({
         {heading}
       </h2>
       <CappedGroup
-        className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
+        className="mt-2 flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-6 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
         label="agents"
         list="Selected agents"
         max={compact ? COMPACT_RECIPIENTS_SHOWN : LAYOUT_GROUP_MAX}
@@ -200,22 +200,20 @@ export function BroadcastComposer({
           const words = text.sessionText(sessionID, agent?.title);
           return (
             <AgentName
-              className="flex min-w-0 max-w-full items-center"
-              control={(name) => (
+              className="flex min-w-0 max-w-full items-center narrow-or-short:max-w-40"
+              control={() => (
                 <Chip
                   {...heldPress(held, () => onDeselect(sessionID))}
+                  data-control={CONTROL.chip}
+                  label={`${words}${noteText}`}
                   removable={{
                     title: `Remove ${words} from this ${isBroadcast ? "broadcast" : "comment"}`,
                   }}
-                  size="narrow-or-short"
-                  title={`${words}${noteText}`}
-                  warns={left !== undefined}
-                  wraps={!chipOnOneLine}
-                >
-                  {name}
-                  {}
-                  {noteText}
-                </Chip>
+                  size="page"
+                  title={chipOnOneLine ? `${words}${noteText}` : undefined}
+                  tone={left === undefined ? "muted" : "danger"}
+                  wrap={!chipOnOneLine}
+                />
               )}
               key={sessionID}
               kind="control"
