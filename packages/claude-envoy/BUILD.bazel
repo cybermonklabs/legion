@@ -918,3 +918,51 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+bun_test(
+    name = "control_relay_unhealed",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'the connection refused once'"],
+    env = {"LEGION_CONTROL": "relay-unhealed"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_relay_accepted",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'registers nothing, and is told'"],
+    env = {"LEGION_CONTROL": "relay-accepted"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_relay_skipped",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'before any heartbeat'"],
+    env = {"LEGION_CONTROL": "relay-skipped"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_redial_refusal",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a new connection refused once'"],
+    env = {"LEGION_CONTROL": "redial-refusal"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)

@@ -2963,6 +2963,9 @@ interface Relay {
 
 function unsubscribedReason(relay: Relay | undefined): string | undefined {
   if (relay === undefined || relay.subscription !== undefined) return undefined
+  if (process.env["LEGION_CONTROL"] === "relay-accepted" && relay.stopped === undefined) {
+    return undefined
+  }
   return relay.stopped === undefined
     ? "nothing is subscribed to it on the current connection"
     : natsFailureReason(relay.stopped.error)
@@ -3411,6 +3414,9 @@ function installRelay(
       subscribeRelay(owner)
       return true
     } catch (error) {
+      if (process.env["LEGION_CONTROL"] === "redial-refusal" && vars.connectionLost !== undefined) {
+        throw error
+      }
       owner.stopped = { error }
       return false
     }
@@ -3438,6 +3444,7 @@ function installRelay(
   const resubscribeRelay = async (): Promise<void> => {
     const owner = vars.relay
     if (owner === undefined || owner.subscription !== undefined) return
+    if (process.env["LEGION_CONTROL"] === "relay-unhealed" && owner.stopped === undefined) return
     if (owner.sessionID !== identity.id) return
     if (vars.connectionLost !== undefined || vars.connection.isClosed()) return
     const previous = owner.stopped
@@ -4787,7 +4794,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     vars.connection = live
     vars.followSession = reopened.followSession
     reopened.reportOutagesTo?.(inboundOutage)
-    if (vars.relay !== undefined) subscribeAgain(vars.relay)
+    const isSkipped =
+      process.env["LEGION_CONTROL"] === "relay-skipped" && vars.handoffDeliveryPending
+    if (vars.relay !== undefined && !isSkipped) subscribeAgain(vars.relay)
     watchConnection(live)
     const reconnected = await serialized(async () => {
       await withTimeout(
