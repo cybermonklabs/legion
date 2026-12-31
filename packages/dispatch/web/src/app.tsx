@@ -16,6 +16,7 @@ import {
   useState,
 } from "react";
 import {
+  createPath,
   createRoutesFromElements,
   Link,
   matchRoutes,
@@ -91,13 +92,13 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
+import { isPlainClick } from "./features/refs/picture-lightbox";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
-import { SearchPalette } from "./features/search/SearchPalette";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
@@ -109,7 +110,7 @@ import {
 } from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
-import { ShellDialogs } from "./features/shell/ShellDialogs";
+import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -291,8 +292,7 @@ function IssuePageFallback(): ReactNode {
 function IssueFrameFallback(): ReactNode {
   usePageReadsPending(true);
   return (
-    // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-    <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
+    <div aria-busy="true" className="px-3 pt-2 min-[761px]:px-6">
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -686,6 +686,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [pageNavigation, setPageNavigation] = useState(0);
   const menuButton = useRef<HTMLButtonElement>(null);
   const pageMenuButton = useRef<HTMLButtonElement>(null);
+  const drawerDeparture = useRef<HTMLButtonElement>(null);
   const openedByMenu = useRef<HTMLButtonElement>(null);
   const holdNavigation = useCallback((button: HTMLButtonElement) => {
     pageMenuButton.current = button;
@@ -942,6 +943,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     const navigated = previousLocation.current !== location.key;
     previousPage.current = pageIdentity;
     previousLocation.current = location.key;
+    if (navigated) drawerDeparture.current = null;
     if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
     if (continuesExpired) return;
@@ -1098,11 +1100,23 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               onClick={() => setNavigationOpen(false)}
             />
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
+            {/* biome-ignore lint/a11y/useKeyWithClickEvents: observes activation of links by pointer or keyboard */}
             <aside
               aria-label="Navigation"
               aria-modal="true"
               // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
               className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              onClick={(event) => {
+                if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
+                const link = event.target instanceof Element && event.target.closest("a[href]");
+                if (
+                  link instanceof HTMLAnchorElement &&
+                  link.href === window.location.href &&
+                  createPath(location) !== createPath(window.location)
+                ) {
+                  drawerDeparture.current = pageMenuButton.current;
+                }
+              }}
               ref={drawer.containerRef}
               role="dialog"
             >
@@ -1173,7 +1187,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <PageDrawings page={mainRef}>
+                <PageDrawings
+                  drawerDeparture={drawerDeparture}
+                  navigationTrigger={pageMenuButton}
+                  page={mainRef}
+                >
                   <ShellRoutes />
                 </PageDrawings>
               </Suspense>
@@ -1200,7 +1218,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             />
           </ErrorBoundary>
         </PageReadTogether>
-        <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+        <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
         {inboxDrawer !== "unopened" ? (
           <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
             <Suspense fallback={null}>

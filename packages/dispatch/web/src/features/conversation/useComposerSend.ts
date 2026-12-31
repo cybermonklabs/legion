@@ -6,6 +6,7 @@ import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
+import { sendMade } from "../shell/typing-hold";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
@@ -21,6 +22,7 @@ interface PreparingSend {
   readonly focus: WritePress;
   readonly mutationKey: MutationKey;
   readonly prepare: PrepareSend;
+  readonly refused: () => void;
 }
 
 export interface ComposerSend {
@@ -62,12 +64,14 @@ export function useComposerSend(
   const store = useHeldSends();
   const pending = useSending(preparationKey);
   const preparationOptions = useStableMutationOptions({
-    mutationFn: async ({ focus, mutationKey, prepare }: PreparingSend) => {
+    mutationFn: async ({ focus, mutationKey, prepare, refused }: PreparingSend) => {
       const ready = await prepare();
-      if (ready !== undefined) store.send(mutationKey, ready.request, ready.visibleDraft, focus);
+      if (ready === undefined) refused();
+      else store.send(mutationKey, ready.request, ready.visibleDraft, focus, refused);
     },
     mutationKey: preparationKey,
     networkMode: "always",
+    onError: (_error, { refused }: PreparingSend) => refused(),
     retry: false,
   });
   const preparation = useMutation(preparationOptions);
@@ -106,11 +110,12 @@ export function useComposerSend(
       if (store.sendingNow(key) || pending.sendingNow()) return;
       const send = build(store.get(key, composeAddress));
       if (send === undefined) return;
+      const refused = sendMade();
       if (typeof send === "function") {
-        preparation.mutate({ focus: pressOfWrite(), mutationKey: key, prepare: send });
+        preparation.mutate({ focus: pressOfWrite(), mutationKey: key, prepare: send, refused });
       } else {
         if (preparation.error !== null) preparation.reset();
-        store.send(key, send.request, send.visibleDraft);
+        store.send(key, send.request, send.visibleDraft, undefined, refused);
       }
     },
     sending: (held !== undefined && held.status !== "refused") || pending.sending,

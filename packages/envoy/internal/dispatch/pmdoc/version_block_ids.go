@@ -168,7 +168,7 @@ func VersionDisplayTree(artifactID string, encoded []byte) ([]byte, error) {
 // VersionBlockText returns the Markdown of the text block or front matter that VersionDisplayTree
 // gives id in a version whose text is markdown.
 func VersionBlockText(artifactID, markdown, id string) (string, bool, error) {
-	encoded := DisplayJSON(markdown, DisplayVersion)
+	encoded := DisplayJSONOf(TextSum(markdown), markdown, DisplayVersion)
 	if encoded == nil {
 		return "", false, nil
 	}

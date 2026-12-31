@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -83,9 +84,6 @@ const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 // Credential.ReadOnly marks the credential, Credential.Scopes never carries the word, and no route
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"
-
-// ReadTokenScopes are the words a read-only personal token may hold.
-var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 
 // ActorAct names the credential or session that acted: a person's agent, an owned session's
 // own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
@@ -457,21 +455,9 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 }
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
-type AnchorInput struct {
-	Artifact       string            `json:"artifact" required:"true"`
-	Quote          *string           `json:"quote,omitempty"`
-	Occurrence     *int              `json:"occurrence,omitempty"`
-	MarkID         *string           `json:"mark_id,omitempty"`
-	BlockRange     *AnchorBlockRange `json:"block_range,omitempty"`
-	SourceSnapshot *string           `json:"source_snapshot,omitempty" description:"Base64-encoded Yjs snapshot of the live source for a project document comment without a mark."`
-}
+type AnchorInput = posts.AnchorInput
 
-type AnchorBlockRange struct {
-	BlockID string `json:"block_id" required:"true"`
-	From    int    `json:"from" required:"true" minimum:"0" description:"Start offset in UTF-16 units from the start of the block's editor content."`
-	To      int    `json:"to" required:"true" minimum:"1" description:"Exclusive end offset in UTF-16 units from the start of the block's editor content."`
-	Quote   string `json:"quote" required:"true"`
-}
+type AnchorBlockRange = posts.AnchorBlockRange
 
 //carry:part projects_model.go
 
@@ -1928,7 +1914,7 @@ type ReferenceLink struct {
 // ChangedBy and ChangedAt, who last changed its own text or fields and when (its maker while
 // nothing has changed it since); Parent, the node it belongs to; ParentVersion, the version of
 // the parent it belongs to; and State and Visibility, the node state and the visibility the node
-// and tuple store holds for it (graphstore.NodeStates; graphstore.VisibilityProject or
+// and tuple store holds for it (graphstore.StateLive and its siblings; graphstore.VisibilityProject or
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
 // Every answer of this build carries both, but a server of the release before answers the same

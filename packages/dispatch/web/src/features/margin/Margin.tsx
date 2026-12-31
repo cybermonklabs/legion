@@ -1,4 +1,4 @@
-import { Button, IconButton } from "@legion/design/ui";
+import { Button, IconButton, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -363,14 +363,16 @@ function DetailsDrawer({
             <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
               {page.words.details}
             </h2>
-            <Button
-              data-testid="details-close"
-              onClick={() => setOpen(false, "reader")}
-              ref={closeButton}
-              {...page.chrome}
-            >
-              {page.words.close}
-            </Button>
+            <PaletteScope name="page">
+              <Button
+                data-testid="details-close"
+                onClick={() => setOpen(false, "reader")}
+                ref={closeButton}
+                {...page.chrome}
+              >
+                {page.words.close}
+              </Button>
+            </PaletteScope>
           </div>
         )}
         <MarginSheet drawer model={model} />

@@ -374,7 +374,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
   });
 
   await test.step("on the Architecture view of a component the engine is requested before the architecture read", async () => {
-    await expectEngineBefore(page, `/api/v1/projects/${scene.project}/architecture`, () =>
+    await expectEngineBefore(page, `/api/v2/projects/${scene.project}/architecture`, () =>
       page.goto(`/projects/${scene.project}/architecture?component=platform`)
     );
   });

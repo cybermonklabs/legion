@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Two `/api/v2` reads now give what callers of the old routes read.
+  `GET /api/v2/issues/{key}/decisions` takes `include=entries`, the decision records with the open
+  and the declined asks, and `view=spec-marks`, the decisions that shaped the spec.
+  `GET /api/v2/issues/{key}/checks` takes `results=standing`, `comparisons=none` and
+  `check=<block id>`, and these forms read the observed text of the results that they answer alone.
+time: 2026-12-31T04:30:00Z
+custom:
+  Issue: INFRA-10471
