@@ -760,7 +760,10 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 
 func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
 	fleet := builds.fleet(t)
-	type corpusDocument struct{ file, artifactID string }
+	type corpusDocument struct {
+		file, artifactID string
+		writer           int
+	}
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
 	created := make([]corpusDocument, len(files))
@@ -799,7 +802,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 					if version != 1 {
 						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
 					}
-					created[index] = corpusDocument{file: file, artifactID: artifactID}
+					created[index] = corpusDocument{file: file, artifactID: artifactID, writer: worker}
 				}
 			})
 		}
@@ -840,8 +843,10 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 						row.Logf("worker %d ended while %s", worker, step)
 					}
 				}()
-				for index := worker; index < len(created); index += workers {
-					document := created[index]
+				for index, document := range created {
+					if document.writer != worker {
+						continue
+					}
 					file, artifactID := document.file, document.artifactID
 					step = "reading and editing " + file
 					first := writer.process.documentText(row, artifactID)
