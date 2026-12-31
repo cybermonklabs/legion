@@ -8,15 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// TestPlannedBlockerDeliveryStaysOffUntilDeliveryWritesTakeTheDependencyLock is a tripwire. While
-// issue_planned_blocker_delivery_enabled() answers false (migration 20261227025657), a checked
-// admission judges each blocker by its done status alone (issue_unmet_blockers), and a status write
-// that can close or reopen an issue takes the dependency locks the admission holds. No write of a
-// blocker's delivery evidence (its pull request heads, bindings, plan slots, finalizations) takes
-// them. Once the planned rule is on, such a write can unmeet a blocker between a checked
-// admission's read of it and the admission's commit, so the migration that turns it on must come
-// with those locks.
-func TestPlannedBlockerDeliveryStaysOffUntilDeliveryWritesTakeTheDependencyLock(t *testing.T) {
+// TestPlannedBlockerDeliveryNeedsNoLockOfACheckedAdmission is a tripwire on the switch of the
+// planned rule. A checked admission stays right with the rule on: it reads its links and its
+// blockers' delivery facts in one statement with no VOLATILE function
+// (store.TestTheUnmetBlockersAreJudgedInOneSnapshot), so a delivery write that commits beside it
+// has the result of one that commits after it.
+func TestPlannedBlockerDeliveryNeedsNoLockOfACheckedAdmission(t *testing.T) {
 	t.Parallel()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	var enabled bool
@@ -24,9 +21,9 @@ func TestPlannedBlockerDeliveryStaysOffUntilDeliveryWritesTakeTheDependencyLock(
 		t.Fatalf("read issue_planned_blocker_delivery_enabled(): %v", err)
 	}
 	if enabled {
-		t.Fatal("issue_planned_blocker_delivery_enabled() answers true on a migrated database, so a checked admission reads " +
-			"delivery evidence that no delivery write locks. Re-derive .git-local-outside/delivery-evidence-locks.unapplied.diff " +
-			"for the planned rule and land it with its race test, " +
-			"TestAnOpenPullRequestOfAMetBlockerStoredDuringACheckedAdmissionWaitsForTheAdmission, before the planned rule is on.")
+		t.Fatal("issue_planned_blocker_delivery_enabled() answers true on a migrated database. A checked admission needs no lock " +
+			"for that: it judges links and delivery facts in one statement with no VOLATILE function " +
+			"(store.TestTheUnmetBlockersAreJudgedInOneSnapshot). Check that the deployment removed its deploy-only starts, then " +
+			"change this test.")
 	}
 }

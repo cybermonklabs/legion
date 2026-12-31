@@ -18,7 +18,7 @@ import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { UrgencyWord } from "../../components/list/urgency";
@@ -60,7 +60,7 @@ import { AskReaches } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
 import { clarificationFailure } from "../inbox/answer-failure";
-import { focusAnswerField } from "../inbox/answer-place";
+import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
@@ -412,7 +412,6 @@ export function AskBody({
         ?.focus({ preventScroll: true });
     }
   }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
-  const optionsRef = useRef<HTMLFieldSetElement>(null);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
@@ -424,11 +423,7 @@ export function AskBody({
   });
   useLayoutEffect(() => {
     const node = formRef.current;
-    if (changing && node !== null && takeChangeFocus()) {
-      const options = optionsRef.current;
-      const firstChoice = options === null ? null : firstFocusableIn(options, () => true);
-      (firstChoice ?? firstFocusableIn(node, () => true))?.focus();
-    }
+    if (changing && node !== null && takeChangeFocus()) focusChangeForm(node);
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
@@ -930,7 +925,6 @@ export function AskBody({
       <fieldset
         aria-disabled={refusing || undefined}
         className={outline ? "min-w-0" : "min-w-0 space-y-2"}
-        ref={optionsRef}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
       >
