@@ -334,7 +334,7 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 			if _, err := w.admission.Reconcile(ctx, tx, toRecover, target, position); err != nil {
 				return err
 			}
-		} else if _, err := w.admission.RecoverWithCatchUp(ctx, tx, toRecover, target, position, waitForCatchUp); err != nil {
+		} else if _, err := w.admission.RecoverWithCatchUp(ctx, tx, toRecover, intake.NoBarrier(), intake.DispatchConsumerPosition{}, waitForCatchUp); err != nil {
 			return err
 		}
 		w.admission.QueueRetainedListings(ctx, ready)
