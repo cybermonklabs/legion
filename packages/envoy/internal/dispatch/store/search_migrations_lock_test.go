@@ -78,8 +78,13 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 		t.Fatalf("hold messages: %v", err)
 	}
 
+	set := migrationsThrough(t, latestVersion)
+	const messagesSearch = "migrations/0061_messages_search_trigger.up.sql"
+	set[messagesSearch].Data = append([]byte("lock table public.issues in access exclusive mode;\n"), set[messagesSearch].Data...)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- store.MigrateSet(runCtx, set) }()
 
 	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "AccessExclusiveLock", "issues"); waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
