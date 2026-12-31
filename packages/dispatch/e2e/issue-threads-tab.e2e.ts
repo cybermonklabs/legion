@@ -45,6 +45,7 @@ import {
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames } from "./frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { firstWordPlace, openCardMore } from "./inbox-pane";
 import {
   asSession,
@@ -1990,6 +1991,57 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
   }
 });
 
+// SLOW(>=2s): it waits out the retries of a refused read, and the dwell that marks a thread read.
+test("a reply that a thread's failed read leaves out is not marked read, and when a later reply reads the thread again the focus on the Retry goes to the first comment @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const root = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const reply = (body: string) =>
+    createComment(issue.key, { body, reply_to: root.id }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const marks: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith(`/me/threads/${root.id}/read`)) {
+        marks.push(request.postDataJSON().read_through);
+      }
+    });
+    await page.goto(threadsAt(issue.key, root.id));
+    const first = pane(page).locator(`[data-inbox-thread-turn="${root.id}"]`);
+    await expect(first).toBeVisible();
+
+    const read = (url: URL) => url.pathname === `/api/v1/comments/${root.id}`;
+    await page.route(read, (route) =>
+      route.fulfill({ json: { error: "unavailable" }, status: 503 })
+    );
+    await untilRoutesSeeRequests(page);
+    await reply("Mirror 2 is still behind.");
+    const retry = pane(page).getByRole("button", {
+      exact: true,
+      name: "Retry loading this thread",
+    });
+    await expect(retry).toHaveText("Retry");
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    await page.waitForTimeout(DWELL_MS * 3);
+    await expect(pane(page).getByText("Mirror 2 is still behind.")).toHaveCount(0);
+    expect(marks, "nobody has seen the reply").toEqual([]);
+
+    await page.unroute(read);
+    const last = await reply("Mirror 2 caught up as well.");
+    await expect(pane(page).getByText("Mirror 2 caught up as well.")).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(first).toBeFocused();
+    await expect.poll(() => marks).toEqual([last.created_at]);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds a comment, a message and an ask, and reads the tab at three widths.
 test("a failed read of one kind of thread leaves the other threads in the list, with one line and one Retry, at each width", async ({
   browser,
@@ -2617,6 +2669,50 @@ function moved(
   );
 }
 
+// SLOW(>=2s): a suggestion opened in its document at two widths, each with the read of the counts held.
+test("the acts of a suggestion opened in its document in the Threads tab stand still when the counts beside the document's blocks arrive, at 1440 and 390 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The mirror replays a quick window after each restart.",
+    title: "Replay window",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "short" },
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      const release = Promise.withResolvers<void>();
+      await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
+        await release.promise;
+        await route.continue();
+      });
+      await page.goto(threadsAt(issue.key, suggestion.id));
+      const accept = pane(page).getByRole("button", { exact: true, name: "Accept suggestion" });
+      const count = pane(page).getByRole("button", { name: "1 references on block" });
+      await expect(accept).toBeVisible();
+      await expect(count).toHaveCount(0);
+      const before = await accept.boundingBox();
+      release.resolve();
+      await expect(count).toBeVisible();
+      expect(await accept.boundingBox(), `Accept at ${width} px`).toEqual(before);
+      await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): one ask that waits on the reader, its thread opened at two widths, the reader's Inbox read held once and refused once.
 test("an ask's thread in the Threads tab draws no Snooze and keeps no room for it while the reader's Inbox list is unread or its read failed, and the Snooze its read brings moves nothing else in the head or the thread, at 1440 and 390 px", async ({
   browser,
@@ -2754,12 +2850,10 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       await expectOnScreenOnce(press, `Resolve under its refusal at ${width} px`);
 
       const discard = note.getByRole("button", { exact: true, name: "Discard" });
+      const retry = note.getByRole("button", { exact: true, name: "Retry resolving the thread" });
       await press.focus();
       await page.keyboard.press("Tab");
-      await expect(
-        note.getByRole("button", { exact: true, name: "Retry" }),
-        `Tab from Resolve reaches Retry at ${width} px`
-      ).toBeFocused();
+      await expect(retry, `Tab from Resolve reaches Retry at ${width} px`).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(discard, `the next Tab reaches Discard at ${width} px`).toBeFocused();
       await page.keyboard.press("Enter");
@@ -2768,7 +2862,7 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       await press.click();
       await expect(note.getByRole("alert")).toHaveText(reason);
       await page.unroute(resolve);
-      await note.getByRole("button", { exact: true, name: "Retry" }).click();
+      await retry.click();
       await expect(pane(page).getByRole("button", { exact: true, name: "Reopen" })).toBeVisible();
       await expect(note).toHaveCount(0);
       expect((await getComment(comment.id)).comment.resolved).toBe(true);
