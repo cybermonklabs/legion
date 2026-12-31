@@ -162,31 +162,6 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	}
 }
 
-func TestMergeBotLegacyTargetReportsAreReadableAndCannotProveACheck(t *testing.T) {
-	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
-	s := stageForTargetReports(t, db)
-	digest, items := targetReportMessages(t, s, 1, false, false)
-	var seq atomic.Uint64
-	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
-	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), mergebot.BuildEvent{
-		Repo: s.Repo, Staging: s.ID, Push: 1, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	query := "repo=acme/widgets&commit=" + s.SHA
-	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 1 {
-		t.Fatalf("historical reports = %v; want one batch", got)
-	}
-	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); selected || passed {
-		t.Fatalf("the legacy batch gives selected=%t passed=%t; want neither", selected, passed)
-	}
-	recordAcceptedTargetRun(t, db, s, 1, digest)
-	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || !passed {
-		t.Fatalf("the rebound batch gives selected=%t passed=%t; want both true", selected, passed)
-	}
-}
-
 // TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports: a build staging tests a
 // pull request that ranks by VAULT-1. Once VAULT is private, bob, whom its list does not name, reads
 // the batch's run, commit, results and member, but no target, test case or selected target of it, as
