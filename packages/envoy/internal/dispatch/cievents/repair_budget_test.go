@@ -715,11 +715,18 @@ func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string
 	if err != nil {
 		t.Fatal(err)
 	}
+	stored, err := js.GetLastMsg(stream, info.Config.FilterSubject)
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(stream, durable))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range info.NumPending {
+	for delivered := info.Delivered.Stream; delivered < stored.Sequence; {
 		msgs, err := sub.Fetch(1, natsgo.Context(t.Context()))
 		if err != nil {
 			t.Fatal(err)
@@ -727,7 +734,16 @@ func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string
 		if err := msgs[0].AckSync(natsgo.Context(t.Context())); err != nil {
 			t.Fatal(err)
 		}
+		meta, err := msgs[0].Metadata()
+		if err != nil {
+			t.Fatal(err)
+		}
+		delivered = meta.Sequence.Stream
 	}
+	testwait.Until(t, fmt.Sprintf("the floor of %s at message %d", durable, stored.Sequence), func() (error, bool) {
+		info, err := js.ConsumerInfo(stream, durable)
+		return err, err == nil && info.AckFloor.Stream >= stored.Sequence
+	})
 }
 
 func applyAnswers(t *testing.T, js natsgo.JetStreamContext, pool *store.Pool, after uint64) (last uint64, answers []contracts.CIRepair) {
