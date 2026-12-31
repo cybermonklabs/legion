@@ -40,7 +40,6 @@
 ["TestABuildWithOnlyALowerRulesHorizonStartsAtItsSafeHorizon"]	300
 ["TestABuildsBacklogCountsOnlyTheDocumentsItLists"]	300
 ["TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward"]	300
-["TestABurstOfBareAnnouncementsCostsOneCatchUp"]	300
 ["TestABurstOfRefusedKeystrokesClosesItsRoomOnce"]	300
 ["TestACICheckRepairLandsOnlyOnTheCheckItJudged"]	300
 ["TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction"]	300
@@ -154,7 +153,6 @@
 ["TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore"]	300
 ["TestADocumentWithNoVersionIsDatedByItsOwnCreation"]	300
 ["TestADrainedItemKeepsAConcurrentEdit"]	300
-["TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits"]	300
 ["TestAFailedCatchUpReadIsTriedAgainWithBackoff"]	300
 ["TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue"]	300
 ["TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders"]	300
@@ -172,7 +170,6 @@
 ["TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent"]	300
 ["TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit"]	300
 ["TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt"]	300
-["TestAFlushWaitsForTheOtherProcessesHeldAppend"]	300
 ["TestAFoldedHistoryReadsAsTheMergedHistory"]	300
 ["TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan"]	300
 ["TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt"]	300
@@ -254,7 +251,6 @@
 ["TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn"]	300
 ["TestANewAskIsAttributedToTheUpdateThatIntroducedIt"]	300
 ["TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor"]	300
-["TestANonMembersConditionalEditsCountForNothingAndAreDeleted"]	300
 ["TestANullFormatRemovesAMarkWithoutARefusal"]	300
 ["TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete"]	300
 ["TestAPageUpdateCarryingACollectedDeletedBlockApplies"]	300
@@ -388,7 +384,6 @@
 ["TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt"]	300
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp"]	300
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded"]	300
-["TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts"]	300
 ["TestARoomBehindTheHeadKeepsWritingAndCatchesUp"]	300
 ["TestARoomChangeAfterAWritesReadCostsItsVersionNoRender"]	300
 ["TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail"]	300
@@ -407,7 +402,6 @@
 ["TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout"]	300
 ["TestARoomOpenAcrossADeleteStoresNothingAfterTheRestoreCommits"]	300
 ["TestARoomQueryDeliversACommitItsObserverHasNotReached"]	300
-["TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger"]	300
 ["TestARoomReservedForTheInstanceItReplacedIsTriedAgain"]	300
 ["TestARoomThatDroppedARefusedUpdateStoresNoLaterOne"]	300
 ["TestARoomThatFailsWhileASettlementCommitsIntoItRecovers"]	300
@@ -858,7 +852,6 @@
 ["TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval"]	300
 ["TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks"]	300
 ["TestCarryVerdictOverTheApprovedAndTheNewVersion"]	300
-["TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted"]	300
 ["TestCheckEditPreconditionAnswersTheBatchToken"]	300
 ["TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation"]	300
 ["TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor"]	300
@@ -891,7 +884,6 @@
 ["TestConcurrentPageUpdatesAreEachJudgedUnderTheLock"]	300
 ["TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503"]	300
 ["TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck"]	300
-["TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection"]	300
 ["TestConditionalEditDoesNotInvertTheRoomLockOrder"]	300
 ["TestConnectedActorIsPendingAfterEachDocumentUpdate"]	300
 ["TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite"]	300
@@ -981,7 +973,6 @@
 ["TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses"]	300
 ["TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States"]	300
 ["TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate"]	300
-["TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops"]	300
 ["TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther"]	300
 ["TestEveryReaderOfStoredBlobsAppliesTheMarkers"]	300
 ["TestEveryRemoteApplyOfARoomIsJudgedOrNot"]	300
@@ -1341,7 +1332,6 @@
 ["TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow"]	300
 ["TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue"]	300
 ["TestTheCompactionSweepRunsOnceAnHourAcrossProcesses"]	300
-["TestTheConditionalEditQueueIsCappedAcrossProcesses"]	300
 ["TestTheConnectionAndRoomCapsCountWithoutScanning"]	300
 ["TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled"]	300
 ["TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk"]	300
@@ -1427,7 +1417,6 @@
 ["TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument"]	300
 ["TestTheReviewHashIsTheVersionsUTF8Bytes"]	300
 ["TestTheRoomKeepsATasksWorkspaceAStagedProcessStored"]	300
-["TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction"]	300
 ["TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion"]	300
 ["TestTheSectionReaderCutsADecisionsDocumentIntoItsSections"]	300
 ["TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt"]	300

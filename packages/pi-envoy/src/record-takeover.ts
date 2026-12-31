@@ -20,7 +20,11 @@ import {
   type RecordView,
   type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records";
-import { relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
+import {
+  relayPosition,
+  savedFollows,
+  withoutEmptyTopics,
+} from "@legion/envoy-client/host/saved-follows";
 import { rememberedTopics } from "@legion/envoy-client/stream-topics";
 import { customData, customEntries } from "@legion/pi-shared/custom-entry";
 import {
@@ -206,8 +210,15 @@ function olderCommands(
   return commands;
 }
 
-function copiedFollows(binding: Binding, entries: readonly unknown[]): LedgerState | undefined {
+type NamedOnly = <Saved extends object>(saved: Saved) => Saved;
+
+function copiedFollows(
+  binding: Binding,
+  entries: readonly unknown[],
+  named: NamedOnly
+): LedgerState | undefined {
   const records: RecordView["records"][number][] = [];
+  const taken = new Set<string>();
   for (const entry of entries) {
     const data = customData(entry, REPLAY_STATE_ENTRY);
     const state = data === undefined ? undefined : LedgerStateSchema.safeParse(data);
@@ -215,16 +226,23 @@ function copiedFollows(binding: Binding, entries: readonly unknown[]): LedgerSta
       records.length = 0;
       records.push({
         raw: "",
-        record: hostRecord(binding, "follow-change", { operation: "replace", ...state.data }, 0),
+        record: hostRecord(
+          binding,
+          "follow-change",
+          { operation: "replace", ...named(state.data) },
+          0
+        ),
       });
     }
     if (stringField(entry, "customType") !== HOST_RECORD_ENTRY) continue;
     for (const raw of hostRecordsFromEntry(entry) ?? []) {
       if (stringField(raw, "kind") !== "follow-change") continue;
       const decoded = decodeHostRecord(raw);
-      if (decoded.kind === "found" && decoded.value.record?.kind === "follow-change") {
-        records.push(decoded.value);
-      }
+      if (decoded.kind !== "found" || decoded.value.record?.kind !== "follow-change") continue;
+      const { id } = decoded.value.record;
+      if (taken.has(id)) continue;
+      taken.add(id);
+      records.push(decoded.value);
     }
   }
   return savedFollows({ records }).state;
@@ -232,8 +250,10 @@ function copiedFollows(binding: Binding, entries: readonly unknown[]): LedgerSta
 
 export async function takeOverRecords(
   records: EntryRecords,
-  now: number
+  now: number,
+  emptyTopicLeftOut: () => void
 ): Promise<HostRead<RecordView>> {
+  const named: NamedOnly = (older) => withoutEmptyTopics(older, emptyTopicLeftOut);
   const { binding, store } = records;
   const saved = await records.untilSaved();
   if (saved.kind !== "found") return saved;
@@ -246,7 +266,7 @@ export async function takeOverRecords(
   if (
     view.initialization === undefined &&
     !used &&
-    copiedFollows(binding, surveyed.value.entries) === undefined
+    copiedFollows(binding, surveyed.value.entries, named) === undefined
   )
     return read;
   const checkpoint: TakeoverCheckpoint = {
@@ -256,7 +276,7 @@ export async function takeOverRecords(
         : [{ source: OLDER_PLUGIN, incarnation: binding.journalId, position: olderEntries }],
   };
   if (!needsLegacyTakeover(view, checkpoint)) return read;
-  const batch = await takeoverBatch(records, view, surveyed.value, checkpoint, now);
+  const batch = await takeoverBatch(records, view, surveyed.value, checkpoint, now, named);
   if (batch.kind !== "found") return batch;
   const appended = await store.append(binding, batch.value);
   return appended.kind === "unavailable" ? appended : store.read(binding);
@@ -267,7 +287,8 @@ async function takeoverBatch(
   view: RecordView,
   survey: JournalSurvey,
   checkpoint: TakeoverCheckpoint,
-  now: number
+  now: number,
+  named: NamedOnly
 ): Promise<HostRead<readonly HostRecord[]>> {
   const { binding } = records;
   const { entries } = survey;
@@ -298,10 +319,11 @@ async function takeoverBatch(
     }
   }
 
+  const newest = newestReplayState(entries);
   const state =
     view.initialization === undefined
-      ? copiedFollows(binding, entries)
-      : newestReplayState(entries);
+      ? copiedFollows(binding, entries, named)
+      : newest && named(newest);
   const follows: LegacyTakeoverInput["follows"] =
     state === undefined
       ? { kind: "retain" }
@@ -328,7 +350,7 @@ async function takeoverBatch(
   const position =
     survey.copiedThrough < 0 ? consumerSnapshot(entries, binding.sessionId) : undefined;
   if (position !== undefined) {
-    batch.push(hostRecord(binding, "relay-position", relayPosition(position), now));
+    batch.push(hostRecord(binding, "relay-position", relayPosition(named(position)), now));
   }
   batch.push(...computed.value);
   return { kind: "found", value: batch };

@@ -33,6 +33,8 @@ import (
 
 const inFlightSettleDelay = 400 * time.Millisecond
 
+const outsideTurnMessage = outsideTurnLine
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
@@ -251,6 +253,7 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	sigterm()
 	began := time.Now().Add(-heldUntil)
 	fake := clocktest.New(began)
+	progress := stopProgressOn(t, fake)
 	outboxStopping := make(chan struct{})
 	t.Cleanup(func() { close(outboxStopping) })
 	var armed, stopAt time.Time
@@ -258,9 +261,9 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	shutdownStarted.Store(true)
 	go func() {
 		defer close(shutdownReturned)
-		stopAt, stopErr = serveUntilStopped(lifetime, sigterm, fake, bootConfig{}, server, serveErr, documentService, served.Pool,
-			func(exitDeadline time.Time) { armed = exitDeadline; background.ArmExit(exitDeadline) }, background.Wait,
-			func() {}, func() {}, nil, outboxStopping, nil)
+		stopAt, stopErr = serveUntilStopped(lifetime, sigterm, progress, bootConfig{}, server, serveErr, documentService, served.Pool,
+			func(exitDeadline time.Time) { armed = exitDeadline; background.ArmExit(exitDeadline) },
+			[]stopStep{{"background work of the API", background.Wait}}, func() {}, nil, outboxStopping, nil)
 		returnedAt.Store(order.Add(1))
 	}()
 	fake.AwaitArmedAt(t, "the HTTP drain's bound", began.Add(httpDrainBeforeDocuments))

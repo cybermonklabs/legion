@@ -10,6 +10,7 @@ import {
   NATS_SIZE_FIELD_MAX_DIGITS,
   NATS_SUBSCRIPTION_ID_MAX_DIGITS,
   NO_PROJECT,
+  PRIVATE_PREFIX,
   SUBJECT_MAX_BYTES,
   sanitizeSubjectSegment,
 } from "./subject";
@@ -48,7 +49,18 @@ export const ENVOY_ROLE_CALL_VERBS = [
   "release",
 ] as const;
 export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
-export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
+export const ENVOY_ROLE_HOLDERS_VERB = "holders" as const;
+export const ENVOY_ROLE_HOLDERS_PREFIX =
+  `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_HOLDERS_VERB}.dispatch.` as const;
+export const ENVOY_DISPATCH_ENDPOINTS = [
+  "interests_list",
+  "interests_unfollow",
+  "sends_resolve",
+  "sessions_successors",
+  "sessions_roles",
+] as const;
+export type DispatchEndpoint = (typeof ENVOY_DISPATCH_ENDPOINTS)[number];
+export const ENVOY_DISPATCH_IDENTITY_MAX_BYTES = 255;
 export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
@@ -66,7 +78,7 @@ export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
 export const ENVOY_CONTEXT_RECORDS_BUCKET = "envoy_context_records" as const;
-export const PRIVATE_PROJECT_SUBJECT_PREFIX = "private." as const;
+export const PRIVATE_PROJECT_SUBJECT_PREFIX = PRIVATE_PREFIX;
 export const KV_STREAM_PREFIX = "KV_" as const;
 export const JETSTREAM_DIRECT_GET_PREFIX = "$JS.API.DIRECT.GET." as const;
 
@@ -360,6 +372,23 @@ export function parseRoleChainSubject(
   return extra.length === 0 && isRoleChainCaller(caller) && isRoleChainIdentity(identity)
     ? { caller, identity }
     : undefined;
+}
+
+export function dispatchEndpointPrefix(endpoint: DispatchEndpoint): string {
+  const [service, verb] = endpoint.split("_");
+  return `envoy.${service}.v1.${verb}.dispatch.`;
+}
+
+export function dispatchEndpointSubject(endpoint: string, identity: string): string {
+  const known = ENVOY_DISPATCH_ENDPOINTS.find((candidate) => candidate === endpoint);
+  if (known === undefined) refuse("not an endpoint for Dispatch", endpoint);
+  if (utf8Bytes(identity) > ENVOY_DISPATCH_IDENTITY_MAX_BYTES || !isSubjectToken(identity)) {
+    refuse(
+      `not an identity of one subject token of at most ${ENVOY_DISPATCH_IDENTITY_MAX_BYTES} bytes`,
+      identity
+    );
+  }
+  return `${dispatchEndpointPrefix(known)}${identity}`;
 }
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {

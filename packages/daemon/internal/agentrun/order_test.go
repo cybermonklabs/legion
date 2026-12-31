@@ -130,8 +130,8 @@ type worksAtOnce struct {
 	work func()
 }
 
-func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string, owed bool) (*acpclient.Session, error) {
-	session, err := p.Program.Open(ctx, conn, conversation, owed)
+func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error) {
+	session, err := p.Program.Open(ctx, conn, conversation)
 	go p.work()
 	time.Sleep(time.Millisecond)
 	return session, err
@@ -237,6 +237,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 				}
 				if tc.again {
+					synctest.Wait()
 					back()
 				}
 				tooMany := tc.turns > agentrun.UnsavedTurns

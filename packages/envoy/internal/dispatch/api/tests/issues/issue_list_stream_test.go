@@ -208,7 +208,7 @@ func requireIssueListScaleTests(t *testing.T) {
 	t.Helper()
 	if os.Getenv(issueListScaleTestsEnv) != "1" {
 		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where api_issue_list_stream_test, " +
-			"api_norace_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
+			"issue_list_scale_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
 	}
 }
 
@@ -3195,6 +3195,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		where issues.key = listed.key`, corpus.PublicProject); err != nil {
 		t.Fatalf("seed routes on %s: %v", corpus.PublicProject, err)
 	}
+	recordCorpusAgents(t, database, corpus.PublicProject)
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	listenerURL := streamFakeListener(t, roster)
@@ -3455,7 +3456,7 @@ func unsetFields(of reflect.Type, at string, set map[string]bool) []string {
 func fillStreamedIssueFields(t *testing.T, database *store.Store) {
 	t.Helper()
 	const actor = `{"kind":"session","id":"ses-sre","origin":{"host":"work-host","machine":"work-machine","cwd":"/work","tmux":"tmux-1","pane":"%1","session_title":"holds it"},
-		"owner":"alice","service":"legion","project":"P01","act":{"session":"ses-act","session_proven":true,"token_id":"token-1","token_name":"a token","scopes":["issues:write"],"agent":"tester","run":"run-1"},"proven":true}`
+		"owner":"alice","service":"legion","project":"PA","act":{"session":"ses-act","session_proven":true,"token_id":"token-1","token_name":"a token","scopes":["issues:write"],"agent":"tester","run":"run-1"},"proven":true}`
 	for _, statement := range []string{
 		`update issues set due_date = date '2026-11-20' + number % 60 where number % 7 = 2`,
 		`update issues set labels = labels || case when number % 2 = 0 then array['Alpha'] else array['beta', 'ALPHA'] end where number % 5 = 0`,
@@ -3479,6 +3480,17 @@ func fillStreamedIssueFields(t *testing.T, database *store.Store) {
 			t.Fatalf("this statement filled no field of a streamed issue: %.120s", statement)
 		}
 	}
+}
+
+func recordCorpusAgents(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the agents' projects cleared", `delete from session_projects`)
+	apitest.SeedExec(t, database, "every agent recorded in "+project, `
+		insert into session_projects (session_id, project_key)
+		select distinct named.actor->>'id', $1::text
+		from (select created_by from issues union all select claimed_by from issues union all select actor from events) named(actor)
+		where named.actor->>'kind' = 'session'
+	`, project)
 }
 
 func attachStreamCorpusComponents(t *testing.T, database *store.Store) {
