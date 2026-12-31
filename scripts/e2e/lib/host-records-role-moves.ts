@@ -262,7 +262,12 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
       calls().some((call) => call.at >= killedAt && takesRole(call, newer) && isOk(call)) && (await roles.has(newer)),
     TAKES_AGAIN_MS
   );
-  const leftTheOlder = await soon(async () => !(await roles.has(older)), LEAVES_MS);
+  // The next process gives the older role back only once the listener would give that one to it, too.
+  const leftTheOlder = await soon(
+    async () => !(await roles.has(older)),
+    Math.max(LEAVES_MS, killedAt + TAKES_AGAIN_MS + LEAVES_MS - Date.now())
+  );
+  const leftAfterMs = leftTheOlder ? Date.now() - killedAt : null;
   const words = hasTheNewer ? await roles.post(newer, "after-the-kill") : undefined;
   const seen = {
     cut,
@@ -272,6 +277,7 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
     atTheKill,
     hasTheNewer,
     leftTheOlder,
+    leftAfterMs,
     isLeftFirst: wasLeftFirst(calls(), older, newer),
     rowsOfTheNewer: words === undefined ? null : await roles.rowsOf(words),
     rowsWhileTheClaimWasRefused: early === undefined ? null : await roles.rowsOf(early),

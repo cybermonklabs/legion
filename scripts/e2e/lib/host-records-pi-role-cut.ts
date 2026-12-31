@@ -13,8 +13,8 @@ const ROUTED_MS = 20_000;
 const SHOWS_MS = 60_000;
 const QUIET_MS = 5_000;
 const ROW_MS = 15_000;
-/** The listener keeps a dead process's claim until it has not heard of it for a while. */
-const CONFIRMS_MS = 120_000;
+/** The listener refuses the next process of the same session until the dead one has renewed its claim for 5 minutes no more. */
+const CONFIRMS_MS = 345_000;
 const CLAIM = "/v1/roles/set";
 const LEAVE = "/v1/interests/unsubscribe";
 const HELD_BEFORE = [undefined, "another role"] as const;
@@ -131,6 +131,10 @@ class RoleSession {
     return { to, rows: await rows(), isDone: isDone(), cameAgain: this.frames(words, from).length > 0 };
   }
   /** Whether the session holds its role again, and what became of a post on the topic from then on. */
+  /** The next process gives an older role back only once the listener would give that one to it, too. */
+  leavesWithin(): number {
+    return Math.max(ROUTED_MS, this.startedAt + CONFIRMS_MS + ROUTED_MS - Date.now());
+  }
   async afterTheStart(): Promise<{ readonly isHeld: boolean; readonly later: Fate | null }> {
     // The listener can still name the session as the holder from before the kill, so only an answer to its next process counts.
     const isConfirmed = (): boolean => this.claims().some(({ at, status }) => Number(at) >= this.startedAt && status === 200);
@@ -297,7 +301,8 @@ async function killedBeforeTheClaim(
     keptTheOlder,
     isAbandoned: heldClaims().every(({ abandoned }) => abandoned === true),
     ...(await session.afterTheStart()),
-    holdsTheOlder: !(await soon(async () => (await scenarios.holder(older)) !== host.id, ROUTED_MS)),
+    holdsTheOlder: !(await soon(async () => (await scenarios.holder(older)) !== host.id, session.leavesWithin())),
+    olderJudgedAfterMs: Date.now() - session.startedAt,
   };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
   if (!isAsked) throw new Refusal(`The session sent no request: ${JSON.stringify(seen)}`);
@@ -405,7 +410,8 @@ async function killedBeforeItLeaves(scenarios: PiScenarios, dir: string): Promis
     isLeaving,
     heldTheOlderAtTheKill,
     ...(await session.afterTheStart()),
-    holdsTheOlder: !(await soon(async () => (await scenarios.holder(older)) !== host.id, ROUTED_MS)),
+    holdsTheOlder: !(await soon(async () => (await scenarios.holder(older)) !== host.id, session.leavesWithin())),
+    olderJudgedAfterMs: Date.now() - session.startedAt,
     leaves: leaves().map(({ at, status, held }) => ({ at, status: status ?? null, held: held ?? null })),
   };
   record(join(place, "role-claim-cut.jsonl"), seen);
