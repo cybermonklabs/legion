@@ -149,8 +149,7 @@ func (c *copyRepairRig) startFast() func() {
 	connect := func(name string) (*envoybustest.Client, error) {
 		return envoybustest.Connect([]string{c.url}, envoybustest.WithName(name))
 	}
-	stop, err := startDedicatedCIIntake(ctx, connect, c.pool, storetest.RawLeases(c.t, c.pool), nil, CIWindow{},
-		func() *ciIntakeTuning { return c.tuning })
+	stop, err := startDedicatedCIIntake(ctx, func() *ciIntakeTuning { return c.tuning }, connect, c.pool, storetest.RawLeases(c.t, c.pool), nil, CIWindow{})
 	if err != nil {
 		cancel()
 		c.t.Fatal(err)
@@ -757,7 +756,7 @@ func ledgerReading(floor uint64, now time.Time, inHand ...uint64) ciStreamReadin
 // ledgerWatch runs this release's watch of the copy lane over reading, with memory.
 func ledgerWatch(ctx context.Context, pool *store.Pool, memory ciLaneMemory, reading ciStreamReading) (ciGapFinding, []ciGap, error) {
 	return watchCIPositionAs(ctx, pool, envoybustest.DispatchCICopiesPosition, laneWriterLockOnly, memory,
-		func(context.Context) (ciStreamReading, error) { return reading, nil }, reading.now)
+		func(context.Context, ciPosition) (ciStreamReading, error) { return reading, nil }, reading.now)
 }
 
 // ledgerGaps is every gap row, in order, as epoch:first..last reason, with proved and unmeasured

@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,9 @@ func policyRow(name string, version core.ApiVersionForTest, next core.SuccessorF
 }
 
 func policyTable() []core.ApiRouteForTest {
-	states := core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{"approved": struct{}{}, "denied": struct{}{}, "dismissed": struct{}{}}}
+	states := core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{
+		"approved": reflect.TypeFor[struct{}](), "denied": reflect.TypeFor[struct{}](), "dismissed": reflect.TypeFor[struct{}](),
+	}}
 	undecoded := policyRow("PUT /api/v2/old/{id}/state", core.ApiV2ForTest, core.SuccessorForTest{}, states)
 	undecoded.OfINFRA979 = true
 	return []core.ApiRouteForTest{

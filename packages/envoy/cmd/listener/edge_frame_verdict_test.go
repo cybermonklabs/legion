@@ -39,7 +39,7 @@ func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session registry: %v", err)
 	}
-	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	return rulesBothWays{sessionID: sessionID, sessions: sessions}
@@ -141,6 +141,8 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 		{"another session's mention key", "comment.created", plain, payloadPerson, []string{reader, other}, waits, passes, passes},
 		{"the reader's own mention key", "comment.created", plain, payloadPerson, []string{reader}, passes, passes, passes},
 		{"a quote of an unknown source", "comment.created", `{"id":"c-1","body":"one","reply_block":{"node":"comment/c-0#b1","block_id":"b1","text":"quoted"}}`,
+			payloadPerson, nil, waits, passes, waits},
+		{"a list of references that was cut", "issue.updated", `{"title":"one","references_changed":[{"kind":"issue","id":"PRIV-2"}],"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`,
 			payloadPerson, nil, waits, passes, passes},
 		{"an issue of another project", "issue.updated", `{"blocked_by":["PUB-2"]}`, payloadPerson, nil, waits, passes, waits},
 		{"a result of the event's own project", "check.state_changed", `{"roles":["tester"],"results":["r-1"],"result_sources":[{"project":"PRIV","role":"tester"}]}`,
@@ -191,7 +193,7 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 		})
 	}
 	const every = "ses_asks_every"
-	if err := rules.sessions.Put(every, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV", "PUB"}, BrokerToken: true}); err != nil {
+	if err := rules.sessions.Put(every, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV", "PUB"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	const kind = "check.state_changed"

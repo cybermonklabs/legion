@@ -49,8 +49,8 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	readerSeed, readerKey := testnats.User(t)
 	hub.listener, hub.dispatch, hub.session, hub.shared, hub.daemon, hub.edge = listenerSeed, dispatchSeed, sessionSeed, sharedSeed, daemonSeed, edgeSeed
 	hub.listenerHost, hub.host, hub.reader = listenerHostSeed, hostSeed, readerSeed
-	listener, dispatch, daemon, shared := natsgrant.Listener("m"), natsgrant.Dispatch("m"), natsgrant.Daemon(), natsgrant.SessionPattern()
-	listenerHost, host := natsgrant.ListenerHost("m"), natsgrant.Host("m")
+	listener, dispatch, daemon, shared := natsgrant.Listener("m", storeWords), natsgrant.Dispatch("m", storeWords), natsgrant.Daemon(), natsgrant.SessionPattern()
+	listenerHost, host := natsgrant.ListenerHost("m", storeWords), natsgrant.Host("m")
 	own, err := natsgrant.Session("ses_expiry_grant")
 	require.NoError(t, err)
 	edge := edge(t, "m", "PRIV")

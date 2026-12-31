@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -85,5 +87,62 @@ func TestAnUnansweredReadOfTheCICopyStreamInAStoreAsksAgainOnceAndEndsAtAPublish
 				t.Fatalf("the unanswered read sent %d STREAM.INFO requests, want 2: the first and one more at half of PublishBound", sent)
 			}
 		})
+	}
+}
+
+// A copy of the CI copy stream that is behind answers while its group has no leader; a store's read
+// of the stream's state refuses that answer and takes the leader's, with one STREAM.INFO per read.
+// Mutant: CIStreamInfoWithin skips the leader check (the behind answer's last sequence 1 is taken).
+func TestTheCICopyStreamStateOfAStoreTakesOnlyTheLeadersAnswer(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{
+		Name: ciCopyStream, Subjects: []string{topology.CICopiesSubjects}, Storage: nats.MemoryStorage,
+	}); err != nil {
+		t.Fatalf("make the CI copy stream: %v", err)
+	}
+	for seq := uint64(1); seq <= 2; seq++ {
+		if ack, err := js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.check_run.completed", []byte("copy")); err != nil || ack.Sequence != seq {
+			t.Fatalf("store copy %d: %v, %v", seq, ack, err)
+		}
+	}
+	answer, err := conn.RequestWithContext(t.Context(), "$JS.API.STREAM.INFO."+ciCopyStream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info map[string]any
+	if err := json.Unmarshal(answer.Data, &info); err != nil {
+		t.Fatal(err)
+	}
+	info["config"].(map[string]any)["num_replicas"] = 3
+	info["state"].(map[string]any)["last_seq"] = 1
+	info["cluster"] = map[string]any{"name": "envoy-nats", "replicas": []map[string]any{{"name": "n1"}, {"name": "n2"}, {"name": "n3"}}}
+	behind, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	behindSubject := conn.NewInbox()
+	testnats.RespondOn(t, conn, behindSubject, string(behind))
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+ciCopyStream)
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithName(t.Name()))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	relay.Misdirect(0, 1, behindSubject)
+	if state, err := client.CIStreamInfoWithin(t.Context(), ciCopyStream); !errors.Is(err, ErrNotFromLeader) {
+		t.Fatalf("the read answered by a copy with no leader = %+v, %v; want ErrNotFromLeader", state, err)
+	}
+	if state, err := client.CIStreamInfoWithin(t.Context(), ciCopyStream); err != nil || state.LastSeq != 2 {
+		t.Fatalf("the read answered by the leader = %+v, %v; want last sequence 2", state, err)
+	}
+	if sent := relay.Sent(); sent != 2 {
+		t.Fatalf("the two reads sent %d STREAM.INFO requests, want 2", sent)
 	}
 }

@@ -570,7 +570,7 @@ func TestAProvedRangeIsItsOwnGapRowAndNeverSpansADeliveredCopy(t *testing.T) {
 	frontier := ciDeliveryFrontier{}
 	watch := func() {
 		t.Helper()
-		finding, _, err := watchCIPositionFrom(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		finding, _, err := watchCIPositionFrom(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, frontier, reading.now)
 		if err != nil {

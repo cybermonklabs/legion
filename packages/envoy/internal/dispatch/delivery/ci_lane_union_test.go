@@ -33,7 +33,7 @@ func unionExec(t *testing.T, ctx context.Context, pool *store.Pool, query string
 // unionWatch runs the copy lane's watch of this release over reading (watchCIPosition).
 func unionWatch(w *eventWindowTest, reading ciStreamReading) {
 	w.t.Helper()
-	if _, _, err := watchCIPosition(w.ctx, w.pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+	if _, _, err := watchCIPosition(w.ctx, w.pool, bus.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return reading, nil
 	}, reading.now); err != nil {
 		w.t.Fatalf("watch the copy lane at %s: %v", reading.now, err)
@@ -552,7 +552,7 @@ func TestAWatchWaitsOnACoveredRangesReArmAndNoCycleForms(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	bind := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 9, ackFloor: 9,
 		now: now.Add(-3 * time.Hour)}
-	if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+	if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return bind, nil
 	}, bind.now); err != nil {
 		t.Fatalf("bind the copy lane: %v", err)
@@ -603,7 +603,7 @@ func TestAWatchWaitsOnACoveredRangesReArmAndNoCycleForms(t *testing.T) {
 	go func() {
 		defer running.Done()
 		defer close(watchDone)
-		_, _, watchErr = watchCIPosition(ctx, watchPool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		_, _, watchErr = watchCIPosition(ctx, watchPool, bus.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return later, nil
 		}, now)
 	}()
