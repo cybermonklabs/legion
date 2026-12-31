@@ -29,9 +29,92 @@ func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// TestGitHubReadinessCensusesFitSeparateBudgets paces both censuses, confirms
+func seedCensusHeads(t *testing.T, r *WindowReconcile, repo string, bases []string) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+		select $1, n, 'head-' || n, 'branch-' || n, base_ref, 'open'
+		from unnest($2::text[]) with ordinality as p(base_ref, n)
+		on conflict (repo, number) do update set base_ref=excluded.base_ref`, repo, bases); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheOrdinaryCensusFitsItsBudget paces a census of eleven pages, confirms that it asks GitHub
+// once for the queue, once for each page and once for the default branch's rules, with no request
+// for a single pull request, and that it records no readiness coverage. A fault that needs more than
+// 110 open pull requests is not caught here.
+func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
+	t.Parallel()
+	const pages, perPage = 11, 10
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	clock := censusPacingClock{clocktest.New(windowTestStart)}
+	r, fake := newReadinessTestReconcileWithClock(t, clock)
+	r.WithEveryPullRequest([]string{repo})
+	fake.pullsPerPage = perPage
+	fake.pulls = make([]map[string]any, 0, pages*perPage)
+	bases := make([]string, 0, pages*perPage)
+	for n := 1; n <= pages*perPage; n++ {
+		branch := "main"
+		if n%7 == 0 {
+			branch = fmt.Sprintf("trunk-%d", n)
+		}
+		p := windowTestPull(n, branch)
+		p["reviewDecision"], p["mergeable"] = "APPROVED", "MERGEABLE"
+		if n%3 == 0 {
+			p["reviewDecision"] = "REVIEW_REQUIRED"
+		}
+		bases = append(bases, branch)
+		fake.pulls = append(fake.pulls, p)
+	}
+	seedCensusHeads(t, r, repo, bases)
+	var queries, lists, ruleReads atomic.Int32
+	fake.readinessQueryTime = func(_, query string) {
+		queries.Add(1)
+		if strings.Contains(query, "pullRequests(states:OPEN") {
+			lists.Add(1)
+			clock.Advance(5700 * time.Millisecond)
+			return
+		}
+		clock.Advance(200 * time.Millisecond)
+	}
+	fake.readinessRuleTime = func(string) {
+		ruleReads.Add(1)
+		clock.Advance(500 * time.Millisecond)
+	}
+	start := clock.Now()
+	err := r.Pass(ctx)
+	elapsed := clock.Now().Sub(start)
+	if err != nil || elapsed >= windowPassTimeout {
+		t.Fatalf("ordinary census took %v (limit %v): %v", elapsed, windowPassTimeout, err)
+	}
+	if lists.Load() != pages || queries.Load() != pages+1 {
+		t.Errorf("the census of %d pull requests on %d pages sent %d queries, %d of them lists; want one of the queue and one of each page",
+			pages*perPage, pages, queries.Load(), lists.Load())
+	}
+	if ruleReads.Load() != 1 {
+		t.Errorf("the census of %d pull requests read branch rules %d times, want once", pages*perPage, ruleReads.Load())
+	}
+	fake.mu.Lock()
+	restReads := fake.restReadCount()
+	fake.mu.Unlock()
+	if restReads != 0 {
+		t.Errorf("the census of %d pull requests read %d of them one by one over REST, want none", pages*perPage, restReads)
+	}
+	var facts int
+	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts where repo = $1 and mergeable_read_at is not null`,
+		repo).Scan(&facts); err != nil || facts != pages*perPage {
+		t.Errorf("the census recorded %d/%d pull requests: %v", facts, pages*perPage, err)
+	}
+	read, err := ReadWindow(ctx, r.pool, repo)
+	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
+		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
+	}
+}
+
+// TestGitHubReadinessCensusFitsItsBudget paces the readiness census, confirms
 // all subjects are covered and checks which candidates require full rollups.
-func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
+func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 	t.Parallel()
 	const pulls, candidates = 1100, 578
 	const candidateRefs, rejectedRefs = 80, 70
@@ -39,7 +122,6 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	ctx := t.Context()
 	clock := censusPacingClock{clocktest.New(windowTestStart)}
 	r, fake := newReadinessTestReconcileWithClock(t, clock)
-	r.WithEveryPullRequest([]string{repo})
 	fake.pulls = make([]map[string]any, 0, pulls)
 	fake.readinessPages = map[string]map[string]any{}
 	bases := make([]string, 0, pulls)
@@ -103,10 +185,14 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	if longRollups != 100 {
 		t.Fatalf("fixture has %d long rollups, want 100 of %d", longRollups, pulls)
 	}
-	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
-		select $1, n, 'head-' || n, 'branch-' || n, base_ref, 'open'
-		from unnest($2::text[]) with ordinality as p(base_ref, n)
-		on conflict (repo, number) do update set base_ref=excluded.base_ref`, repo, bases); err != nil {
+	seedCensusHeads(t, r, repo, bases)
+	seedWindowRepository(t, ctx, r.pool)
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
+		select repo, number, head_sha from pull_request_heads where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		select repo, number, 'alice', number, 'APPROVED', head_sha, $2, true from pull_request_heads where repo = $1`, repo, windowTestStart); err != nil {
 		t.Fatal(err)
 	}
 	var rollupReads atomic.Int32
@@ -140,18 +226,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		ruleMu.Unlock()
 	}
 	start := clock.Now()
-	if err := r.Pass(ctx); err != nil || clock.Now().Sub(start) >= windowPassTimeout {
-		t.Fatalf("ordinary census took %v (limit %v): %v", clock.Now().Sub(start), windowPassTimeout, err)
-	}
-	read, err := ReadWindow(ctx, r.pool, repo)
-	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
-		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
-	}
-	ruleMu.Lock()
-	clear(ruleReads)
-	ruleMu.Unlock()
-	start = clock.Now()
-	err = r.sweepGitHubReadiness(ctx)
+	err := r.sweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
 	if err != nil || elapsed >= windowReadinessSweepTimeout ||
 		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {
@@ -194,7 +269,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		repo).Scan(&nativeRules, &otherHasRules); err != nil || nativeRules == nil || *nativeRules != "main" || otherHasRules {
 		t.Fatalf("want main's rules for native layer #4 and no rules for non-default #3: %v, %t, %v", nativeRules, otherHasRules, err)
 	}
-	read, err = ReadWindow(ctx, r.pool, repo)
+	read, err := ReadWindow(ctx, r.pool, repo)
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt == nil {
 		t.Fatalf("complete sweep did not stamp readiness coverage: %+v, %v", read.Repository, err)
 	}
