@@ -3,8 +3,9 @@ import { expect, test } from "bun:test";
 import { renderDashboardPages } from "./dashboard-pages-file";
 import { parseDispatchReference } from "./routes";
 
+const pages = new URL("../../../../../contracts/src/dashboard-pages.json", import.meta.url);
+
 test("the pages file is what the route table renders", async () => {
-  const pages = new URL("../../../../../contracts/src/dashboard-pages.json", import.meta.url);
   expect(await Bun.file(pages).text()).toBe(renderDashboardPages());
 });
 
