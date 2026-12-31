@@ -369,13 +369,17 @@ func closeProductionLookTree(t *testing.T, r *builderRig, key string) {
 	}
 }
 
+// wantOneHeldNotice wants the one production-check-held notice that the check's hold queued
+// for the issue's architect, and no copy of it for the controller: a fact about the work inside
+// one issue goes to that issue's architect (INFRA-9487 R2, R3).
 func wantOneHeldNotice(t *testing.T, r *builderRig, check record.ProductionCheck) {
 	t.Helper()
-	var notices int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-		and payload->>'kind' = 'production-check-held' and payload->>'role' = $2`,
-		check.Issue, string(check.Role)).Scan(&notices); err != nil || notices != 1 {
-		t.Fatalf("the held check queued %d held notices for %s (%v); want one", notices, check.Role, err)
+	var architect, controller int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) filter (where kind = 'notice'), count(*) filter (where kind = 'controller_notice')
+		from outbox where issue = $1 and payload->>'kind' = 'production-check-held' and payload->>'role' = $2`,
+		check.Issue, string(check.Role)).Scan(&architect, &controller); err != nil || architect != 1 || controller != 0 {
+		t.Fatalf("the held check queued %d architect and %d controller held notices for %s (%v); want one architect notice and no controller notice",
+			architect, controller, check.Role, err)
 	}
 }
 
@@ -627,8 +631,11 @@ func TestAHeldProductionLookRechecksWhenItsTreeReopens(t *testing.T) {
 				got.Open(), got.LookOpen, got.Looks, got.FailedLooks, got.LookID == check.LookID)
 		}
 		wantOneHeldNotice(t, r, check)
-		if notices := queuedControllerNoticeKinds(t, r.runner, issue.Key); len(notices) != 1 || notices[0] != "production-check-held" {
-			t.Fatalf("the recheck queued controller notices %q, want only the tree's hold notice", notices)
+		if notices := queuedNoticeKinds(t, r.runner, issue.Key, "notice"); len(notices) != 1 || notices[0] != "production-check-held" {
+			t.Fatalf("the recheck queued architect notices %q, want only the tree's hold notice", notices)
+		}
+		if notices := queuedControllerNoticeKinds(t, r.runner, issue.Key); len(notices) != 0 {
+			t.Fatalf("the recheck queued controller notices %q, want none", notices)
 		}
 	}
 	if starts := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); starts != 0 {
