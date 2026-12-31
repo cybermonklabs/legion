@@ -325,23 +325,41 @@ func TestASearchRunAgainForAProjectGivenToItsReaderReranksOnceAndHoldsNoSlot(t *
 
 // afterTheKeysRead gives the project once, right after the statement that reads whether each issue
 // key of a search names a project its caller reads: the search decides about the reranker from that
-// statement, and the grant comes before the search's own reads.
+// statement, and the grant comes before the search's own reads. The search sends that statement in a
+// batch behind its statement bound, and the traced pool shows such a batch to a tracer of single
+// statements only when it holds one statement, so the hook acts in TraceBatchQuery, after the
+// statement's row is read.
 type afterTheKeysRead struct {
 	armed, ran atomic.Bool
 	act        func()
 }
 
-type keysReadKey struct{}
-
-func (h *afterTheKeysRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, keysReadKey{}, strings.Contains(data.SQL, core.SearchKeysViewerSQLForTest))
+func (*afterTheKeysRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
 }
 
-func (h *afterTheKeysRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if read, _ := ctx.Value(keysReadKey{}).(bool); read && h.armed.CompareAndSwap(true, false) {
+func (*afterTheKeysRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*afterTheKeysRead) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (h *afterTheKeysRead) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.Err == nil && strings.Contains(data.SQL, core.SearchKeysViewerSQLForTest) && h.armed.CompareAndSwap(true, false) {
 		h.act()
 		h.ran.Store(true)
 	}
+}
+
+func (*afterTheKeysRead) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// searchOrder is the kind and id of each result, in the answer's order.
+func searchOrder(results []displaymodel.SearchResult) []string {
+	order := make([]string, 0, len(results))
+	for _, result := range results {
+		order = append(order, result.Kind+"/"+result.ID)
+	}
+	return order
 }
 
 // A search of an issue key alone keeps its order (RE6). Where the key's project is given to the
@@ -353,11 +371,27 @@ func TestASearchOfAKeyAloneRunAgainForItsProjectKeepsItsOrder(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Embedder: &apitest.FakeEmbedder{}})
 	apitest.SeedSnapshotReader(t, rig.Database)
 	key := rig.Issue(t, apitest.PrivateTestProject, "Lanternwort orrery", nil)
-	rig.Issue(t, apitest.PrivateTestProject, "Lanternwort harbour", nil)
+	// The second issue names the key, so the search finds two issues, and a reranker that reverses
+	// them changes their order.
+	rig.Issue(t, apitest.PrivateTestProject, "Lanternwort harbour beside "+key, nil)
 	rig.MakePrivate(t)
 	testserver.AwaitQuietDatabase(t, rig.Database, false)
+	path := "/api/v1/search?" + url.Values{"q": {key}, "project": {apitest.PrivateTestProject}}.Encode()
+	search := func(what string) (*httptest.ResponseRecorder, displaymodel.SearchResponse) {
+		t.Helper()
+		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %s as %s answered %d %s, want 200", what, path, apitest.SnapshotReader, response.Code, response.Body.String())
+		}
+		return response, apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+	}
+	if _, hidden := search("before the grant"); len(hidden.Results) != 0 {
+		t.Fatalf("before the grant, %s as %s found %q, want nothing: its reader reads the project already, so the test changes no access",
+			path, apitest.SnapshotReader, searchOrder(hidden.Results))
+	}
 	var reranks atomic.Int32
-	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+	deps := api.ServerDepsForTest(rig.Served)
+	deps.SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
 		reranks.Add(1)
 		return reverseRerank(ctx, q, inputs)
 	})}
@@ -369,21 +403,14 @@ func TestASearchOfAKeyAloneRunAgainForItsProjectKeepsItsOrder(t *testing.T) {
 		})
 	}
 	hook.armed.Store(true)
-	path := "/api/v1/search?" + url.Values{"q": {key}, "project": {apitest.PrivateTestProject}}.Encode()
-	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	response, raced := search("the search the grant came into")
 	if !hook.ran.Load() {
 		t.Fatalf("%s did not read whether its key names a project its caller reads, so nothing was given between that read and its own: %d %s", path, response.Code, response.Body.String())
 	}
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), key) {
-		t.Fatalf("%s as %s answered %d %s, want %s", path, apitest.SnapshotReader, response.Code, response.Body.String(), key)
-	}
+	id := apitest.SearchIDOf(t, path, response)
 	testserver.AwaitBackgroundWrites(t, rig.Served)
-	records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", key)
-	if len(records) != 1 {
-		t.Fatalf("%d searches are on record, want 1", len(records))
-	}
 	var statements, reranked []string
-	for _, step := range records[0].Steps {
+	for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
 		switch step.Name {
 		case core.SearchStepStatementForTest:
 			statements = append(statements, step.Outcome)
@@ -396,6 +423,12 @@ func TestASearchOfAKeyAloneRunAgainForItsProjectKeepsItsOrder(t *testing.T) {
 	}
 	if got := reranks.Load(); got != 0 || len(reranked) != 0 {
 		t.Errorf("a search of the key %s alone called the reranker %d times and recorded the rerank steps %q, want none: it keeps its order", key, got, reranked)
+	}
+	deps.SearchReranking = core.SearchReranking{}
+	_, unranked := search("the same search without the reranker")
+	if order := searchOrder(unranked.Results); len(order) < 2 || !slices.Equal(searchOrder(raced.Results), order) {
+		t.Errorf("%s answered %q after the grant, and %q without the reranker, want the same two or more results in the same order",
+			path, searchOrder(raced.Results), order)
 	}
 }
 
