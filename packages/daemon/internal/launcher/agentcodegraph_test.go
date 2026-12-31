@@ -108,6 +108,7 @@ func TestOnlyAStartThatAsksForTheCodeGraphIndexBuildsIt(t *testing.T) {
 	t.Parallel()
 	a := newAgentLiveOf(t, Config{launcherExecutable: standInForTheLauncher(t, aCodegraphBuild)})
 	a.turnOf(t, "tester", 7, "say what you are")
+	time.Sleep(500 * time.Millisecond)
 	if _, err := os.Stat(filepath.Join(a.work, "asked")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a start without %s asked for the index (%v)", shimwire.WarmCodegraphEnv, err)
 	}
