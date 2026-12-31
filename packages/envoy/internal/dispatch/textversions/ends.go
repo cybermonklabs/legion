@@ -6,50 +6,89 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
-	endsItems    = 200
-	endsVersions = 1000
+	endsVersions       = 500
+	endsBytes    int64 = 512 << 10
 )
 
 const (
 	writingEndsMessage = "dispatch: the keyword fill is writing the ends of the versions stored before them"
 	wroteEndsMessage   = "dispatch: the keyword fill wrote the ends of the versions stored before them"
+	halvedEndsMessage  = "dispatch: a batch of the keyword versions' ends ran out of its time; it tries again with half as many versions"
 )
 
 const (
-	endsItemsQuery = `
-	select v.kind, v.id, count(*) as versions
-	  from public.search_text_versions v
-	 where (v.kind, v.id) > ($1, $2)
-	 group by v.kind, v.id
-	having count(*) > 1
-	 order by v.kind, v.id
-	 limit $3`
-	writeEndsQuery    = `select public.search_text_versions_end($1, $2)`
+	endsBoundsQuery = `select set_config(name, 'off', true)
+	  from unnest(array['enable_seqscan', 'enable_bitmapscan', 'enable_hashjoin', 'enable_mergejoin']) as setting (name)`
+	writeEndsQuery = `
+	with taken as materialized (
+	  select v.kind, v.id, v.event_seq, v.started_at, v.ended_at, pg_column_size(v.search) as bytes
+	    from public.search_text_versions v
+	   where (v.kind, v.id, v.event_seq) < ($1, $2, $3)
+	   order by v.kind desc, v.id desc, v.event_seq desc
+	   limit $4
+	), ends as (
+	  select t.kind, t.id, t.event_seq, t.started_at, t.bytes, t.ended_at as stored,
+	         coalesce(least(min(t.started_at) over (partition by t.kind, t.id order by t.event_seq desc
+	                                                rows between unbounded preceding and 1 preceding),
+	                        case when t.kind = $1 and t.id = $2 then
+	                          (select min(v.started_at) from public.search_text_versions v
+	                            where v.kind = $1 and v.id = $2 and v.event_seq >= $3) end),
+	                  'infinity') as ended_at
+	    from taken t
+	), measured as (
+	  select e.*, coalesce(sum(e.bytes) filter (where e.ended_at <> e.stored) over (
+	                         order by e.kind desc, e.id desc, e.event_seq desc
+	                         rows between unbounded preceding and 1 preceding), 0) as bytes_before
+	    from ends e
+	), batch as materialized (
+	  select m.* from measured m where m.bytes_before < $5
+	), written as (
+	  update public.search_text_versions v set ended_at = b.ended_at
+	    from batch b
+	   where v.kind = b.kind and v.id = b.id and v.event_seq = b.event_seq and v.started_at = b.started_at
+	     and b.ended_at <> b.stored
+	  returning 1
+	)
+	select b.kind, b.id, b.event_seq, (select count(*) from batch), (select count(*) from written)
+	  from batch b
+	 order by b.kind, b.id, b.event_seq
+	 limit 1`
 	recordEndsWritten = `update public.search_text_versions_fill set ends_written = true where id = 1`
 )
 
-type itemKey struct{ Kind, ID string }
+type versionKey struct {
+	Kind, ID string
+	EventSeq int32
+}
+
+var pastEveryVersion = versionKey{Kind: "z"}
 
 type endsPass struct {
 	done            bool
-	after           itemKey
+	before          versionKey
+	share           int
 	batches         int
-	items           int
+	versions        int
 	rows            int64
+	longest         time.Duration
 	began, loggedAt time.Time
 }
 
+func newEndsPass() *endsPass { return &endsPass{before: pastEveryVersion, share: 1} }
+
 type endsResult struct {
 	reset, done bool
-	last        itemKey
-	items       int
+	last        versionKey
+	versions    int
 	rows        int64
 	took        time.Duration
 }
@@ -66,7 +105,17 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		if pass.batches == 0 {
 			pass.began, pass.loggedAt = started, started
 		}
-		result, err := f.endsBatch(held, pass.after)
+		result, err := f.endsBatch(held, pass.before, pass.share)
+		if store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && held.Err() == nil && f.endsVersionsOf(pass.share) > 1 {
+			took := f.clock.Now().Sub(started)
+			pass.share *= 2
+			pass.longest = max(pass.longest, took)
+			f.logger.Warn(halvedEndsMessage, "versions", f.endsVersionsOf(pass.share), "bytes", f.endsBytesOf(pass.share), "error", err)
+			if fillFirst, err := r.restThenFill(held, took, until); fillFirst || err != nil {
+				return fillFirst, err
+			}
+			continue
+		}
 		if err != nil {
 			if !errors.Is(err, duty.ErrHoldLost) {
 				if rested := f.rest(held, f.clock.Now().Sub(started)); rested != nil {
@@ -78,10 +127,11 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		if result.reset {
 			return false, nil
 		}
-		pass.done, pass.after = result.done, result.last
+		pass.done, pass.before = result.done, result.last
 		pass.batches++
-		pass.items += result.items
+		pass.versions += result.versions
 		pass.rows += result.rows
+		pass.longest = max(pass.longest, result.took)
 		r.logEnds(pass)
 		if fillFirst, err := r.restThenFill(held, result.took, until); fillFirst || err != nil {
 			return fillFirst, err
@@ -95,15 +145,19 @@ func (r *runner) logEnds(pass *endsPass) {
 	if pass.done {
 		message = wroteEndsMessage
 	}
-	if pass.items == 0 || !pass.done && now.Sub(pass.loggedAt) < progressEvery {
+	if pass.versions == 0 || !pass.done && now.Sub(pass.loggedAt) < progressEvery {
 		return
 	}
 	pass.loggedAt = now
-	r.fill.logger.Info(message, "batches", pass.batches, "items", pass.items, "rows", pass.rows,
-		"ends_ms", now.Sub(pass.began).Milliseconds())
+	r.fill.logger.Info(message, "batches", pass.batches, "versions", pass.versions, "rows", pass.rows,
+		"ends_ms", now.Sub(pass.began).Milliseconds(), "longest_batch_ms", pass.longest.Milliseconds())
 }
 
-func (f *filler) endsBatch(ctx context.Context, after itemKey) (endsResult, error) {
+func (f *filler) endsVersionsOf(share int) int { return max(1, f.maxEndsVersions/share) }
+
+func (f *filler) endsBytesOf(share int) int64 { return max(1, f.maxEndsBytes/int64(share)) }
+
+func (f *filler) endsBatch(ctx context.Context, before versionKey, share int) (endsResult, error) {
 	started := f.clock.Now()
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -114,39 +168,28 @@ func (f *filler) endsBatch(ctx context.Context, after itemKey) (endsResult, erro
 	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return endsResult{}, fmt.Errorf("keyword version ends: bound the batch: %w", err)
 	}
+	if _, err := tx.Exec(ctx, endsBoundsQuery); err != nil {
+		return endsResult{}, fmt.Errorf("keyword version ends: keep the batch on the primary key: %w", err)
+	}
 	cursor, err := f.lockCursor(ctx, tx)
 	if err != nil {
 		return endsResult{}, err
 	}
 	_, reset, err := f.checkHoldAndLog(ctx, tx, cursor, "keyword version ends")
 	if err != nil || reset || cursor.endsWritten {
-		return endsResult{reset: reset, done: cursor.endsWritten, last: after}, err
+		return endsResult{reset: reset, done: cursor.endsWritten, last: before}, err
 	}
-	rows, err := tx.Query(ctx, endsItemsQuery, after.Kind, after.ID, f.maxEndsItems)
-	if err != nil {
-		return endsResult{}, fmt.Errorf("keyword version ends: read the items after %s %s: %w", after.Kind, after.ID, err)
-	}
-	result := endsResult{done: true, last: after}
-	var kinds, ids []string
-	var item itemKey
-	var versions, taken int
-	_, err = pgx.ForEachRow(rows, []any{&item.Kind, &item.ID, &versions}, func() error {
-		if taken >= f.maxEndsVersions {
-			result.done = false
-			return nil
-		}
-		kinds, ids = append(kinds, item.Kind), append(ids, item.ID)
-		taken += versions
-		result.last = item
-		return nil
-	})
-	if err != nil {
-		return endsResult{}, fmt.Errorf("keyword version ends: read the items after %s %s: %w", after.Kind, after.ID, err)
-	}
-	result.items = len(kinds)
-	result.done = result.done && len(kinds) < f.maxEndsItems
-	if err := tx.QueryRow(ctx, writeEndsQuery, kinds, ids).Scan(&result.rows); err != nil {
-		return endsResult{}, fmt.Errorf("keyword version ends: write those of %d items after %s %s: %w", len(kinds), after.Kind, after.ID, err)
+	limit := f.endsVersionsOf(share)
+	result, last := endsResult{last: before}, &versionKey{}
+	err = tx.QueryRow(ctx, writeEndsQuery, before.Kind, before.ID, before.EventSeq, limit, f.endsBytesOf(share)).
+		Scan(&last.Kind, &last.ID, &last.EventSeq, &result.versions, &result.rows)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		result.done = true
+	case err != nil:
+		return endsResult{}, fmt.Errorf("keyword version ends: write at most %d of them before %s %s version %d: %w", limit, before.Kind, before.ID, before.EventSeq, err)
+	default:
+		result.last = *last
 	}
 	if result.done {
 		if _, err := tx.Exec(ctx, recordEndsWritten); err != nil {

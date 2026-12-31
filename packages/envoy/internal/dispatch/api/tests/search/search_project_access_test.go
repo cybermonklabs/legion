@@ -473,8 +473,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	}
 	t.Run("reads", func(t *testing.T) {
 		for _, read := range reads {
+			// Not parallel: a parallel read waits behind the binary's other tests, and the time of this test counts the wait.
 			t.Run(read.name, func(t *testing.T) {
-				t.Parallel()
 				never := absent.Search(t, read.absentTarget, "bob")
 				for _, reader := range []string{"bob", "token"} {
 					got := held.Search(t, read.target, reader)

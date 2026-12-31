@@ -195,6 +195,7 @@
       "DECISION_BLOCK_IN_BODY": 400,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
       "ENVOY_UNAVAILABLE": 503,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
@@ -234,6 +235,7 @@
       "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "project"

@@ -72,6 +72,10 @@ The keys carry the repository's name: after a rename, a rerun of an earlier run 
 An older recorder's insert of a program never recorded before is outside this exclusion.
 Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
+`dependency-tree` comes right after `deployment-issue-dependencies`, and before the rank and owner locks.
+A write of the wait graph takes the deployment's lock once and keeps it to its commit, and takes the locks of its issue trees in rounds, each round in the ascending order of the keys.
+A round that finds a tree it does not hold gives its tree locks back at its savepoint, so no write waits for a tree of a later round while it holds one of an earlier round.
+
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
@@ -86,6 +90,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 <!-- advisory lock order -->
 - `duty-lease`
 - `migration`
+- `workflow-task-attempt-keys-fill`
 - `event-ids-raise`
 - `lens-kind`
 - `going-agent`
@@ -96,6 +101,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `external-link`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
+- `dependency-tree`
 - `person-marks`
 - `machine-login-approvals`
 - `access-group-name`

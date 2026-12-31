@@ -59,6 +59,8 @@ var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
 
+type IssueCollaboratorsForTest = issueCollaborators
+
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueFactAdvanceForTest = issueFactAdvance
@@ -315,6 +317,8 @@ var PriorityReadSelectForTest = priorityReadSelect
 
 var PrioritySummaryQueryForTest = prioritySummaryQuery
 
+type ProjectControllerRecordForTest = projectControllerRecord
+
 var ProjectListQueryForTest = projectListQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
@@ -338,8 +342,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 }
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
-
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
 
 var ServerAskUsesForTest = (*server).AskUses
 
@@ -399,8 +401,6 @@ var ServerReadIssuePageForTest = (*server).readIssuePage
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
 
-var ServerReadVerifiedCloseChecksForTest = (*server).ReadVerifiedCloseChecks
-
 var ServerRepairIssueAsksOnTickForTest = (*server).repairIssueAsksOnTick
 
 func ServerReplayStatusChangeFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request, point core.StatusChangeRecovery, _ []byte) {
@@ -433,8 +433,6 @@ var StatusChangeRunNamedCommentForTest = (*statusChangeRun).namedComment
 func StatusChangeRunResumedForTest(v *statusChangeRun) *core.StatusChangeRecovery { return v.resumed }
 
 type StoredVersionAnswerForTest = storedVersionAnswer
-
-const TestEventArtifactRemovedForTest = testEventArtifactRemoved
 
 var TreeCursorEncodeForTest = treeCursor.encode
 

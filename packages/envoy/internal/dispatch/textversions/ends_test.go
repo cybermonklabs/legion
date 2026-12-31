@@ -2,6 +2,7 @@ package textversions
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,37 +27,82 @@ func insertVersion(ctx context.Context, q textversionstest.Execer, kind, id stri
 	return err
 }
 
-func storeWithoutEnds(t *testing.T) *store.Store {
+type storedVersions struct {
+	kinds, ids    []string
+	seqs, minutes []int
+}
+
+func (v *storedVersions) add(kind, id string, seq, minute int) {
+	v.kinds, v.ids = append(v.kinds, kind), append(v.ids, id)
+	v.seqs, v.minutes = append(v.seqs, seq), append(v.minutes, minute)
+}
+
+func (v *storedVersions) store(t *testing.T, database *store.Store) {
 	t.Helper()
-	database := storetest.Open(t)
-	var kinds, ids []string
-	var seqs, minutes []int
-	for item := range 60 {
-		for seq := range 1 + item%7 {
-			kinds = append(kinds, []string{"ask", "comment", "issue", "message"}[item%4])
-			ids = append(ids, string(rune('a'+item/26))+string(rune('a'+item%26)))
-			seqs = append(seqs, seq+1)
-			minutes = append(minutes, (item*31+seq*47)%240)
-		}
-	}
 	for _, statement := range []string{
 		`alter table search_text_versions disable trigger search_text_versions_inserted`,
 		insertVersionSQL,
 		`alter table search_text_versions enable trigger search_text_versions_inserted`,
-		`insert into search_text_versions_fill (id, event_id, reach, rules, ends_written) values (1, 0, '2026-11-02', 2, false)`,
 	} {
 		var args []any
 		if statement == insertVersionSQL {
-			args = []any{kinds, ids, seqs, minutes}
+			args = []any{v.kinds, v.ids, v.seqs, v.minutes}
 		}
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
 			t.Fatalf("store the versions as the release before did (%s): %v", statement, err)
 		}
 	}
+}
+
+func storeWithoutEnds(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	var held storedVersions
+	for item := range 60 {
+		for seq := range 1 + item%7 {
+			held.add([]string{"ask", "comment", "issue", "message"}[item%4], string(rune('a'+item/26))+string(rune('a'+item%26)), seq+1, (item*31+seq*47)%240)
+		}
+	}
+	held.store(t, database)
+	leaveEndsUnwritten(t, database)
 	if textversionstest.WrongEnds(t, database) == 0 {
 		t.Fatal("every version has its end already, so the pass has nothing to write")
 	}
 	return database
+}
+
+func leaveEndsUnwritten(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `insert into search_text_versions_fill (id, event_id, reach, rules, ends_written) values (1, 0, '2026-11-02', 2, false)`); err != nil {
+		t.Fatalf("store the fill's row as the migration leaves it: %v", err)
+	}
+}
+
+func wrongEndsOf(t *testing.T, database *store.Store, id string) (count int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions v where v.id = $1
+		and v.ended_at <> coalesce((select min(l.started_at) from search_text_versions l
+		                             where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq), 'infinity')`, id).
+		Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func versionRowsReadAndWritten(t *testing.T, tx pgx.Tx, insert func()) (read, written int) {
+	t.Helper()
+	counts := func() (read, written int) {
+		t.Helper()
+		if err := tx.QueryRow(t.Context(), `select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0), coalesce(sum(n_tup_upd), 0)
+			from pg_stat_xact_user_tables where relid = 'search_text_versions'::regclass`).Scan(&read, &written); err != nil {
+			t.Fatal(err)
+		}
+		return read, written
+	}
+	readBefore, writtenBefore := counts()
+	insert()
+	read, written = counts()
+	return read - readBefore, written - writtenBefore
 }
 
 func requireBothFormsAlike(t *testing.T, database *store.Store, wantMissing bool) {
@@ -85,51 +132,252 @@ func requireBothFormsAlike(t *testing.T, database *store.Store, wantMissing bool
 
 func TestTheFillWritesTheEndsOfTheVersionsStoredBefore(t *testing.T) {
 	t.Parallel()
-	database := storeWithoutEnds(t)
-	fill := testFiller(database, nil, io.Discard)
-	fill.maxEndsItems, fill.maxEndsVersions = 9, 25
-	batch := func(after itemKey) endsResult {
-		t.Helper()
-		result, err := fill.endsBatch(t.Context(), after)
-		if err != nil || result.reset {
-			t.Fatalf("a batch after %v did %+v, %v", after, result, err)
-		}
-		requireBothFormsAlike(t, database, !result.done)
-		return result
-	}
-
-	first := batch(itemKey{})
-	second := batch(first.last)
-	if first.rows == 0 || second.rows == 0 || second.done {
-		t.Fatalf("the first two batches did %+v and %+v; want rows written in both, and items left", first, second)
-	}
-	for _, late := range []struct {
-		item        itemKey
-		seq, minute int
+	for _, bound := range []struct {
+		name     string
+		versions int
+		bytes    int64
+		inItem   bool
 	}{
-		{first.last, 90, 5}, {second.last, 91, 239}, {itemKey{"message", "zz"}, 92, 100}, {itemKey{"message", "zz"}, 93, 50},
+		{"by its versions, fewer than an item can have", 5, endsBytes, true},
+		{"by the bytes of the words that it writes", endsVersions, 500, true},
+		{"by both, to one version", 1, 1, true},
+		{"by neither", endsVersions, endsBytes, false},
 	} {
-		if err := insertVersion(t.Context(), database.Pool, late.item.Kind, late.item.ID, late.seq, late.minute); err != nil {
+		t.Run(bound.name, func(t *testing.T) {
+			t.Parallel()
+			database := storeWithoutEnds(t)
+			fill := testFiller(database, nil, io.Discard)
+			fill.maxEndsVersions, fill.maxEndsBytes = bound.versions, bound.bytes
+			var stored int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			pass := func() (batches, versions, inItem int, rows int64) {
+				t.Helper()
+				for before, done := pastEveryVersion, false; !done; batches++ {
+					result, err := fill.endsBatch(t.Context(), before, 1)
+					if err != nil || result.reset || !result.done && result.versions == 0 {
+						t.Fatalf("a batch before %v did %+v, %v", before, result, err)
+					}
+					if batches%16 == 0 || result.done {
+						requireBothFormsAlike(t, database, !result.done)
+					}
+					var left bool
+					if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_text_versions where kind = $1 and id = $2 and event_seq < $3)`,
+						result.last.Kind, result.last.ID, result.last.EventSeq).Scan(&left); err != nil {
+						t.Fatal(err)
+					}
+					if left {
+						inItem++
+					}
+					versions, rows = versions+result.versions, rows+result.rows
+					before, done = result.last, result.done
+				}
+				return batches, versions, inItem, rows
+			}
+
+			batches, versions, inItem, rows := pass()
+			if versions != stored || rows == 0 || (inItem > 0) != bound.inItem {
+				t.Errorf("the pass read %d of %d versions and wrote %d ends in %d batches, %d of which ended inside an item; want every version read, and a batch that ends inside an item: %t",
+					versions, stored, rows, batches, inItem, bound.inItem)
+			}
+			if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
+				t.Errorf("%d versions have a wrong end once the pass is over", wrong)
+			}
+			if again, err := fill.endsBatch(t.Context(), pastEveryVersion, 1); err != nil || !again.done || again.versions != 0 {
+				t.Errorf("a pass over a table with its ends did %+v, %v; want it done with no version read", again, err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `update search_text_versions_fill set ends_written = false`); err != nil {
+				t.Fatal(err)
+			}
+			if _, versions, _, rows := pass(); versions != stored || rows != 0 {
+				t.Errorf("a pass that starts again read %d of %d versions and wrote %d ends; want every version read and none written", versions, stored, rows)
+			}
+		})
+	}
+}
+
+func TestAVersionInsertedBesideTheFirstWriteLeavesEachEndRight(t *testing.T) {
+	t.Parallel()
+	const written, half, unreached = "written", "written to its middle", "not reached"
+	const stored = 8
+	inserts := []struct {
+		name        string
+		seq, minute int
+		again       bool
+		writes      map[string]int
+	}{
+		{"a new newest version", 90, 200, false, map[string]int{written: 1, half: 1, unreached: 1}},
+		{"a new newest version that starts before all others", 90, 1, false, map[string]int{written: stored, half: stored / 2, unreached: 1}},
+		{"a version between two written ones", 65, 55, false, map[string]int{written: 0, half: 0, unreached: 0}},
+		{"a version between two written ones that starts before all others", 65, 1, false, map[string]int{written: 6, half: 2, unreached: 0}},
+		{"a version right below the last written one", 45, 1, false, map[string]int{written: 4, half: 0, unreached: 0}},
+		{"a version in the unwritten part", 25, 1, false, map[string]int{written: 2, half: 0, unreached: 0}},
+		{"a version that is stored already, with another start", 80, 1, true, map[string]int{written: 0, half: 0, unreached: 0}},
+	}
+	database := storetest.Open(t)
+	var held storedVersions
+	states := []string{unreached, half, written}
+	id := func(state string, insert int) string { return fmt.Sprintf("%d %s, %d", len(state), state, insert) }
+	for _, state := range states {
+		for insert := range inserts {
+			for seq := 1; seq <= stored; seq++ {
+				held.add("issue", id(state, insert), seq*10, 10+(seq*7+insert)%40)
+			}
+		}
+	}
+	held.store(t, database)
+	leaveEndsUnwritten(t, database)
+	fill := testFiller(database, nil, io.Discard)
+	fill.maxEndsVersions = stored / 2
+
+	insert := func(state string, index int) {
+		t.Helper()
+		version, item := inserts[index], id(state, index)
+		before := wrongEndsOf(t, database, item)
+		tx, _ := textversionstest.BeginTransaction(t, database)
+		if _, err := fill.lockCursor(t.Context(), tx); err != nil {
 			t.Fatal(err)
 		}
+		statement := insertVersionSQL
+		if version.again {
+			statement += insertAgainSQL
+		}
+		_, ends := versionRowsReadAndWritten(t, tx, func() {
+			tag, err := tx.Exec(t.Context(), statement, []string{"issue"}, []string{item}, []int{version.seq}, []int{version.minute})
+			if err != nil || (tag.RowsAffected() == 0) != version.again {
+				t.Fatalf("%s, item %s: the insert wrote %d rows, %v", version.name, state, tag.RowsAffected(), err)
+			}
+		})
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if ends > version.writes[state] {
+			t.Errorf("%s, item %s: the insert wrote %d ends of stored versions, want at most %d", version.name, state, ends, version.writes[state])
+		}
+		if wrong := wrongEndsOf(t, database, item); state == written && wrong != 0 || state == unreached && before == 0 {
+			t.Errorf("%s, item %s: %d wrong ends before the insert and %d after it", version.name, state, before, wrong)
+		}
 	}
+	reached := map[string]int{}
+	for before, done := pastEveryVersion, false; !done; {
+		result, err := fill.endsBatch(t.Context(), before, 1)
+		if err != nil || result.reset {
+			t.Fatalf("a batch before %v did %+v, %v", before, result, err)
+		}
+		if before == pastEveryVersion {
+			for index := range inserts {
+				insert(unreached, index)
+			}
+		}
+		for index := range inserts {
+			for _, state := range []string{half, written} {
+				if result.last.ID != id(state, index) {
+					continue
+				}
+				reached[result.last.ID]++
+				if state == half && result.last.EventSeq == 50 || state == written && result.last.EventSeq == 10 {
+					insert(state, index)
+				}
+			}
+		}
+		before, done = result.last, result.done
+	}
+	for index, version := range inserts {
+		for _, state := range states {
+			if wrong := wrongEndsOf(t, database, id(state, index)); wrong != 0 {
+				t.Errorf("%s, item %s: %d versions have a wrong end once the first write is over", version.name, state, wrong)
+			}
+		}
+		if reached[id(half, index)] < 2 || reached[id(written, index)] < 2 {
+			t.Errorf("%s: the batches ended %d times in the half-written item and %d times in the written one, want two each", version.name, reached[id(half, index)], reached[id(written, index)])
+		}
+	}
+}
 
-	again := batch(itemKey{})
-	if again.rows != 0 {
-		t.Errorf("a pass that starts again wrote %d rows of items that had their ends", again.rows)
+func TestAnInsertReadsAsManyVersionsOfALargeItemAsOfASmallOne(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var held storedVersions
+	for _, size := range []int{400, 1400} {
+		for seq := range size {
+			held.add("issue", fmt.Sprint("of ", size), seq+1, seq)
+			held.add("issue", fmt.Sprint("without ends, of ", size), seq+1, seq)
+		}
 	}
-	batches := 0
-	for result := again; !result.done; batches++ {
-		result = batch(result.last)
+	held.store(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update search_text_versions set ended_at = started_at + interval '1 minute' where id like 'of %' and event_seq < substring(id from '[0-9]+')::integer`); err != nil {
+		t.Fatal(err)
 	}
-	if batches < 3 {
-		t.Errorf("the rest took %d batches; want the batches to end at their bounds", batches)
+	for _, name := range []string{"of ", "without ends, of "} {
+		var reads []int
+		for _, size := range []int{400, 1400} {
+			tx, _ := textversionstest.BeginTransaction(t, database)
+			read, written := versionRowsReadAndWritten(t, tx, func() {
+				if err := insertVersion(t.Context(), tx, "issue", fmt.Sprint(name, size), size+1, size); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if written != 1 {
+				t.Errorf("an insert into the item %s%d wrote %d ends, want one", name, size, written)
+			}
+			reads = append(reads, read)
+		}
+		if reads[0] == 0 || reads[1] != reads[0] {
+			t.Errorf("an insert into an item %s400 versions read %d rows, and into one of 1400 it read %d; want the same number", name, reads[0], reads[1])
+		}
+	}
+}
+
+func TestAnInsertOfSeveralVersionsWritesEachRowOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var several []version
+	for seq := range int32(6) {
+		several = append(several, version{Kind: "comment", ID: "several", ProjectKey: "ACME", EventID: int64(seq + 1), EventSeq: seq + 1,
+			StartedAt: time.Date(2026, 11, 1, 10, int(seq), 0, 0, time.UTC), Body: fmt.Sprint("version ", seq), BodyFrom: "event"})
+	}
+	tx, _ := textversionstest.BeginTransaction(t, database)
+	_, written := versionRowsReadAndWritten(t, tx, func() {
+		if err := insertVersions(t.Context(), tx, versionReadsOf(versions.HeadForm), several, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if written != 0 {
+		t.Errorf("the insert of %d versions wrote %d of its rows again, want none", len(several), written)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
-		t.Errorf("%d versions have a wrong end once the pass is over", wrong)
+		t.Errorf("%d of the inserted versions have a wrong end", wrong)
 	}
-	if after := batch(itemKey{}); after.items != 0 || !after.done {
-		t.Errorf("a pass over a table with its ends did %+v; want it done with no item read", after)
+}
+
+func TestABatchThatRunsOutOfItsTimeGoesOnWithFewerVersions(t *testing.T) {
+	t.Parallel()
+	database := storeWithoutEnds(t)
+	const mostAtOnce = 20
+	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
+		create function public.too_slow_for_many() returns trigger language plpgsql as $$
+		begin
+		  if (select count(*) from written) > %d then
+		    raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		  end if;
+		  return null;
+		end $$;
+		create trigger too_slow_for_many after update on public.search_text_versions
+		  referencing new table as written for each statement execute function public.too_slow_for_many()`, mostAtOnce)); err != nil {
+		t.Fatal(err)
+	}
+	fill := startFill(t, database, nil, true)
+	fill.AwaitLine(t, halvedEndsMessage)
+	fill.AwaitLine(t, wroteEndsMessage)
+	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
+		t.Errorf("%d versions have a wrong end once the fill has logged that it wrote them", wrong)
 	}
 }
 
@@ -144,61 +392,86 @@ func TestTheFillsLoopWritesTheEndsOnce(t *testing.T) {
 	requireBothFormsAlike(t, database, false)
 }
 
-func TestTwoWritersOfOneItemLeaveOneVersionOpen(t *testing.T) {
+func TestTwoWritersOfOneItemLeaveEachVersionItsEnd(t *testing.T) {
 	t.Parallel()
 	database := storeWithoutEnds(t)
 	fill := testFiller(database, nil, io.Discard)
-	if result, err := fill.endsBatch(t.Context(), itemKey{}); err != nil || !result.done {
-		t.Fatalf("write the ends of the stored versions: %+v, %v", result, err)
-	}
-	open := func(id string) (count int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions where id = $1 and ended_at = 'infinity'`, id).
-			Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	write := func(tx pgx.Tx, id string, seq int, locks bool) error {
-		if locks {
-			if _, err := fill.lockCursor(t.Context(), tx); err != nil {
-				return err
+	insert := func(id string, seq, minute int, locks bool) func(tx pgx.Tx) error {
+		return func(tx pgx.Tx) error {
+			if locks {
+				if _, err := fill.lockCursor(t.Context(), tx); err != nil {
+					return err
+				}
 			}
+			return insertVersion(t.Context(), tx, "comment", id, seq, minute)
 		}
-		return insertVersion(t.Context(), tx, "comment", id, seq, seq)
 	}
+	const inserts, insertsNoLock = "two inserts", "two inserts without the cursor's lock"
+	const batch, batchNoLock = "an insert and a batch of the pass", "an insert and the batch's statement without the cursor's lock"
 	for _, row := range []struct {
-		id    string
-		locks bool
-		want  int
-	}{{"under the cursor's lock", true, 1}, {"without the lock", false, 2}} {
-		if err := insertVersion(t.Context(), database.Pool, "comment", row.id, 1, 1); err != nil {
-			t.Fatal(err)
+		id          string
+		endsWritten bool
+		first       func(tx pgx.Tx) error
+		second      func(tx pgx.Tx) error
+		waits       bool
+		wrong       int
+	}{
+		{inserts, true, insert(inserts, 3, 2, true), insert(inserts, 4, 4, true), true, 0},
+		{insertsNoLock, true, insert(insertsNoLock, 3, 2, false), insert(insertsNoLock, 4, 4, false), true, 2},
+		{batch, false, insert(batch, 3, 2, true), func(pgx.Tx) error {
+			result, err := fill.endsBatch(t.Context(), pastEveryVersion, 1)
+			if err == nil && result.rows == 0 {
+				err = fmt.Errorf("the batch did %+v; want it to write the ends of the stored versions", result)
+			}
+			return err
+		}, true, 0},
+		{batchNoLock, false, insert(batchNoLock, 3, 2, true), func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), writeEndsQuery, "comment", batchNoLock, 9, 2, endsBytes)
+			return err
+		}, false, 1},
+	} {
+		var stored storedVersions
+		stored.add("comment", row.id, 1, 1)
+		stored.add("comment", row.id, 2, 3)
+		stored.store(t, database)
+		if row.endsWritten {
+			if _, err := database.Pool.Exec(t.Context(), `update search_text_versions set ended_at = '2026-11-01 10:03:00+00' where id = $1 and event_seq = 1`, row.id); err != nil {
+				t.Fatal(err)
+			}
+			if wrong := wrongEndsOf(t, database, row.id); wrong != 0 {
+				t.Fatalf("%s start with %d wrong ends", row.id, wrong)
+			}
 		}
 		one, _ := textversionstest.BeginTransaction(t, database)
 		two, _ := textversionstest.BeginTransaction(t, database)
-		if err := write(one, row.id, 2, row.locks); err != nil {
+		if err := row.first(one); err != nil {
 			t.Fatal(err)
 		}
 		second := make(chan error, 1)
-		go func() { second <- write(two, row.id, 3, row.locks) }()
-		testwait.Eventually(t, "the second writer to wait for the first", func() bool {
-			var waits bool
-			err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock')`).Scan(&waits)
-			return err == nil && waits
-		})
+		go func() { second <- row.second(two) }()
+		if row.waits {
+			testwait.Eventually(t, "the second writer to wait for the first", func() bool {
+				var waits bool
+				err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity
+					where datname = current_database() and wait_event_type = 'Lock')`).Scan(&waits)
+				return err == nil && waits
+			})
+		} else if err := <-second; err != nil {
+			t.Fatal(err)
+		}
 		if err := one.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := <-second; err != nil {
-			t.Fatal(err)
+		if row.waits {
+			if err := <-second; err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := two.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if got := open(row.id); got != row.want {
-			t.Errorf("two writers %s leave %d versions open, want %d", row.id, got, row.want)
+		if got := wrongEndsOf(t, database, row.id); got != row.wrong {
+			t.Errorf("%s leave %d versions with a wrong end, want %d", row.id, got, row.wrong)
 		}
 	}
 }

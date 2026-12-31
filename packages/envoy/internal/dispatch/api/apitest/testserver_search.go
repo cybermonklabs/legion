@@ -9,7 +9,7 @@ import (
 )
 
 // OnOneConnection is the wait for a second connection of a search at a past time that takes none. A
-// test server has it unless ReadsBeside is set, so that no test depends on which connections are free.
+// test server has it, so that no test depends on which connections are free.
 const OnOneConnection = -time.Nanosecond
 
 type SearchTestOptions struct {
@@ -23,5 +23,4 @@ type SearchTestOptions struct {
 	WriteSearchBudget     time.Duration
 	CutStatementBound     time.Duration
 	RelatedBound          time.Duration
-	ReadsBeside           bool
 }
