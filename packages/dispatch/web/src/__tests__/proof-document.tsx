@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -93,6 +93,7 @@ export function documentSurfaceHandlers({
   return [
     artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    http.get("/api/v1/dashboard/builds", () => Response.json({ live: [], serving: "" })),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
     ...decisionsAndReadMarkHandlers(),
   ];
@@ -161,12 +162,12 @@ interface RenderedProofDocument extends FakeDocumentRuntime {
 }
 
 export function renderProofDocument({
+  anchoredThread,
   document = artifact,
   fake = fakeDocumentRuntime({ text: "The live document" }),
   highlightTerm,
   isClosed = false,
   onAskAnswered,
-  onUnavailable,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
   showDiff = false,
@@ -174,12 +175,12 @@ export function renderProofDocument({
   version,
   wrapPage = (page) => page,
 }: {
+  anchoredThread?: ComponentProps<typeof ProofDocument>["anchoredThread"];
   document?: Artifact;
   fake?: FakeDocumentRuntime;
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
-  onUnavailable?(reason: string): void;
   owner?: MarginOwner;
   queryClient?: QueryClient;
   showDiff?: boolean;
@@ -216,13 +217,13 @@ export function renderProofDocument({
             <MarginProbe />
             {wrapPage(
               <ProofDocument
+                anchoredThread={anchoredThread}
                 artifact={next.document ?? document}
                 highlight={undefined}
                 highlightTerm={next.highlightTerm ?? highlightTerm}
                 isClosed={next.isClosed ?? isClosed}
                 onAskAnswered={onAskAnswered}
                 onToolbarChange={onToolbarChange}
-                onUnavailable={onUnavailable}
                 owner={owner}
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}

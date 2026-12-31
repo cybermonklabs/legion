@@ -64,6 +64,7 @@ interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
   outcome: SaveOutcome;
   readmitted: number;
+  reconnected: number;
   savedAsked: number;
 }
 
@@ -96,7 +97,9 @@ export function markedText(tree: DocumentJSON | undefined, type: string): string
   return (tree.content ?? []).flatMap((child) => markedText(child, type));
 }
 
-export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentRuntime {
+export function fakeDocumentRuntime(
+  seed: { editableText?: boolean; text?: string } = {}
+): FakeDocumentRuntime {
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
   const editors: FakeEditor[] = [];
@@ -120,8 +123,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       readmit() {
         connection.readmitted += 1;
       },
+      reconnect() {
+        connection.reconnected += 1;
+      },
       outcome: { unsaved: [] },
       readmitted: 0,
+      reconnected: 0,
       async saved() {
         connection.savedAsked += 1;
         return connection.outcome;
@@ -167,6 +174,15 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       selectedBlock: null,
       viewProps: { nodeViews: {} },
     };
+    const takeText = () => {
+      if (seed.editableText !== true) return;
+      root.classList.add("ProseMirror");
+      root.tabIndex = 0;
+      const takes = !editor.destroyed && editor.access === "edit";
+      root.contentEditable = String(takes);
+      if (!takes) root.blur();
+    };
+    takeText();
     root.textContent = options.ydoc.getXmlFragment("prosemirror").toString();
     if (options.firstTextTiming !== undefined) {
       root.setAttribute("elementtiming", options.firstTextTiming);
@@ -185,6 +201,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       destroy() {
         editor.destroyed = true;
+        takeText();
         root.style.removeProperty("display");
       },
       focusBlock(blockId: string, options?: { reveal?: boolean }) {
@@ -258,11 +275,13 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
+        takeText();
       },
       focusComment: () => root.focus({ preventScroll: true }),
       linkAtCaret: () => null,
       openLinkAtCaret: () => false,
       view: {
+        coordsAtPos: () => root.getBoundingClientRect(),
         dispatch() {},
         dom: root,
         get editable() {

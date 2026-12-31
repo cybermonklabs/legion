@@ -129,6 +129,9 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
+			if !dryRun {
+				continue
+			}
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
 				"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
 				"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
@@ -211,7 +214,7 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 		return DecisionPass{}, err
 	}
 	defer conn.release(s.logger)
-	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
+	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
 		return DecisionPass{}, fmt.Errorf("take the decision step's lock: %w", err)
 	}
 	owed, err := graphcensus.ObjectsOwed(ctx, s.database)

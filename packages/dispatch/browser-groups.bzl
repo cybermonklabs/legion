@@ -6,6 +6,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",
+            "e2e/file-views-media.e2e.ts",
             "e2e/reference-picker.e2e.ts",
             "e2e/stock-browser-audio.e2e.ts",
         ],
@@ -705,9 +706,11 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 8,
+        "seconds": 70,
         "specs": [
             "e2e/push-replay.e2e.ts",
+            "e2e/typing-hold.e2e.ts",
+            "e2e/writing-box-height.e2e.ts",
         ],
     },
     {
@@ -1044,6 +1047,17 @@ BROWSER_SPLIT_SPECS = {
             2188,
             2189,
             2190,
+        ],
+    },
+    "e2e/rebuild-once.e2e.ts": {
+        "seconds": 150,
+        "size": "small",
+        "shards": [
+            2209,
+            2210,
+            2211,
+            2212,
+            2213,
         ],
     },
     "e2e/scroll-box-names.e2e.ts": {

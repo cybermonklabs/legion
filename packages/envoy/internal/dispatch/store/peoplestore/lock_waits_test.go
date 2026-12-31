@@ -13,11 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each write of a person's people row waits for the row past the role's default statement_timeout
+// Each write of a person's people row but RecordRequest's, whose caller ends the wait at 10 s
+// (identityReadTimeout), waits for the row past the role's default statement_timeout
 // (lockPersonRow, store.ExecLockWait): an owner write holds the person it names for share
 // (access.OwnerAllowed) through its whole transaction, and a sign-in, a confirmation, an end of a
-// sign-in, a boot's retirement of a refresh token stored in plain text, or a request's record of a
-// last request an hour old or more waits behind it. The role's default is
+// sign-in, a boot's retirement of a refresh token stored in plain text, or Record's write for a
+// person whose last request is an hour old or more waits behind it. The role's default is
 // storetest.LockWaitRoleDefault, on a store of one connection opened after it, and each row calls
 // its writer once with no lock held before the timed call, so no statement is prepared cold under
 // that default (storetest.RequireLockWaitsPastTheRolesDefault says why). A holder on a pool of its
@@ -117,9 +118,6 @@ func TestThePeopleRowWritersWaitPastTheRolesDefault(t *testing.T) {
 		}, stored: holdsNone},
 		{name: "a request's record of its person (Record)", ready: stale, write: func(ctx context.Context, email, _ string) error {
 			return people.Record(ctx, email)
-		}, stored: requestRecorded},
-		{name: "a request's record of its signed-in person (RecordRequest)", ready: stale, write: func(ctx context.Context, email, _ string) error {
-			return people.RecordRequest(ctx, email)
 		}, stored: requestRecorded},
 	} {
 		t.Run(row.name, func(t *testing.T) {

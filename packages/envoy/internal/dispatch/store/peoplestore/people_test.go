@@ -138,7 +138,7 @@ func TestTwoFirstRequestsOfOnePersonStoreOneRow(t *testing.T) {
 // RecordRequest never adds.
 // The pool's own statements are no part of that cost, and how long the machine takes decides whether
 // it sends one: a ping of a connection idle for over a second, and a new connection's setup.
-// Control: Record and RecordRequest that begin with writeRow send its transaction each time.
+// Control: Record that begins with writeRow sends its transaction each time.
 func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

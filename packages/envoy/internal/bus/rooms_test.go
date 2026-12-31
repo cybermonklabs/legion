@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -393,7 +395,7 @@ func TestRoomSeal(t *testing.T) {
 		{"future", one, subject, one.seal(subject, data, now.Add(time.Minute+time.Millisecond)), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, ok := row.seal.open(row.subject, row.wire, now)
+			got, _, ok := row.seal.open(row.subject, row.wire, now)
 			require.Equal(t, row.ok, ok)
 			if row.ok {
 				require.Equal(t, data, got)
@@ -403,7 +405,7 @@ func TestRoomSeal(t *testing.T) {
 	t.Run("keys-copied", func(t *testing.T) {
 		clear(key)
 		clear(otherKey)
-		got, ok := rotated.open(subject, wire, now)
+		got, _, ok := rotated.open(subject, wire, now)
 		require.True(t, ok)
 		require.Equal(t, data, got)
 	})
@@ -488,12 +490,4 @@ func TestRoomDeliveryVerification(t *testing.T) {
 	msg := nats.Msg{Subject: request, Header: noResponders()}
 	_, ok = sub.verify(&msg, now)
 	require.False(t, ok, "normal subscriptions do not accept the status exception")
-}
-
-func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
-	return rooms.seal.seal(subject, data, time.Now())
-}
-
-func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
-	return rooms.seal.open(subject, data, time.Now())
 }
