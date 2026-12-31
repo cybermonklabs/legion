@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/architecture_source.go
++++ b/packages/envoy/internal/dispatch/api/architecture_source.go
+@@ -71,7 +71,7 @@
+ 	}
+ 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) {
+ 		source, err := architecture.ScanSource(row)
+-		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
++		_ = ctx
+ 		return source, err
+ 	})
+ }

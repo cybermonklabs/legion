@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/new_issue_settings.go
++++ b/packages/envoy/internal/dispatch/api/new_issue_settings.go
+@@ -55,7 +55,7 @@
+ 		return set, nil
+ 	}
+ 	viewer, err := s.RequestViewer(ctx)
+-	if err != nil || access.SeesEveryRow(viewer) {
++	if err != nil || access.SeesEveryRow(viewer) || set.Label != "" {
+ 		return set, err
+ 	}
+ 	var seen bool

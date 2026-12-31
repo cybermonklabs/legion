@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/project_default_assignee.go
++++ b/packages/envoy/internal/dispatch/api/project_default_assignee.go
+@@ -23,7 +23,7 @@
+ 	if _, ok := s.ActingPerson(w, r); !ok {
+ 		return
+ 	}
+-	seen, arguments := core.ProjectRowsSeen(r.Context(), "key")
++	seen, arguments := "", []any(nil)
+ 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
+ 		select key, default_assignee
+ 		from projects

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/sight.go
++++ b/packages/envoy/internal/dispatch/api/core/sight.go
+@@ -123,7 +123,7 @@
+ // private it adds nothing.
+ func ProjectRowsSeen(ctx context.Context, column string) (string, []any) {
+ 	viewer, held := ViewerFrom(ctx)
+-	if !held || access.SeesEveryRow(viewer) {
++	if !held {
+ 		return "", nil
+ 	}
+ 	return " and " + access.ProjectClause(column, "$1"), []any{access.VisibilityArgument(viewer)}

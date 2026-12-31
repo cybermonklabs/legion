@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/person_nodes.go
++++ b/packages/envoy/internal/dispatch/api/core/person_nodes.go
+@@ -101,7 +101,7 @@
+ 	body, commentSight, nodeSight, issueSight := "c.body", "", "", ""
+ 	if hides {
+ 		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
+-		commentSight = " and " + access.ItemClause("c", "$6")
++		commentSight = ""
+ 		nodeSight = " and " + access.StoreNodeClause("n.project_key", "n.parties", "$6")
+ 		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
+ 	}
