@@ -215,8 +215,8 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 		t.Fatalf("take the rows of dropped out of the index: %v", err)
 	}
 	check("with the rows of dropped out of the index", want, 39)
-	if filled, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil || filled < versionCount {
-		t.Fatalf("fill task run starts: filled %d: %v", filled, err)
+	if fill, err := (&store.TaskRunStartsFiller{}).Fill(ctx, database.Pool, time.Now, time.Time{}); err != nil || fill.Filled < versionCount {
+		t.Fatalf("fill task run starts: filled %d: %v", fill.Filled, err)
 	}
 	saved, _, err := versions.ReadTaskRunStarts(ctx, database.Pool, artifactID, versionCount)
 	if err != nil || !maps.Equal(saved, map[string]int{"steady": 1, "step.one": 1, "dropped": 8}) {

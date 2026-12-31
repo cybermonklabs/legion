@@ -660,15 +660,15 @@ func TestAStartRecordedBelowTheStreamsFirstMessageOrAtItsNextOneStaysAndOnlyOneT
 			plan := createStart(row.recorded, row.last)
 			var ends oldEnd
 			stream := bus.NotificationStreamState{FirstSeq: row.first, LastSeq: row.last, Epoch: 7, Now: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), Replicas: row.copies}
-			start, wentBack, err := ends.startAt(context.Background(), streamPlace{start: plan.start, handed: plan.handed}, stream,
+			start, wentBack, err := ends.StartAt(context.Background(), bus.StreamPlace{Start: plan.start, Handed: plan.handed}, stream,
 				func(context.Context, uint64) (time.Time, error) {
 					t.Fatal("the first read of the stream asked when a message was stored")
 					return time.Time{}, nil
 				})
 			if row.old {
-				if !errors.Is(err, errOldEnd) {
+				if !errors.Is(err, bus.ErrOldStreamEnd) {
 					t.Fatalf("a start recorded at %d on a stream of %d copies that holds %d to %d is answered %d (went back %t, %v), want %v",
-						row.recorded, row.copies, row.first, row.last, start, wentBack, err, errOldEnd)
+						row.recorded, row.copies, row.first, row.last, start, wentBack, err, bus.ErrOldStreamEnd)
 				}
 				return
 			}

@@ -518,7 +518,7 @@ func (in *Intake) pullRequestWriter() pullRequestWriter {
 
 // storeMergedDelivery reads current labels before deciding whether to store the merged pull
 // request or delete an older row. Labels can change after a merge.
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -534,10 +534,10 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 	}
 
 	var readFrom time.Time
-	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readFrom); err != nil {
+	if err := w.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readFrom); err != nil {
 		return false, fmt.Errorf("read the time before the read of merged PR %s#%d: %w", repoFull, number, err)
 	}
-	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
+	fetched, fetchErr := FetchPullRequest(ctx, w.clock, w.github, owner, repo, number)
 	if fetchErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
 	}
@@ -551,10 +551,10 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, deleteMergedDelivery(ctx, pool, settings, repoFull, number, readFrom)
+		return false, deleteMergedDelivery(ctx, w.pool, settings, repoFull, number, readFrom)
 	}
 
-	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
