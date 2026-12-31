@@ -399,19 +399,16 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 }
 
 // MarkActorDeleted closes the record of project that holds the actor UID uid, once Agent Substrate has deleted the
-// actor, for reason. The record must be intended deleted for reason already: ChangeActorOwner records the deletion
-// before the call to Agent Substrate. A record not intended deleted is refused with ErrActorNotIntendedDeleted, one
-// that holds another reason with ErrActorDeleteReason, and a reason that is neither cleanup nor rescued with
-// ErrUnknownActorDeleteReason. The closed record holds the deletion time, no transition and no timer, and the time
-// since SuspendedSince added to SuspendedSeconds; both times are read from the database's clock when the record is
-// closed. The owner's next actor can then be reserved. Closing it again for the same reason changes nothing.
-func (s *Store) MarkActorDeleted(ctx context.Context, project, uid string, reason ActorDeleteReason) (ActorOwner, error) {
-	if !reason.known() {
-		return ActorOwner{}, fmt.Errorf("mark the actor %s of %s deleted for %s: %w: %q", uid, project, reason, ErrUnknownActorDeleteReason, reason)
-	}
-	closed, err := s.closeActorOwner(ctx, reason, actorOwnerOfUID, project, uid)
+// actor, for the reason that the record holds. The record must be intended deleted already: ChangeActorOwner records
+// the deletion and its reason before the call to Agent Substrate. A record not intended deleted is refused with
+// ErrActorNotIntendedDeleted, and a UID that no record of project holds with ErrNoActorOwner. The closed record holds
+// the deletion time, no transition and no timer, and the time since SuspendedSince added to SuspendedSeconds; both
+// times are read from the database's clock when the record is closed. The owner's next actor can then be reserved.
+// Closing it again changes nothing.
+func (s *Store) MarkActorDeleted(ctx context.Context, project, uid string) (ActorOwner, error) {
+	closed, err := s.closeActorOwner(ctx, false, actorOwnerOfUID, project, uid)
 	if err != nil {
-		return ActorOwner{}, fmt.Errorf("mark the actor %s of %s deleted for %s: %w", uid, project, reason, err)
+		return ActorOwner{}, fmt.Errorf("mark the actor %s of %s deleted: %w", uid, project, err)
 	}
 	return closed, nil
 }
@@ -419,17 +416,19 @@ func (s *Store) MarkActorDeleted(ctx context.Context, project, uid string, reaso
 // CloseUnboundActorOwner closes the record of the actor atespace/name of project that never got a UID, because
 // CreateActor never created the actor, for the reason unbound, as MarkActorDeleted closes a record. A record that
 // holds a UID is refused with ErrActorUIDBound: its actor may exist, so it is closed by MarkActorDeleted once Agent
-// Substrate has deleted the actor. Closing it again changes nothing.
+// Substrate has deleted the actor. An actor that no record of project names is refused with ErrNoActorOwner. Closing it
+// again changes nothing.
 func (s *Store) CloseUnboundActorOwner(ctx context.Context, project, atespace, name string) (ActorOwner, error) {
-	closed, err := s.closeActorOwner(ctx, ActorDeleteUnbound, namedActorOwner, project, atespace, name)
+	closed, err := s.closeActorOwner(ctx, true, namedActorOwner, project, atespace, name)
 	if err != nil {
 		return ActorOwner{}, fmt.Errorf("close the record of the actor %s/%s of %s that has no UID: %w", atespace, name, project, err)
 	}
 	return closed, nil
 }
 
-func (s *Store) closeActorOwner(ctx context.Context, reason ActorDeleteReason, where string, args ...any) (ActorOwner, error) {
-	unbound := reason == ActorDeleteUnbound
+// closeActorOwner closes the record that where picks: for the reason unbound where unbound, else for the reason that
+// the record holds.
+func (s *Store) closeActorOwner(ctx context.Context, unbound bool, where string, args ...any) (ActorOwner, error) {
 	var closed ActorOwner
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		owner, ok, err := readActorOwner(ctx, tx, where+` for update`, args...)
@@ -442,11 +441,13 @@ func (s *Store) closeActorOwner(ctx context.Context, reason ActorDeleteReason, w
 			return fmt.Errorf("%w: %s", ErrActorUIDBound, owner.UID)
 		case !unbound && owner.IntendedState != ActorDeleted:
 			return fmt.Errorf("%w: it is %s", ErrActorNotIntendedDeleted, owner.IntendedState)
-		case owner.DeleteReason != "" && owner.DeleteReason != reason:
-			return fmt.Errorf("%w: %s", ErrActorDeleteReason, owner.DeleteReason)
 		case owner.DeletedAt != nil:
 			closed = owner
 			return nil
+		}
+		reason := owner.DeleteReason
+		if unbound {
+			reason = ActorDeleteUnbound
 		}
 		// One reading of the clock, not now(), which is the time the transaction began: a close inside a longer
 		// transaction records the time of the close, and the deletion time and the suspended time agree.

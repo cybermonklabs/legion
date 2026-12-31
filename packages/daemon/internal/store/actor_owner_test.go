@@ -82,7 +82,7 @@ func intendDeleted(t *testing.T, st *Store, uid string, reason ActorDeleteReason
 func deletedActor(t *testing.T, st *Store, uid string, reason ActorDeleteReason) ActorOwner {
 	t.Helper()
 	intendDeleted(t, st, uid, reason)
-	marked, err := st.MarkActorDeleted(t.Context(), testProject, uid, reason)
+	marked, err := st.MarkActorDeleted(t.Context(), testProject, uid)
 	if err != nil {
 		t.Fatalf("mark the actor %s deleted for %s: %v", uid, reason, err)
 	}
@@ -497,7 +497,7 @@ func TestActorOwnerByUIDAndLiveActorOwnerReadTheRecord(t *testing.T) {
 	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-1"); err != nil || !ok || live.UID != "uid-1" || live.IntendedState != ActorDeleted {
 		t.Fatalf("the live actor of TEST-1 while its deletion is not confirmed = %q %s, found %v, %v; want uid-1, intended deleted", live.UID, live.IntendedState, ok, err)
 	}
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); err != nil {
+	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1"); err != nil {
 		t.Fatalf("mark the actor deleted: %v", err)
 	}
 	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-1"); err != nil || ok {
@@ -530,7 +530,7 @@ func TestEveryReadAndWriteOfAnActorKeepsToItsProject(t *testing.T) {
 			})
 			return err
 		}},
-		{"a deletion", func() error { _, err := st.MarkActorDeleted(ctx, other, "uid-1", ActorDeleteCleanup); return err }},
+		{"a deletion", func() error { _, err := st.MarkActorDeleted(ctx, other, "uid-1"); return err }},
 		{"a UID", func() error {
 			_, err := st.BindActorUID(ctx, other, unbound.Atespace, unbound.Name, "uid-2")
 			return err
@@ -580,7 +580,7 @@ func TestActorOwnersReadsEveryActorOfTheProjectThatMayStillExist(t *testing.T) {
 	if owners[1].IntendedState != ActorDeleted || owners[1].DeletedAt != nil {
 		t.Fatalf("the actor whose deletion is not confirmed reads %s, deleted at %v; want intended deleted and no deletion time", owners[1].IntendedState, owners[1].DeletedAt)
 	}
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); err != nil {
+	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1"); err != nil {
 		t.Fatalf("confirm the deletion of TEST-1's first actor: %v", err)
 	}
 	boundActor(t, st, replacement, "uid-1b")
@@ -713,13 +713,8 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 	if err != nil {
 		t.Fatalf("suspend the actor: %v", err)
 	}
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); !errors.Is(err, ErrActorNotIntendedDeleted) {
+	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1"); !errors.Is(err, ErrActorNotIntendedDeleted) {
 		t.Fatalf("a deletion of the suspended actor that no change intended = %v, want ErrActorNotIntendedDeleted", err)
-	}
-	for _, reason := range []ActorDeleteReason{"lost", "", ActorDeleteUnbound} {
-		if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", reason); !errors.Is(err, ErrUnknownActorDeleteReason) {
-			t.Fatalf("a deletion for the reason %q = %v, want ErrUnknownActorDeleteReason", reason, err)
-		}
 	}
 	deleting, err := st.ChangeActorOwner(ctx, testProject, "uid-1", suspended.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
 		state.IntendedState, state.DeleteReason, state.TransitionID, state.TransitionPhase = ActorDeleted, ActorDeleteCleanup, "delete-1", "delete"
@@ -735,7 +730,7 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 	if _, inserted, err := st.ReserveActorOwner(ctx, issueActor("TEST-1", "test-1-bbbbbbbb")); !errors.Is(err, ErrActorOwnerDeleting) || inserted {
 		t.Fatalf("a new actor of TEST-1 before the deletion is confirmed = inserted %v, %v; want ErrActorOwnerDeleting", inserted, err)
 	}
-	marked, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
+	marked, err := st.MarkActorDeleted(ctx, testProject, "uid-1")
 	if err != nil {
 		t.Fatalf("mark the actor deleted: %v", err)
 	}
@@ -752,12 +747,9 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 	if want := 7 + int64(math.Round(marked.DeletedAt.Sub(*deleting.SuspendedSince).Seconds())); marked.SuspendedSeconds != want {
 		t.Errorf("the deletion left %d seconds suspended, want %d: the 7 before, and the time from suspended since to the deletion", marked.SuspendedSeconds, want)
 	}
-	if again, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); err != nil || again.Revision != marked.Revision ||
-		again.DeletedAt == nil || !again.DeletedAt.Equal(*marked.DeletedAt) {
-		t.Fatalf("the same deletion again = revision %d, %v; want no change from revision %d", again.Revision, err, marked.Revision)
-	}
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteRescued); !errors.Is(err, ErrActorDeleteReason) {
-		t.Fatalf("the deletion for another reason = %v, want ErrActorDeleteReason", err)
+	if again, err := st.MarkActorDeleted(ctx, testProject, "uid-1"); err != nil || again.Revision != marked.Revision ||
+		again.DeletedAt == nil || !again.DeletedAt.Equal(*marked.DeletedAt) || again.DeleteReason != ActorDeleteCleanup {
+		t.Fatalf("the same deletion again = revision %d for %q, %v; want no change from revision %d", again.Revision, again.DeleteReason, err, marked.Revision)
 	}
 	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", marked.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
 		state.TransitionPhase = "after"
@@ -765,7 +757,7 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 	}); !errors.Is(err, ErrActorDeleted) {
 		t.Fatalf("a change of the closed record = %v, want ErrActorDeleted", err)
 	}
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-0", ActorDeleteCleanup); !errors.Is(err, ErrNoActorOwner) {
+	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-0"); !errors.Is(err, ErrNoActorOwner) {
 		t.Fatalf("the deletion of an actor with no record = %v, want ErrNoActorOwner", err)
 	}
 	next := reserveActor(t, st, issueActor("TEST-1", "test-1-bbbbbbbb"))
@@ -773,13 +765,12 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 		t.Fatalf("the live actor of TEST-1 after the new reservation = %q, found %v, %v; want %s", live.Name, ok, err, next.Name)
 	}
 
+	// A record intended deleted for rescued is closed for rescued: the close keeps the reason that the record holds.
 	boundActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"), "uid-2")
 	intendDeleted(t, st, "uid-2", ActorDeleteRescued)
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-2", ActorDeleteCleanup); !errors.Is(err, ErrActorDeleteReason) {
-		t.Fatalf("a cleanup deletion of an actor recorded for a rescued deletion = %v, want ErrActorDeleteReason", err)
-	}
-	if done, err := st.MarkActorDeleted(ctx, testProject, "uid-2", ActorDeleteRescued); err != nil || done.DeletedAt == nil || done.TransitionID != "" {
-		t.Fatalf("the confirmed rescued deletion = %+v, %v; want a deletion time and no transition", done, err)
+	if done, err := st.MarkActorDeleted(ctx, testProject, "uid-2"); err != nil || done.DeletedAt == nil || done.TransitionID != "" ||
+		done.DeleteReason != ActorDeleteRescued {
+		t.Fatalf("the confirmed rescued deletion = %+v, %v; want a deletion time, no transition, and the reason rescued", done, err)
 	}
 }
 
@@ -813,7 +804,7 @@ func TestACloseInsideALongerTransactionCountsTheTimeOfTheClose(t *testing.T) {
 			return err
 		}
 		var err error
-		marked, err = st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
+		marked, err = st.MarkActorDeleted(ctx, testProject, "uid-1")
 		return err
 	}); err != nil {
 		t.Fatalf("close the record in a transaction that slept first: %v", err)
@@ -965,7 +956,7 @@ func TestAChangeOverARevisionThatACloseEndsFindsTheRecordClosed(t *testing.T) {
 	boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
 	deleting := intendDeleted(t, st, "uid-1", ActorDeleteCleanup)
 	commit := holdWrite(t, st, "the close", func(ctx context.Context) error {
-		_, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
+		_, err := st.MarkActorDeleted(ctx, testProject, "uid-1")
 		return err
 	})
 	done := inBackground(func() (ActorOwner, error) {
@@ -1042,7 +1033,7 @@ func TestAFactThatHoldsTreesWritesActorOwnersOnlyOnceItRunsExclusive(t *testing.
 		t.Errorf("the change's function ran %d times in the fact, want 2: once before the fence refused the write, and once under the exclusive barrier", changes)
 	}
 	inFact("mark the actor of TEST-1 deleted", func(ctx context.Context, _ pgx.Tx) error {
-		_, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
+		_, err := st.MarkActorDeleted(ctx, testProject, "uid-1")
 		return err
 	})
 	next := controllerActor("controller-bbbbbbbb")

@@ -384,7 +384,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"store Store.MarkActorDeleted": func(ctx context.Context, _ pgx.Tx) error {
-			_, err := st.MarkActorDeleted(ctx, testpg.Project, "uid-1", store.ActorDeleteCleanup)
+			_, err := st.MarkActorDeleted(ctx, testpg.Project, "uid-1")
 			return err
 		},
 		"store Store.CloseUnboundActorOwner": func(ctx context.Context, _ pgx.Tx) error {
