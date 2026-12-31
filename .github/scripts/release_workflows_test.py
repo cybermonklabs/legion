@@ -215,6 +215,8 @@ def read_values(node, context):
     if node[0] in ("context", "property") or node[:2] in (("call", "fromjson"), ("call", "tojson")):
         try:
             return [evaluate(node, context, True, False)]
+        except TemplateError as error:
+            return [{"template error": str(error)}]
         except (TypeError, ValueError):
             return [None]
     children = node[2] if node[0] == "call" else node[1:]
@@ -1185,6 +1187,8 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
         if self.ledger("exposed"):
             raise AssertionError(f"{self.name}: credential exposed: {self.ledger('exposed')}")
+        if self.ledger("template-error"):
+            raise AssertionError(f"{self.name}: template error: {self.ledger('template-error')}")
         for _, package, version, manifest in self.ledger("npm"):
             actual = json.loads(manifest)
             if actual != {"name": package, "version": version}:
