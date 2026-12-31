@@ -29,6 +29,7 @@ const (
 	privateAgent = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8a01"
 	publicAgent  = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8a02"
 	unknownAgent = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8a03"
+	memberAgent  = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8a04"
 
 	plantedWord = "zebraquill"
 	openWord    = "meadowlark"
@@ -99,6 +100,9 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 		}
 		f.deliver(t, sight, agent, direct, word+" reply")
 	}
+	sent := apitest.PostAgentMessage(t, rig.Handler, privateAgent, map[string]any{"body": plantedWord + " own message", "delivery": "btw"}, apitest.SightControl)
+	own := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "send the private agent its member's message", sent, http.StatusCreated)).ID
+	f.deliver(t, sight, privateAgent, own, plantedWord+" own reply")
 	privateWriter := fmt.Sprintf(`{"kind":"session","id":%q,"project":%q}`, privateAgent, apitest.SightHidden)
 	apitest.SeedExec(t, rig.Database, "a file of the public agent that the private one made", `
 		with version as (update artifact_versions set authors = jsonb_build_array($2::jsonb) where artifact_id = $1)
@@ -185,11 +189,11 @@ var perRequestValues = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 func requireAnswersAsUnknown(t *testing.T, what string, private, unknown *httptest.ResponseRecorder) {
 	t.Helper()
 	if strings.Contains(private.Body.String(), plantedWord) {
-		t.Errorf("%s: the outsider's answer names the private agent's words: %d %s", what, private.Code, private.Body)
+		t.Errorf("%s: the answer names the private agent's words: %d %s", what, private.Code, private.Body)
 	}
 	got, want := perRequestValues.ReplaceAllString(private.Body.String(), "<value>"), perRequestValues.ReplaceAllString(unknown.Body.String(), "<value>")
 	if private.Code != unknown.Code || got != want {
-		t.Errorf("%s: the outsider got %d %s for the private agent and %d %s for one nobody knows, want one answer",
+		t.Errorf("%s: got %d %s for the private agent and %d %s for one nobody knows, want one answer",
 			what, private.Code, private.Body, unknown.Code, unknown.Body)
 	}
 }
@@ -211,7 +215,8 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 	}
 	private := append(posts(plantedWord+" issue", plantedWord+" document", plantedWord+" file"),
 		plantedWord+" issue message", plantedWord+" issue title", plantedWord+"-notes.md")
-	privateAnswers := append(slices.Clone(private), plantedWord+" message", `"total":11`)
+	privateMessages := append(messages(plantedWord), plantedWord+" own message", plantedWord+" own reply")
+	privateAnswers := append(slices.Clone(private), plantedWord+" message", plantedWord+" own message", `"total":12`)
 	publicAnswers := append(posts(openWord+" issue", openWord+" file"), openWord+" message", openWord+" issue message")
 	const (
 		privateSlug = "/artifacts/" + plantedWord + "-txt"
@@ -222,13 +227,13 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		hidden, open      []string
 		outsiderHolds     string
 	}{
-		{"/api/v1/agents/%s/messages", privateAgent, unknownAgent, messages(plantedWord), nil, ""},
-		{"/api/v2/agents/%s/messages", privateAgent, unknownAgent, append(messages(plantedWord), `"total":2`), nil, `"total":0`},
+		{"/api/v1/agents/%s/messages", privateAgent, unknownAgent, privateMessages, nil, ""},
+		{"/api/v2/agents/%s/messages", privateAgent, unknownAgent, append(slices.Clone(privateMessages), `"total":3`), nil, `"total":0`},
 		{"/api/v1/agents/%s/messages", publicAgent, "", []string{plantedWord + " issue message", plantedWord + " issue reply"}, messages(openWord), ""},
 		{"/api/v2/agents/%s/messages", publicAgent, "", []string{plantedWord + " issue message", plantedWord + " issue reply", `"total":3`}, messages(openWord), `"total":2`},
 		{"/api/v1/agents/%s/answers", privateAgent, unknownAgent, privateAnswers, nil, `"total":0`},
 		{"/api/v2/agents/%s/answers", privateAgent, unknownAgent, privateAnswers, nil, `"total":0`},
-		{"/api/v1/agents/%s/answers?after=" + f.cursor, privateAgent, unknownAgent, append(slices.Clone(private), plantedWord+" message"), nil, `"removed":[]`},
+		{"/api/v1/agents/%s/answers?after=" + f.cursor, privateAgent, unknownAgent, append(slices.Clone(private), plantedWord+" message", plantedWord+" own message"), nil, `"removed":[]`},
 		{"/api/v1/agents/%s/answers", publicAgent, "", append(slices.Clone(private), `"total":18`), publicAnswers, `"total":8`},
 		{"/api/v2/agents/%s/answers", publicAgent, "", append(slices.Clone(private), `"total":18`), publicAnswers, `"total":8`},
 		{"/api/v1/agents/%s/answers?after=" + f.cursor, publicAgent, "", private, publicAnswers, `"removed":[]`},
@@ -261,6 +266,16 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 			}
 		}
 	}
+	const writes = "dispatch.write"
+	caller := testserver.NewBrokerCaller(t)
+	readAs := func(t *testing.T, session, project, scope, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		token := apitest.LiveNamedToken(caller.Jkt)
+		token.Person, token.Session, token.Projects = apitest.SightControl, session, []string{project}
+		token.Scope = scope
+		f.Rig.Broker.Says("the-token-of-"+session, token)
+		return f.Rig.Serve(caller.Presenting(t, http.MethodGet, path, "the-token-of-"+session, nil))
+	}
 	for _, read := range reads {
 		path := fmt.Sprintf(read.path, read.of)
 		t.Run(path, func(t *testing.T) {
@@ -276,22 +291,31 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 				requireHolds(t, "the outsider", outsider, []string{read.outsiderHolds})
 			}
 			if read.unknown != "" {
-				requireAnswersAsUnknown(t, path, outsider, f.get(t, fmt.Sprintf(read.path, read.unknown), apitest.SightOutsider))
+				requireAnswersAsUnknown(t, "the outsider on "+path, outsider, f.get(t, fmt.Sprintf(read.path, read.unknown), apitest.SightOutsider))
+			}
+
+			agent := readAs(t, memberAgent, apitest.SightSeen, writes+" "+model.ScopePerson, path)
+			for _, word := range slices.Concat(read.hidden, []string{plantedWord}) {
+				if strings.Contains(agent.Body.String(), word) {
+					t.Errorf("the answer to a member's agent that works in the public project holds %q: %s", word, agent.Body)
+				}
+			}
+			if read.unknown != "" {
+				if agent.Code != outsider.Code {
+					t.Errorf("a member's agent that works in the public project got %d %s, want %d", agent.Code, agent.Body, outsider.Code)
+				}
+				requireAnswersAsUnknown(t, "a member's agent on "+path, agent, readAs(t, memberAgent, apitest.SightSeen, writes+" "+model.ScopePerson, fmt.Sprintf(read.path, read.unknown)))
 			}
 		})
 	}
 
 	t.Run("the agent reads its own", func(t *testing.T) {
-		caller := testserver.NewBrokerCaller(t)
-		token := apitest.LiveNamedToken(caller.Jkt)
-		token.Person, token.Session, token.Projects = apitest.SightControl, privateAgent, []string{apitest.SightHidden}
-		f.Rig.Broker.Says("the-private-agents-token", token)
 		for path, words := range map[string][]string{
 			"/api/v2/agents/" + privateAgent + "/answers":                                privateAnswers,
 			"/api/v2/agents/" + privateAgent + "/artifacts?slug=" + plantedWord + "-txt": {plantedWord + ".txt"},
 			"/api/v1/agents/" + privateAgent + privateSlug:                               {plantedWord + ".txt"},
 		} {
-			requireHolds(t, "the agent on "+path, f.Rig.Serve(caller.Presenting(t, http.MethodGet, path, "the-private-agents-token", nil)), words)
+			requireHolds(t, "the agent on "+path, readAs(t, privateAgent, apitest.SightHidden, writes, path), words)
 		}
 	})
 
