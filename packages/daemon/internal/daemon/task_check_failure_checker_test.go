@@ -114,6 +114,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		commit     string
 		onPull     int
 		replaced   bool
+		fixing     bool
 	}
 	merges := func(merges bool) *bool { return &merges }
 	for _, row := range []struct {
@@ -157,6 +158,9 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		{name: "a joiner that reported the head before its released source", role: "implementer", slots: []string{"z-join", "a-source"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "a-source", Role: "implementer", Merges: merges(true)}},
 			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, commit: reloadFailureHead}}},
+		{name: "the fix Dispatch started before a reported input", role: "implementer", slots: []string{"z-join", "a-source"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "a-source", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
+			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, onPull: reloadFailurePull, fixing: true}}},
 		{name: "the control: a merging tester that only needs the work", role: "implementer", slots: []string{"work"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Needs: []string{"work"}, Merges: merges(true)}}}},
@@ -189,6 +193,10 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 					}
 					slot.Attempt = attempt.ID
 					snapshot.Attempts = append(snapshot.Attempts, attempt)
+					if spec.fixing {
+						snapshot.CIFailures = append(snapshot.CIFailures, dispatch.WorkflowCIFailure{Source: "reported-" + slot.ID, Fix: attempt.ID,
+							Repository: liveRepo, Head: reloadFailureHead, Check: reloadFailureCheck})
+					}
 				}
 				snapshot.Tasks = append(snapshot.Tasks, slot)
 			}

@@ -2253,7 +2253,7 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		held[role] = append(held[role], slot)
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
-		return claim.RoleImplementer, taskHeadHolders(snapshot, definitions, implementers)
+		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, definitions, implementers)
 	}
 	delivering := func(slots []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
 		return slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
@@ -2282,17 +2282,23 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 	return claim.RoleArchitect, nil
 }
 
-// taskHeadHolders orders the implementers whose work can be the failing head by the evidence that it is: those whose
-// attempt reported the head, then those whose attempt still runs, then those with no attempt, such as a task not yet
-// started or one whose custody was released. Among those that reported the head, a producer that carries another's
-// input comes before that input. The plan's order holds otherwise.
-func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, definitions map[string]dispatch.WorkflowTask, implementers []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
-	var reported, running, unheld []dispatch.WorkflowTaskSlot
+// taskHeadHolders orders the implementers whose work can be the failing head. Dispatch's own decision comes first: the
+// tasks whose current attempt is the fix or the source of a CI failure Dispatch recorded at this head. Then the evidence
+// that the work is the head: those whose attempt reported the head, then those whose attempt still runs, then those
+// with no attempt, such as a task not yet started or one whose custody was released. Among those that reported the
+// head, a producer that carries another's input comes before that input. The plan's order holds otherwise.
+func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, definitions map[string]dispatch.WorkflowTask, implementers []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
+	var decided, reported, running, unheld []dispatch.WorkflowTaskSlot
 	for _, slot := range implementers {
 		at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
 		switch {
 		case slot.Attempt == "" || at < 0:
 			unheld = append(unheld, slot)
+		case slices.ContainsFunc(snapshot.CIFailures, func(failure dispatch.WorkflowCIFailure) bool {
+			return (failure.Fix == slot.Attempt || failure.Source == slot.Attempt) &&
+				strings.EqualFold(failure.Repository, pull.Repository) && strings.EqualFold(failure.Head, pull.Head)
+		}):
+			decided = append(decided, slot)
 		case snapshot.Attempts[at].Report == nil || snapshot.Attempts[at].Report.Commit == "":
 			running = append(running, slot)
 		default:
@@ -2306,7 +2312,7 @@ func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, definitions map[string]
 		})
 	}
 	inputs := slices.DeleteFunc(slices.Clone(reported), func(slot dispatch.WorkflowTaskSlot) bool { return !carried(slot) })
-	return slices.Concat(slices.DeleteFunc(slices.Clone(reported), carried), inputs, running, unheld)
+	return slices.Concat(decided, slices.DeleteFunc(slices.Clone(reported), carried), inputs, running, unheld)
 }
 
 // taskCheckerDelivery reports whether the work of task id reaches main only through checking tasks that attest it and
