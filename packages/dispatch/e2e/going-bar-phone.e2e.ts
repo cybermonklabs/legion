@@ -49,7 +49,7 @@ for (const [name, query] of [
   });
 }
 
-test("on a phone a tap beside a tick turns it off, and every tick carries a finger-sized target @phone-only", async ({
+test("on a phone a tap beside a tick turns it off, and every tick and every Edit carries a finger-sized target @phone-only", async ({
   page,
 }) => {
   needsStandIns();
@@ -86,6 +86,30 @@ test("on a phone a tap beside a tick turns it off, and every tick carries a fing
     reach.bottom - reach.top + 1,
     "the height a finger can hit around that tick's label"
   ).toBeGreaterThanOrEqual(44);
+
+  const edit = plan.getByRole("button", { name: "Edit the values of row 2" });
+  const editReach = await edit.evaluate((node) => {
+    const drawn = node.getBoundingClientRect();
+    const x = drawn.x + drawn.width / 2;
+    const y = drawn.y + drawn.height / 2;
+    const holds = (atX: number, atY: number) => node.contains(document.elementFromPoint(atX, atY));
+    let top = y;
+    let bottom = y;
+    let left = x;
+    let right = x;
+    while (top > y - 40 && holds(x, top - 1)) top -= 1;
+    while (bottom < y + 40 && holds(x, bottom + 1)) bottom += 1;
+    while (left > x - 40 && holds(left - 1, y)) left -= 1;
+    while (right < x + 40 && holds(right + 1, y)) right += 1;
+    const line = node.parentElement?.getBoundingClientRect().height ?? 0;
+    return { drawn: drawn.height, high: bottom - top + 1, line, wide: right - left + 1 };
+  });
+  expect(editReach.drawn, "the height the second row's Edit is drawn").toBeLessThan(44);
+  expect(editReach.line, "the height of the line that holds the second row's Edit").toBeLessThan(
+    44
+  );
+  expect(editReach.high, "the height a finger can hit around that Edit").toBeGreaterThanOrEqual(44);
+  expect(editReach.wide, "the width a finger can hit around that Edit").toBeGreaterThanOrEqual(44);
 });
 
 interface Spot {
