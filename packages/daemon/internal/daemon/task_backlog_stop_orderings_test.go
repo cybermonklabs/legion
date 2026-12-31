@@ -43,11 +43,11 @@ func TestBacklogStopNoOrderingLeavesAStoppedIssueAtWork(t *testing.T) {
 	}{
 		{name: "a session's park of the child, then the root's backlog, both delivered", steps: []func(*testing.T, *backlogStopRig){
 			func(t *testing.T, rig *backlogStopRig) { rig.receiveWithEventID(t, childPark(t, rig), childParkID) },
-			func(t *testing.T, rig *backlogStopRig) { rig.receive(t, rootBacklog(t, rig)) },
+			func(t *testing.T, rig *backlogStopRig) { rootBacklog(t, rig) },
 		}},
 		{name: "a session's park of the child taken by the give-up's read, then the root's backlog delivered", steps: []func(*testing.T, *backlogStopRig){
 			func(t *testing.T, rig *backlogStopRig) { childPark(t, rig); rig.giveUp(t, backlogStopChild) },
-			func(t *testing.T, rig *backlogStopRig) { rig.receive(t, rootBacklog(t, rig)) },
+			func(t *testing.T, rig *backlogStopRig) { rootBacklog(t, rig) },
 		}},
 		{name: "the root's backlog taken by the give-up's read, then delivered", steps: []func(*testing.T, *backlogStopRig){
 			func(t *testing.T, rig *backlogStopRig) {
