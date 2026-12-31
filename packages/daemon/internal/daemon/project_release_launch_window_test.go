@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	goruntime "runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,9 +33,10 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	const name = "released acceptance"
 	commits := make(chan releaseWindowStop, 1)
 	window := &releaseStartWindow{launched: make(chan time.Time, 1)}
+	stops := &releaseWindowStops{}
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, podLoadSettle: idleRigFastPodLoadSettle, refreshClock: clocktest.New(time.Now()),
-		reviewedPulls: []string{name},
+		reviewedPulls: []string{name}, storeTracer: stops,
 		BeforeBoot: func(r *idleWakeRig) {
 			ctx := t.Context()
 			seed := r.issue(name)
@@ -69,6 +73,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 				t.Fatalf("store the released architect: %v", err)
 			}
 			window.commitStop = func() error {
+				stops.arm(seed.key)
 				r.board.refuseWorkflowReads(seed.key, true)
 				stop, err := commitReleaseWindowBacklog(r.board, seed.key)
 				if err == nil {
@@ -115,6 +120,17 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
 	dispatchHandled(t, rig.js, rig.cfg.Project, delivered)
+	var first releaseWindowStopCommit
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "a committed transaction that marks "+issue.key+" stopped after the Backlog commit", func() bool {
+		var found bool
+		first, found = stops.first()
+		return found
+	})
+	if first.held != stop.seq || !first.delivered(stop.id) {
+		t.Fatalf("the transaction that first marked %s stopped held its stop at revision %d, marked %q processed and ran through %s: want the delivered notification's application of %s at revision %d, through (*taskIssueQueue).applyLifecycle",
+			issue.key, first.held, first.marked, strings.Join(first.route, " < "), stop.id, stop.seq)
+	}
+	t.Logf("the transaction that first marked %s stopped held it at revision %d, marked %q processed and ran through %s", issue.key, first.held, first.marked, strings.Join(first.route, " < "))
 	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the Backlog commit, once the daemon can read it, to stop the architect's actual process", func() bool {
 		stored := readIssue(t, rig.pool, issue.key)
 		if stored.Status != "backlog" || stored.LastDispatchSeq != stop.seq || stored.StoppedBy != issue.key || rig.api.claim(window.token).Locator != nil {
@@ -123,11 +139,6 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
-	for _, caughtUp := range []string{"issue worker: a stop the worker missed is taken at its own event", "workflow: took a stop from Dispatch's current facts, which no delivered event applied"} {
-		if n := rig.logged(caughtUp, map[string]string{"issue": issue.key}); n != 0 {
-			t.Fatalf("the daemon logged %q %d times for %s: the stop came from its own read of Dispatch, not from the delivered notification", caughtUp, n, issue.key)
-		}
-	}
 	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
 
 	rig.stopDaemon()
@@ -240,4 +251,195 @@ func (r *releaseWindowRuntime) recordStart(spec runtime.SpawnSpec, err error) {
 	if spec.Claim == r.window.token && err == nil && r.window.launches.Add(1) == 1 {
 		r.window.launched <- time.Now()
 	}
+}
+
+type releaseWindowStops struct {
+	mu        sync.Mutex
+	key       string
+	open      map[*pgx.Conn]*releaseWindowTx
+	committed []releaseWindowStopCommit
+}
+
+type releaseWindowTx struct {
+	savepoints []string
+	writes     []releaseWindowWrite
+}
+
+type releaseWindowWrite struct {
+	depth  int
+	stop   bool
+	route  []string
+	marked string
+	held   int64
+}
+
+type releaseWindowStopCommit struct {
+	route  []string
+	marked []string
+	held   int64
+}
+
+type releaseWindowStatement struct {
+	sql   string
+	write *releaseWindowWrite
+}
+
+type releaseWindowStatementKey struct{}
+
+func (s *releaseWindowStops) arm(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.key = key
+}
+
+func (s *releaseWindowStops) first() (releaseWindowStopCommit, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.committed) == 0 {
+		return releaseWindowStopCommit{}, false
+	}
+	return s.committed[0], true
+}
+
+func (s *releaseWindowStops) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	key := s.key
+	s.mu.Unlock()
+	statement := releaseWindowStatement{sql: data.SQL}
+	switch {
+	case key == "":
+	case strings.HasPrefix(data.SQL, "update issues set stopped_by = $2, stop_actor = $3, stop_seq = 0"):
+		if releaseWindowArg[string](data.Args, 1) == key && slices.Contains(releaseWindowArg[[]string](data.Args, 0), key) {
+			statement.write = &releaseWindowWrite{stop: true, route: releaseWindowRoute()}
+		}
+	case strings.HasPrefix(data.SQL, "update issues set stop_seq = $3 where key = $1 and stopped_by = $2"):
+		if releaseWindowArg[string](data.Args, 0) == key {
+			statement.write = &releaseWindowWrite{held: releaseWindowArg[int64](data.Args, 2)}
+		}
+	case strings.HasPrefix(data.SQL, "insert into processed_events (source, event_id) values ($1, $2)"):
+		statement.write = &releaseWindowWrite{marked: releaseWindowArg[string](data.Args, 0) + " " + releaseWindowArg[string](data.Args, 1)}
+	}
+	return context.WithValue(ctx, releaseWindowStatementKey{}, statement)
+}
+
+func (s *releaseWindowStops) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	statement, ok := ctx.Value(releaseWindowStatementKey{}).(releaseWindowStatement)
+	if !ok {
+		return
+	}
+	words := strings.Fields(strings.ToLower(statement.sql))
+	verb := ""
+	if len(words) != 0 {
+		verb = words[0]
+	}
+	toSavepoint := len(words) > 1 && words[1] == "to"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.open == nil {
+		s.open = map[*pgx.Conn]*releaseWindowTx{}
+	}
+	tx := s.open[conn]
+	switch {
+	case verb == "commit" || verb == "end":
+		delete(s.open, conn)
+		if tx != nil && data.Err == nil && data.CommandTag.String() == "COMMIT" {
+			s.commitLocked(tx)
+		}
+		return
+	case verb == "rollback" && !toSavepoint || verb == "abort" || verb == "begin" || verb == "start":
+		delete(s.open, conn)
+		return
+	case data.Err != nil || conn.PgConn().TxStatus() != 'T':
+		return
+	}
+	if tx == nil {
+		tx = &releaseWindowTx{}
+		s.open[conn] = tx
+	}
+	switch {
+	case verb == "rollback":
+		tx.rollbackTo(words[len(words)-1])
+	case verb == "savepoint" && len(words) > 1:
+		tx.savepoints = append(tx.savepoints, words[1])
+	case verb == "release":
+		tx.release(words[len(words)-1])
+	case statement.write != nil && data.CommandTag.RowsAffected() > 0:
+		write := *statement.write
+		write.depth = len(tx.savepoints)
+		tx.writes = append(tx.writes, write)
+	}
+}
+
+func (s *releaseWindowStops) commitLocked(tx *releaseWindowTx) {
+	var commit releaseWindowStopCommit
+	stopped := false
+	for _, write := range tx.writes {
+		switch {
+		case write.stop:
+			stopped, commit.route = true, write.route
+		case write.marked != "":
+			commit.marked = append(commit.marked, write.marked)
+		case write.held != 0:
+			commit.held = write.held
+		}
+	}
+	if stopped {
+		s.committed = append(s.committed, commit)
+	}
+}
+
+func (tx *releaseWindowTx) savepoint(name string) int {
+	for at := len(tx.savepoints) - 1; at >= 0; at-- {
+		if tx.savepoints[at] == name {
+			return at
+		}
+	}
+	return -1
+}
+
+func (tx *releaseWindowTx) rollbackTo(name string) {
+	at := tx.savepoint(name)
+	if at < 0 {
+		return
+	}
+	tx.savepoints = tx.savepoints[:at+1]
+	tx.writes = slices.DeleteFunc(tx.writes, func(write releaseWindowWrite) bool { return write.depth > at })
+}
+
+func (tx *releaseWindowTx) release(name string) {
+	at := tx.savepoint(name)
+	if at < 0 {
+		return
+	}
+	tx.savepoints = tx.savepoints[:at]
+	for i := range tx.writes {
+		tx.writes[i].depth = min(tx.writes[i].depth, at)
+	}
+}
+
+func (c releaseWindowStopCommit) delivered(event string) bool {
+	return slices.Contains(c.route, "(*taskIssueQueue).applyLifecycle") && slices.Contains(c.marked, "dispatch "+event)
+}
+
+func releaseWindowRoute() []string {
+	pcs := make([]uintptr, 256)
+	frames := goruntime.CallersFrames(pcs[:goruntime.Callers(1, pcs)])
+	var route []string
+	for {
+		frame, more := frames.Next()
+		if _, name, ok := strings.Cut(frame.Function, "/internal/daemon."); ok && !strings.HasSuffix(frame.File, "_test.go") {
+			route = append(route, name)
+		}
+		if !more {
+			return route
+		}
+	}
+}
+
+func releaseWindowArg[T any](args []any, at int) T {
+	var value T
+	if at < len(args) {
+		value, _ = args[at].(T)
+	}
+	return value
 }
