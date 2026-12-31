@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
+	"encoding/json/jsontext"
 	"errors"
 	"flag"
 	"fmt"
@@ -480,8 +480,11 @@ func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision st
 	}
 	approved := make(map[testPair]replacement)
 	for i, raw := range entries {
-		var fields map[string]any
-		if err := jsonv2.Unmarshal(raw, &fields); err != nil {
+		if _, err := jsontext.NewDecoder(bytes.NewReader(raw)).ReadValue(); err != nil {
+			return nil, fmt.Errorf("%s: replacement evidence row %d: %w", path, i+1, err)
+		}
+		fields, err := readObject(raw)
+		if err != nil {
 			return nil, fmt.Errorf("%s: replacement evidence row %d: %w", path, i+1, err)
 		}
 		pair, ok := testPairOf(fields)
@@ -614,30 +617,33 @@ func (r *packageRun) selectedAncestorProblem(target testID) (observedTerminal, b
 	}
 	leaf := r.tests[target.name]
 	started := leaf != nil && leaf.start != 0
+	ancestorProblem := false
 	for name := target.name; ; {
 		slash := strings.LastIndexByte(name, '/')
 		if slash < 0 {
-			return observedTerminal{}, false
+			return observedTerminal{}, ancestorProblem
 		}
 		name = name[:slash]
 		o := r.tests[name]
 		if o == nil || !r.selected[testID{target.pkg, name}] {
 			continue
 		}
+		if started && o.ambiguous {
+			ancestorProblem = true
+			continue
+		}
 		if started && (o.start >= leaf.start || o.end != 0 && o.end <= leaf.start) {
 			continue
 		}
 		if o.problem() != "" {
-			if started {
-				return observedTerminal{}, true
-			}
+			ancestorProblem = ancestorProblem || started
 			continue
 		}
 		if o.terminal == "fail" || o.terminal == "skip" {
 			return observedTerminal{name, r.file, o.end, strings.ToUpper(o.terminal)}, true
 		}
 		if started && leaf.end != 0 && o.end <= leaf.end {
-			return observedTerminal{}, true
+			ancestorProblem = true
 		}
 	}
 }
