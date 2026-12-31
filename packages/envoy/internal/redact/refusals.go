@@ -11,6 +11,7 @@ import (
 const (
 	projectKey    = `[A-Z][A-Z0-9]{1,15}`
 	sessionName   = `[a-z0-9][a-z0-9/_=,-]{0,63}`
+	fixedName     = `[A-Za-z0-9._:@/+=,-]{1,200}`
 	brokerSession = `legion-daemon:(?:` + projectKey + `|[a-z0-9_-]{1,39}/[a-z0-9_-]{1,40})|ci-results:` + repository + `/` + workflow
 	repository    = `[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,40}`
 	workflow      = `\.github/workflows/[A-Za-z0-9._-]{1,40}`
@@ -26,7 +27,7 @@ var refusalSlots = map[string]string{
 	"audience":     webAddress + `|[a-z0-9][a-z0-9-]{0,62}`,
 	"bytes":        `[0-9]{1,6}`,
 	"days":         `[0-9]{1,4}`,
-	"fixedSession": sessionName + `|` + brokerSession,
+	"fixedSession": fixedName,
 	"keys":         projectKey + `(?: ` + projectKey + `){0,16}`,
 	"list":         projectKey + `|public(?:,` + projectKey + `){0,16}`,
 	"machine":      `[a-z0-9][a-z0-9-]{0,62}`,
@@ -38,7 +39,7 @@ var refusalSlots = map[string]string{
 	"refs":         `refs/[A-Za-z0-9._/*-]{1,60}(?:, refs/[A-Za-z0-9._/*-]{1,60}){0,9}`,
 	"repository":   repository,
 	"session":      sessionName + `|` + brokerSession,
-	"sessions":     sessionName + `(?: or ` + sessionName + `){0,14}|` + brokerSession,
+	"sessions":     fixedName + `(?: or ` + fixedName + `){0,31}`,
 	"url":          webAddress,
 	"workflow":     workflow,
 }

@@ -20,6 +20,7 @@ This package has no `AGENTS.md` or `README.md`.
 - Proof: the one RFC 9449 signer, which also signs the broker's own session proof.
 
 - Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, so a deployment writes one set of values.
+  One value differs: the Go client refuses a plain-http broker address that spells localhost another way, such as `LOCALHOST` or `localhost.`, because Go sends that address to `HTTP_PROXY`; write `localhost`.
 
 It depends on `@legion/contracts`, `jose` and `openid-client`.
 
@@ -44,7 +45,7 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 ## Decisions
 
-- This package alone runs the device login flow (`dispatch login --device`), so a machine with no Go binary and no systemd, which the Go helper's machine login needs, can still make a login.
+- A machine with no Go binary and no systemd can make a device login with this package alone.
 
 - The metadata source never uses `fetch` or a global agent: those can follow proxy variables, and a proxy would be handed the machine's identity token.
 
