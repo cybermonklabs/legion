@@ -64,7 +64,7 @@ PATCH /api/v2/asks/{id} | ask input invalid | INVALID_ASK
 PATCH /api/v2/asks/{id} | ask missing | ASK_NOT_FOUND
 PATCH /api/v2/asks/{id} | assignee nobody signed in as | ASSIGNEE_NOT_ALLOWED
 PATCH /api/v2/asks/{id} | caller not the author | NOT_AUTHOR
-PATCH /api/v2/asks/{id} | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers at-call for every write that reaches that comparison
+PATCH /api/v2/asks/{id} | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers allowed for no write that reaches that comparison
 PATCH /api/v2/asks/{id} | document deleted since its read | DOCUMENT_DELETED_SINCE_READ
 PATCH /api/v2/asks/{id} | document deleted | ARTIFACT_DELETED
 PATCH /api/v2/asks/{id} | document history unloadable | DOCUMENT_UNLOADABLE
@@ -81,6 +81,7 @@ PATCH /api/v2/asks/{id} | retired document written | DOCUMENT_RETIRED
 PATCH /api/v2/asks/{id} | reword of an approval ask | ASK_KIND_FIXED
 PATCH /api/v2/asks/{id} | reword of an ask that is not open | ASK_NOT_OPEN
 PATCH /api/v2/asks/{id} | value past its bound | CAP_EXCEEDED
+PATCH /api/v2/asks/{id} | words revision moved | NODE_CHANGED | judged
 PATCH /api/v2/comments/{id} | anchor document missing | NOT_FOUND
 PATCH /api/v2/comments/{id} | caller not the author | NOT_AUTHOR
 PATCH /api/v2/comments/{id} | comment input invalid | INVALID_COMMENT
@@ -95,6 +96,7 @@ PATCH /api/v2/comments/{id} | issue, document or project busy | EDIT_QUEUE_FULL
 PATCH /api/v2/comments/{id} | post deleted | POST_DELETED
 PATCH /api/v2/comments/{id} | query key undeclared | QUERY_KEY_UNKNOWN
 PATCH /api/v2/comments/{id} | value past its bound | CAP_EXCEEDED
+PATCH /api/v2/comments/{id} | words revision moved | NODE_CHANGED | judged
 PATCH /api/v2/issues/{key} | advances invalid | ADVANCES_INPUT
 PATCH /api/v2/issues/{key} | advances revision moved | ADVANCES_REVISION
 PATCH /api/v2/issues/{key} | assignee nobody signed in as | ASSIGNEE_NOT_ALLOWED
@@ -232,7 +234,7 @@ POST /api/v2/artifacts/{id}/edits | artifact not a document | NOT_DOCUMENT
 POST /api/v2/artifacts/{id}/edits | ask block refused | INVALID_ASK_BLOCK
 POST /api/v2/artifacts/{id}/edits | check branches invalid | INVALID_CHECK_BRANCHES
 POST /api/v2/artifacts/{id}/edits | ci check rule broken | INVALID_CI_CHECK
-POST /api/v2/artifacts/{id}/edits | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers at-call for every write that reaches that comparison
+POST /api/v2/artifacts/{id}/edits | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers allowed for no write that reaches that comparison
 POST /api/v2/artifacts/{id}/edits | document deleted since its read | DOCUMENT_DELETED_SINCE_READ
 POST /api/v2/artifacts/{id}/edits | document deleted | ARTIFACT_DELETED
 POST /api/v2/artifacts/{id}/edits | document history unloadable | DOCUMENT_UNLOADABLE
@@ -313,7 +315,7 @@ POST /api/v2/issues/{key}/artifacts | answered ask block dropped or retyped | AN
 POST /api/v2/issues/{key}/artifacts | ask block refused | INVALID_ASK_BLOCK
 POST /api/v2/issues/{key}/artifacts | check branches invalid | INVALID_CHECK_BRANCHES
 POST /api/v2/issues/{key}/artifacts | ci check rule broken | INVALID_CI_CHECK
-POST /api/v2/issues/{key}/artifacts | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers at-call for every write that reaches that comparison
+POST /api/v2/issues/{key}/artifacts | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers allowed for no write that reaches that comparison
 POST /api/v2/issues/{key}/artifacts | document deleted since its read | DOCUMENT_DELETED_SINCE_READ
 POST /api/v2/issues/{key}/artifacts | document deleted | ARTIFACT_DELETED
 POST /api/v2/issues/{key}/artifacts | document history unloadable | DOCUMENT_UNLOADABLE
@@ -495,7 +497,7 @@ POST /api/v2/projects/{key}/artifacts | answered ask block dropped or retyped | 
 POST /api/v2/projects/{key}/artifacts | ask block refused | INVALID_ASK_BLOCK
 POST /api/v2/projects/{key}/artifacts | check branches invalid | INVALID_CHECK_BRANCHES
 POST /api/v2/projects/{key}/artifacts | ci check rule broken | INVALID_CI_CHECK
-POST /api/v2/projects/{key}/artifacts | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers at-call for every write that reaches that comparison
+POST /api/v2/projects/{key}/artifacts | delete count above the document's | DELETE_COUNT_NOT_READ | at-call: the document service compares the count with the live document's, and the check answers allowed for no write that reaches that comparison
 POST /api/v2/projects/{key}/artifacts | document deleted since its read | DOCUMENT_DELETED_SINCE_READ
 POST /api/v2/projects/{key}/artifacts | document deleted | ARTIFACT_DELETED
 POST /api/v2/projects/{key}/artifacts | document history unloadable | DOCUMENT_UNLOADABLE

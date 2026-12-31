@@ -162,7 +162,7 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 // STATUS_WRITE_NOT_PERMITTED, changing no issue or event, when they clear a Legion child's parent
 // on either PATCH route, or unlink the open children of a Legion root through either status-change
 // route or the state PUT; a person and the project's proven controller make each write. The moves to
-// another tree are a test of their own, since one test of both passes the 60-second case cap on a
+// another tree are a test of their own, since one test of both exceeds the 60-second case cap on a
 // busy machine.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesALegionChildOffItsParent(t *testing.T) {
 	t.Parallel()
@@ -266,7 +266,7 @@ func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
 // root are each refused 403 STATUS_WRITE_NOT_PERMITTED, changing no issue or event, on every status
 // route when they move a working Legion child to icebox or triage; a person and the project's proven
 // controller make each move. The moves of a root are a test of their own, since one test of both
-// passes the 60-second case cap on a busy machine.
+// exceeds the 60-second case cap on a busy machine.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersALegionChild(t *testing.T) {
 	t.Parallel()
 	moved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {

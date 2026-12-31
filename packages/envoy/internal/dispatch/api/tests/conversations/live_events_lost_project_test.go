@@ -233,11 +233,11 @@ func (rig *lostProjectRig) storeEvent(t *testing.T, project, kind, payload strin
 	return id
 }
 
-func logsEvent(logs *logtest.Recorder, message string, id int64, kind string) bool {
+func warnsOfEvent(logs *logtest.Recorder, message string, id int64, kind string) bool {
 	return slices.ContainsFunc(logs.Records(), func(record slog.Record) bool {
 		fields := map[string]any{}
 		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
-		return record.Message == message && fields["event_id"] == id && fields["event_type"] == kind && fields["error"] != nil
+		return record.Level == slog.LevelWarn && record.Message == message && fields["event_id"] == id && fields["event_type"] == kind && fields["error"] != nil
 	})
 }
 
@@ -446,8 +446,8 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		if got := page.through(t, last); slices.Contains(got, change) || page.ends != 0 {
 			t.Errorf("the page got the events %v and %d ends, want no event %d and no end", got, page.ends, change)
 		}
-		if !logsEvent(logs, "dispatch: decode event payload", change, model.ProjectAccessChangedEventType) {
-			t.Errorf("no line of the log names the change %d that does not decode", change)
+		if !warnsOfEvent(logs, "dispatch: decode event payload", change, model.ProjectAccessChangedEventType) {
+			t.Errorf("no warning of the log names the change %d that does not decode", change)
 		}
 	})
 	t.Run("a page opened before the relay reaches the loss", func(t *testing.T) {

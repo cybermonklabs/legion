@@ -20,7 +20,13 @@ func TestEachRefusalAJudgedRouteDeclaresIsListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const separator = " | "
+	const (
+		separator = " | "
+		noReason  = "<why the check cannot know it>"
+		// The lines of the first record have no mark. This number only falls, so that no new line joins them.
+		unmarkedLines = 586
+	)
+	unmarked := 0
 	listed := map[string]bool{}
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimSuffix(line, "\n")
@@ -30,12 +36,18 @@ func TestEachRefusalAJudgedRouteDeclaresIsListed(t *testing.T) {
 		fields := strings.SplitN(line, separator, 4)
 		if len(fields) == 4 {
 			reason, atCall := strings.CutPrefix(fields[3], "at-call: ")
-			if fields[3] != "judged" && (!atCall || strings.TrimSpace(reason) == "") {
+			reason = strings.TrimSpace(reason)
+			if fields[3] != "judged" && (!atCall || reason == "" || reason == noReason) {
 				t.Errorf("%s marks a line %q; want judged, or at-call: with the reason: %s", path, fields[3], line)
 			}
 			fields = fields[:3]
+		} else {
+			unmarked++
 		}
 		listed[strings.Join(fields, separator)] = true
+	}
+	if unmarked != unmarkedLines {
+		t.Errorf("%s holds %d lines without a mark, want %d. Give each new line a mark. Where such a line got a mark or went, lower unmarkedLines.", path, unmarked, unmarkedLines)
 	}
 	missing := maps.Clone(core.JudgedRoutesForTest)
 	if len(missing) == 0 {
@@ -57,7 +69,7 @@ A capability check answers for this route before the call, so it can now say "al
 - Make the route's judge (core.DeclareCapabilityJudge) apply the rule through the function that the call uses, and add this line:
 %[5]s | judged
 - Where the check cannot know the refusal before the call, add this line with the reason:
-%[5]s | at-call: <why the check cannot know it>`, name, refusal.Condition, refusal.Code.Name(), path, line)
+%[5]s | at-call: %[6]s`, name, refusal.Condition, refusal.Code.Name(), path, line, noReason)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(missing)) {

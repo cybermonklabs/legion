@@ -795,8 +795,8 @@ func TestAFeedGoesOnPastARecordedPlanThatDoesNotDecode(t *testing.T) {
 			if got := page.through(t, page.cursor); !slices.Equal(got, want) || page.ends != 0 {
 				t.Errorf("bob got the events %v and %d ends, want %v, without the plan %d, and no end", got, page.ends, want, plan)
 			}
-			if !logsEvent(logs, "dispatch: an events subscription leaves out a recorded plan that does not decode", plan, model.PlanRecordedEventType) {
-				t.Errorf("no line of the log names the plan %d that does not decode", plan)
+			if !warnsOfEvent(logs, "dispatch: an events subscription leaves out a recorded plan that does not decode", plan, model.PlanRecordedEventType) {
+				t.Errorf("no warning of the log names the plan %d that does not decode", plan)
 			}
 		})
 	}
