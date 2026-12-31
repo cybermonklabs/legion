@@ -64,6 +64,13 @@ func (s *Server) actThroughSession(r *http.Request, caller model.Actor, session 
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
+// recordSessionUse records the session's use before the request writes anything, because a row that names the session
+// takes its project from that record. While everything is public, a request whose session's use is not recorded within
+// 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes
+// it. What that request writes can keep the session alone as its owner, so each case is a warning with its reason (lock,
+// time or error) and the count of such cases with that reason since the server started. Once a project is private or a
+// person is a limited member, such a request is refused instead, unless a second try within the server's transaction
+// bound records the use.
 func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil

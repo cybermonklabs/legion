@@ -128,6 +128,11 @@ func (guard *keyFillGuard) count(ctx context.Context, tx pgx.Tx) (map[string]cou
 	return rows, nil
 }
 
+// begin takes the batch's turn where it has one, and reads the counts of written rows before the batch. It then locks the
+// table and the tables that take keys from it in ROW EXCLUSIVE, so no trigger can be added to them until the transaction
+// ends. A save takes the same mode, so it never waits for this lock; a migration that changes one of these tables waits
+// until the batch ends. It then reads the triggers that run before an update of the keys, since only those can change
+// another column of the same row, and takes only its own and the ones with a reason in the class list (JudgedTriggers).
 func (guard *keyFillGuard) begin(ctx context.Context, tx pgx.Tx) (err error) {
 	if guard == nil {
 		return nil
@@ -165,6 +170,12 @@ func (guard *keyFillGuard) begin(ctx context.Context, tx pgx.Tx) (err error) {
 	return nil
 }
 
+// end runs every deferred trigger and compares PostgreSQL's counts of written rows with its own: its table has as many as
+// the batch gave keys, each table that takes keys has as many as the propagations report (dispatch.keys_passed_<table>),
+// and every other table has none. PostgreSQL keeps what a session's earlier transactions wrote in these counts until the
+// session reports it, so the check compares two readings of one transaction. A NOTIFY and a step of a sequence are not
+// counted. A trigger that logs each changed column of its table therefore has to leave the keys out before the table gets
+// them, as those of delivery_runs and delivery_run_jobs do not do yet.
 func (guard *keyFillGuard) end(ctx context.Context, tx pgx.Tx) error {
 	if guard == nil {
 		return nil
@@ -223,6 +234,11 @@ func (guard *keyFillGuard) refuses(name string, rows countedRows) string {
 
 const keyFillFaultTries = 3
 
+// faulted answers the reason with which a step whose statement fails at keyFillFaultTries tries stops the fill: the step
+// and its SQLSTATE. It answers none where the error can pass: a lock, a deadlock, a limit of time, memory or disk, a server
+// that stops, or a broken connection. Such an error leaves the step for the next round, five minutes later. The reason has
+// the server's message only for an error about names in the schema (class 42), because another message can quote the
+// words of a row; the log has the whole error.
 func (fill keyFill) faulted(err error) string {
 	state := ReadSQLState(err)
 	fault := state.PgError()

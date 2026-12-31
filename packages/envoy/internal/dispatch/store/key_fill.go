@@ -43,6 +43,15 @@ var errSessionTupleMarkLeft = errors.New("a session tuple mark is left")
 
 func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
 
+// keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
+// released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
+// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would
+// begin the new step at once, with nobody watching it. A release that takes a step out of the fill deletes the step's row
+// in a migration, because every row without a done_at keeps the fill from being done.
+//
+// The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
+// and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
+// message_deliveries_error_receipts run just after the step of their table.
 func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
@@ -100,6 +109,10 @@ func (l RowSecurityList) keyFills() []keyFill {
 	return fills
 }
 
+// countAfterTheLastSource counts a table's rows without their source after the step of its last source. Where two tables
+// take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once
+// the other one's step has ended. That count is a statement of its own, because the check of a batch lets the batch write
+// one row of key_fills.
 func (l RowSecurityList) countAfterTheLastSource(fills []keyFill) {
 	place := map[string]int{}
 	for index, fill := range fills {
@@ -260,7 +273,11 @@ func (r errorReceipt) ofAttempt(delivery, event string) string {
 
 // authorsIn names the author of a delivery's error, and gives the delivery the projects of whoever wrote an error of the
 // attempt: a receipt in events keeps such a text after a later state cleared or replaced it, and takes its projects from
-// the delivery.
+// the delivery. The error text of a delivery belongs to whoever wrote it, and error_author says who that is. A text from
+// before that column gets its author from the newest receipt in events (comment.delivery, message.delivery) of the same
+// attempt that has the same text. Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
+// Nobody knows who wrote a text without such a receipt, so its delivery gets the project *, which only a reader who sees
+// every project passes. The fill counts and logs those rows.
 func (r errorReceipt) authorsIn(table string) keyFill {
 	const unnamed = `delivery.error is not null and delivery.error_author is null`
 	return keyFill{table: table, progress: table + "_error_author", writes: []string{"error_author"}, unsourced: "t.error is not null and t.error_author is null", statement: `
@@ -355,7 +372,12 @@ func RowSecurityOwedTables() []string {
 
 // KeyFillsDone says whether every key fill has its done_at, a step that only another release knows included, the fill is not paused,
 // and no class-declared stored-key repair mark remains. A watch that has ended does not count as a pause here, because
-// whoever watches the fill leaves once it is done.
+// whoever watches the fill leaves once it is done. A session tuple mark is such a mark, so the answer can go from true back
+// to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
+//
+// It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet
+// stays without keys, and key_fills.unsourced counts it. The checks of the stored keys that a later release adds are the
+// proof, once they are validated.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	left, err := keyFillsLeft(ctx, s.Pool)
 	return err == nil && len(left) == 0, err

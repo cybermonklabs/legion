@@ -17,8 +17,9 @@ const keyFillLease = "key-fill"
 const keyFillRetry = 5 * time.Minute
 
 // RunKeyFill runs store.FillKeysInBackground under one lease, and tries again until every table is
-// filled and the fill is not paused, after retry each time or, where that is zero, five minutes. At its start it names
-// every step in key_fills, without the lease, since a server of another release can hold that for days.
+// filled and the fill is not paused, after retry each time or, where that is zero, five minutes, plus up to 10% of that
+// (duty.Jittered). At its start it names every step in key_fills, without the lease, since a server of another release
+// can hold that for days.
 func RunKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
 	runKeyFillOn(ctx, clock.Real(), database, leases, retry)
 }
@@ -39,7 +40,7 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 				if errors.Is(err, store.ErrKeyFillUnwatched) {
 					slog.Warn("dispatch: the key fill is paused because its watch has ended: repair or restart the program that watches it, " +
 						"which moves key_fill_control.watched_until on, and the fill then goes on by itself " +
-						"(\"Key fill\" in packages/envoy/internal/dispatch/store/README.md)")
+						"(\"Running the key fill\" in docs/site/src/content/docs/dispatch/server/backfills.md)")
 				} else {
 					slog.Info("dispatch: the key fill is paused; it runs once key_fill_control.paused is false")
 				}
