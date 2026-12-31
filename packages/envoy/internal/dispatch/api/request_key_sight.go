@@ -124,7 +124,7 @@ var (
 // that gate judges, and of a result: it says only that the row of the path isn't there.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
 	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
-	if names == keptMarks && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {
+	if names == keptMarks && !refused && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {
 		return false
 	}
 	missing := (&apiaccess.Server{Server: s.Server}).MissingTargetAnswer(mounted)
