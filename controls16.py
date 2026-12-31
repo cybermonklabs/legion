@@ -1,0 +1,29 @@
+"""Each break of the head 804cff77 by name: exact replacements that must match as often as said, or the run stops."""
+import sys
+D='packages/envoy/internal/dispatch/'
+S,B,G=D+'api/core/search_as_of.go',D+'api/core/search_meaning_before_arms.go',D+'api/core/search.go'
+F=D+'store/migrations/20261229081258_search_texts_nearest.up.sql'
+NEAR="            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `"
+C={
+ 'one-arm-by-index':[(B,NEAR,"            from ` + map[bool]string{true: `(select x.id, x.covers, x.embedding <=> $9::vector as distance from public.embeddings x where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + ` and (` + project + `::text is null or x.project_key = ` + project + `) order by x.embedding <=> $9::vector)`, false: `public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector)`}[kind == \"message_block\"] + ` e` + filter + `")],
+ 'function-by-index':[(F,"(x.embedding <=> p_query) + 0","x.embedding <=> p_query",2)],
+ 'function-walks-as-of-old':[(F,"(x.embedding <=> p_query) + 0","x.embedding <=> p_query",2),(F,"order by x.embedding <=> p_query, x.id","order by x.embedding <=> p_query"),(F,"  set work_mem = '32MB'","  set work_mem = '32MB'\n  set enable_sort = off\n  set enable_seqscan = off\n  set hnsw.iterative_scan = 'relaxed_order'")],
+ 'post-kept-without-its-test':[(B,"on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q","on true, q"),(B,"` on v.body = m.body, q","` on true, q")],
+ 'changed-documents-status-of-today':[(S,"(select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0)","(select x.* from public.issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0)")],
+ 'ended-small-read-500':[(G,"\t\terr = s.searchReadFailed(ctx, err)\n\t\ttrace.settle(ctx, response, err)","\t\ttrace.settle(ctx, response, err)")],
+ 'zero-vector-kept':[(F,"     where compared.distance < 'NaN'","     where compared.distance is not null")],
+ 'message-readable-by-all':[(B,'+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")','+searchAuthorFilter("m.author")')],
+ 'hidden-asks-shown':[(B,'searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen)','"true or "+searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen)')],
+ 'message-deleted-kept':[(B,"and m.deleted_at is null and m.created_at <= `+cut+`","and m.created_at <= `+cut+`")],
+ 'embedded-later-kept':[(F,"x.model = p_model and x.embedded_at <= p_by","x.model = p_model")],
+ 'post-status-of-today':[(S,'searchStatusFilter(searchAsOfIssueStatusOf(post+".issue_key", cut))','searchStatusFilter("(select now_issue.status from public.issues now_issue where now_issue.key = "+post+".issue_key)")')],
+ 'issue-text-of-today':[(B," on v.body = i.present_title\n"," on true\n")],
+}
+def apply(name):
+    for step in C[name]:
+        path,was,new=step[:3]; want=(step[3:] or [1])[0]; s=open(path).read()
+        if s.count(was)!=want: sys.exit(f'PROVES NOTHING: {name}: {s.count(was)} matches in {path} for {was[:90]!r}')
+        open(path,'w').write(s.replace(was,new))
+if __name__=='__main__':
+    if sys.argv[1]=='list': print('\n'.join(C))
+    else: apply(sys.argv[1])
