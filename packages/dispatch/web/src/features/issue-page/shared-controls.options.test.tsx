@@ -1228,8 +1228,10 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     await user.click(text());
     expect(document.activeElement).toBe(box());
     expect(box().value).toBe(LONG_REPOSITORY);
-    expect(classOf(parentOf(box()))).toContain("w-full");
-    expect(classOf(parentOf(box()))).not.toContain("w-[200px]");
+    const place = parentOf(scope.getByRole("button", { name: "Clear the repository of CORE-1" }));
+    expect(place.contains(box())).toBe(true);
+    expect(classOf(place)).toContain("w-full");
+    expect(classOf(place)).not.toContain("w-[200px]");
     expect(box().getAttribute("aria-describedby")).toBe(described);
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
     expect(scope.queryByRole("button", { name: textName })).toBeNull();

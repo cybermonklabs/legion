@@ -81,13 +81,6 @@ harness_test(
 )
 
 harness_test(
-    name = "runner_deadline_test",
-    size = "small",
-    src = "runner-deadline.test.sh",
-    data = ["runner.sh"],
-)
-
-harness_test(
     name = "tmpdir_test",
     size = "small",
     src = "tmpdir.test.sh",

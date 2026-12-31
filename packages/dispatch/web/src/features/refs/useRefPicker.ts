@@ -467,7 +467,7 @@ export function useRefPicker({
     ).slice(0, REF_PICKER_SEARCH_LIMIT);
     const matching = [
       ...(searching
-        ? searchRows(search.data?.results ?? []).map((row) =>
+        ? searchRows(search.data?.items ?? []).map((row) =>
             holdingSearchRows ? { ...row, held: true } : row
           )
         : []),

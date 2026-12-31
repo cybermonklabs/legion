@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -1586,8 +1586,7 @@
+ 	c.subscriptionsMu.Lock()
+ 	if subscription.active == sub {
+ 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
+-			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
+-			subscription.refused = late != nil
++			subscription.refused = false
+ 		}
+ 	}
+ 	c.subscriptionsMu.Unlock()
