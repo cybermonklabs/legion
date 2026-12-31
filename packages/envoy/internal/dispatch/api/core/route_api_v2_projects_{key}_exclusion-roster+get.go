@@ -8,7 +8,9 @@ import (
 
 const ExclusionRosterPath = "key"
 
-func readsExclusionRoster(caller model.Actor, reader string) bool {
+// ReadsExclusionRoster reports whether caller is reader, the service that DISPATCH_EXCLUSION_ROSTER_READERS
+// names for a project, on a read-only credential of its own.
+func ReadsExclusionRoster(caller model.Actor, reader string) bool {
 	credential := caller.Credential
 	return reader != "" && caller.Owner == nil && caller.Service != nil && *caller.Service == reader &&
 		credential != nil && !credential.ServiceAccount && credential.ReadOnly &&
