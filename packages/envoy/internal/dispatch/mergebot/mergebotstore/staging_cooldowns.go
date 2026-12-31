@@ -20,8 +20,9 @@ func stagingCooldownUntil(endedAt, level string) string {
 }
 
 func verdictForMember(staging, repo, number, head string) string {
-	return `case when (select count(*) from merge_bot_merges j where j.repo=` + repo + ` and j.staging=` + staging + `.id and j.refused_kind in ('github_refused','stack_merge_failed')
- and j.layers @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `)))>1 then 'stalled' else ` + staging + `.verdict end`
+	return `case when exists (select 1 from merge_bot_merges j where j.repo=` + repo + ` and j.staging=` + staging + `.id and j.refused_kind in ('github_refused','stack_merge_failed')
+ and j.layers @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `))
+ group by jsonb_path_query_array(j.layers,'$[*].head') having count(*)>1) then 'stalled' else ` + staging + `.verdict end`
 }
 
 func memberCooldownLevel(repo, number, head, endedAt, id string) string {
@@ -60,8 +61,8 @@ func (r holdReader) StagingMemberCooldowns(ctx context.Context, repo string, mem
 }
 
 // StagingMemberCooldowns reads each member's retry deadline at its head. It holds while the latest
-// staging that held the member at that head ended stalled or thrice cancelled, or GitHub refused the
-// member's merge twice in that staging, whatever became of the others. Its level is the row
+// staging that held the member at that head ended stalled or thrice cancelled, or GitHub twice refused
+// the merge of one unit with the member in that staging, whatever became of the others. Its level is the row
 // of such endings of the member at that head, whatever else each of them held; any other ending of
 // the member, or a staging of it at another head, ends the row: 30 minutes for one, then 1 hour,
 // 2 hours and 4 hours.

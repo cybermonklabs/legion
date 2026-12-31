@@ -101,42 +101,40 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 }
 
 func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-	tx, err := t.s.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	mode, told := "", false
-	if mergeBotForkNotice(left) {
-		if told, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
-			return false, err
+	return t.commentThenRecord(ctx, left.Repo, left.Number, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
+		mode, told := "", false
+		var err error
+		if mergeBotForkNotice(left) {
+			if told, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
+				return false, "", err
+			}
 		}
-	}
-	if inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, ""); err != nil || !inserted {
-		return false, err
-	}
-	if told {
-		return t.commentAndCommit(ctx, tx, left.Repo, left.Number, "")
-	}
-	if left.Reason != mergebot.LeftFromFork {
-		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
-			return false, err
+		owed, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
+		if err != nil || !owed || told {
+			return owed, "", err
 		}
-	}
-	left.Log = ""
-	if left.Detail != "" {
-		left.Detail = "Dispatch holds them with this staging"
-	}
-	body, err := mergeBotTellBody(left, mode)
-	if err != nil {
-		return false, err
-	}
-	return t.commentAndCommit(ctx, tx, left.Repo, left.Number, body)
+		if left.Reason != mergebot.LeftFromFork {
+			if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+				return false, "", err
+			}
+		}
+		shown := left
+		shown.Log = ""
+		if shown.Detail != "" {
+			shown.Detail = "Dispatch holds them with this staging"
+		}
+		body, err := mergeBotTellBody(shown, mode)
+		return true, body, err
+	})
 }
 
-const pullRequestCommentLimit = store.IdleTransactionTimeout * 2 / 3
+const pullRequestCommentLimit = 10 * time.Second
 
-func (t *MergeBotTeller) commentAndCommit(ctx context.Context, tx pgx.Tx, repo string, number int, body string) (bool, error) {
+func (t *MergeBotTeller) commentThenRecord(ctx context.Context, repo string, number int, record func(context.Context, pgx.Tx) (bool, string, error)) (bool, error) {
+	owed, body, err := t.recordTell(ctx, record, pgx.Tx.Rollback)
+	if err != nil || !owed {
+		return false, err
+	}
 	if body != "" {
 		sending, cancel := context.WithTimeout(ctx, pullRequestCommentLimit)
 		defer cancel()
@@ -144,8 +142,23 @@ func (t *MergeBotTeller) commentAndCommit(ctx context.Context, tx pgx.Tx, repo s
 			return false, err
 		}
 	}
-	err := tx.Commit(context.WithoutCancel(ctx))
-	return err == nil, err
+	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullRequestCommentLimit)
+	defer cancel()
+	owed, _, err = t.recordTell(recording, record, pgx.Tx.Commit)
+	return owed && err == nil, err
+}
+
+func (t *MergeBotTeller) recordTell(ctx context.Context, record func(context.Context, pgx.Tx) (bool, string, error), end func(pgx.Tx, context.Context) error) (bool, string, error) {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	owed, body, err := record(ctx, tx)
+	if err != nil {
+		return false, "", err
+	}
+	return owed, body, end(tx, ctx)
 }
 
 func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, number int, body string) error {
@@ -189,15 +202,10 @@ func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) 
 }
 
 func (t *MergeBotTeller) tellMergeOnPullRequest(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
-	tx, err := t.s.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if owed, err := mergebotstore.TellMergeTx(ctx, tx, n); err != nil || !owed {
-		return false, err
-	}
-	return t.commentAndCommit(ctx, tx, n.Repo, n.Number, mergeNoticeBody(n))
+	return t.commentThenRecord(ctx, n.Repo, n.Number, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
+		owed, err := mergebotstore.TellMergeTx(ctx, tx, n)
+		return owed, mergeNoticeBody(n), err
+	})
 }
 
 func mergeNoticeBody(n mergebot.MergeNotice) string {

@@ -218,12 +218,16 @@ func recordTestedTree(t *testing.T, s *mergebotstore.Store, id int64, layers []m
 
 // A merge that did not give the change that its staging tested owes its pull request's issue one
 // comment, and the merge stands. Two processes can compare one merge: the first record stands, and
-// the second one owes nothing.
+// the second one owes nothing. The rows of newer merges hide neither the comparison nor the notice.
 func TestMergeBotTellerTellsAnUntestedTreeOnce(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeLand)
 	s, ctx := mergebotstore.New(database.Pool), t.Context()
 	id, layers := confirmedMerge(t, s, database, left)
+	if _, err := database.Pool.Exec(ctx, `insert into merge_bot_merges(repo,staging,action,layers)
+		select $1,$2,'failure_posted','[{"number":9,"head":"newer"}]' from generate_series(1,600)`, left.Repo, left.Staging); err != nil {
+		t.Fatal(err)
+	}
 	if stagings, err := s.UncomparedStagings(ctx, left.Repo); err != nil || !slices.Equal(stagings, []uuid.UUID{left.Staging}) {
 		t.Fatalf("not compared: %v (%v), want %s", stagings, err, left.Staging)
 	}
@@ -498,6 +502,25 @@ func TestMergeBotTellerMarksACommentThatGitHubTookAsTheBotStops(t *testing.T) {
 	}
 	if owed, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10); err != nil || len(owed) != 0 {
 		t.Fatalf("still owed %+v (%v)", owed, err)
+	}
+}
+
+// While GitHub takes a comment, the bot holds no transaction open: its GitHub client reads the rate limits
+// from the same pool of connections.
+func TestMergeBotTellerHoldsNoTransactionWhileGitHubTakesAComment(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+	open := -1
+	pulls := &pullRequestComments{on: func() {
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname=current_database() and state like 'idle in transaction%'`).Scan(&open); err != nil {
+			t.Error(err)
+		}
+	}}
+	if told, err := teller.OnPullRequests(pulls).Tell(t.Context(), left); !told || err != nil || len(pulls.sent) != 1 {
+		t.Fatalf("setup: Tell = %t %v, comments %q", told, err, pulls.sent)
+	}
+	if open != 0 {
+		t.Fatalf("%d transactions are open while GitHub takes the comment, want none", open)
 	}
 }
 

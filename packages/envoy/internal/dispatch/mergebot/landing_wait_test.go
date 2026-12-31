@@ -404,6 +404,67 @@ func TestALandingWaitsForEachMemberWhileGitHubAnswersNone(t *testing.T) {
 	}
 }
 
+// GitHub can answer each read of a pull request and still not give one fact of it. A member that lacks a fact
+// which GitHub gives for another member leaves at the limit. While GitHub gives that fact for no member,
+// nobody leaves.
+func TestAMemberLeavesForAFactThatGitHubGivesForAnotherAlone(t *testing.T) {
+	for _, row := range []struct {
+		name, reason string
+		hold         func(*waitingLanding, ...int)
+	}{
+		{"the review decision", "member #1 is not ready: " + string(mergebot.LeftOutFactNotRead) + ": " + mergebot.LeftOutFactReviews, func(w *waitingLanding, numbers ...int) {
+			for _, number := range numbers {
+				o := *w.pull(number).GitHubReadiness
+				o.Review = ""
+				w.pull(number).GitHubReadiness = &o
+			}
+		}},
+		{"every fact", "Dispatch holds no GitHub facts of #1", func(w *waitingLanding, numbers ...int) {
+			for _, number := range numbers {
+				w.pull(number).GitHubReadiness = nil
+			}
+		}},
+		{"the changed files", "GitHub does not answer the merge bot's read of #1", func(w *waitingLanding, numbers ...int) {
+			w.b.StagingGitHub = changeHook{landingGitHub: w.g, onChanges: func(number int) error {
+				if slices.Contains(numbers, number) {
+					return errors.New("GitHub answered 502")
+				}
+				return nil
+			}}
+		}},
+	} {
+		t.Run(row.name+" of one", func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3)
+			row.hold(w, 1)
+			w.step(t)
+			w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+			w.requireOpen(t, "before the limit")
+			w.stepAfter(t, time.Second)
+			w.requireLeft(t, 1, "no merge for 10 minutes: "+row.reason)
+		})
+		t.Run(row.name+" of all", func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3)
+			kept := slices.Clone(w.readiness.Snapshot.PullRequests)
+			row.hold(w, 1, 2, 3)
+			w.step(t)
+			for range 3 {
+				w.stepAfter(t, mergebot.LandingWaitLimit)
+			}
+			w.requireOpen(t, "while GitHub gives the fact for nobody")
+			if got := w.warnings(row.reason); got != 3 || len(w.g.merges()) != 0 {
+				t.Fatalf("over three limits the bot warned %d times of %q and called %v, want 3 warnings and no merge:\n%s", got, row.reason, w.g.merges(), w.logs.String())
+			}
+			w.readiness.Snapshot.PullRequests, w.b.StagingGitHub = kept, w.g
+			w.landSteps(t, w.g, 3)
+			if !landed(t, w.stagingRig) || len(w.g.applied) != 3 {
+				t.Fatalf("the landing did not go on once GitHub gave the fact: %v\n%s", w.g.calls, w.logs.String())
+			}
+		})
+	}
+}
+
 // GitHub must not have answered for a member for the whole limit. One failed read after a long wait for
 // something else takes nobody out.
 func TestOneUnansweredReadAfterALongWaitTakesNobodyOut(t *testing.T) {

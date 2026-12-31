@@ -31,12 +31,15 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		wait.named = nil
 		return nil, nil, wait
 	case !r.Ready && r.Check != "" && !noConflictAtGitHub(asked) && asked.GitHubReadiness.MergeCommit == "" && !asked.GitHubReadiness.HeadShows(r.Check):
-		return nil, nil, gitHubWait(member, fmt.Sprintf(
+		return nil, nil, gitHubWait(member, factStored, fmt.Sprintf(
 			"the head of #%d does not show the required check %s, and GitHub gives no test merge that could show it", member.Number, r.Check), nil)
 	case !r.Ready && r.Reason == LeftOutFactNotRead:
 		fact, others := readinessFact(r)
 		wait := memberWait(member, fmt.Sprintf("member #%d is not ready: %s", member.Number, fact), nil)
-		wait.named, wait.unanswered = others, !slices.Contains([]string{LeftOutFactDefaultBranch, LeftOutFactRank, LeftOutFactIssueResults, LeftOutFactOwnCI}, r.Fact)
+		wait.named = others
+		if !slices.Contains(factsThatDispatchJudges, r.Fact) {
+			wait.fact = factStored
+		}
 		return nil, others, wait
 	case !r.Ready:
 		fact, others := readinessFact(r)
@@ -44,6 +47,8 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	}
 	return checks, nil, nil
 }
+
+var factsThatDispatchJudges = []string{LeftOutFactDefaultBranch, LeftOutFactRank, LeftOutFactIssueResults, LeftOutFactOwnCI}
 
 func noWindowVerdict(member Member, e mergewindow.Evaluation) *landWait {
 	wait := memberWait(member, fmt.Sprintf("the merge window has no verdict of #%d at its tested head", member.Number), nil)
@@ -125,7 +130,7 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 			}
 			switch {
 			case !found || facts.GitHub == nil:
-				return gitHubWait(member, fmt.Sprintf("Dispatch holds no GitHub facts of #%d", member.Number), nil)
+				return gitHubWait(member, factStored, fmt.Sprintf("Dispatch holds no GitHub facts of #%d", member.Number), nil)
 			case !pr.Rank.Known:
 				return waits("the delivery rank of #%d is not read")
 			case pr.ClaimIssueMissing:

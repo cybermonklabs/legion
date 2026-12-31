@@ -147,15 +147,9 @@ func TestMergeBotRechecksEachMemberBeforeItsOwnMerge(t *testing.T) {
 
 			r.landSteps(t, g, 2)
 
-			if source == "group_target" {
-				if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landingFailure(t, r) == "" || g.check("head-3") == "success" {
-					t.Fatalf("merges = %v failure=%q, want #1 merged and the landing stopped on a check its proof lacks; calls=%v", got, landingFailure(t, r), g.calls)
-				}
-			} else {
-				d := departures(t, r, r.first(t).ID)[2]
-				if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3"}) || d.reason != mergebot.LeftNotReady {
-					t.Fatalf("merges = %v #2 departure=%+v, want #2 read again before its merge, gone, and #3 merged; calls=%v", got, d, g.calls)
-				}
+			d := departures(t, r, r.first(t).ID)[2]
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3"}) || d.reason != mergebot.LeftNotReady {
+				t.Fatalf("merges = %v #2 departure=%+v, want #2 read again before its merge, gone, and #3 merged; calls=%v", got, d, g.calls)
 			}
 			if g.check("head-2") == "success" {
 				t.Fatalf("#2 holds a successful merge check; calls=%v", g.calls)

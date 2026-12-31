@@ -84,10 +84,16 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 			differs = differs || layer.Tree != layer.TestedTree
 		}
 		if compared {
-			failed = errors.Join(failed, l.store.RecordTestedTrees(ctx, a.ID, layers))
+			failed = errors.Join(failed, l.recordTestedTrees(ctx, a.ID, layers))
 		}
 	}
 	return failed
+}
+
+func (l *landing) recordTestedTrees(ctx context.Context, id int64, layers []MergeLayer) error {
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
+	return l.store.RecordTestedTrees(ctx, id, layers)
 }
 
 func (l *landing) testedTree(ctx context.Context, merged MergeLayer, differs bool) (string, error) {
@@ -146,7 +152,11 @@ func (l *landing) gitMerge(ctx context.Context, members []Member, base string) (
 	req := conflicts.StageRequest{Repo: l.s.Repo, Token: access.Token, Proxy: access.Proxy, Base: base}
 	for _, m := range members {
 		below := ""
-		if lower, stacked := memberNumber(l.s.Members, m.Lower); m.Lower != 0 && stacked {
+		if m.Lower != 0 {
+			lower, found := memberNumber(l.s.Members, m.Lower)
+			if !found || lower.Head == "" {
+				return conflicts.StageAnswer{}, fmt.Errorf("the staging holds no head of #%d, the layer below #%d", m.Lower, m.Number)
+			}
 			below = lower.Head
 		}
 		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})

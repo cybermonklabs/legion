@@ -128,10 +128,13 @@ func TestAMemberThatGitHubRefusesTwiceLeavesAndTheOthersMerge(t *testing.T) {
 			w.requireOpen(t, "after one refusal")
 			w.stepAfter(t, mergebot.MergeCallWait)
 			want = append(want, call)
+			w.requireMerges(t, "at the second refusal", want...)
+			w.requireOpen(t, "before GitHub shows again that it did not merge the pull request,")
+			w.step(t)
 			if number < 3 {
 				want = append(want, fmt.Sprintf("merge #%d head-%d", number+1, number+1))
 			}
-			w.requireMerges(t, "in the step of the second refusal", want...)
+			w.requireMerges(t, "in the step after the second refusal", want...)
 			w.requireLeft(t, number, fmt.Sprintf("GitHub refused the merge of #%d: %s", number, notMergeable))
 			if w.g.check(head) != "failure" || !strings.Contains(w.g.text(head), notMergeable) {
 				t.Fatalf("%s shows %q %q, want failure in GitHub's words", head, w.g.check(head), w.g.text(head))
@@ -161,6 +164,7 @@ func TestALandingThatMergedNothingLetsItsMembersBeTestedAgain(t *testing.T) {
 			w.g.refuse[1] = notMergeable
 			w.step(t)
 			w.stepAfter(t, mergebot.MergeCallWait)
+			w.step(t)
 		}, func(_ *testing.T, w *waitingLanding) { delete(w.g.refuse, 1) }, mergebot.StagingNotReady, true},
 		{"it was not ready", func(t *testing.T, w *waitingLanding) {
 			w.pull(1).Draft = true
@@ -226,7 +230,8 @@ func TestAStackThatGitHubRefusesTwiceLeavesWithItsLayers(t *testing.T) {
 	delete(w.g.stacks, 2)
 	w.step(t)
 	w.stepAfter(t, mergebot.MergeCallWait)
-	w.requireMerges(t, "in the step of the second refusal", "merge-async #2 head-2", "merge-async #2 head-2", "merge #3 head-3")
+	w.step(t)
+	w.requireMerges(t, "in the step after the second refusal", "merge-async #2 head-2", "merge-async #2 head-2", "merge #3 head-3")
 	left := departures(t, w.stagingRig, w.staging)
 	if len(left) != 2 || left[1].reason != mergebot.LeftNotReady || !strings.HasPrefix(left[1].test, "GitHub refused the merge of #2: ") || left[2].reason != mergebot.LeftLayerBelow {
 		t.Fatalf("left %+v; want #1 in GitHub's words and the layer above it", left)
@@ -269,7 +274,8 @@ func TestAMemberThatGitHubAloneFindsInConflictLeavesAtTheSecondRefusal(t *testin
 	w.stepAfter(t, mergebot.MergeCallWait-time.Second)
 	w.requireMerges(t, "in the minute after the refusal", call)
 	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "in the step of the second refusal", call, call, "merge #2 head-2")
+	w.step(t)
+	w.requireMerges(t, "in the step after the second refusal", call, call, "merge #2 head-2")
 	w.requireLeft(t, 1, "GitHub refused the merge of #1: "+notMergeable)
 }
 
@@ -358,7 +364,10 @@ func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
 	w.stepAfter(t, mergebot.MergeCallWait/3)
 	w.requireMerges(t, "in the minute after the refusal", call)
 	w.stepAfter(t, mergebot.MergeCallWait/2)
-	w.requireMerges(t, "a minute after the refusal", call, call, "merge #2 head-2")
+	w.requireMerges(t, "a minute after the refusal", call, call)
+	mergebot.RestartForTest(w.b)
+	w.step(t)
+	w.requireMerges(t, "in the step after the second refusal", call, call, "merge #2 head-2")
 	w.requireLeft(t, 1, "GitHub refused the merge of #1: "+notMergeable)
 }
 
@@ -416,6 +425,22 @@ func TestALandingTakesARequiredCheckFromTheTestMergeThatGitHubGave(t *testing.T)
 	}
 }
 
+// GitHub can name a test merge whose checks the bot has not read yet. They are unread and not absent, so the
+// landing sends no merge call until it read them.
+func TestALandingWaitsForTheChecksOfATestMergeThatItHasNotRead(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	shown := w.pull(1).GitHubReadiness.MergeChecks
+	w.noConflictResult(1)
+	w.pull(1).GitHubReadiness.MergeCommit = "test-merge-1"
+	w.step(t)
+	w.stepAfter(t, mergebot.MergeCallWait)
+	w.requireMerges(t, "with unread checks of the test merge")
+	w.requireOpen(t, "with unread checks of the test merge")
+	w.pull(1).GitHubReadiness.MergeChecks = shown
+	w.stepAfter(t, mergebot.MergeCallWait)
+	w.requireMerges(t, "once the checks are read", "merge #1 head-1")
+}
+
 type unreadAfterRefusal struct {
 	*landingGitHub
 	kept map[int]*landingPull
@@ -451,7 +476,7 @@ func (u *unreadAfterRefusal) MergeStack(ctx context.Context, repo string, top in
 
 // GitHub can refuse a merge and then not answer the read of the pull request. The refusal counts all
 // the same: the next call goes out a minute after GitHub answers, and the second refusal takes the unit
-// out at once.
+// out once GitHub answers again.
 func TestARefusalCountsWhereGitHubDoesNotAnswerTheReadAfterIt(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -479,7 +504,10 @@ func TestARefusalCountsWhereGitHubDoesNotAnswerTheReadAfterIt(t *testing.T) {
 			w.requireMerges(t, "in the minute after the refusal", row.call)
 			w.stepAfter(t, mergebot.MergeCallWait)
 			w.step(t)
-			w.requireMerges(t, "after the second refusal, with no answer to the read after it,", append([]string{row.call, row.call}, row.others...)...)
+			w.requireOpen(t, "while GitHub does not answer the read after the second refusal")
+			unread.answer()
+			w.step(t)
+			w.requireMerges(t, "after the second refusal and the answer to the read after it,", append([]string{row.call, row.call}, row.others...)...)
 			got := map[int]string{}
 			for number, left := range departures(t, w.stagingRig, w.staging) {
 				got[number] = left.reason
@@ -505,6 +533,60 @@ func TestAMemberThatGitHubRefusesAndThenNeverAnswersForLeaves(t *testing.T) {
 	}
 	w.stepAfter(t, mergebot.LandingWaitLimit)
 	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1")
+}
+
+// GitHub can also stop to answer for a pull request after it refused its merge twice. Its head shows the
+// failure at once, and it leaves after the limit, as each other one that GitHub does not answer for.
+func TestAMemberThatGitHubRefusesTwiceAndThenNeverAnswersForLeaves(t *testing.T) {
+	const call = "merge #1 head-1"
+	w := newWaitingLanding(t, 2)
+	w.g.refuse[1] = notMergeable
+	unread := &unreadAfterRefusal{landingGitHub: w.g, kept: map[int]*landingPull{}}
+	w.b.Writes = unread
+	w.step(t)
+	unread.answer()
+	w.stepAfter(t, time.Second)
+	w.stepAfter(t, mergebot.MergeCallWait)
+	w.requireMerges(t, "at the second refusal", call, call)
+	if got := w.g.check("head-1"); got != "failure" {
+		t.Fatalf("merge-bot on the refused head is %q, want failure; calls=%v", got, w.g.calls)
+	}
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	w.requireOpen(t, "before the limit")
+	w.stepAfter(t, time.Second)
+	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1")
+}
+
+// A refused call merged nothing, but GitHub can still merge the pull request for the success that the bot
+// posted, until the bot has taken it back. The landing then counts that merge, and nobody leaves.
+func TestAMergeThatShowsDuringTheSecondRefusalCounts(t *testing.T) {
+	const call = "merge #1 head-1"
+	for at := 1; at <= 3; at++ {
+		t.Run(fmt.Sprintf("at read %d after the refusal", at), func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 2)
+			w.g.refuse[1] = notMergeable
+			w.step(t)
+			reads := 0
+			w.g.onPullRead = func(number int) {
+				if number != 1 || strings.Count(strings.Join(w.g.calls, "\n"), call) < 2 {
+					return
+				}
+				if reads++; reads == at {
+					w.g.record("auto-merge #1")
+					w.g.apply(1)
+				}
+			}
+			w.stepAfter(t, mergebot.MergeCallWait)
+			w.landSteps(t, w.g, 3)
+			w.requireMerges(t, "after the merge that GitHub made", call, call, "merge #2 head-2")
+			failure, left := landingFailureOf(t, w.stagingRig, w.staging), departures(t, w.stagingRig, w.staging)
+			if failure != "" || len(left) != 0 || !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{1, 2}) {
+				t.Fatalf("failure=%q left=%+v merged=%v; want both merged and nobody out\ncalls=%v\n%s", failure, left, w.g.applied, w.g.calls, w.logs.String())
+			}
+		})
+	}
 }
 
 // While GitHub does not say whether a call of unknown outcome merged, no other merge starts and nobody

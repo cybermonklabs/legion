@@ -342,10 +342,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
 		if err != nil {
-			if _, _, leaveErr := l.leaveRefused(ctx, merges, unit); leaveErr != nil {
-				return unitOpen, "", nil, leaveErr
-			}
-			return unitOpen, "", nil, l.readFailed(m, err)
+			return unitOpen, "", nil, l.readFailed(m, factPullRequest, err)
 		}
 		if journal.ID != 0 {
 			if err := recordLayerMerge(ctx, l.store, journal.ID, journal.Layers, &journal.Layers[i], pull); err != nil {
@@ -571,7 +568,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", l.leaveNotReady(ctx, m, pull.Head, "member head, state or base changed", []int{})
 		}
 		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
-			return false, "", gitHubWait(m, fmt.Sprintf("GitHub does not show the tested head of #%d as the base of #%d", unit[i-1].Number, m.Number), nil)
+			return false, "", gitHubWait(m, factLayerBase, fmt.Sprintf("GitHub does not show the tested head of #%d as the base of #%d", unit[i-1].Number, m.Number), nil)
 		}
 	}
 	if !first && mainAt != seen.snapshot.BaseSHA {
@@ -732,7 +729,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	commit, err := l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
 	if err != nil {
-		return l.mergeFailed(ctx, unit, id, mainAt, err)
+		return false, "", l.mergeFailed(ctx, unit, id, err)
 	}
 	if err := l.store.RecordDirectMerge(ctx, id, commit); err != nil {
 		return false, "", err
@@ -876,7 +873,7 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		var refusal *MergeRefusal
 		var notSent *MergeNotSent
 		if errors.As(err, &refusal) || errors.As(err, &notSent) {
-			return l.mergeFailed(ctx, unit, id, mainAt, err)
+			return false, "", l.mergeFailed(ctx, unit, id, err)
 		}
 	}
 	if err != nil {
@@ -906,57 +903,40 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 	return false, "", &landWait{reason: stackMergeRuns(top.Number), atGitHub: true}
 }
 
-func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
+func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, err error) error {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
+	top := unit[len(unit)-1]
 	var refusal *MergeRefusal
 	var notSent *MergeNotSent
-	var recordErr error
 	switch {
 	case errors.As(err, &refusal):
-		recordErr = l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason)
+		if err := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); err != nil {
+			return err
+		}
 	case errors.As(err, &notSent):
-		recordErr = l.store.MarkStackCall(ctx, id, false)
-	default:
-		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", mergeNotAnswered(unit[len(unit)-1], err))
-	}
-	if recordErr != nil {
-		return false, "", recordErr
-	}
-	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
-	if readErr != nil {
-		return false, "", readErr
-	}
-	state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt)
-	switch {
-	case landErr != nil:
-		return false, "", landErr
-	case state == unitLanded:
-		return true, commit, nil
-	case state == unitStopped:
-		return false, "", nil
-	}
-	top := unit[len(unit)-1]
-	if notSent != nil {
-		if revokeErr := l.revokeAfter(ctx, id, "the stack merge call did not reach GitHub", nil); revokeErr != nil {
-			return false, "", revokeErr
+		if err := l.store.MarkStackCall(ctx, id, false); err != nil {
+			return err
+		}
+		if err := l.revokeAfter(ctx, id, "the merge call did not reach GitHub", nil); err != nil {
+			return err
 		}
 		l.clock.notDone = l.b.now()
-		return false, "", mergeCallNotSent(top, notSent)
+		return mergeCallNotSent(top, notSent)
+	default:
+		return l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", mergeNotAnswered(top, err))
 	}
-	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
-		return false, "", revokeErr
+	if err := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); err != nil {
+		return err
 	}
 	l.clock.notDone = l.b.now()
-	if state == unitPartial {
-		return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", top.Number, refusal.Reason))
-	}
-	_, last, err := l.leaveRefused(ctx, merges, unit)
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
-		return false, "", err
+		return err
 	}
-	l.b.log().Warn("dispatch: merge bot: GitHub refused a merge call; the landing calls once more", "repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "reason", last.refusal())
-	return false, "", mergeRefused(top, last)
+	refusals, last := refusalsOf(merges, unit)
+	l.b.log().Warn("dispatch: merge bot: GitHub refused a merge call", "repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "refusals", refusals, "reason", last.refusal())
+	return mergeRefused(top, last)
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
@@ -1338,6 +1318,9 @@ func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, r
 			return true, nil
 		}
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
+		if err != nil && a.RefusedKind == RefusedByGitHub {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}

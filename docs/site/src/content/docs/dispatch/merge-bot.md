@@ -759,8 +759,9 @@ pull request, head and staging. A failed transaction can be retried; a committed
 a duplicate comment. A pull request without an issue gets the comment on the pull request, from
 Dispatch's GitHub App with a token of `pull_requests: write`, and a marker with a null comment ID.
 That comment leaves out the log line and the cause details, which stay in Dispatch, since the
-repository can be public. The bot takes the marker first and commits it once GitHub took the
-comment, so only a lost answer or a lost commit can repeat the comment. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
+repository can be public. The bot sends that comment with no transaction open, and commits the marker
+once GitHub took the comment. So no comment is lost, and a lost answer, or a bot that stops between the
+two, can repeat it. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
 and does not send it again. An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
@@ -773,7 +774,7 @@ not give the change that the staging tested, with both trees. The merge journal 
 
 In land mode a passed staging stays in flight while the bot merges its members into the default
 branch itself; GitHub's merge queue takes no part. Each staging step runs
-[landing.step](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/landing.go)
+[landing.step](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/landing_wait.go)
 under the merge-window lease. It waits for a window evaluation that matches the window's current
 input, then takes the staging's units in their staged order, a stack's layers bottom first. For
 each unit not merged yet it:
@@ -866,8 +867,8 @@ each unit not merged yet it:
    outcome stays unknown on retry, the pending attempt still requires the exact trailers.
    [A merge found done](#a-merge-found-done) can have no Train trailers when the journal holds
    no unresolved direct attempt or recorded direct reply for that tested head in the staging.
-   A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing
-   as `stack_not_proven` before posting success on its heads. Rollback posts failure on them.
+   A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name leaves the landing
+   as `not_ready`, with `stack_not_proven` as the reason, before the bot posts success on its heads.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
@@ -948,8 +949,8 @@ below).
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
-default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
-another base, or a member no longer ready), that member leaves with a `not_ready` departure.
+default branch as it is. A member that merged outside the landing also leaves with a `not_ready`
+departure.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
 in a later group, before which no success stands on its head.
 
@@ -990,17 +991,21 @@ A member leaves:
 - at GitHub's second refusal of its merge. A refusal is a 4xx answer that is not a rate limit, a 429
   or the airlock proxy's 407, or a stack merge that GitHub failed. After the first one the bot takes
   its `merge-bot` success back, with GitHub's words on the check, waits one minute
-  (`mergebot.MergeCallWait`), reads the member again and calls once more. The refusals stay on their
-  journal rows, so a bot that restarts still counts them. They count also where GitHub does not answer
-  the read of the pull request after them. If a refused unit's heads merged in another way, the landing
-  goes on. The member then waits at that head before the bot tests it again: 30
+  (`mergebot.MergeCallWait`), reads the member again and calls once more. After the second one it takes
+  the success back too, and the member leaves at the next step, once GitHub shows that it did not merge.
+  A pull request can merge in another way while GitHub refuses the call, for example by GitHub's
+  auto-merge. The landing then counts that merge and goes on. The refusals stay on their journal rows,
+  so a bot that restarts still counts them. They count also where GitHub does not answer the read of the
+  pull request after them. The member then waits at that head before the bot tests it again: 30
   minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
 - after 10 minutes without a merge (`mergebot.LandingWaitLimit`), where the landing waits for that
   member and the group that the bot recorded last, in the same mode and on the same base, goes
-  without it. A member that GitHub has not answered for in those 10 minutes also leaves, if GitHub
-  answers for another member. While the landing waits for such an answer, the bot reads each other
-  member once a minute, so all members that GitHub did not answer for leave in one step. This count is
-  the process's own: a restart begins it again.
+  without it. A member for which GitHub has not given a fact in those 10 minutes also leaves, if GitHub
+  gives that fact for another member. While GitHub gives it for none, nobody leaves. While the landing
+  waits for such a fact, the bot asks for it of each other member once a minute, so all members that
+  lack it leave in one step. This count is the process's own: a restart begins it again. The delivery
+  rank, the results of the issue and the own `ci` of a pull request are no such facts, since Dispatch
+  judges them: for these only the bot's next group counts.
 
 Where every member left and none merged, the bot discards the staging, which ends `not_ready`. The
 bot can then test the same group again on the same base, without the heads that it excludes or that

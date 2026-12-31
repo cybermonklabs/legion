@@ -2,7 +2,6 @@ package mergebotstore
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,16 +25,14 @@ func TellMergeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice) (bool, 
 	return tag.RowsAffected() == 1, err
 }
 
-const untoldMergesRead = 500
-
-var untoldMergesQuery = fmt.Sprintf(`select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(m->'rank'->>'issue_key',''),
+const untoldMergesQuery = `select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(m->'rank'->>'issue_key',''),
 	l->>'commit',coalesce(l->>'tree',''),coalesce(l->>'tested_tree','')
-	from (select * from merge_bot_merges where repo=$1 order by id desc limit %d) a
+	from merge_bot_merges a
 	join merge_bot_stagings s on (s.repo,s.id)=(a.repo,a.staging)
 	cross join lateral jsonb_array_elements(a.layers) l
 	cross join lateral jsonb_array_elements(s.members) m
-	where (l->>'number')::bigint=any(a.untold_layers) and m->>'number'=l->>'number' and m->>'head'=l->>'head'
-	order by a.id,4 limit $2`, untoldMergesRead)
+	where a.repo=$1 and a.untold_layers<>'{}' and (l->>'number')::bigint=any(a.untold_layers) and m->>'number'=l->>'number' and m->>'head'=l->>'head'
+	order by a.id,4 limit $2`
 
 func (s *Store) UntoldMerges(ctx context.Context, repo string, limit int) ([]mergebot.MergeNotice, error) {
 	rows, err := s.pool.Query(ctx, untoldMergesQuery, repo, limit)

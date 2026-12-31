@@ -206,7 +206,8 @@ const (
 	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
 	LeftOutLeftStaging LeftOutReason = "left_staging"
 	// LeftOutCoolingDown is a ready pull request that waits out its retry deadline at its head after
-	// a staging that held it ended stalled or thrice cancelled. It takes no place in the group, each
+	// a staging that held it ended stalled or thrice cancelled, or in which GitHub refused its merge
+	// twice. It takes no place in the group, each
 	// layer stacked on it is LeftOutWaitsForLayer, and the bot builds its group again when a wait
 	// begins or ends.
 	LeftOutCoolingDown LeftOutReason = "cooling_down"
@@ -327,6 +328,8 @@ const (
 	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
 	// end, when the window held it or its tree made it a draft again, before its queue entry, or
 	// when a half of its split was consumed without it (StagingDrop, a departure of the split).
+	// It is also a member that left its landing: GitHub refused its merge twice, or the landing
+	// waited for it past LandingWaitLimit.
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's

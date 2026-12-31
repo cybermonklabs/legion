@@ -171,6 +171,50 @@ func TestAStacksDifferenceIsToldOnceWhileAnotherLayerIsUnread(t *testing.T) {
 	}
 }
 
+type endingReads struct {
+	*landingGitHub
+	last string
+	end  func()
+}
+
+func (r *endingReads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, error) {
+	if sha == r.last {
+		r.end()
+		return mergebot.Commit{}, ctx.Err()
+	}
+	return r.landingGitHub.Commit(ctx, repo, sha)
+}
+
+// The comparisons of one step share a bounded time. Where it ends in the middle of a stack, the layers that
+// the bot compared stay recorded, so the next step goes on after them.
+func TestTheBotKeepsEachComparisonThatItMadeBeforeItsTimeEnded(t *testing.T) {
+	r := newStagingRig(t)
+	r.builder.memberCommits = true
+	r, g := finishLandingRig(t, r, 3, 1, 2)
+	w := waitingLandingOn(t, r, g)
+	reads := &endingReads{landingGitHub: g, last: "member-commit-2"}
+	w.b.StagingGitHub = reads
+	var layers []mergebot.MergeLayer
+	for range 5 {
+		ctx, cancel := context.WithCancel(t.Context())
+		reads.end = cancel
+		w.evaluate(t, w.b)
+		mergebot.StagingStepForTest(ctx, w.b, stagingRepo)
+		cancel()
+		w.now = w.now.Add(mergebot.MergeCallWait)
+		rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) > 0 && !rows[0].ConfirmedAt.IsZero() {
+			layers = rows[0].Layers
+		}
+	}
+	if len(layers) != 2 || layers[0].TestedTree == "" || layers[1].TestedTree != "" {
+		t.Fatalf("the stack's layers = %+v; want the first one compared, and the second one not\ncalls=%v\n%s", layers, g.calls, w.logs.String())
+	}
+}
+
 // One layer of a stack whose staging commit GitHub does not answer hides no difference of another.
 func TestAStacksUnreadLayerHidesNoDifferenceOfAnother(t *testing.T) {
 	r := newStagingRig(t)
@@ -203,6 +247,7 @@ func TestALandingComparesTheChangeOfAMergeAfterAMemberLeft(t *testing.T) {
 			w.landSteps(t, w.g, 2)
 			w.builder.changeTree = row.tree
 			w.stepAfter(t, mergebot.MergeCallWait)
+			w.step(t)
 			w.requireLeft(t, 2, "GitHub refused the merge of #2: ")
 			w.step(t)
 			parent := w.g.pulls[1].mergeCommit

@@ -301,7 +301,7 @@ func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *te
 				}
 			}
 			r.b.Writes = refusedStackAnswer{g}
-			r.landSteps(t, g, 2)
+			r.landSteps(t, g, 3)
 			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 			if err != nil || len(rows) != 2 {
 				t.Fatalf("journal = %+v, err=%v", rows, err)

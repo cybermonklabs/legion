@@ -90,14 +90,15 @@ func (o *GitHubReadiness) OnLastConflict() *GitHubReadiness {
 
 // AssumingNoConflict is o judged as if GitHub had answered that the pull request conflicts with
 // nothing, and o itself where GitHub did. Where GitHub gives no test merge, the checks at the head
-// alone count. Like OnLastConflict, it is never the stored observation.
+// alone count. The checks of a test merge that GitHub gave stay unread until they are read. Like
+// OnLastConflict, it is never the stored observation.
 func (o *GitHubReadiness) AssumingNoConflict() *GitHubReadiness {
 	if o == nil || o.Conflict == MergeableYes {
 		return o
 	}
 	assumed := *o
 	assumed.Conflict = MergeableYes
-	if o.MergeCommit == "" || o.MergeChecks == nil {
+	if o.MergeCommit == "" {
 		assumed.MergeChecks = &GitHubReadinessChecks{Commit: "unanswered"}
 	}
 	assumed.MergeabilityPending, assumed.LastConflict = false, nil

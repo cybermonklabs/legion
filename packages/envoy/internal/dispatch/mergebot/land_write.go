@@ -115,8 +115,8 @@ type MergeLayer struct {
 	ObservedMerged bool      `json:"observed_merged,omitempty"`
 }
 
-// MergeNotice is what the issue of a pull request is owed about its merge: the merge gave the
-// default branch Tree, where the tested change gives TestedTree.
+// MergeNotice is what a pull request's issue, or the pull request where IssueKey is empty, is owed
+// about its merge: the merge gave the default branch Tree, where the tested change gives TestedTree.
 type MergeNotice struct {
 	Merge                    int64
 	Repo                     string

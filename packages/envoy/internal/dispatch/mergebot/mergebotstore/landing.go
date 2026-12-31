@@ -265,14 +265,14 @@ func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergeb
 const uncomparedFor = 24 * time.Hour
 
 // UncomparedStagings is each staging of repo that holds a merge which the bot has not compared with the
-// change that the staging tested, among repo's newest merges. A merge that could not be compared for a
+// change that the staging tested, oldest first. A merge that could not be compared for a
 // day, such as one of a release that recorded no commit of its staging, is not compared at all.
 func (s *Store) UncomparedStagings(ctx context.Context, repo string) ([]uuid.UUID, error) {
-	rows, err := s.pool.Query(ctx, `select a.staging from (select * from merge_bot_merges where repo=$1 order by id desc limit $2) a
-		where a.staging is not null and a.confirmed_at > clock_timestamp()-$3::bigint*interval '1 microsecond'
+	rows, err := s.pool.Query(ctx, `select a.staging from merge_bot_merges a
+		where a.repo=$1 and a.staging is not null and a.confirmed_at > clock_timestamp()-$2::bigint*interval '1 microsecond'
 		and exists (select 1 from jsonb_array_elements(a.layers) l
 			where l->>'tree'<>'' and l->>'parent'<>'' and coalesce(l->>'tested_tree','')='')
-		group by a.staging order by min(a.id)`, repo, untoldMergesRead, uncomparedFor.Microseconds())
+		group by a.staging order by min(a.id)`, repo, uncomparedFor.Microseconds())
 	if err != nil {
 		return nil, err
 	}
