@@ -146,8 +146,6 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		{"not settled", record(nil, false), true, nil},
 		{"another raw key not settled", rawKeys, true, nil},
 		{"pending", record(&waiting, false), true, nil},
-		{"failed", record(&failed, true), true, nil},
-		{"neutral", record(&neutral, true), true, nil},
 		{"wrong app", record(&foreign, true), true, nil},
 		{"unknown app", record(&unknown, true), true, nil},
 	} {
@@ -163,8 +161,8 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if response := post(); response.Code != http.StatusCreated {
 		t.Fatalf("the verified absent job refused the tester: %d", response.Code)
 	}
-	if response := postNamed("ci-failed"); response.Code != http.StatusConflict {
-		t.Errorf("the tester cannot replace the failed job at H: %d %s", response.Code, response.Body.String())
+	if response := postNamed("ci-failed"); response.Code != http.StatusCreated {
+		t.Errorf("an agent's result beside the job's failed run at H is kept: %d %s", response.Code, response.Body.String())
 	}
 	resultsAtHead := apitest.ReadResults(t, handler, issue.Key)
 	if check := apitest.CheckOf(t, resultsAtHead, "fixture"); check.PassStands.Answer != model.PassStandsYes ||
@@ -273,6 +271,23 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	f.Set(withStatus(&failed, true), true, nil)
 	if _, _, got := read(); got != model.PassStandsNo {
 		t.Errorf("a same-named status hid the failed check in the listener record: %s", got)
+	}
+	// R11a: an authorized agent's result beside a recorded run of the job is kept, and the run
+	// keeps its authority over the check there until the cut.
+	for _, tc := range []struct {
+		name  string
+		state cirecord.State
+	}{
+		{"failed", record(&failed, true)},
+		{"neutral", record(&neutral, true)},
+	} {
+		f.Set(tc.state, true, nil)
+		if response := post(); response.Code != http.StatusCreated {
+			t.Errorf("%s: an agent's result beside a recorded run of the job: %d %s; want it kept", tc.name, response.Code, response.Body.String())
+		}
+		if a, b, c := read(); a != model.PassStandsNo || b != model.PassStandsNo || c != model.PassStandsNo {
+			t.Errorf("%s: results=%s settler=%s gate=%s; the job's run must decide the check, not the kept pass", tc.name, a, b, c)
+		}
 	}
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
 	f.Set(record(nil, true), true, nil)
@@ -463,8 +478,8 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				case "dry_run":
 					response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run",
 						apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil), "alice")
-					if response.Code != http.StatusConflict {
-						t.Fatalf("dry run over a live Actions failure: %d %s", response.Code, response.Body.String())
+					if response.Code != http.StatusOK {
+						t.Fatalf("a dry run beside a live Actions failure says the result is taken (R11a): %d %s", response.Code, response.Body.String())
 					}
 				}
 				if got != row.live {
@@ -485,10 +500,13 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 						t.Fatalf("the %s rerun before eviction reads %q, want %q", conclusion, got, want)
 					}
 					f.Set(first, true, nil)
-					if response := post(); response.Code != http.StatusConflict {
-						t.Fatalf("a stale result write must still refuse the fallback: %d %s", response.Code, response.Body.String())
+					stale := settlerAt()
+					if response := post(); response.Code != http.StatusCreated {
+						t.Fatalf("an agent's result beside the stale record's run of the job is kept: %d %s", response.Code, response.Body.String())
 					}
-					settlerAt()
+					if kept := settlerAt(); kept != stale {
+						t.Fatalf("the kept result changed the settled state beside the job's run: %q then %q", stale, kept)
+					}
 				}
 			}
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
