@@ -959,6 +959,7 @@ Without a load nothing measures the times of the routes, so part 2 does not pass
 `MINUTES` makes up the processors of the two databases, as `clone-1=<share> clone-2=<share>`; without it the original build takes the longer course, since nobody knows its processors.
 A `/<n>` behind a share leaves out each `<n>`th minute.
 `RECORD` is a `jq` expression for the stored record from which the program goes on, such as `{first: {started: (now | todate)}}` for a first half whose pod was lost.
+`KILL_AT` is a text of the program's own log: at the first line that holds it the program is killed, and then it starts again.
 What stands behind the script's name goes to the program.
 `loadgen seeded-copy` writes the *copy.json* and the credentials that such a load needs, since `loadgen copy` multiplies no database on the same machine.
 `loadgen one-source-lists -h` gives its inputs.

@@ -110,6 +110,21 @@ else
   [ -z "${MIX:-}" ] || common+=(-load-file "$W/load.json")
   [ -z "${MINUTES:-}" ] || common+=(-minutes-dir "$W/minutes")
   [ -z "${RECORD:-}" ] || jq -nc "$RECORD" | gzip >"$OUT/record"
-  "$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -clone-file "$W/second" -clone-id second "${common[@]}" -record "$OUT/record" "$@"
+  order=("$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -clone-file "$W/second" -clone-id second "${common[@]}" -record "$OUT/record" "$@")
+  if [ -n "${KILL_AT:-}" ]; then
+    step "a first try, killed at $KILL_AT"
+    "${order[@]}" >"$W/killed.log" &
+    tried=$!
+    until grep -qF -- "$KILL_AT" "$W/killed.log"; do
+      kill -0 "$tried" || { cat "$W/killed.log"; exit 1; }
+      sleep 1
+    done
+    # shellcheck disable=SC2046
+    kill -9 "$tried" $(pgrep -P "$tried" || true)
+    wait "$tried" || true
+    cat "$W/killed.log"
+    step "$PROGRAM again"
+  fi
+  "${order[@]}"
 fi
 step "done"
