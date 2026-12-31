@@ -436,7 +436,7 @@ export function putProjectAccessPerson(project: string, email: string, options: 
 }
 
 export async function mintAgentToken(name: string, login: string): Promise<string> {
-  const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
+  const minted = await post("/api/v2/me/agent-tokens", { body: { name } }, { login });
   return minted.token;
 }
 
@@ -1150,18 +1150,18 @@ export function createAgentMessage(
 }
 
 export function createBroadcast(
-  input: Body<"/api/v1/broadcasts", "post">,
+  input: Body<"/api/v2/broadcasts", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/broadcasts", { body: input }, options);
+  return post("/api/v2/broadcasts", { body: input }, options);
 }
 
-export function listBroadcasts(options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts", {}, options);
+export async function listBroadcasts(options: ApiOptions = {}) {
+  return (await get("/api/v2/broadcasts", {}, options)).items ?? [];
 }
 
 export function getBroadcast(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts/{id}", { params: { id } }, options);
+  return get("/api/v2/broadcasts/{id}", { params: { id } }, options);
 }
 
 export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
