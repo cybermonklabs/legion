@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest, half int) {
 	rig := testserver.NewAsOfRig(t)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
@@ -51,13 +51,19 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	for _, row := range testserver.AsOfEqualityRows {
 		rows[row.Route] = row
 	}
-	answers := 0
 	reads := testserver.DeclaredReads(declarationsOf(routes))
+	var answers []string
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != core.AsOfAnswersForTest {
+		if reads[name].AsOf == core.AsOfAnswersForTest {
+			answers = append(answers, name)
+		}
+	}
+	asked := 0
+	for index, name := range answers {
+		if index%2 != half {
 			continue
 		}
-		answers++
+		asked++
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
@@ -86,8 +92,9 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 			}
 		})
 	}
-	if answers == 0 {
-		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
+	t.Logf("half %d read %d of the %d routes whose declaration states kind asOfAnswers", half, asked, len(answers))
+	if asked == 0 {
+		t.Fatalf("half %d of the %d routes whose declaration states kind asOfAnswers is empty, so the token was sent to none", half, len(answers))
 	}
 }
 

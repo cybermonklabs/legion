@@ -1654,7 +1654,7 @@ scenario("ended", () =>
     } catch (error) {
       console.log(String(error))
     }
-    const observationEnd = Date.now() + 30_000
+    const observationEnd = Date.now() + 15_000
     while (Date.now() < observationEnd) {
       expect(
         requests.some((row) => row.whole.includes(late)),

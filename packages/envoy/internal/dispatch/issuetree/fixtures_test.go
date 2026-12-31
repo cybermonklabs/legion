@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -32,6 +33,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			db := storetest.Open(t)
+			facts.LetRowsDiffer(t, db.Pool)
 			ctx := t.Context()
 			tx, err := db.Pool.Begin(ctx)
 			if err != nil {

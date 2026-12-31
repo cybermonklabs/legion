@@ -107,6 +107,7 @@ type natsCut struct {
 	listener net.Listener
 	target   string
 	latency  time.Duration
+	ended    <-chan struct{}
 
 	mu    sync.Mutex
 	cut   bool
@@ -124,7 +125,7 @@ func startNATSCut(t *testing.T, natsURL string, latency time.Duration) (*natsCut
 	if err != nil {
 		t.Fatalf("listen for the NATS relay: %v", err)
 	}
-	relay := &natsCut{listener: listener, target: parsed.Host, latency: latency}
+	relay := &natsCut{listener: listener, target: parsed.Host, latency: latency, ended: t.Context().Done()}
 	t.Cleanup(func() {
 		_ = listener.Close()
 		relay.Cut()
@@ -171,7 +172,11 @@ func (r *natsCut) toServer(server, client net.Conn) {
 				<-gate
 			}
 			if r.latency > 0 {
-				testwait.Pause(r.latency)
+				select {
+				case <-time.After(r.latency):
+				case <-r.ended:
+					return
+				}
 			}
 			if _, err := server.Write(buffer[:n]); err != nil {
 				return
@@ -1396,6 +1401,14 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *envoybustest.Client, 
 	}
 }
 
+func awaitFirstCheckAndRenewal(t *testing.T, holdClock *clocktest.Fake, start time.Time) {
+	t.Helper()
+	due := start.Add(intakeHoldRenew)
+	holdClock.AwaitArmedWhere(t, "the run loop's first check of the durable and the hold's first renewal alone to be due at "+due.Format(time.RFC3339Nano)+", the take's and the look-up's waits for that moment having ended", func(armed []time.Time) bool {
+		return len(slices.DeleteFunc(slices.Clone(armed), func(at time.Time) bool { return !at.Equal(due) })) == 2
+	})
+}
+
 func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time, failed *atomic.Int32, gaveUp func() bool) int32 {
 	t.Helper()
 	finish := start.Add(takeOverFinishWithin)
@@ -1424,7 +1437,7 @@ func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time
 			return try
 		}
 		if try == 1 {
-			holdClock.AwaitArmedCountAt(t, "the run loop's first check of the durable and the hold's first renewal", start.Add(intakeHoldRenew), 2)
+			awaitFirstCheckAndRenewal(t, holdClock, start)
 		}
 		holdClock.Set(retry)
 		at, wait = retry, min(2*wait, takeOverLastRetry)

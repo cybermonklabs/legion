@@ -8,9 +8,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -72,7 +74,7 @@ func TestALostWriteUsesTheShareReceivedBeforeItsOwnerTimesOut(t *testing.T) {
 	if err := c.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindOwner}}); err != nil {
 		t.Fatal(err)
 	}
-	pair.taskA.roomQueries.wait = roomQueryWait
+	pair.taskA.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited."})
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
@@ -88,6 +90,107 @@ func TestALostWriteUsesTheShareReceivedBeforeItsOwnerTimesOut(t *testing.T) {
 	}
 	pair.gateB.release()
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+}
+
+func newShareProcesses(t *testing.T) processPair {
+	t.Helper()
+	pair := newBusProcessPair(t)
+	seedServiceText(t, pair.taskA, pair.artifactID, lostEditDocument)
+	if err := pair.taskB.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
+		t.Fatalf("load task B's room: %v", err)
+	}
+	return pair
+}
+
+func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
+	t.Parallel()
+	pair := newShareProcesses(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
+	pair.heldEditOnB(t, 1, bob, appendBlocks(t, paragraph+"\n"))
+	defer pair.gateB.release()
+	share := pair.shareOfB(t)
+	if share.TooLarge || len(share.Updates) < len(paragraph) || !reflect.DeepEqual(share.Actors, []model.Actor{bob}) {
+		t.Fatalf("task B shared %+v, want bob and his whole paragraph", share)
+	}
+	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "Bob's long paragraph") {
+		t.Fatal("the share stored the held append")
+	}
+	if text := storedDocumentWith(t, pair.database, pair.artifactID, share.Updates); !strings.Contains(text, paragraph) {
+		t.Fatalf("the share lost bob's paragraph: %q", text)
+	}
+	pair.gateB.release()
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	if count := strings.Count(storedMarkdown(t, pair.database, pair.artifactID), "Bob's long paragraph"); count != 1 {
+		t.Fatalf("stored bob's paragraph %d times, want once", count)
+	}
+}
+
+func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
+	t.Parallel()
+	pair := newShareProcesses(t)
+	replacing := func(paragraph, typed string) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			return appendBlocks(t, typed+"\n")(withoutTopLevelBlock(paragraph)(tree))
+		}
+	}
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replacing("Alpha paragraph.", "Bob's first paragraph."))
+	defer pair.gateB.release()
+	editAsPeer(t, pair.taskB, pair.artifactID, replacing("Bravo paragraph.", "Bob's second paragraph."))
+	shared := storedDocumentWith(t, pair.database, pair.artifactID, pair.shareOfB(t).Updates)
+	for paragraph, stands := range map[string]bool{
+		"Alpha paragraph.": false, "Bravo paragraph.": false, "Bob's first paragraph.": true, "Bob's second paragraph.": true,
+	} {
+		if strings.Contains(shared, paragraph) != stands {
+			t.Errorf("the stored document with task B's share holds %q: %t, want %t as bob left it: %s", paragraph, !stands, stands, shared)
+		}
+	}
+	pair.gateB.release()
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	instance := pair.taskB.instanceOf(pair.taskB.srv.GetDoc(pair.artifactID))
+	if instance == nil || len(instance.unstoredUpdates()) != 0 {
+		t.Fatal("the stored batch remains listed as unstored")
+	}
+	for _, paragraph := range []string{"Bob's first paragraph.", "Bob's second paragraph."} {
+		if count := strings.Count(storedMarkdown(t, pair.database, pair.artifactID), paragraph); count != 1 {
+			t.Fatalf("stored %q %d times, want once", paragraph, count)
+		}
+	}
+}
+
+func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
+	t.Parallel()
+	pair := newShareProcesses(t)
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, strings.Repeat("Bob's huge paragraph. ", 4000)+"\n"))
+	defer pair.gateB.release()
+	if share := pair.shareOfB(t); !share.TooLarge || len(share.Updates) != 0 {
+		t.Fatalf("task B shared %+v, want too large without updates", share)
+	}
+}
+
+func TestALostWriteUsesAValidShareAfterAnInvalidShare(t *testing.T) {
+	t.Parallel()
+	pair := newShareProcesses(t)
+	edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited."})
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
+	defer pair.gateB.release()
+	share := pair.shareOfB(t)
+	write := joinedLiveWrite(edit.ctx, pair.artifactID)
+	if write == nil || write.loss == nil || write.fork == nil {
+		t.Fatal("the edit has no fork and loss check to judge against the shares")
+	}
+	if lost, err := write.loss.lost(write.fork); err != nil || len(lost) != 0 {
+		t.Fatalf("the edit before the shares lost %v (%v), want its text intact", lost, err)
+	}
+	answers := []roombus.Answer{{Process: "invalid-share", Updates: []byte{0xff}}, share}
+	lost, err := lostWithSharedUpdates(pair.taskA.logger, pair.artifactID, write.loss, write.fork, answers)
+	if err != nil || !reflect.DeepEqual(lost, []int{0}) {
+		t.Fatalf("the shares lost %v (%v), want operation 0 removed by the valid share after the invalid one", lost, err)
+	}
+	if lost, err := write.loss.lost(write.fork); err != nil || len(lost) != 0 {
+		t.Fatalf("judging the shares changed the edit's fork: lost %v (%v), want its text intact", lost, err)
+	}
 }
 
 func TestAPublishedWritesLossIsJudgedWithoutWaitingForAnotherProcess(t *testing.T) {

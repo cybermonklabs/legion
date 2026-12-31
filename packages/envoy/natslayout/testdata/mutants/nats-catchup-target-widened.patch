@@ -5,7 +5,7 @@
 +++ b/packages/envoy/natslayout/catchup.go
 @@ -20,7 +20,7 @@
  		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
- 		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
+ 		kvStream + native.FanoutBucket,
  		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
 -		topology.ControlStream,
 +		topology.ControlStream, kvStream + bus.RoleOutcomesBucket,
