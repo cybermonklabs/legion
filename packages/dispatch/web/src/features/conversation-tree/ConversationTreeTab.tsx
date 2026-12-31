@@ -54,6 +54,7 @@ interface MovePlaces {
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
+import { TreeRefreshLine } from "./TreeRefreshLine";
 import {
   READING_PAPER,
   ROW_ATTRIBUTE,
@@ -1178,7 +1179,7 @@ export default function ConversationTreeTab({
 
   const pick = (id: string) => showRow(id, true);
 
-  if (read.error !== null && read.nodes.length === 0) {
+  if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
         error={read.error}
@@ -1285,6 +1286,11 @@ export default function ConversationTreeTab({
                       trail={crumbs}
                     />
                   )}
+                  <TreeRefreshLine
+                    failed={read.refreshFailed}
+                    onRetry={read.retry}
+                    retrying={read.retrying}
+                  />
                   {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                   <div
                     aria-label={TREE_WORDS.treeLabel}
