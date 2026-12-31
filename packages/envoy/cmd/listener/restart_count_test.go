@@ -851,6 +851,30 @@ func restartRows() []restartRow {
 			})
 			r.registers(t)
 		}},
+		{name: "a registration makes the consumer that vanished, and its next read of the session's record is refused", only: consumernames.ModeFresh, window: windowMadeBetweenReads, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			const read = "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+			gone := r.info(t)
+			r.vanishes(t)
+			r.reads(t, byRegistration)
+			r.stall.pass(consumernames.SentinelKey)
+			consumers := r.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name == gone.Name {
+					consumers.SetInfoFault(nil)
+					r.stall.stallFirst(1, read)
+				}
+				return nil
+			})
+			answered := make(chan int, 1)
+			go func() {
+				answered <- serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1")).Code
+			}()
+			dropped := testwait.Next(t, "the registration to read the session's record after it found no consumer", &r.stall.dropped, func(request droppedRequest) bool { return request.subject == read })
+			answerDropped(t, r.admin, dropped, leaderlessStreamAnswer)
+			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
+				t.Fatalf("the registration whose read was refused answered %d, want it to make the consumer", code)
+			}
+		}},
 		{name: "another process replaces the consumer between a restart's two reads, and the relay does not pause", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			r.holdsMessage(t)
 			before := r.info(t)

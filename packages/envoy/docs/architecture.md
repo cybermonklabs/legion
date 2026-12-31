@@ -2164,6 +2164,7 @@ It is wrong in these cases:
 - `unknown-begin`: a replacement that a restart of the relay reserved counts `other` instead of `redeliver`, and its record names a later run, where the relay did not learn that it began and another call finished it: the reservation's answer was lost, or the process stood still past the create's bound (ten seconds) before it sent the create.
 
 - `made-between-reads`: with fresh names, a loss whose consumer another process makes again between a call's read of the consumer and its next read of the session's record counts `other` instead of `lost`: the record then names the new consumer, and does not tell why.
+  The same holds where that next read of the record fails.
 
 <!-- restart-count-windows:end -->
 
