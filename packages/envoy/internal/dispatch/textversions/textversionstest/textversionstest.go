@@ -262,7 +262,11 @@ const versionSchemaVersion = 1
 
 func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdown string) {
 	t.Helper()
-	starts, err := versions.TaskRunStartsForWrite(t.Context(), tx, issue.Artifact, number, markdown, nil)
+	ids, err := versions.StoredPlanTaskIDs(markdown)
+	if err != nil {
+		t.Fatalf("read plan tasks for version %d of %s's primary document: %v", number, issue.Key, err)
+	}
+	starts, err := versions.TaskRunStartsForWrite(t.Context(), tx, issue.Artifact, number, ids, nil)
 	if err != nil {
 		t.Fatalf("read task run starts for version %d of %s's primary document: %v", number, issue.Key, err)
 	}

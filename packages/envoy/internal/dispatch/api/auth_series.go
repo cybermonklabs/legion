@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -20,7 +19,7 @@ func registerAuthSeconds(registry *metrics.Registry) *metrics.Histogram {
 		return nil
 	}
 	return registry.NewHistogram(authSecondsMetric,
-		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller sees and what its credential covers. Work done side by side counts once, for the time it took together. Left out: the handler's other work, rules on who may make one change to a record, waits on GitHub with the statements of the recheck they are part of, reads and writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a statement that reads content, with the grants it resolves itself, as in GET /api/v1/inbox, GET /api/v1/asks/open and POST /api/v2/me/push-subscriptions. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
+		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller sees and what its credential covers. Work done side by side counts once, for the time it took together. Left out: the handler's other work, rules on who may make one change to a record, waits on GitHub including the database statements of both refresh and authority recheck (the snippet route's refresh and recheck waits in envoy_dispatch_github_snippet_wait_seconds), reads and writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a statement that reads content, with the grants it resolves itself, as in GET /api/v1/inbox, GET /api/v1/asks/open, GET /api/v2/asks without source and POST /api/v2/me/push-subscriptions. Not always counted, once the credential is resolved: a gate's read of only whether its target exists, its decoding of the body, and its checks in memory. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
 		authSecondsBuckets)
 }
 
@@ -50,12 +49,4 @@ func (s *server) timeAuth(next http.HandlerFunc) http.HandlerFunc {
 func NameCredential(deps *core.Deps, r *http.Request) {
 	presented, _ := core.PresentedCredential(deps, r)
 	core.AuthTimeOf(r.Context()).Name(presented, deps.Identity, r)
-}
-
-func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {
-	timed := core.AuthTimeOf(r.Context())
-	timed.Start()
-	defer timed.Stop()
-	timed.Name(core.CredentialSignIn, signIn, r)
-	return signIn.Login(r)
 }

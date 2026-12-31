@@ -78,6 +78,14 @@ func TestEachWayToLoseAProjectWritesItsNote(t *testing.T) {
 			[]lossNote{{Person: bob, Project: "OTHER"}, {Person: dave, Project: "OTHER"}}},
 		{"a group is taken off a project that lists one of its people", list + `('OTHER', 'person', 'dave@example.com', '{}')`,
 			remove("OTHER", PrincipalGroup, "crew"), []lossNote{{Person: bob, Project: "OTHER"}}},
+		{"a person is taken out of a group", list + `('OTHER', 'person', 'dave@example.com', '{}')`, func(tx pgx.Tx) error {
+			_, _, err := PutGroup(ctx, tx, broker, "crew", olga, nil, by)
+			return err
+		}, []lossNote{{Person: bob, Project: "OTHER"}}},
+		{"a group is deleted", list + `('OTHER', 'person', 'dave@example.com', '{}')`, func(tx pgx.Tx) error {
+			_, err := DeleteGroup(ctx, tx, broker, "crew", by)
+			return err
+		}, []lossNote{{Person: bob, Project: "OTHER"}}},
 		{"a private project gets another owner", "", setOwner("PRIV", carol), []lossNote{{Person: olga, Project: "PRIV"}}},
 		{"a public project gets another owner", "", setOwner("PUB", carol), nil},
 		{"a project keeps its owner", "", setOwner("PRIV", olga), nil},

@@ -1,0 +1,12 @@
+# nats-stores-lost-info-stalls: one lost answer holds each waiter of the shared snapshot for the whole request timeout.
+# package: ./internal/catchup/stores/
+# must fail: TestOneDroppedInfoAnswerStillFinishesAReadWithinFiveSeconds/before
+# must fail: TestOneDroppedInfoAnswerStillFinishesAReadWithinFiveSeconds/after
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -15,4 +15,4 @@
+ const (
+-	infoWait      = 2 * time.Second
++	infoWait      = bus.RequestTimeout
+ 	infoAgainWait = 4 * time.Second
+ )

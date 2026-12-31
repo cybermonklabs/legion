@@ -5,7 +5,6 @@ package apitest
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -13,10 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func NotifyChannel(t *testing.T, database *store.Store, channel, payload string) {
@@ -93,40 +90,6 @@ func RequireSameBody(t *testing.T, what string, got, want json.RawMessage) {
 	if g, w := withoutComputedAt(t, got), withoutComputedAt(t, want); !reflect.DeepEqual(g, w) {
 		t.Fatalf("%s: the live body differs from a fresh read's:\nlive:  %s\nfresh: %s", what, got, want)
 	}
-}
-
-func TerminateListener(t *testing.T, database *store.Store, dials *relaytest.ListenerDials) {
-	t.Helper()
-	round := 0
-	testwait.Until(t, "a round that finds no backend of the listener's to end while no dial of it is under way (what the last round found)", func() (string, bool) {
-		defer func() { round++ }()
-		conns, settled := dials.Settled()
-		pids := relaytest.PIDsOf(conns)
-		var ended []int32
-		if err := database.Pool.QueryRow(context.Background(), `
-			with listener as materialized (
-				select pid from pg_stat_activity where pid = any($1) and datname = current_database()
-			)
-			select coalesce(array_agg(pid), '{}') from listener where pg_terminate_backend(pid)
-		`, pids).Scan(&ended); err != nil {
-			t.Fatalf("terminate the listener's backend: ended %v, err %v", ended, err)
-		}
-		if len(ended) == 0 {
-			if round == 0 {
-				t.Fatalf("terminate the listener's backend: none of the %d connections it dialed (%v) is connected", len(pids), pids)
-			}
-			return fmt.Sprintf("round %d ended no backend, a dial under way: %t", round, !settled), settled
-		}
-		testwait.Until(t, fmt.Sprintf("the listener's terminated backends %v to leave pg_stat_activity (how many are still there)", ended), func() (int, bool) {
-			var left int
-			if err := database.Pool.QueryRow(context.Background(),
-				`select count(*) from pg_stat_activity where pid = any($1)`, ended).Scan(&left); err != nil {
-				t.Fatalf("read whether the listener's backend has exited: %v", err)
-			}
-			return left, left == 0
-		})
-		return fmt.Sprintf("round %d ended backends %v", round, ended), false
-	})
 }
 
 func Acquires(database *store.Store) int64 { return database.Pool.Stat().AcquireCount() }

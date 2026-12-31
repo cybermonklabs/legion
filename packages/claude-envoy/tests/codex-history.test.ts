@@ -1,7 +1,7 @@
 import { heapStats } from "bun:jsc"
 import { beforeAll, describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdir, open, readdir, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -25,13 +25,15 @@ import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followRollout } from "../src/codex/codex-history"
 import {
   type CodexInboxItem,
+  codexInboxDirectory,
   inboxContext,
+  inboxDeliveries,
   putInbox,
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { CODEX_CALLS_KEPT } from "../src/codex/codex-tool-kinds"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { type TranscriptFollower, transcriptReader } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 import { withoutToolFields } from "./codex-tool-fields"
@@ -1128,3 +1130,76 @@ test.each(changes)(
   },
   150_000,
 )
+
+test("a person's own codex queue is the person's when its line was written while a follower ran, also in a later read, and names no sender when none ran", async () => {
+  const directory = directories()
+  const inboxDirectory = join(directory, "inbox")
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, "")
+  const queuedAt = (time: number) => {
+    const line = JSON.stringify({
+      payload: {
+        item: {
+          client_id: Bun.randomUUIDv7("hex", time),
+          content: [{ text: "Ship it.", text_elements: [], type: "text" }],
+          id: "queued",
+          type: "UserMessage",
+        },
+        type: "item_completed",
+      },
+      timestamp: new Date(time).toISOString(),
+      type: "event_msg",
+    })
+    return transcriptReader(inboxDeliveries(inboxDirectory))(line).map(({ kind }) => kind)
+  }
+  const before = Date.now() - 1
+  expect(queuedAt(before)).toEqual(["event"])
+  const warnings: string[] = []
+  const follower = followRollout({
+    inboxDirectory,
+    path,
+    pollMs: 20,
+    stream: undefined,
+    warn: (text) => warnings.push(text),
+  })
+  const during = await until("a millisecond after the start", () =>
+    queuedAt(Date.now())[0] === "user" ? Date.now() : undefined,
+  )
+  expect(queuedAt(before)).toEqual(["event"])
+  await until("a millisecond after that line", () => Date.now() > during)
+  follower.stop()
+  follower.stop()
+  expect(queuedAt(during)).toEqual(["user"])
+  expect(queuedAt(Date.now() + 60_000)).toEqual(["event"])
+  expect(warnings).toEqual([])
+})
+
+test("a follower that starts or stops after the plugin's state directory was removed does not make it again", async () => {
+  const directory = directories()
+  const state = join(directory, "state")
+  const inboxDirectory = codexInboxDirectory(state, "thread-1")
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, "")
+  await mkdir(state)
+  const warned: string[] = []
+  const follow = () =>
+    followRollout({
+      inboxDirectory,
+      path,
+      pollMs: 20,
+      stream: undefined,
+      warn: (text) => warned.push(text),
+    })
+  const first = follow()
+  expect(await readdir(join(inboxDirectory, "following"))).toHaveLength(1)
+  await rename(state, join(directory, "removed"))
+  first.stop()
+  expect(existsSync(state)).toBe(false)
+  expect(warned).toEqual([])
+  const second = follow()
+  second.stop()
+  expect(existsSync(state)).toBe(false)
+  expect(warned).toEqual([
+    expect.stringContaining("the times of following a Codex session are not recorded"),
+  ])
+})

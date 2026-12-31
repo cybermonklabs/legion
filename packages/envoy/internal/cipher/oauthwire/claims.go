@@ -2,6 +2,7 @@ package oauthwire
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -13,8 +14,8 @@ import (
 // grant's extra column hold. Only Claims.WriteExtra writes them and only ReadClaims reads them.
 // The SQL that reads a stored claim by its path (oauthstore.KeyHoldsReadToken, the store's
 // endSignInTokensSQL, the triggers of migration 0048 that keep a token's account and
-// creation time unchanged, and keep_oauth_token_facts of migration 0078) spells the same keys, so
-// none of them changes. keep_oauth_token_facts keeps what each token was issued for, so a new
+// creation time unchanged, and keep_oauth_token_facts of migration 0075) spells the same keys, so
+// none of them changes. keep_oauth_token_facts keeps what a deleted token was issued for, so a new
 // claim that says who used a token, or for which person, service or projects, needs a new version of it.
 const (
 	// ClaimSession is the session the token's writes are recorded as.
@@ -25,6 +26,8 @@ const (
 	ClaimPersonPod = "person_pod"
 	// ClaimSandboxUID is the controller Sandbox the broker attested a person's pod token to.
 	ClaimSandboxUID = "sandbox_uid"
+	// ClaimPriorRegistration is the stopped Envoy registration an attested pod token may replace.
+	ClaimPriorRegistration = "prior_registration"
 	// ClaimService is the service a token that names no person is.
 	ClaimService = "service"
 	// ClaimMachine is the machine account a person signed in on acted through.
@@ -46,8 +49,8 @@ const (
 	ClaimCredentialCreatedAt = "credential_created_at"
 	// ClaimAsOf is a narrowed token's cut.
 	ClaimAsOf = "as_of"
-	// ClaimHeldFor is the person who held the session name when a machine's trade under it was
-	// offered the enrolled-key rule.
+	// ClaimHeldFor is the person who held the session name, or whom the machine that held it acted
+	// for, when a machine's trade under it was offered the enrolled-key rule.
 	ClaimHeldFor = "held_for"
 	// ClaimCI is the run a result entry's token, and the result grant its trade wrote, carry: the
 	// JSON object CIRun declares.
@@ -81,6 +84,8 @@ const (
 	ClaimPathProblem = ExtraPathProblem
 	// ClaimPrograms is what the session's program can run, as the token's request said it.
 	ClaimPrograms = FormPaths
+	// ClaimMember is the word member of the token's rights: the key a request asks for it under too.
+	ClaimMember = FormMember
 	// ClaimPersonSignInID is the row of the person's sign-in on a machine that minted the token.
 	ClaimPersonSignInID = "person_signin_id"
 	// ClaimRegistration is the registration of the pod's or the pane's session that admitted the
@@ -116,7 +121,8 @@ const (
 //     claim.
 //   - Programs is a []string here and its paths joined by one space when stored. A nil Programs is a
 //     token whose request did not say, which holds no claim.
-//   - PersonPod is stored only when true; every other string only when set, CI and Act only when non-nil.
+//   - PersonPod is stored only when true; every other string only when set, CI, Act and
+//     PriorRegistration only when non-nil.
 //
 // WriteExtra is the one writer and ReadClaims the one reader. No code reads a claim by its key or
 // by a type assertion past them. MarshalJSON and UnmarshalJSON write and read the same stored form,
@@ -133,6 +139,9 @@ type Claims struct {
 	// SandboxUID is the controller Sandbox the broker attested a person's pod token to, "" for every
 	// other token.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// PriorRegistration is the legacy Envoy registration the attested Sandbox may replace, set only
+	// on a write token for the session that Sandbox records; nil for every other token.
+	PriorRegistration *PriorRegistration `json:"prior_registration,omitempty"`
 	// Service is the service a token naming no person is, "" for one that names a person.
 	Service string `json:"service"`
 	// Machine is the machine account a person's sign-in acted through, "" for every other token.
@@ -155,11 +164,15 @@ type Claims struct {
 	// AsOf is a narrowed token's cut, "" for a token that names none.
 	AsOf string `json:"as_of,omitempty"`
 	// HeldFor is the person who held the session name when a machine's trade under it was offered
-	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key): the token
-	// names no person, and introspection holds every use of it to this person's Dispatch hold, as
-	// it holds that person's own tokens, so a token minted before a hold is refused from the hold
-	// on. A loss that limits the person ends the token (oauthstore.Store.EndLost). Nothing else reads
-	// it: it gives the token none of the person's authority. "" for every other token.
+	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key), or, where a
+	// machine held it, the person that machine acted for: the one its exchange entry named, or the
+	// one of the pane registration under which it took the name. The token names no person, and
+	// introspection holds every use of it to this person's Dispatch hold, as it holds that person's
+	// own tokens, so a token minted before a hold is refused from the hold on. A loss that limits the
+	// person ends the token, and the word with it (oauthstore.Store.EndLost). The word Member of a
+	// token that has it is this person's. Nothing else reads it: it gives the token none of the
+	// person's authority.
+	// "" for every other token, one under the name of a machine that acts for nobody among them.
 	HeldFor string `json:"held_for,omitempty"`
 	// CI is a result entry's run, nil for every other token.
 	CI *CIRun `json:"ci,omitempty"`
@@ -192,6 +205,21 @@ type Claims struct {
 	PathProblem string `json:"envoy_path_problem,omitempty"`
 	// Programs are the paths that the session's program can run, nil where the request did not say.
 	Programs []string `json:"envoy_paths,omitempty"`
+	// Member is the word member of the token's rights (native.TokenAnswer), "" where the token's
+	// request did not ask for it or nobody can tell.
+	//
+	// The word grants nothing by itself: the sign-in at the hub compares a full with what it finds about
+	// the token's person then (projectaccess.Members). A machine that writes with the key that a person,
+	// or a person's machine, enrolled for the session has the word of that person (HeldFor). Its token
+	// names no person, so no sign-in compares that word, and it stands until the token ends. Such a
+	// machine has no word where the name of its session belongs to a machine that no entry lists, and no
+	// pane registration names the person, since nobody can tell then whom that one acts for. An actor has
+	// none either, because its renewal has no form to ask in, and its context id would change there.
+	//
+	// A person about whom Dispatch gives no answer gets a refusal in place of a token without the word:
+	// such a token counts as a limited person's, so each outage of Dispatch would take the public
+	// projects from colleagues.
+	Member string `json:"envoy_member,omitempty"`
 	// PersonSignInID is the id of the person's sign-in on a machine that minted the token, ""
 	// for every other token.
 	PersonSignInID string `json:"person_signin_id,omitempty"`
@@ -264,6 +292,13 @@ func (c Claims) WriteExtra(extra map[string]any) {
 		delete(extra, ClaimPersonPod)
 	}
 	putString(extra, ClaimSandboxUID, c.SandboxUID, false)
+	if c.PriorRegistration == nil {
+		delete(extra, ClaimPriorRegistration)
+	} else {
+		extra[ClaimPriorRegistration] = map[string]any{
+			"principal": c.PriorRegistration.Principal, "key_thumbprint": c.PriorRegistration.KeyThumbprint,
+		}
+	}
 	putString(extra, ClaimService, c.Service, decided)
 	putString(extra, ClaimMachine, c.Machine, false)
 	putString(extra, ClaimProjectScope, c.ProjectScope, false)
@@ -321,6 +356,7 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		extra[ClaimPrograms] = strings.Join(c.Programs, " ")
 	}
+	putString(extra, ClaimMember, c.Member, false)
 	putString(extra, ClaimPersonSignInID, c.PersonSignInID, false)
 	putString(extra, ClaimRegistration, c.Registration, false)
 	putString(extra, ClaimBindingID, c.BindingID, false)
@@ -357,6 +393,13 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 		}
 	}
 	readString(extra, ClaimSandboxUID, &c.SandboxUID, &bad)
+	if value, held := extra[ClaimPriorRegistration]; held && value != nil {
+		prior, err := readPriorRegistration(value)
+		if err != nil {
+			bad.add(ClaimPriorRegistration, err)
+		}
+		c.PriorRegistration = prior
+	}
 	readString(extra, ClaimService, &c.Service, &bad)
 	readString(extra, ClaimMachine, &c.Machine, &bad)
 	readString(extra, ClaimProjectScope, &c.ProjectScope, &bad)
@@ -433,6 +476,7 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 			c.Programs = append([]string{}, strings.Fields(words)...)
 		}
 	}
+	readString(extra, ClaimMember, &c.Member, &bad)
 	readString(extra, ClaimPersonSignInID, &c.PersonSignInID, &bad)
 	readString(extra, ClaimRegistration, &c.Registration, &bad)
 	readString(extra, ClaimBindingID, &c.BindingID, &bad)
@@ -565,6 +609,19 @@ func readRun(value any) (*CIRun, error) {
 		return nil, fmt.Errorf("is not a run: %w", err)
 	}
 	return &run, nil
+}
+
+func readPriorRegistration(value any) (*PriorRegistration, error) {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("is a %T, not an object", value)
+	}
+	principal, principalOK := object["principal"].(string)
+	key, keyOK := object["key_thumbprint"].(string)
+	if len(object) != 2 || !principalOK || !keyOK || principal == "" || key == "" {
+		return nil, errors.New("is not exactly a principal and a key thumbprint")
+	}
+	return &PriorRegistration{Principal: principal, KeyThumbprint: key}, nil
 }
 
 // readScopes reads a Dispatch sign-in's scopes: a list of strings, as the approval wrote it or as

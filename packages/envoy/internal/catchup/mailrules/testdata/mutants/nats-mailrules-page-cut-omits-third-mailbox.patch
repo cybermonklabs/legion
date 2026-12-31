@@ -1,0 +1,10 @@
+# nats-mailrules-page-cut-omits-third-mailbox: a cut in the first mailbox omits the third replaced mailbox's starting place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPageCutInTheFirstMailboxNamesEveryReplacedMailbox
+--- a/packages/envoy/internal/catchup/mailrules/page.go
++++ b/packages/envoy/internal/catchup/mailrules/page.go
+@@ -98,3 +98,4 @@
+ 	cut := func() (PageDecision, error) {
++		out.Through = out.Through[:min(len(out.Through), 2)]
+ 		if !progress && len(out.Gaps) == 0 {
+ 			return PageDecision{}, errors.New("mailrules: first page item does not fit")

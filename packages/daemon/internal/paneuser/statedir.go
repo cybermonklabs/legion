@@ -172,7 +172,7 @@ func SharedClones(root string, passed func(path, why string)) []string {
 }
 
 func openRoot(root string) (*os.File, int) {
-	parent, name, err := rolefile.OpenParent(root, ancestorOpenFlag)
+	parent, name, err := rolefile.OpenParent(root)
 	if err != nil {
 		return nil, -1
 	}

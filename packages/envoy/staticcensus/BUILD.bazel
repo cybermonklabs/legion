@@ -24,6 +24,7 @@ go_test(
     deadline = 60,  # keep
     deps = [
         ":staticcensus",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_nats_io_nkeys//:nkeys",

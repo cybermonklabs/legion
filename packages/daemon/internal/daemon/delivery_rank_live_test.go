@@ -179,8 +179,8 @@ func (b *rankBoardRig) project(letter string, cap int) *rankProject {
 func (b *rankBoardRig) createProject(server *scratchDispatch, letter string) *rankProject {
 	t := b.t
 	key := letter + randomSuffix(t)[:8]
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "Delivery rank " + letter}, nil)
-	dispatchCall(t, server.base, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, server.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": "Delivery rank " + letter}, nil)
+	dispatchCall(t, server.base, http.MethodPatch, "/api/v2/projects/"+key, map[string]string{"default_repository": "acme/widgets"}, nil)
 	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: server.base, cfg: config.Config{Project: key}}, board: b}
 	b.projects[key] = r
 	return r

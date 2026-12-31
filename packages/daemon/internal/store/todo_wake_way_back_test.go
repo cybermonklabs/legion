@@ -20,29 +20,35 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 	ctx := context.Background()
 	st := migratedStore(t)
 	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
-	insert := func(issue string, payload record.OutboxPayload, created, next time.Time) record.OutboxRow {
+	// The release that held todo wakes held each at this due; this release writes none.
+	heldAt := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	insert := func(issue string, kind record.OutboxKind, payload []byte, created, next time.Time) record.OutboxRow {
 		t.Helper()
-		row, err := record.NewOutboxRow(issue, payload, next)
-		if err != nil {
-			t.Fatalf("build row for %s: %v", issue, err)
-		}
-		row.CreatedAt = created
+		row := record.OutboxRow{Kind: kind, Issue: issue, Payload: payload, CreatedAt: created, NextAt: next}
 		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, created_at, next_at, last_error)
 			values ($1, $2, $3, 0, $4, $5, '') returning id`, string(row.Kind), issue, row.Payload, created, next).Scan(&row.ID); err != nil {
 			t.Fatalf("insert row for %s: %v", issue, err)
 		}
 		return row
 	}
-	todo := record.ControllerNotice{Kind: record.TodoNotice}
-	first := insert("LEGION-1", todo, at, record.TodoHeldAt)
-	second := insert("LEGION-2", todo, at.Add(5*time.Second), record.TodoHeldAt)
+	payload := func(value record.OutboxPayload) []byte {
+		t.Helper()
+		row, err := record.NewOutboxRow("LEGION-1", value, at)
+		if err != nil {
+			t.Fatalf("build a %s row: %v", value.OutboxKind(), err)
+		}
+		return row.Payload
+	}
+	todo := []byte(`{"kind": "todo"}`)
+	first := insert("LEGION-1", record.OutboxKindControllerNotice, todo, at, heldAt)
+	second := insert("LEGION-2", record.OutboxKindControllerNotice, todo, at.Add(5*time.Second), heldAt)
 	unchanged := []record.OutboxRow{
-		insert("OTHER-1", todo, at, record.TodoHeldAt),
-		insert("LEGIONX-1", todo, at, record.TodoHeldAt),
-		insert("LEGION-3", record.ControllerNotice{Kind: record.TickNotice}, at, record.TodoHeldAt),
-		insert("LEGION-4", todo, at, at.Add(30*time.Second)),
-		insert("LEGION-5", todo, at, at.Add(time.Minute)),
-		insert("LEGION-6", record.Notice{Kind: "held", Role: claim.RoleArchitect, Reason: "waiting"}, at, record.CatchUpHeldAt),
+		insert("OTHER-1", record.OutboxKindControllerNotice, todo, at, heldAt),
+		insert("LEGIONX-1", record.OutboxKindControllerNotice, todo, at, heldAt),
+		insert("LEGION-3", record.OutboxKindControllerNotice, payload(record.ControllerNotice{Kind: record.TickNotice}), at, heldAt),
+		insert("LEGION-4", record.OutboxKindControllerNotice, todo, at, at.Add(30*time.Second)),
+		insert("LEGION-5", record.OutboxKindControllerNotice, todo, at, at.Add(time.Minute)),
+		insert("LEGION-6", record.OutboxKindNotice, payload(record.Notice{Kind: "held", Role: claim.RoleArchitect, Reason: "waiting"}), at, record.CatchUpHeldAt),
 	}
 	read := func(want record.OutboxRow) record.OutboxRow {
 		t.Helper()
@@ -72,10 +78,6 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 				!bytes.Equal(after.Payload, before.Payload) || !after.CreatedAt.Equal(before.CreatedAt) ||
 				!after.NextAt.Equal(before.CreatedAt.Add(30*time.Second)) {
 				t.Errorf("run %d: released row = %+v, want original %+v due at original created_at + 30 seconds", run+1, after, before)
-			}
-			payload, err := record.DecodeOutboxPayload(after)
-			if err != nil || !reflect.DeepEqual(payload, todo) {
-				t.Errorf("run %d: earlier-compatible payload = %#v, %v; want %#v", run+1, payload, err, todo)
 			}
 		}
 		for _, before := range unchanged {
