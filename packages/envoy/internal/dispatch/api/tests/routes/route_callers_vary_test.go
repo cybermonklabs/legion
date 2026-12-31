@@ -136,7 +136,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SearchRecordNotYours, check: "the opened hit of a search record (search_opened_hits.go)",
 		value: "the search record the path names", why: "only the caller who searched writes its opened hits, which the stored record says",
-		witness: callerMounted{mount: "POST /api/v2/search-records/{id}/opened-hits"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "POST /api/v2/search-records/{id}/opened-hits"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			search, hit := v.ownSearch(t)
 			send := v.built.send.rekeyed()

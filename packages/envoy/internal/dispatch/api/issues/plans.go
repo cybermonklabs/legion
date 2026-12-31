@@ -45,7 +45,7 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 
 // taskPlanWriter is the writer of a plan of tasks or of an imported plan's text edit on issue key,
 // with the issue's project: a writer the issue's current plan selection admits
-// (core.RequireTaskPlanSelection). It answers the refusal it meets, and ok is false after one.
+// (core.RequireTaskPlanVersion). It answers the refusal it meets, and ok is false after one.
 func (s *Server) taskPlanWriter(w http.ResponseWriter, r *http.Request, key string, input core.PlanRecordInput) (writer core.IssueWriter, project string, ok bool) {
 	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -56,7 +56,9 @@ func (s *Server) taskPlanWriter(w http.ResponseWriter, r *http.Request, key stri
 		s.WriteAuthenticationError(w, r, err)
 		return core.IssueWriter{}, "", false
 	}
-	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
+	tasks := input.StoreTasks()
+	_, taskForm := input.PlanForm(tasks)
+	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return core.IssueWriter{}, "", false
 	}
@@ -68,6 +70,14 @@ func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked [
 	return slices.DeleteFunc(notices, func(notice model.Event) bool {
 		return !slices.Contains(locked, *notice.IssueKey)
 	}), err
+}
+
+// planVersionTasks answers the tasks of a plan write of tasks, and nil for any other write.
+func planVersionTasks(taskForm bool, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
+	if !taskForm {
+		return nil
+	}
+	return tasks
 }
 
 func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
@@ -258,7 +268,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 		if err == nil {
-			err = core.RequireTaskPlanSelection(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession)
+			err = core.RequireTaskPlanVersion(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks))
 		}
 		if err == nil && taskForm {
 			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn)

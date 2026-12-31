@@ -239,6 +239,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}
+	if _, refused, _ := strings.Cut(string(output), "\nstage third="); !strings.Contains(refused, "fetch pinned review commits: ") {
+		t.Errorf("the start at a missing review commit did not stop at its fetch\n%s", output)
+	}
 	for _, role := range []string{"tester", "implementer"} {
 		for _, want := range []struct{ key, value, why string }{
 			{"stage " + role + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
