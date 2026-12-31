@@ -25,7 +25,7 @@ ci_bazel_prepare() {
   ci_bazel_remote=()
   if [[ -n $remote ]]; then
     mapfile -t ci_bazel_remote <<< "$remote"
-    printf '%s\n' 'startup --host_jvm_args=-Xmx6g' >> "$HOME/.bazelrc" ||
+    printf '%s\n' 'startup --host_jvm_args=-Xmx8g' >> "$HOME/.bazelrc" ||
       echo '::warning::Bazel keeps its heap: the home rc could not take the build service heap.' >&2
   fi
 }

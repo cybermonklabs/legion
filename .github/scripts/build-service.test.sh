@@ -281,8 +281,8 @@ check "the upload directory gets both files, and neither names a private value" 
 check "the event file is JSON and keeps the instance" \
   "$(is "$(jq -r '.optionsParsed.cmdLine[] | select(startswith("--remote_instance_name"))' "$run_dir/bazel-bep/bep.json")" --remote_instance_name=rocq/legion-ci)"
 check "nothing stays in the private directory" "$(is "$(find "$run_dir/build-service/raw" -type f | wc -l)" 0)"
-check "Bazel's server gets a 6 GiB heap from the home rc's last startup line" \
-  "$(is "$(grep '^startup' "$run_dir/home/.bazelrc" | tail -n 1)" 'startup --host_jvm_args=-Xmx6g')"
+check "Bazel's server gets an 8 GiB heap from the home rc's last startup line" \
+  "$(is "$(grep '^startup' "$run_dir/home/.bazelrc" | tail -n 1)" 'startup --host_jvm_args=-Xmx8g')"
 
 echo "A publish stopped before it starts leaves Bazel's files private, and a later one finishes it:"
 run_dir=$work/stopped
