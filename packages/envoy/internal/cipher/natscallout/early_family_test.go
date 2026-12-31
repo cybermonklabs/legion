@@ -40,11 +40,11 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err)
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
 		return deniedPublishes(user)
 	}
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		phases := []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased}
 		if kind == config.NATSOperator {
 			phases = append(phases, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld)
@@ -53,7 +53,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 			t.Run(string(kind)+"/"+string(phase), func(t *testing.T) {
 				entry := config.NATSService{Kind: kind, Account: inCluster(listenerAccount), AllProjects: true}
 				switch kind {
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
 					entry.MachineID = "example-machine"
 				case config.NATSEdgeListener:
 					entry.MachineID, entry.AllProjects, entry.Projects = "example-machine", false, []string{"INFRA"}
@@ -67,7 +67,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 					}),
 				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 				switch kind {
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
 					require.Subset(t, denied, families)
 				default:
 					var own []string

@@ -16,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -315,7 +316,7 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	} {
 		minted := apitest.MintPersonalToken(t, handler, "alice", reader.name, reader.scopes)
 		if !strings.HasPrefix(minted.Token, "dsp_") || len(minted.Token) != len("dsp_")+43 ||
-			minted.Prefix != minted.Token[len("dsp_"):len("dsp_")+api.AgentTokenPrefixLengthForTest] {
+			minted.Prefix != minted.Token[len("dsp_"):len("dsp_")+access.AgentTokenPrefixLengthForTest] {
 			t.Fatalf("%s: minted %q with prefix %q, want dsp_ plus 43 base64url characters, as every personal token", reader.name, minted.Token, minted.Prefix)
 		}
 		if !slices.Equal(minted.Scopes, reader.scopes) {

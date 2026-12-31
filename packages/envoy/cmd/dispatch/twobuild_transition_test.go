@@ -13,17 +13,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const fleetDepartureSlack = 5 * time.Second
-
-const readOnlyEditSettle = 4 * time.Second
-
-func admissionRecheck() time.Duration {
-	return processes.LiveWindow + fleetDepartureSlack
-}
 
 const (
 	transitionSeed   = "before"
@@ -80,6 +71,25 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 	})
 }
 
+func awaitAdmissionRecheck(t *testing.T, servers ...*dispatchProcess) {
+	t.Helper()
+	passes := func(server *dispatchProcess) int64 {
+		var rechecks struct{ Passes int64 }
+		getJSON(t, server, "/api/v1/artifacts/_test/schema-rechecks", &rechecks)
+		return rechecks.Passes
+	}
+	before := make([]int64, len(servers))
+	for i, server := range servers {
+		before[i] = passes(server)
+	}
+	for i, server := range servers {
+		testwait.Until(t, fmt.Sprintf("server %d to end a check of its document sockets against the live fleet that began after its pass %d", i+1, before[i]), func() (int64, bool) {
+			now := passes(server)
+			return now, now > before[i]+1
+		})
+	}
+}
+
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
 	t.Helper()
 	current := builds.current()
@@ -98,17 +108,25 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 	if whileLive == readOnlyScope {
 		const refused = "typed while the previous build was live"
 		replaceText(t, editor, transitionSeed, refused)
-		time.Sleep(readOnlyEditSettle)
+		held, err := roomRendering(t, editor)
+		if err != nil {
+			t.Fatalf("read the room after an edit sent through the read-only socket: %v:\n%s", err, current.Output.String())
+		}
+		if held != transitionRender {
+			t.Fatalf("after an edit sent through the read-only socket, the %s's room renders\n%q\nwant it untouched:\n%q", builds.currentName(), held, transitionRender)
+		}
 		requireDocumentUnchanged(t, builds, artifactID, transitionRender, "an edit sent through the read-only socket")
 	} else {
 		text = "typed while the previous build was live"
 		replaceText(t, editor, transitionSeed, text)
 		requireEditLands(t, current, artifactID, text+"\n", "while the previous build was live")
-		time.Sleep(admissionRecheck())
+		awaitAdmissionRecheck(t, current)
 	}
 	if socket.closed() {
 		t.Errorf("the current build closed the socket it admitted %s while the %s was live: %v", whileLive, builds.previousName(), socket.endErr)
 	}
+	socket.askRoomForState(t)
+	socket.awaitRoomAnswer(t)
 	editor.Close()
 
 	stop(t, builds.previous())
@@ -164,6 +182,7 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 // page read-only that creates more than the server does, so a build that creates more than the
 // release before it loses its open pages when a roll is taken back.
 func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		staying  func(*twoBuilds) *dispatchProcess
@@ -223,7 +242,7 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 
 			stop(t, departed)
 			waitForThePreviousBuildToLeaveTheFleet(t, b)
-			time.Sleep(admissionRecheck())
+			awaitAdmissionRecheck(t, staying)
 			for _, page := range pages {
 				if page.writer.page.creatable > own.page.creatable {
 					if scope := openDocumentSocket(t, staying, page.document, page.writer.page).scope; scope != readOnlyScope {
