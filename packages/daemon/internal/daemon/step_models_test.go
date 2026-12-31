@@ -425,15 +425,6 @@ func holdReadClock(r *stepRecordsRig) *heldClock {
 	return clock
 }
 
-func stopTheTask(r *stepRecordsRig) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: "default"}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the architect's stop of %s's task default = %d %s, want 200", r.key, status, body)
-	}
-}
-
 func completeAtTheBound(r *stepRecordsRig, clock *heldClock, c *stepClaimant, word string, req api.HandoffCompleteRequest, held string) {
 	t := r.t
 	t.Helper()

@@ -366,7 +366,7 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 			ctx := t.Context()
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				_, err := goingrun.Create(ctx, tx, goingrun.NewRun{
-					ID: id, Login: login, Words: "What changed?", Level: "standard", Mode: "ask",
+					ID: id, Asker: model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}}, Words: "What changed?", Level: "standard", Mode: "ask",
 					Context: &goingrun.Context{Project: "RUNS"},
 				}, goingrun.Grant{Kind: "header", Login: login})
 				return err
@@ -520,9 +520,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}:      {"block"},
 			{refs.BlockNodeKind, graphstore.AttributeState}:           {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:         {"block"},
 			{refs.BlockNodeKind, refs.TupleInDocument}:                {"block"},
 			{refs.BlockNodeKind, graphstore.TuplePartOf}:              {"block"},
 			{refs.BlockNodeKind, "mentions"}:                          {"block_ref"},

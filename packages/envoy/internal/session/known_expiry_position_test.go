@@ -89,7 +89,7 @@ func TestNoProofPassesWhatARelayWaitsFor(t *testing.T) {
 		for _, message := range row.waiting {
 			relay.Take(message, message.Sequence)
 		}
-		if proof := relay.Limit(ExpiryProof{From: 1, Through: 9, CaughtUp: true, At: positionNow}, old); proof.Through != row.through || proof.CaughtUp != row.caughtUp {
+		if proof := relay.Limit(ExpiryProof{From: 1, Through: 9, CaughtUp: true, At: positionNow}, 1, old); proof.Through != row.through || proof.CaughtUp != row.caughtUp {
 			t.Errorf("%s: the proof is %+v, want it through %d and caught up: %t", row.name, proof, row.through, row.caughtUp)
 		}
 	}

@@ -1,0 +1,11 @@
+# nats-catchup-list-publish-widened: the storage login writes list subjects with more than one session token.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+# must fail: TestOnlyTheStorageLoginWritesListsAndNeitherBarrier/store
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -29,3 +29,3 @@
+ 		kvSubjects + topology.SessionRecordsBucket + ".>",
+-		native.SessionListPrefix + "*",
++		native.SessionListPrefix + ">",
+ 		native.DeadLetterPrefix + "*.*",

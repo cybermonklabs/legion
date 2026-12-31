@@ -14,11 +14,14 @@ func TestARunsGrantIsRecordedOnlyUnderItsOwnerRule(t *testing.T) {
 	execTest(t, database.Pool, `alter table going_run_grants enable row level security`)
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
-	undeclared := store.WithOwnerRules(ctx, "a route of this test", nil)
-	if _, err := createRun(undeclared, requests, "alice", nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-		t.Fatalf("a route that does not declare the rule records a grant: %v", err)
+	rules := []store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant}
+	for _, only := range rules {
+		alone := store.WithOwnerRules(ctx, "a route of this test", []store.OwnerRule{only})
+		if _, err := createRun(alone, requests, "alice", nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Fatalf("a route that declares only the rule %q creates a run: %v", only, err)
+		}
 	}
-	declared := store.WithOwnerRules(ctx, "a route of this test", []store.OwnerRule{store.OwnerRecordsGoingRunGrant})
+	declared := store.WithOwnerRules(ctx, "a route of this test", rules)
 	run, err := createRun(declared, requests, "alice", nil)
 	if err != nil {
 		t.Fatal(err)

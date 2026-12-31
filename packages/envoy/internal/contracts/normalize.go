@@ -32,7 +32,9 @@ func IsLegionDaemonSession(id string) bool {
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
 // body decoded, and the ids its envelopes take. BodyProjection is the JSON text of GitHub's body the
-// listener keeps (githubbody.Project). Empty means that no envelope carries a github_body.
+// listener keeps whole (githubbody.Project), which the body copy carries; empty means that no
+// envelope carries a github_body. SlimBody is the cut of it the delivery's own envelopes carry
+// (githubbody.ProjectSlim); empty, they carry BodyProjection too.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -40,6 +42,7 @@ type GithubEnvelopeInput struct {
 	EventID        string
 	TraceID        string
 	BodyProjection string
+	SlimBody       string
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -144,7 +147,8 @@ const (
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
 // publishes them, and none for a delivery it publishes nowhere. A delivery whose envelopes carry
 // GitHub's body ends with one more: the copy of its own envelope on its repository's body subject
-// (GithubBodyKind).
+// (GithubBodyKind), which carries the whole body (BodyProjection) where the others carry its cut
+// (SlimBody).
 //
 // Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
 // own default branch also need the workflow envelope, even when GitHub associates an open
@@ -170,7 +174,7 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		return nil
 	}
 	if input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
+		item.GithubEvent, item.GithubBody = input.Event, cmp.Or(input.SlimBody, input.BodyProjection)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {
 		return []Envelope{copied, item}
@@ -203,6 +207,7 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 	}
 	owner, repo := githubRepo(input.Body)
 	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
+	item.GithubBody = input.BodyProjection
 	return append(items, item)
 }
 
@@ -461,7 +466,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	if run {
 		obs.CheckRunID = githubPositiveUint64(object["id"])
 		if obs.CheckRunID == 0 {
-			log.Printf("github ci check run skipped: invalid id=%v", object["id"])
+			log.Printf("github ci check run skipped: its id is no positive integer repo=%s/%s", owner, repo)
 			return CIObservation{}, false
 		}
 		obs.CheckName = stringValue(object["name"])
@@ -899,15 +904,21 @@ func githubWorkflowFilename(body map[string]any) string {
 	return path
 }
 
+const notANumber = "not-a-number"
+
 func nestedNumberString(body map[string]any, keys ...string) string {
 	v := nested(body, keys...)
 	if v == nil {
 		return ""
 	}
-	if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) {
+	if f, ok := v.(float64); ok {
 		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
-	return fmt.Sprintf("%v", v)
+	text := fmt.Sprintf("%v", v)
+	if digits := strings.TrimPrefix(text, "-"); digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return notANumber
+	}
+	return text
 }
 
 func githubParentKind(event string, body map[string]any) string {

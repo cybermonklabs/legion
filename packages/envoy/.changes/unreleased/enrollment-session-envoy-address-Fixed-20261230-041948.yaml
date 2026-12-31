@@ -7,6 +7,8 @@ body: |-
   records no session, and is stored with no session of its own where its enrollment records one.
   Before, the broker stored such a name, and the receipt was lost wherever that name was the
   session the receipt went to: an enrollment's session, or the session a request named under an
-  enrollment that records none. Names already stored are not rewritten, and a claim's handover no
-  longer copies one into a pending request.
+  enrollment that records none. The one exception was a session named exactly `takeover` on a
+  broker with `BROKER_ENVOY_WAKE_LANE` set: that broker publishes the receipt itself, not through
+  the listener, so the session got it. Names already stored are not rewritten, and a claim's
+  handover no longer copies one into a pending request.
 time: 2026-12-30T04:19:48Z

@@ -1,0 +1,466 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+func calloutDefaults(t *testing.T, kind, title any) pmdoc.BlockSchema {
+	t.Helper()
+	schema := installedSchema(t)
+	for _, typ := range schema.Types {
+		if typ.Name != "callout" {
+			continue
+		}
+		for index := range typ.Attributes {
+			switch attribute := &typ.Attributes[index]; attribute.Name {
+			case "kind":
+				attribute.Default = kind
+			case "title":
+				attribute.Default = title
+			}
+		}
+	}
+	return schema
+}
+
+func installCalloutDefaults(t *testing.T, kind, title any) {
+	t.Helper()
+	if err := pmdoc.Install(calloutDefaults(t, kind, title)); err != nil {
+		t.Errorf("install the schema whose callouts have the kind %v and the title %v by default: %v", kind, title, err)
+	}
+}
+
+func installCalloutWithoutTitle(t *testing.T) {
+	t.Helper()
+	schema := calloutDefaults(t, nil, nil)
+	for index := range schema.Types {
+		if typ := &schema.Types[index]; typ.Name == "callout" {
+			typ.Attributes = slices.DeleteFunc(slices.Clone(typ.Attributes), func(attribute pmdoc.BlockAttribute) bool { return attribute.Name == "title" })
+		}
+	}
+	if err := pmdoc.Install(schema); err != nil {
+		t.Errorf("install the schema whose callouts have no title: %v", err)
+	}
+}
+
+func installAtSchemaCheck(t *testing.T, service *Service, at int32, install func()) {
+	t.Helper()
+	var checks atomic.Int32
+	service.OnWriteSchemaCheckForTest(func() {
+		if checks.Add(1) == at {
+			install()
+		}
+	})
+	testcleanup.Add(t, func() {
+		service.OnWriteSchemaCheckForTest(nil)
+		if checks.Load() < at {
+			t.Errorf("the write checked its schema %d times, want the install at check %d", checks.Load(), at)
+		}
+	})
+}
+
+func installBeforeSettlementsVersionRead(t *testing.T, service *Service, install func()) {
+	t.Helper()
+	var reads atomic.Int32
+	service.afterSettleAuthorsTake = func(string) {
+		if reads.Add(1) == 2 {
+			install()
+		}
+	}
+	testcleanup.Add(t, func() {
+		if reads.Load() < 2 {
+			t.Errorf("the settlement read its document %d times, want the install before its version's read", reads.Load())
+		}
+	})
+}
+
+func requireMovedDefaults(t *testing.T, service *Service, id, stored string) {
+	t.Helper()
+	want, _, err := renderTreeWithOffsets(liveTree(t, service, id))
+	if err != nil {
+		t.Fatalf("render the room under the installed schema: %v", err)
+	}
+	if stored != want || strings.Count(stored, ` kind="warning"`) != 2 || strings.Count(stored, ` title="Draft"`) != 2 {
+		t.Errorf("the version holds\n%s\nwant the room's text under the installed schema alone\n%s", stored, want)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARequestsVersionThatAnInstallMovesADefaultOfIsRefusedOnce(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		write func(ctx context.Context, service *Service, id string) error
+	}{
+		{"a named version", func(ctx context.Context, service *Service, id string) error {
+			_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
+			return err
+		}},
+		{"a snapshot", func(ctx context.Context, service *Service, id string) error {
+			_, err := service.SnapshotVersion(ctx, id, reuseAgent)
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+			service, id := newResidentReadService(t, calloutsDocument)
+			editAsBrowserPeer(t, service, id, 1, reuseBob, appendBlocks(t, "Bob's line.\n"))
+			waitForLandedAppends(t, service, id)
+			installCalloutDefaults(t, "note", nil)
+			versions, updates := documentRowCounts(t, service, id)
+			installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", "Draft") })
+			write := func() error {
+				return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error { return test.write(ctx, service, id) })
+			}
+
+			if err := write(); !errors.Is(err, ErrSchemaChangedDuringWrite) || !errors.Is(err, ErrServiceUnavailable) {
+				t.Errorf("the version answered %v, want the refusal that says to send the request again", err)
+			}
+			if gotVersions, gotUpdates := documentRowCounts(t, service, id); gotVersions != versions || gotUpdates != updates {
+				t.Errorf("the refused version left %d versions and %d updates, want the %d and %d before it", gotVersions, gotUpdates, versions, updates)
+			}
+			if err := write(); err != nil {
+				t.Fatalf("the same request sent again answered %v, want its version", err)
+			}
+			requireMovedDefaults(t, service, id, latestVersionMarkdown(t, service, id))
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnInstallThatMovesADefaultUnderASettlementsVersionLeavesItToTheNextPass(t *testing.T) {
+	const question = "Which queue holds the drained jobs?"
+	pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+	service, id := newResidentReadService(t, calloutsDocument)
+	settleNow(service, id)
+	editAsBrowserPeer(t, service, id, 1, reuseBob, appendUnidentifiedBlocks(t, askingFor(question)))
+	waitForLandedAppends(t, service, id)
+	versions, _ := documentRowCounts(t, service, id)
+	installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
+	installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", "Draft") })
+	passes := watchLaterSettlePasses(t, service, id)
+	service.settle = 20 * time.Millisecond
+
+	settleCurrentGeneration(t, service, id)
+
+	requireRoomOpen(t, service, id, "after the overtaken settlement")
+	stored := awaitSettledVersion(t, service, id, "the next pass to store the version", func(markdown string) bool {
+		return strings.Contains(markdown, question)
+	})
+	requireMovedDefaults(t, service, id, stored)
+	start := passes.secondStart(t)
+	if start.versions != versions || !start.owed || start.failures != 0 || start.repairs != 0 {
+		t.Errorf("as the next pass started the document held %d versions and owed a settlement %t with %d failures counted and %d block ids owed; want the %d versions before, still owed, none counted, and the block ids stored",
+			start.versions, start.owed, start.failures, start.repairs, versions)
+	}
+	if author := askAuthorByQuestion(t, service, id, question); author != reuseBob {
+		t.Errorf("the question is by %+v, want bob, who typed it", author)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnInstallThatMovesADefaultAfterASettlementsRepairsHasItsVersionReadAgain(t *testing.T) {
+	carol := model.Actor{Kind: "user", ID: "carol"}
+	settle := func(t *testing.T, overtaken bool) (string, []model.Actor) {
+		t.Helper()
+		pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+		service, id := newUnreadableAskService(t)
+		editAsBrowserPeer(t, service, id, 1, reuseBob, appendBlocks(t, "Bob's line.\n"))
+		waitForLandedAppends(t, service, id)
+		service.addConnection(id, 2, carol)
+		typeAsCarol := func() { editAsPeer(t, service, id, appendBlocks(t, "Carol's line.\n")) }
+		moved := func() { installCalloutDefaults(t, "warning", "Draft") }
+		if overtaken {
+			installBeforeSettlementsVersionRead(t, service, func() { installCalloutDefaults(t, "note", nil) })
+			installAtSchemaCheck(t, service, 1, func() {
+				moved()
+				typeAsCarol()
+			})
+		} else {
+			moved()
+			typeAsCarol()
+		}
+		versions, _ := documentRowCounts(t, service, id)
+
+		settleNow(service, id)
+
+		requireRoomOpen(t, service, id, "after the settlement")
+		number, stored := newestVersion(t, service, id)
+		if got, _ := documentRowCounts(t, service, id); got != versions+1 || strings.Count(stored, "Which cache TTL?") != 1 {
+			t.Errorf("the settlement left %d versions, the newest\n%s\nwant %d, the newest with the question", got, stored, versions+1)
+		}
+		requireMovedDefaults(t, service, id, stored)
+		authors := versionAuthors(t, service.store, id, number)
+		waitForLandedAppends(t, service, id)
+		settleNow(service, id)
+		if again, _ := newestVersion(t, service, id); again != number {
+			t.Errorf("the next settlement made version %d, want none after version %d, which holds each edit", again, number)
+		}
+		return stored, authors
+	}
+	var wantText, text string
+	var wantAuthors, authors []model.Actor
+	t.Run("both edits and the install before the settlement", func(t *testing.T) { wantText, wantAuthors = settle(t, false) })
+	t.Run("the install and an edit after the repairs", func(t *testing.T) { text, authors = settle(t, true) })
+	if text != wantText {
+		t.Errorf("the overtaken settlement stored\n%s\nwant\n%s", text, wantText)
+	}
+	byID := func(a, b model.Actor) int { return strings.Compare(a.ID, b.ID) }
+	slices.SortFunc(authors, byID)
+	slices.SortFunc(wantAuthors, byID)
+	if !slices.Contains(wantAuthors, reuseBob) || !slices.Contains(wantAuthors, carol) || !slices.Equal(authors, wantAuthors) {
+		t.Errorf("the overtaken settlement credits %+v, want %+v, bob and carol among them", authors, wantAuthors)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestACloseThatWritesNothingReadsItsDocumentAgainAfterAnInstallMovesADefault(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+	service, id := newResidentReadService(t, calloutsDocument)
+	settleNow(service, id)
+	editAsBrowserPeer(t, service, id, 1, reuseBob, appendBlocks(t, "Bob's line.\n"))
+	waitForLandedAppends(t, service, id)
+	installCalloutDefaults(t, "note", nil)
+	_, updates := documentRowCounts(t, service, id)
+	installAtSchemaCheck(t, service, 2, func() { installCalloutDefaults(t, "warning", "Draft") })
+
+	if _, err := closeIssue(t, service, id); err != nil {
+		t.Fatalf("the close answered %v, want it taken", err)
+	}
+
+	if _, got := documentRowCounts(t, service, id); got != updates {
+		t.Fatalf("the close stored %d updates, want none, so that it renders the tree it read", got-updates)
+	}
+	requireMovedDefaults(t, service, id, latestVersionMarkdown(t, service, id))
+	var tokens int
+	if err := service.store.Pool.QueryRow(t.Context(), `
+		select count(*) from artifact_versions where artifact_id = $1 and document_token is not null
+			and number = (select max(number) from artifact_versions where artifact_id = $1)
+	`, id).Scan(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	if tokens != 1 {
+		t.Error("the close's version has no document token, want the token of the document it read again")
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAVersionStoredAcrossAnInstallKeepsAnApprovalOnlyWhereItsTextSaysItsTree(t *testing.T) {
+	installNote := func(t *testing.T) { installCalloutDefaults(t, "note", nil) }
+	installWarning := func(t *testing.T) { installCalloutDefaults(t, "warning", nil) }
+	withoutKind := func(tree *pmdoc.Node) { delete(tree.Children[0].Attrs.Block, "kind") }
+	steps := []struct {
+		name string
+		open func(t *testing.T, service *Service, id string, version int)
+		held func(t *testing.T, service *Service, id string, asked, version int) bool
+	}{
+		{"a standing approval", func(t *testing.T, service *Service, id string, version int) {
+			approveStoredVersion(t, service.store, id, version, "alice")
+		}, func(t *testing.T, service *Service, id string, _, version int) bool {
+			return reviewsOfVersion(t, service, id, version) > 0
+		}},
+		{"an open approval request", func(t *testing.T, service *Service, id string, version int) {
+			openStoredApprovalAsk(t, service.store, id, version)
+		}, func(t *testing.T, service *Service, id string, asked, version int) bool {
+			moved, requested := requestedVersions(t, service)
+			if moved != version || requested != asked && requested != version {
+				t.Fatalf("the request names version %d, requested at %d, want version %d, requested at %d or at it", moved, requested, version, asked)
+			}
+			return requested == version
+		}},
+	}
+	for _, row := range []struct {
+		name, opens       string
+		edit              func(tree *pmdoc.Node)
+		flag              func(ask pmdoc.AskView)
+		stage, then, step func(t *testing.T)
+		between           func(t *testing.T)
+		says              string
+		holds             bool
+	}{
+		{name: "its text says another kind than its tree", opens: `kind="warning"`, edit: withoutKind, stage: installNote, then: installWarning, says: ` kind="note"`},
+		{name: "an install after its text is compared with its tree", opens: `kind="warning"`, edit: withoutKind, stage: installNote, between: installWarning, says: ` kind="note"`},
+		{name: "its text says the approved kind", opens: `kind="warning"`, stage: installNote, says: ` kind="warning"`, holds: true},
+		{name: "its text says a language that a parse cuts", opens: `kind="warning"`, edit: func(tree *pmdoc.Node) {
+			tree.Children[1].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("go extra")}
+		}, stage: installNote, says: "```go extra\n"},
+		{name: "an install during the step brings the approved spelling back", opens: `kind="note"`, edit: withoutKind, step: installNote, says: ":::callout{#c1}\n", holds: true},
+		{name: "its tree flags the question", opens: `kind="warning"`, flag: func(ask pmdoc.AskView) { ask.SetInvalid("the question has no text") }, step: installNote, says: ` kind="warning"`},
+		{name: "an install during the step withdraws an attribute that it holds", opens: `kind="warning" title="Draft"`, step: installCalloutWithoutTitle, says: ` title="Draft"`},
+	} {
+		for _, step := range steps {
+			t.Run(row.name+"/"+step.name, func(t *testing.T) {
+				pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+				service, id := newResidentReadService(t, ":::callout{#c1 "+row.opens+"}\nInside the callout.\n:::\n\n```go\nrun()\n```\n\n"+
+					":::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
+				service.SetFormGate(formKept)
+				settleNow(service, id)
+				storeEarlierReleasesVersion(t, service, id)
+				asked, approved := newestVersion(t, service, id)
+				if !strings.Contains(approved, " "+row.opens+"}") || !strings.Contains(approved, ` state="open"`) {
+					t.Fatalf("version %d holds %q, want the callout's attributes and the question's state", asked, approved)
+				}
+				step.open(t, service, id, asked)
+				editAsBrowserPeer(t, service, id, 1, reuseBob, func(tree *pmdoc.Node) *pmdoc.Node {
+					delete(tree.Children[2].Attrs.Block, "state")
+					if row.edit != nil {
+						row.edit(tree)
+					}
+					return tree
+				})
+				waitForLandedAppends(t, service, id)
+				if row.stage != nil {
+					installAtSchemaCheck(t, service, 1, func() { row.stage(t) })
+				}
+				through := func(tx pgx.Tx) pgx.Tx { return tx }
+				if row.between != nil {
+					through = installAtRead(t, asked, func() { row.between(t) })
+				}
+				if err := joinedCommitThrough(t, service, through, func(ctx context.Context, tx pgx.Tx) error {
+					tree := liveTree(t, service, id)
+					if row.flag != nil {
+						row.flag(pmdoc.AskOf(tree.Children[2]))
+					}
+					markdown, offsets, err := renderTreeWithOffsets(tree)
+					if err != nil {
+						return err
+					}
+					made, err := service.stageVersion(ctx, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil)
+					if err != nil {
+						return err
+					}
+					if row.step != nil {
+						installAtSchemaCheck(t, service, 1, func() { row.step(t) })
+					} else {
+						ledgerFrom(ctx).fixed = true
+					}
+					if row.then != nil {
+						row.then(t)
+					}
+					_, err = service.writeVersionTx(ctx, tx, id, made.rendered, reuseBob, &versionWrite{
+						authors: []model.Actor{reuseBob}, settlement: true, staged: &made,
+					})
+					return err
+				}); err != nil {
+					t.Fatalf("store the version: %v", err)
+				}
+				version, stored := newestVersion(t, service, id)
+				if version != asked+1 || !strings.Contains(stored, row.says) || strings.Contains(stored, ` state="open"`) {
+					t.Fatalf("version %d holds %q, want version %d with %q and without the question's state", version, stored, asked+1, row.says)
+				}
+				if held := step.held(t, service, id, asked, version); held != row.holds {
+					t.Errorf("version %d holds what version %d was given: %t, want %t", version, asked, held, row.holds)
+				}
+			})
+		}
+	}
+}
+
+type installingTx struct {
+	pgx.Tx
+	version int
+	install *sync.Once
+	run     func()
+}
+
+func (tx *installingTx) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
+	if strings.Contains(statement, "v.artifact_id = $1::uuid and v.number = $2") && args[1] == tx.version {
+		tx.install.Do(tx.run)
+	}
+	return tx.Tx.QueryRow(ctx, statement, args...)
+}
+
+func installAtRead(t *testing.T, version int, install func()) func(tx pgx.Tx) pgx.Tx {
+	t.Helper()
+	installed := false
+	testcleanup.Add(t, func() {
+		if !installed {
+			t.Errorf("the write read no whole text of version %d, want the install at that read", version)
+		}
+	})
+	return func(tx pgx.Tx) pgx.Tx {
+		return &installingTx{Tx: tx, version: version, install: new(sync.Once), run: func() { installed = true; install() }}
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAVersionWithNoTreeIsJudgedForItsApprovalByItsTextUnderTheServedSchema(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		carry func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error
+	}{
+		{"an upload", func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error {
+			return CarryUploadedApproval(ctx, tx, service.events, formKept, id, number, markdown, nil)
+		}},
+		{"the newest version of a reopened issue's document", func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error {
+			return service.followVersion(ctx, tx, ClosedIssueVersion{
+				artifactID: id, version: model.Version{Number: number}, stored: versions.Stored{Number: number, Text: markdown}, mover: reuseBob,
+			})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+			service, id := newResidentReadService(t, ":::callout{#c1}\nInside the callout.\n:::\n\n"+
+				":::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
+			service.SetFormGate(formKept)
+			settleNow(service, id)
+			storeEarlierReleasesVersion(t, service, id)
+			if _, err := service.store.Pool.Exec(t.Context(), `update artifact_versions set renderer_version = null, document_token = null where artifact_id = $1`, id); err != nil {
+				t.Fatalf("store the version as a release without render stamps did: %v", err)
+			}
+			asked, approved := newestVersion(t, service, id)
+			markdown := strings.Replace(approved, ` state="open"`, "", 1)
+			if markdown == approved || !strings.Contains(approved, ":::callout{#c1}\n") {
+				t.Fatalf("version %d holds %q, want the question's state and a callout without a kind", asked, approved)
+			}
+			approveStoredVersion(t, service.store, id, asked, "alice")
+			installCalloutDefaults(t, "note", nil)
+			installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", nil) })
+			if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+				insertStoredVersion(ctx, t, tx, id, asked+1, markdown)
+				return row.carry(ctx, tx, service, id, asked+1, markdown)
+			}); err != nil {
+				t.Fatalf("carry the approval: %v", err)
+			}
+			if reviewsOfVersion(t, service, id, asked+1) != 1 {
+				t.Errorf("version %d has no approval, want the approval of version %d, whose text it holds but for the question's state", asked+1, asked)
+			}
+		})
+	}
+}
+
+func reviewsOfVersion(t *testing.T, service *Service, id string, version int) int {
+	t.Helper()
+	var reviews int
+	if err := service.store.Pool.QueryRow(t.Context(), `select count(*) from artifact_reviews where artifact_id = $1 and version = $2`, id, version).Scan(&reviews); err != nil {
+		t.Fatalf("count the reviews of version %d: %v", version, err)
+	}
+	return reviews
+}
+
+func requestedVersions(t *testing.T, service *Service) (version, requested int) {
+	t.Helper()
+	if err := service.store.Pool.QueryRow(t.Context(), `
+		select (approval -> 'documents' -> 0 ->> 'version')::int, (approval -> 'documents' -> 0 ->> 'requested_version')::int
+		from asks where kind = 'approval' and state = 'open'
+	`).Scan(&version, &requested); err != nil {
+		t.Fatalf("read the approval request: %v", err)
+	}
+	return version, requested
+}

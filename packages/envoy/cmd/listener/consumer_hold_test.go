@@ -47,6 +47,7 @@ type holdOptions struct {
 	grant      *consumerGrantAnswer
 	unanswered *unansweredConsumer
 	youngTerm  bool
+	subject    string
 }
 
 type unansweredConsumer struct {
@@ -150,7 +151,11 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
+	stored := subject
+	if opts.subject != "" {
+		stored = opts.subject
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, stored, item, opts.header)
 	return rig
 }
 
@@ -807,7 +812,7 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		seq := store(t, target)
 		taken(t, target, first.Name, seq)
 		later := store(t, target)
-		pull, err := consumers.Pull(ctx, target, first.Name)
+		pull, err := consumers.Pull(ctx, target, first.Name, bus.PullRequeued(2))
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", target, err)
 		}

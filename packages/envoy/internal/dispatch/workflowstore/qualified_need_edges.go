@@ -21,7 +21,7 @@ type QualifiedNeedEdge struct {
 
 // newestPlanOf selects, for each issue the set names, the plan NewestPlan answers for it: of the
 // plan nodes `part_of` the issue, the highest generation, then the one made last, then the
-// greatest id in byte order (MadePlan.compare). Like NewDependencyGraph.issue, it reads the plan
+// greatest id in byte order (MadePlan.compare). Like DependencyGraph.load, it reads the plan
 // of an issue whose row exists alone. A plan that holds a qualified need is a task-form plan
 // (taskPlan), so the edges read from it are the ones the wait graph reads.
 func newestPlanOf(set string) string {
@@ -88,9 +88,8 @@ func ScanQualifiedNeedEdges(rows pgx.Rows) ([]QualifiedNeedEdge, error) {
 }
 
 // QualifiedNeedsOf returns the needs into other issues held by the selected plans of waiters,
-// sorted by Waiter, Target, Task. The selected plan is the one NewDependencyGraph reads
-// (NewestPlan, task_dependency_graph.go:150), and the edges are the qualified needs its
-// taskPrerequisites follows (task_dependency_graph.go:258).
+// sorted by Waiter, Target, Task. The selected plan is the one DependencyGraph reads
+// (NewestPlans), and the edges are the qualified needs its taskPrerequisites follows.
 func QualifiedNeedsOf(ctx context.Context, q store.Queryer, waiters []string) ([]QualifiedNeedEdge, error) {
 	if len(waiters) == 0 {
 		return nil, nil

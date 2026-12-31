@@ -18,13 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -198,7 +199,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				committed, err := openapifiles.Read(path)
+				committed, err := openapifilestest.Read(path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -290,7 +291,7 @@ func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatc
 	for _, row := range []struct {
 		path, code string
 		status     int
-	}{{"/api/v1", "", http.StatusOK}, {"/api/v1/no-such-route", "NOT_FOUND", http.StatusNotFound},
+	}{{"/api/v1", "", http.StatusOK}, {"/api/v1/no-such-route", "API_V1_ENDED", http.StatusGone},
 		{"/api/v1/../v2/issues", "", http.StatusTemporaryRedirect}} {
 		answer := readOpenAPILive(t, client, http.MethodGet, process.url(row.path), host, nil, "")
 		answer.require(t, row.status, row.code)
@@ -482,9 +483,9 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
-		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
-		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
+		ProjectScope: cipheroauth.ProjectScopeResults, Projects: []string{"DESC"}, Scope: cipheroauth.ScopeResults,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: jkt,
+		CI: &cipheroauth.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
 	}
 }

@@ -293,7 +293,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("the check flipped before the bound: %+v", kept)
 				}
 				if name == "worker_crosses_bound" {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Clock.Advance(15*time.Minute - time.Second)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
 					load := r.h.Evaluator.Load
@@ -311,7 +311,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Cleanup(server.Close)
 					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 				} else {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Clock.Advance(15 * time.Minute)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 				}
 				r.pass(false)
@@ -333,7 +333,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
 			case "expired", "worker_crosses_bound":
-				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+				if after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
 				}
 			case "subject_refused":
@@ -362,7 +362,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("want a recorded refusal decision without a peer deadline: deadline=%v err=%v", deadline, err)
 				}
 				if before.Name != "merge-window" || after.Name != "merge-window" ||
-					after.ID == before.ID || after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+					after.ID == before.ID || after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("a confirmed subject refusal did not replace success: before %+v; after %+v", before, after)
 				}
 			default:
@@ -374,7 +374,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
 						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
 						mergewindowtest.Repo, subject).Scan(&got)
-					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(15*time.Minute)) {
 						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
 					}
 				}
@@ -820,12 +820,8 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		t.Parallel()
 		r, holder := holderAndHeld(t)
 		judged := r.judgements()
-		if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
-			"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "1", "head_sha": holder,
-			"updated_at": r.h.Clock.Now().Format(time.RFC3339Nano),
-		}, nil, ""); err != nil {
-			t.Fatalf("journal the push of #1's judged head: %v", err)
-		}
+		r.h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+			values ($1, 1, $2, 'push', 'github', $2, $3, clock_timestamp())`, mergewindowtest.Repo, holder, r.h.Clock.Now())
 		r.pass(false)
 		if got := r.judgements(); got != judged {
 			t.Errorf("a pass after a journal row of a judged input judged the repository (%d judgements, %d before); want none", got, judged)

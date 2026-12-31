@@ -15,18 +15,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const preparedImportInputRun = "2276f97a-0aaf-4a9b-9d2b-62edc7aa549a"
+const preparedImportLocalProject = "legion"
 
 func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 	const issue = "LEGION-208"
@@ -37,13 +43,22 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 	const workHead = "dddddddddddddddddddddddddddddddddddddddd"
 	branch := claim.TaskBranch(issue, "d")
 	for _, tc := range []struct {
-		name            string
-		move            bool
-		provedWorkHead  string
-		unsupported     bool
-		strip           bool
-		stripDefinition bool
-		wantError       string
+		name                 string
+		move                 bool
+		readmitFirst         bool
+		observeAfterHandover bool
+		readmitOnRetry       bool
+		moveAuthority        bool
+		foreignImport        bool
+		moveCarriedHead      bool
+		moveDuringProof      bool
+		advanceOnly          bool
+		missingOriginalTask  bool
+		provedWorkHead       string
+		unsupported          bool
+		strip                bool
+		stripDefinition      bool
+		wantError            string
 	}{
 		{name: "listed-only proof of the unreported work head freezes and retries byte for byte", provedWorkHead: workHead},
 		{name: "the unreported work head cannot be checked", wantError: "input_unavailable"},
@@ -52,6 +67,15 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 		{name: "old proof response omits the receiver capability", provedWorkHead: workHead, unsupported: true, wantError: "prepared_placement_unsupported"},
 		{name: "a replica acknowledges import but loses placement", provedWorkHead: workHead, strip: true, wantError: "prepared_placement_missing"},
 		{name: "readback omits the native pull assignment", provedWorkHead: workHead, stripDefinition: true, wantError: "prepared_placement_missing"},
+		{name: "readmitted orphan preserves the prepared import and its original input", readmitFirst: true, provedWorkHead: workHead},
+		{name: "readmitted orphan preserves its prepared input after Dispatch reports in progress", readmitFirst: true, observeAfterHandover: true, provedWorkHead: workHead},
+		{name: "a reply lost before handover keeps its original import after handover", readmitOnRetry: true, provedWorkHead: workHead},
+		{name: "a readmitted orphan rechecks current repository authority at the seal", readmitFirst: true, moveAuthority: true, provedWorkHead: workHead, wantError: "stale_inputs"},
+		{name: "a readmitted orphan cannot use another project's prepared import", readmitFirst: true, foreignImport: true, provedWorkHead: workHead, wantError: store.ErrTaskWorkflowImportSourceChanged.Error()},
+		{name: "a readmitted orphan cannot prepare a different carried input under the old import", readmitFirst: true, moveCarriedHead: true, provedWorkHead: workHead, wantError: "stale_inputs"},
+		{name: "a readmitted orphan cannot replace a missing original task with its carried task", readmitFirst: true, missingOriginalTask: true, provedWorkHead: workHead, wantError: "stale_inputs"},
+		{name: "a readmitted orphan cannot seal an input changed during proof", readmitFirst: true, moveDuringProof: true, provedWorkHead: workHead, wantError: "stale_inputs"},
+		{name: "a generation change alone cannot authorize a carry", advanceOnly: true, provedWorkHead: workHead, wantError: store.ErrTaskWorkflowImportSourceChanged.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -60,8 +84,43 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(st.Close)
-			st.Pool().UseProject("LEGION")
+			st.Pool().UseProject(preparedImportLocalProject)
 			seedPreparedTaskImport(t, st, issue, repo, branch, inputHead, workHead)
+			var handover func()
+			if tc.readmitFirst || tc.readmitOnRetry {
+				handover = preparedImportHandover(t, pool, issue, repo, tc.observeAfterHandover)
+			}
+			if tc.readmitFirst {
+				handover()
+			}
+			if tc.foreignImport {
+				tag, err := st.Pool().Exec(t.Context(), `update task_workflow_imports set project = 'OTHER'
+					where issue = $1 and generation = 1 and payload is null`, issue)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("move the unsealed import to another project: %v (%v)", tag, err)
+				}
+			}
+			if tc.moveCarriedHead {
+				tag, err := st.Pool().Exec(t.Context(), `update plan_tasks set passed_head = $2
+					where issue = $1 and generation = 2 and task = 'a'`, issue, changedHead)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("change the carried task's accepted input without touching the archived generation: %v (%v)", tag, err)
+				}
+			}
+			if tc.missingOriginalTask {
+				tag, err := st.Pool().Exec(t.Context(), `delete from plan_tasks
+					where issue = $1 and generation = 1 and task = 'd'`, issue)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("remove the original task after its plan was carried: %v (%v)", tag, err)
+				}
+			}
+			if tc.advanceOnly {
+				tag, err := st.Pool().Exec(t.Context(), `update issues set generation = 2, tree_generation = 2
+					where key = $1 and generation = 1`, issue)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("advance the issue generation without handover: %v (%v)", tag, err)
+				}
+			}
 			var observations sync.Mutex
 			var calls int
 			var sent [][]byte
@@ -92,10 +151,23 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 					if len(check.Inputs) != 2 || check.Inputs["work:a"] != workHead {
 						t.Errorf("preparation checked inputs %v, want a at %s and work:a at %s", check.Inputs, inputHead, workHead)
 					}
-					if tc.move {
-						if tag, err := st.Pool().Exec(r.Context(), `update plan_tasks set passed_head = $2 where issue = $1 and generation = 1 and task = 'a'`, issue, changedHead); err != nil || tag.RowsAffected() != 1 {
+					if tc.move || tc.moveDuringProof {
+						generation := 1
+						if tc.moveDuringProof {
+							generation = 2
+						}
+						if tag, err := st.Pool().Exec(r.Context(), `update plan_tasks set passed_head = $2
+							where issue = $1 and generation = $3 and task = 'a'`, issue, changedHead, generation); err != nil || tag.RowsAffected() != 1 {
 							t.Errorf("the dependency did not change while Dispatch held the read: %v (%v)", tag, err)
 							http.Error(w, "dependency change failed", http.StatusInternalServerError)
+							return
+						}
+					}
+					if tc.moveAuthority {
+						tag, err := st.Pool().Exec(r.Context(), `update issues set repo = $2, github_repo = $2 where key = $1 and generation = 2`, issue, "acme/moved")
+						if err != nil || tag.RowsAffected() != 1 {
+							t.Errorf("the current repository did not change during preparation: %v (%v)", tag, err)
+							http.Error(w, "repository change failed", http.StatusInternalServerError)
 							return
 						}
 					}
@@ -175,7 +247,11 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 			err = w.prepareTaskWorkflow(t.Context(), issue)
 			stage, readErr := store.ReadTaskWorkflowImport(t.Context(), st.Pool(), issue)
 			proofs, posts := read()
-			if readErr != nil || proofs != 1 || err == nil {
+			wantProofs := 1
+			if tc.moveCarriedHead || tc.missingOriginalTask || tc.advanceOnly || tc.foreignImport {
+				wantProofs = 0
+			}
+			if readErr != nil || proofs != wantProofs || err == nil {
 				t.Fatalf("prepare = %v, %d proof reads, stage read %v", err, proofs, readErr)
 			}
 			if tc.wantError != "" {
@@ -196,6 +272,9 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 			if len(posts) != 1 || !bytes.Equal(posts[0], wire.Bytes()) || stage.Imported {
 				t.Fatalf("lost reply left %d posts, saved payload = %t, imported = %t", len(posts), len(stage.Payload) != 0, stage.Imported)
 			}
+			if tc.readmitOnRetry {
+				handover()
+			}
 			if _, err := st.Pool().Exec(t.Context(), `update plan_tasks set passed_head = $2 where issue = $1 and generation = 1 and task = 'a'`, issue, changedHead); err != nil {
 				t.Fatal(err)
 			}
@@ -204,7 +283,78 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 			if err != nil || len(posts) != 2 || proofs != 1 || !bytes.Equal(posts[0], posts[1]) {
 				t.Fatalf("retry = %v, %d import writes and %d proof reads; want identical saved bytes and no new proof", err, len(posts), proofs)
 			}
+			settled, err := store.ReadTaskWorkflowImport(t.Context(), st.Pool(), issue)
+			if err != nil || !settled.Imported || settled.ID != stage.ID || settled.Generation != stage.Generation || !bytes.Equal(settled.Payload, stage.Payload) {
+				t.Fatalf("retry must settle the original saved import %s at generation %d: %v", stage.ID, stage.Generation, err)
+			}
 		})
+	}
+}
+
+func preparedImportHandover(t *testing.T, pool *store.Pool, issue, repo string, observeAfterHandover bool) func() {
+	t.Helper()
+	const root = "LEGION-207"
+	ctx := t.Context()
+	records := record.NewStore()
+	lingerEnd := time.Now().UTC().Truncate(time.Second)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{
+			Key: root, Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Tree: root,
+			Project: preparedImportLocalProject, Title: "Root past its linger", Phase: phase.Done, Generation: 1,
+			Status: "done", Rank: "A", LingerUntil: &lingerEnd, LastDispatchSeq: 1,
+		}, phase.Done); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, issue, root)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			t.Errorf("seeded %d children for the handover, want one", tag.RowsAffected())
+		}
+		if _, err := tx.Exec(ctx, `update task_workflow_imports set legacy = jsonb_set(legacy, '{issue,tree}', to_jsonb($2::text))
+			where issue = $1 and generation = 1 and payload is null`, issue, root); err != nil {
+			return err
+		}
+		return records.PutHandover(ctx, tx, record.Handover{Issue: issue, Tree: root, Generation: 1})
+	}); err != nil {
+		t.Fatalf("stage a retained child and its handover: %v", err)
+	}
+	engine := workflow.New(records, workflow.Config{Project: preparedImportLocalProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 2, preparedImportLocalProject, quietLogger())
+	return func() {
+		applyFact(t, pool, "dispatch", "handover:"+issue, intake.Handover{
+			Issue: issue, Tree: root, Generation: 1, Seq: 2, TodoMoveSeq: 2,
+		}, engine, admission)
+		var tree, project, archivedProject string
+		var generation, carried int64
+		if err := pool.QueryRow(ctx, `select i.tree, i.generation, i.project, source.project,
+			(select count(*) from plan_tasks t where t.issue = i.key and t.generation = i.generation)
+			from issues i join task_workflow_imports source on source.issue = i.key and source.generation = 1
+			where i.key = $1`, issue).Scan(&tree, &generation, &project, &archivedProject, &carried); err != nil {
+			t.Fatal(err)
+		}
+		if tree != issue || generation != 2 || carried != 2 || project != preparedImportLocalProject || archivedProject != project {
+			t.Fatalf("handover of %s to tree %s at generation %d carried %d tasks in project %q with archive project %q",
+				issue, tree, generation, carried, project, archivedProject)
+		}
+		if observeAfterHandover {
+			stored := readIssue(t, pool, issue)
+			move := asTheIssueWorkerReads(t, pool, intake.DispatchIssue{
+				Key: issue, Seq: stored.LastDispatchSeq + 1, Type: "issue.updated", Status: "in_progress",
+				StatusChanged: true, Title: stored.Title, Parent: intake.ParentKey(stored.Parent), Rank: stored.Rank,
+				HandedOver: stored.HandedOver, Labels: []string{"legion"}, ResolvedRepo: repo,
+			})
+			applyFact(t, pool, "dispatch", "in-progress:"+issue, move, engine, admission)
+			var shown string
+			var todoMove, readmittedSeq int64
+			if err := pool.QueryRow(ctx, `select dispatch_status, todo_move_seq, readmitted_seq from issues where key = $1`,
+				issue).Scan(&shown, &todoMove, &readmittedSeq); err != nil || shown != "in_progress" || todoMove != 0 || readmittedSeq != 2 {
+				t.Fatalf("ordinary observation should keep readmission 2 and clear the Todo move: status %q, Todo %d, readmitted %d, error %v",
+					shown, todoMove, readmittedSeq, err)
+			}
+		}
 	}
 }
 
@@ -422,7 +572,7 @@ func TestPreparedTaskImportRechecksAfterAnOverlappingLegacyWriter(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	st.Pool().UseProject("LEGION")
+	st.Pool().UseProject(preparedImportLocalProject)
 	head := strings.Repeat("a", 40)
 	branch := claim.TaskBranch(issue, "d")
 	seedPreparedTaskImport(t, st, issue, repo, branch, head, strings.Repeat("b", 40))
@@ -491,6 +641,38 @@ func TestPreparedTaskImportRechecksAfterAnOverlappingLegacyWriter(t *testing.T) 
 	}
 }
 
+func TestThePreparedBasisCarriesTheSavedJoinEvidence(t *testing.T) {
+	const issue, repo = "LEGION-208", "acme/widgets"
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	st.Pool().UseProject(preparedImportLocalProject)
+	head := strings.Repeat("a", 40)
+	seedPreparedTaskImport(t, st, issue, repo, claim.TaskBranch(issue, "d"), head, strings.Repeat("b", 40))
+	if _, err := st.Pool().Exec(ctx, `update plan_tasks set legacy_join_evidence = 'contradictory' where issue = $1 and task = 'd'`, issue); err != nil {
+		t.Fatal(err)
+	}
+	basis, err := store.ReadTaskImportPreparedBasis(ctx, st.Pool(), issue, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read struct {
+		Tasks []map[string]json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal(basis, &read); err != nil {
+		t.Fatal(err)
+	}
+	d := slices.IndexFunc(read.Tasks, func(row map[string]json.RawMessage) bool { return string(row["task"]) == `"d"` })
+	if d < 0 || string(read.Tasks[d]["legacy_join_evidence"]) != `"contradictory"` {
+		t.Fatalf("the prepared basis tasks = %v, want d with its contradictory checkpoint", read.Tasks)
+	}
+}
+
 func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, inputHead, workHead string) {
 	t.Helper()
 	const planID = "02bc3744-25c8-4d07-8d5f-df8410607089"
@@ -503,7 +685,7 @@ func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, 
 		}
 	}
 	exec(`insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
-		values ($1, 'LEGION', $1, 'Older branch preparation', 'reviewing', 1, 'in_progress', 'A', 1, $2, $2, 'main')`, issue, repo)
+		values ($1, $3, $1, 'Older branch preparation', 'reviewing', 1, 'in_progress', 'A', 1, $2, $2, 'main')`, issue, repo, preparedImportLocalProject)
 	exec(`insert into issue_plans (issue, generation, version, artifact_id, source, given_by, given_at)
 		values ($1, 1, 1, $2, 'owner', 'owner', now())`, issue, planID)
 	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, progress, branch, passed_head, joined_head, needs)
@@ -536,7 +718,7 @@ func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, 
 		t.Fatal(err)
 	}
 	exec(`insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-		values ($1, 'LEGION', $2::uuid, 1, $3::jsonb, $4::jsonb)`, issue, importID, defs, legacy)
+		values ($1, $5, $2::uuid, 1, $3::jsonb, $4::jsonb)`, issue, importID, defs, legacy, preparedImportLocalProject)
 	// The import was staged before recovery put the normalized map in the durable plan.
 	exec(`update plan_tasks set joined_inputs = jsonb_build_object('a', $2::text, 'work:a', $3::text)
 		where issue = $1 and generation = 1 and task = 'd'`, issue, inputHead, workHead)

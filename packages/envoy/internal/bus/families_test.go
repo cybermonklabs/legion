@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Every subject the stream carries has a family of eventline's table of its own, in each of its
@@ -18,10 +19,11 @@ import (
 // every form contracts.TopicForms gives a subject must land on the subject's family. The test fails
 // unless those four families were each tried in two forms.
 //
-// eventline imports no package of this module, so its table writes each prefix as a literal; each
-// one that a constant here names is that constant: a subject one token past the constant is the
-// family's, and the constant alone, with no token after it, is not. The prefixes of slack, whatsapp
-// and team have no constant, and the stream's own subjects above name them.
+// internal/bus imports eventline, so eventline cannot take a prefix from it, and its table writes
+// each one as a literal; each one that a constant here names is that constant: a subject one token
+// past the constant is the family's, and the constant alone, with no token after it, is not. The
+// prefixes of slack, whatsapp and team have no constant, and the stream's own subjects above name
+// them.
 func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 	t.Parallel()
 	tails := []string{
@@ -71,8 +73,10 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 		{"github", contracts.GithubTopicPrefix},
 		{"legion", contracts.LegionNoticeTopicPrefix},
 		{"ghostwispr", contracts.GhostWisprTopicPrefix},
+		{"envoy_brokerwake", native.BrokerWakePrefix},
 		{"envoy_exceptions", bus.ExceptionTopicPrefix},
 		{"envoy_kept", bus.KeptTopicPrefix},
+		{"envoy_notice", native.NoticePrefix},
 		{"envoy_resume", bus.SessionResumeSubjectPrefix},
 		{"envoy_takeover", bus.TakeoverSubjectPrefix},
 		{"envoy_direct_send", bus.DirectSendReceiptPrefix},

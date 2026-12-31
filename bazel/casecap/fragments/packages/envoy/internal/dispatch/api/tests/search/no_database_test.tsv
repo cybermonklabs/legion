@@ -1,6 +1,0 @@
-["TestEachPipelineInputChangesTheVersion"]	300
-["TestEqualPipelineInputsGiveOneVersion"]	300
-["TestFirstTermSkipsOperators"]	300
-["TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks"]	300
-["TestSearchFallbackReasonReadsTheContexts"]	300
-["TestTheKeywordFallbacksOutcomeReadsTheContexts"]	300

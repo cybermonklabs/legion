@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -37,13 +38,65 @@ func (s *Server) BranchWrite() *delivery.BranchWrite {
 	return &delivery.BranchWrite{Pool: s.Deps.Store.Pool, Broker: s.Deps.Events}
 }
 
+type gitHubFacts struct {
+	defaults       map[string]defaultBranchAnswer
+	holdAnswers    map[[3]string]delivery.HoldAnswer
+	commits        map[[3]string]comparedBranchCommit
+	exactCommits   map[[3]string]delivery.BranchAnswer
+	exactConfirmed map[[3]string]bool
+	ciRuns         map[string]ciHeadRead
+	fills          mergeTimeFills
+	answers        delivery.HeadAnswers
+	carried        delivery.BranchCarry
+	askedPulls     map[[2]string]bool
+	messages       delivery.CommitMessageReads
+}
+
+func newGitHubFacts() *gitHubFacts {
+	facts := &gitHubFacts{
+		defaults:       map[string]defaultBranchAnswer{},
+		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
+		commits:        map[[3]string]comparedBranchCommit{},
+		exactCommits:   map[[3]string]delivery.BranchAnswer{},
+		exactConfirmed: map[[3]string]bool{},
+		ciRuns:         map[string]ciHeadRead{},
+		askedPulls:     map[[2]string]bool{},
+	}
+	facts.fills.answers, facts.fills.messages = &facts.answers, &facts.messages
+	return facts
+}
+
+type gitHubFactsKey struct{}
+
+func WithGitHubFacts(ctx context.Context, facts *gitHubFacts) context.Context {
+	return context.WithValue(ctx, gitHubFactsKey{}, facts)
+}
+
+// IssueGitHubFacts holds GitHub's answers to the check reads of each issue that one write closes. An
+// issue keeps its answers when a schema install repeats the write, so GitHub is asked nothing twice
+// for it. It takes none of another issue's, and a second read of it within one run of the write drops
+// its own: GitHub can answer otherwise by then.
+type IssueGitHubFacts map[string]*gitHubFacts
+
+// Under gives the check reads of issue under ctx that issue's answers.
+func (f IssueGitHubFacts) Under(ctx context.Context, issue string) context.Context {
+	facts, held := f[issue]
+	if !held {
+		facts = newGitHubFacts()
+		f[issue] = facts
+	}
+	return WithGitHubFacts(ctx, facts)
+}
+
 type ComparisonReader struct {
+	*gitHubFacts
+	usedDefaults      map[string]defaultBranchAnswer
+	usedCommits       map[[3]string]comparedBranchCommit
 	server            *Server
 	words             CheckWordsMemo
 	readOnly          bool
 	at                string
 	repos             map[string]RepositoryAnswer
-	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
 	issueHeads        map[string][]delivery.AttributedHead
 	docs              map[string]checkapply.Doc
@@ -57,20 +110,12 @@ type ComparisonReader struct {
 	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
-	holdAnswers       map[[3]string]delivery.HoldAnswer
 	readThroughs      map[[3]string]struct{}
-	commits           map[[3]string]comparedBranchCommit
-	exactCommits      map[[3]string]delivery.BranchAnswer
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	wholeReads        []delivery.CIWholeRead
-	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
-	answers           delivery.HeadAnswers
-	carried           delivery.BranchCarry
 	spellings         map[string]string
-	askedPulls        map[[2]string]bool
-	messages          delivery.CommitMessageReads
 	failedDiscoveries map[string]map[string]bool
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
@@ -146,9 +191,11 @@ type comparedBranchCommit struct {
 
 func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]RepositoryAnswer) *ComparisonReader {
 	reader := &ComparisonReader{
-		server: s, readOnly: readOnly,
+		gitHubFacts:  newGitHubFacts(),
+		usedDefaults: map[string]defaultBranchAnswer{},
+		usedCommits:  map[[3]string]comparedBranchCommit{},
+		server:       s, readOnly: readOnly,
 		at: at, repos: repos,
-		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
 		docs:           map[string]checkapply.Doc{},
@@ -159,17 +206,19 @@ func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]R
 		afterMerges:    map[[2]string]afterMergeSelection{},
 		landingSets:    map[[2]string]mergeSet{},
 		merges:         map[[3]string]mergeAnswer{},
-		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
 		readThroughs:   map[[3]string]struct{}{},
-		commits:        map[[3]string]comparedBranchCommit{},
-		exactCommits:   map[[3]string]delivery.BranchAnswer{},
-		fills:          &mergeTimeFills{},
-		askedPulls:     map[[2]string]bool{},
 		spellings:      map[string]string{},
 		completionMark: s.CommitPulls.Completions(),
 	}
-	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
+	reader.fills.readOnly = readOnly
 	return reader
+}
+
+func (c *ComparisonReader) shareGitHubFacts(ctx context.Context) {
+	if facts, held := ctx.Value(gitHubFactsKey{}).(*gitHubFacts); held {
+		facts.fills.readOnly = c.readOnly
+		c.gitHubFacts = facts
+	}
 }
 
 const noMergedBranch = ""
@@ -630,6 +679,9 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 				continue
 			}
 			planned[key] = true
+			if _, asked := c.askedPulls[key]; asked {
+				continue
+			}
 			if c.server.CommitPulls.Refuses(repo, result.CommitSHA, c.server.ResultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
 				continue
 			}
@@ -674,7 +726,7 @@ func (c *ComparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 	slices.Sort(shas)
 	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.Deps.Store.Pool, slices.Compact(shas), c.server.ResultsNow())
 	if err != nil {
-		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
+		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", apirefusal.LogFields(err)...)
 		return
 	}
 	c.answeredElsewhere = answered
@@ -953,11 +1005,6 @@ func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 		return c.server.Deps.Attributor.ReadCommitPulls(
 			ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
 	}
-	for index := range read.pulls.Heads {
-		if read.pulls.Heads[index].CheckedAt != nil {
-			read.pulls.Heads[index].CheckedAt = &now
-		}
-	}
 	return read.pulls, read.err
 }
 
@@ -983,7 +1030,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	switch {
 	case storeErr != nil:
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
-			"repo", repo, "commit", sha, "error", storeErr)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(storeErr)...)...)
 		c.answers.Add(pulls)
 		if failed {
 			claims.Fail(repo, sha, claimed)
@@ -1020,7 +1067,7 @@ func (c *ComparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 	if c.eventsArrive == nil {
 		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.Deps.Store.Pool)
 		if err != nil {
-			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", apirefusal.LogFields(err)...)
 			if ctx.Err() != nil {
 				return false
 			}
@@ -1041,7 +1088,7 @@ func (c *ComparisonReader) recordAnswered(ctx, recordOn context.Context, repo, s
 	renamed := c.server.Branches.RepositoryFacts(c.branchCarry(), repo).Renamed
 	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.Deps.Store.Pool, repo, sha, notBefore, c.server.ResultsNow(), renamed); err != nil {
 		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
-			"repo", repo, "commit", sha, "error", err)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 }
 
@@ -1077,7 +1124,7 @@ func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
 
 func logFailedDiscovery(repo, sha string, err error) {
 	slog.Info("dispatch: GitHub did not answer the pull requests of a result's commit",
-		"repo", repo, "commit", sha, "error", err)
+		append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 }
 
 func (c *ComparisonReader) discoveryFailed(issueKey, repo string) {
@@ -1116,7 +1163,7 @@ func (c *ComparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
-			"repo", repo, "commit", sha, "error", err)
+			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 	return stored, unattributed, err
 }
@@ -1132,6 +1179,7 @@ func (c *ComparisonReader) RepositoryOf(ctx context.Context, issueKey string) (*
 
 func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.defaults[repo]; memoized {
+		c.usedDefaults[repo] = answer
 		return answer.branch, answer.read
 	}
 	var branch string
@@ -1142,12 +1190,14 @@ func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), c.server.BranchWrite(), repo, c.server.ResultsNow())
 	}
 	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
+	c.usedDefaults[repo] = c.defaults[repo]
 	return branch, read
 }
 
 func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if compared, memoized := c.commits[memo]; memoized {
+		c.usedCommits[memo] = compared
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry
@@ -1160,6 +1210,7 @@ func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		carry, repo, branch, sha, c.server.ResultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
+	c.usedCommits[memo] = c.commits[memo]
 	return answer
 }
 

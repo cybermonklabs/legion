@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,25 @@ func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {
 			_, err := gcp.ResolveDispatch(args)
 			require.EqualError(t, err, row.want)
 			requireInputError(t, err, "migrateDeadlineSeconds")
+		})
+	}
+
+	for _, seconds := range []int{119, 120} {
+		t.Run(fmt.Sprintf("preview at %d seconds", seconds), func(t *testing.T) {
+			args := dispatchArgs()
+			args.MigrateStep = true
+			deadline(seconds)(args)
+			m := newMocks()
+			m.Preview = true
+			err := runDispatchOnMocks(t, m, args.Hostname, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+			if seconds == 119 {
+				require.ErrorContains(t, err, "migrateDeadlineSeconds 119 is below 120")
+				require.ElementsMatch(t, dispatchProvidersOnly, m.Types())
+				return
+			}
+			require.NoError(t, err)
+			spec := m.One(t, dispatchMigrateJobType).Inputs["spec"].ObjectValue()
+			require.InDelta(t, 120, spec["activeDeadlineSeconds"].NumberValue(), 0)
 		})
 	}
 }

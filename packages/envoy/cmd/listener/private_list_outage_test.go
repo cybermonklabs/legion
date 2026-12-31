@@ -228,10 +228,13 @@ func TestFallbackDeregistrationKeepsTheSamePrivateOutageForHeldAndAbsentStatedRo
 	}
 }
 
-func newPrivateOutageRig(t *testing.T) (rig *privateRig, blind, see func()) {
+func newPrivateOutageRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (rig *privateRig, blind, see func()) {
 	t.Helper()
 	var offset atomic.Int64
-	rig = newPrivateRigWith(t, privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
+	rig = newPrivateRigWith(t, privateRigOptions{
+		now:   func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
+		relay: newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, nil, sessionOptions...),
+	})
 	blind = func() { offset.Store(int64(privateProjectsStale + time.Minute)) }
 	see = func() {
 		offset.Store(0)
@@ -255,9 +258,9 @@ type outageHolder struct {
 	own, unnamed string
 }
 
-func newOutageHolder(t *testing.T, laned bool) (holder outageHolder, blind func()) {
+func newOutageHolder(t *testing.T, laned bool, sessionOptions ...session.SessionRegistryOption) (holder outageHolder, blind func()) {
 	t.Helper()
-	rig, blind, _ := newPrivateOutageRig(t)
+	rig, blind, _ := newPrivateOutageRig(t, sessionOptions...)
 	holder = outageHolder{privateRig: rig, own: "legion-infra-infra-3-architect", unnamed: epochRouteRole}
 	requireStatus(t, holder.register(t, holdingProcess, nil, nil), http.StatusOK, "the registration before the outage")
 	mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, holder.own)
@@ -324,7 +327,8 @@ func TestARegistrationRefusedInAListOutageRenewsTheRolesItsProcessHolds(t *testi
 		}, renews: []string{unnamed}},
 		{name: "naming no process, over a claim no such registration renewed", noProcess: true, claim: func(claim *store.RoleClaim) { claim.ClientInstanceID = "" }},
 		{name: "whose session's entry names another machine", entry: func(entry *session.SessionEntry) { entry.MachineID = "another-machine" }},
-		{name: "whose session's entry names other projects", entry: func(entry *session.SessionEntry) { entry.Projects = []string{"INFRA", "OPS"} }},
+		{name: "whose session's entry names a project more, which the registration takes from it first", entry: func(entry *session.SessionEntry) { entry.Projects = []string{"INFRA", "OPS"} }, renews: []string{own, unnamed}},
+		{name: "whose session's entry names no project of the token", entry: func(entry *session.SessionEntry) { entry.Projects = []string{"OPS"} }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -439,7 +443,7 @@ func (h outageHolder) lapse(t *testing.T, roles ...string) {
 
 func requireSecondProcessRefused(t *testing.T, rig *privateRig, role string) {
 	t.Helper()
-	answer := rig.callShared(t, http.MethodPost, "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
+	answer := rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
 	requireStatus(t, answer, http.StatusConflict, "the second process's claim of "+role)
 }
 

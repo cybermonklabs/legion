@@ -10,8 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
@@ -92,17 +90,7 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 			t.Helper()
 			block(t, issue)
 			insert(t, issue, "day", "Which day?")
-			peer := apitest.ConnectBrowserPeer(t, rig.documents, issue.Spec)
-			testcleanup.Add(t, peer.Close)
-			peer.Edit(t, func(tree *pmdoc.Node) error {
-				for _, child := range tree.Children {
-					if child.ID() == "way" {
-						child.Attrs.Block["state"], child.Attrs.Block["answered_by"] = "answered", "mallory"
-					}
-				}
-				return nil
-			})
-			peer.Barrier(t)
+			apitest.SetLiveBlockAttributes(t, rig.documents, issue.Spec, "way", map[string]any{"state": "answered", "answered_by": "mallory"})
 			rig.Settle(t, issue.Spec)
 			var repairedFirst bool
 			if err := rig.database.Pool.QueryRow(t.Context(), `

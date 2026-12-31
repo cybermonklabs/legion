@@ -3,10 +3,7 @@
 package rest_test
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -72,67 +69,27 @@ func unreadableStateCases(t *testing.T) map[string][]*unreadableStateCase {
 	return byFamily
 }
 
-type unreadableStateRequest struct {
-	method, path string
-	body         map[string]any
-}
-
-type unreadableStateDoer struct {
-	sent *unreadableStateRequest
-}
-
-func (doer unreadableStateDoer) Do(request *http.Request) (*http.Response, error) {
-	body := map[string]any{}
-	if request.Body != nil {
-		read, err := io.ReadAll(request.Body)
-		if err != nil {
-			return nil, err
-		}
-		if len(read) > 0 {
-			if err := json.Unmarshal(read, &body); err != nil {
-				return nil, err
-			}
-		}
-	}
-	*doer.sent = unreadableStateRequest{method: request.Method, path: request.URL.EscapedPath(), body: body}
-	return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: request}, nil
-}
-
-func unreadableStateRequestOf(ctx context.Context, catalogue core.GoingCatalogue, tool string, arguments map[string]any) (unreadableStateRequest, error) {
-	var sent unreadableStateRequest
-	response, err := core.GoingCaller{Catalogue: catalogue, BaseURL: apitest.TestServerURL, Doer: unreadableStateDoer{sent: &sent}}.Do(ctx, tool, arguments)
-	if err != nil {
-		return sent, err
-	}
-	_ = response.Body.Close()
-	return sent, nil
-}
-
 type unreadableStateCall struct {
 	route        core.ApiRouteForTest
 	argument     string
 	keyed        bool
 	approveOnly  bool
-	row, missing unreadableStateRequest
+	row, missing testserver.GoingCall
 }
 
-func unreadableStateCallAt(ctx context.Context, catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
+func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
 	missing string) (unreadableStateCall, string, error) {
-	entry, held := catalogue.Lookup(tool)
-	if !held {
-		return unreadableStateCall{}, "", fmt.Errorf("the catalogue holds no action %s", tool)
+	sent, err := testserver.GoingCallOf(catalogue, tool, arguments, "")
+	if err != nil {
+		return unreadableStateCall{}, "", err
 	}
-	chosen, _, filled := core.ChooseGoingRouteForTest(entry, arguments, "")
-	if !filled {
-		return unreadableStateCall{}, "", fmt.Errorf("no row of %s takes the call", tool)
-	}
-	name := chosen.Method + " " + chosen.Pattern
-	argument := core.GoingRoutePathForTest(&chosen)["id"]
+	name := sent.Route.Method + " " + sent.Route.Pattern
+	argument := core.GoingRoutePathForTest(&sent.Route)["id"]
 	row, _ := arguments[argument].(string)
 	route, mounted := routes[name]
 	hidden := route.HidesRow != nil
 	switch {
-	case len(core.GoingRoutePathForTest(&chosen)) != 1 || argument == "":
+	case len(core.GoingRoutePathForTest(&sent.Route)) != 1 || argument == "":
 		return unreadableStateCall{}, "", fmt.Errorf("%s names its row by no {id} alone", name)
 	case uuid.Validate(row) != nil:
 		return unreadableStateCall{}, "", fmt.Errorf("%s names the row %q, no whole id", name, row)
@@ -143,15 +100,11 @@ func unreadableStateCallAt(ctx context.Context, catalogue core.GoingCatalogue, r
 	}
 	absent := maps.Clone(arguments)
 	absent[argument] = missing
-	call := unreadableStateCall{route: route, argument: argument, keyed: core.KeyedMethodForTest(route)}
-	var err error
-	if call.row, err = unreadableStateRequestOf(ctx, catalogue, tool, arguments); err != nil {
+	call := unreadableStateCall{route: route, argument: argument, keyed: core.KeyedMethodForTest(route), row: sent}
+	if call.missing, err = testserver.GoingCallOf(catalogue, tool, absent, ""); err != nil {
 		return unreadableStateCall{}, "", err
 	}
-	if call.missing, err = unreadableStateRequestOf(ctx, catalogue, tool, absent); err != nil {
-		return unreadableStateCall{}, "", err
-	}
-	state, _ := call.row.body["state"].(string)
+	state, _ := call.row.Body["state"].(string)
 	call.approveOnly = route.ApproveOnly && (route.ApproveStates == nil || slices.Contains(route.ApproveStates, state))
 	return call, row, nil
 }
@@ -181,7 +134,7 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 	delete(arguments, "actor")
 	maps.Copy(arguments, state.each.withheld)
 	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), api.ServerGoingForTest(rig.Served)} {
-		call, row, err := unreadableStateCallAt(ctx, catalogue, routes, state.each.tool, arguments, built.missing)
+		call, row, err := unreadableStateCallAt(catalogue, routes, state.each.tool, arguments, built.missing)
 		if err != nil {
 			return built, err
 		}
@@ -324,14 +277,14 @@ func unreadableStateGatedCallers(t *testing.T, rig *testserver.BrokerTokenRig, i
 	return gated
 }
 
-func (caller unreadableStateCaller) Send(t *testing.T, rig *testserver.BrokerTokenRig, sent unreadableStateRequest, added map[string]any, key string) *httptest.ResponseRecorder {
+func (caller unreadableStateCaller) Send(t *testing.T, rig *testserver.BrokerTokenRig, sent testserver.GoingCall, added map[string]any, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	body := maps.Clone(sent.body)
+	body := maps.Clone(sent.Body)
 	if caller.actor != nil {
 		body["actor"] = caller.actor
 	}
 	maps.Copy(body, added)
-	request := caller.request(t, sent.method, sent.path, body)
+	request := caller.request(t, sent.Route.Method, sent.Path, body)
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
@@ -386,14 +339,15 @@ func unreadableStatePairs(t *testing.T, rig *testserver.BrokerTokenRig, state un
 	}
 }
 
-func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, state unreadableStateBuilt, callers []unreadableStateCaller) {
+func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, contract *testserver.TourContract, state unreadableStateBuilt, callers []unreadableStateCaller) {
 	t.Helper()
 	asking := testserver.CapabilityRig{Check: rig}
+	checks := testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath)
 	call := state.calls[0]
 	absentTargets := maps.Clone(state.targets)
 	absentTargets[call.argument] = state.missing
 	askKind := ""
-	resolvesAnAsk := call.route.Method+" "+call.route.Pattern == "PUT /api/v2/asks/{id}/state" && call.row.body["state"] == "resolved"
+	resolvesAnAsk := call.route.Method+" "+call.route.Pattern == "PUT /api/v2/asks/{id}/state" && call.row.Body["state"] == "resolved"
 	if resolvesAnAsk {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select kind from asks where id = $1::uuid`, state.row).Scan(&askKind); err != nil {
 			t.Fatalf("%s: read the kind of the ask %s: %v", state.Name(), state.row, err)
@@ -413,21 +367,39 @@ func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, state u
 			t.Errorf("%s: the row %s answers %s, and an id no row holds %s, want one answer", what, state.row,
 				strings.TrimSpace(hidden.Response.Body.String()), strings.TrimSpace(absent.Response.Body.String()))
 		}
+		var answers []api.CapabilityCheckAnswerForTest
+		for _, checked := range []*httptest.ResponseRecorder{hidden.Response, absent.Response} {
+			contract.Hold(t, checks, checked)
+			answers = append(answers, apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, checked))
+		}
 		switch {
 		case caller.answersUnreadable:
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				apitest.RequireUnreadableStep(t, what, answered.Answer, call.route.Method, call.route.Pattern)
+			want := core.CapabilityStepAnswerForTest{Method: call.route.Method, Route: call.route.Pattern, Verdict: "at-call", Reason: "TARGET_NOT_READABLE"}
+			for _, answer := range answers {
+				if answer.Decision != "at-call" || len(answer.Steps) != 1 || len(answer.Gaps) != 0 || answer.Steps[0] != want {
+					t.Errorf("%s: the check answered %+v, want at-call with no gaps and the one step %+v", what, answer, want)
+				}
 			}
 		case caller.answersAsItsCall:
 			refused := caller.Send(t, rig, call.missing, state.each.added, "")
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				apitest.RequireDeniedAsItsCall(t, what, answered.Answer, call.route.Method, call.route.Pattern, refused)
+			contract.HoldStatusOrDefault(t, call.route, refused)
+			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused)
+			if refused.Code < http.StatusBadRequest || refused.Code >= http.StatusInternalServerError {
+				t.Errorf("%s: its call for an id no row holds answered %d %s, want a refusal", what, refused.Code, strings.TrimSpace(refused.Body.String()))
+			}
+			for _, answer := range answers {
+				if answer.Decision != "denied" || len(answer.Steps) != 1 || len(answer.Gaps) != 0 ||
+					answer.Steps[0].Method != call.route.Method || answer.Steps[0].Route != call.route.Pattern || answer.Steps[0].Verdict != "denied" ||
+					answer.Steps[0].Code != refusal.Code || answer.Steps[0].Message != refusal.Error {
+					t.Errorf("%s: the check answered %+v, want no gaps and one step %s %s denied with the code and message of its call for an id no row holds, which answers %d %s",
+						what, answer, call.route.Method, call.route.Pattern, refused.Code, strings.TrimSpace(refused.Body.String()))
+				}
 			}
 		case caller.approveOnly && resolvesAnAsk && askKind != "approval":
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				if steps := answered.Answer.Steps; len(steps) != 1 || steps[0].Verdict != "denied" || steps[0].Code != "APPROVE_ONLY_TOKEN" {
+			for _, answer := range answers {
+				if steps := answer.Steps; len(steps) != 1 || steps[0].Verdict != "denied" || steps[0].Code != "APPROVE_ONLY_TOKEN" {
 					t.Errorf("%s: the check answered %+v, want one step denied APPROVE_ONLY_TOKEN, the state gate's refusal of an ask that is no approval request",
-						what, answered.Answer)
+						what, answer)
 				}
 			}
 		}
@@ -471,7 +443,7 @@ type unreadableStateExcuse struct {
 
 func unreadableStateNoOpExcuse(caller unreadableStateCaller, call unreadableStateCall) unreadableStateExcuse {
 	route := call.route.Method + " " + call.route.Pattern
-	state, _ := call.row.body["state"].(string)
+	state, _ := call.row.Body["state"].(string)
 	switch {
 	case caller.gate != "":
 		return unreadableStateExcuse{"a gate of every write refuses the class before any row is read", caller.gate}
@@ -494,7 +466,7 @@ type unreadableStateSetter struct {
 	caller unreadableStateCaller
 }
 
-func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
+func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
 	naming *testserver.BrokerCaller) []unreadableStateSetter {
 	t.Helper()
 	var held []unreadableStateNoOp
@@ -537,7 +509,8 @@ func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, route
 			}
 			set := caller.Send(t, rig, call.row, nil, "")
 			if excuse := unreadableStateNoOpExcuse(caller, call); excuse != (unreadableStateExcuse{}) {
-				if code, _ := apitest.UnreadableRowRefusal(set); set.Code != http.StatusForbidden || code != excuse.code {
+				contract.HoldStatusOrDefault(t, call.route, set)
+				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, set); set.Code != http.StatusForbidden || refusal.Code != excuse.code {
 					t.Errorf("the no-op of %s by %s: the test holds that it cannot set the state (%s), and setting it answered %d %s, want 403 %s",
 						noOp.route, caller.name, excuse.reason, set.Code, strings.TrimSpace(set.Body.String()), excuse.code)
 				}
@@ -700,6 +673,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	fill := capabilityMatrixFixture(t, family)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := newUnreadableStateRig(t, fill, matrix, issuer)
+	contract := testserver.NewTourContract(t)
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		routes[route.Method+" "+route.Pattern] = route
@@ -730,7 +704,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	naming := testserver.NewBrokerCaller(t)
 	var setters []unreadableStateSetter
 	if len(rows)%len(matrix.unreadableTests) == lane {
-		setters = unreadableStateSetNoOps(t, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
+		setters = unreadableStateSetNoOps(t, contract, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
 	}
 	hidden := slices.Clone(public)
 	for _, setter := range setters {
@@ -765,7 +739,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 				every = append(every, byProject[state.projects[0]]...)
 			}
 			unreadableStatePairs(t, rig, state, every)
-			unreadableStateChecks(t, rig, state, every)
+			unreadableStateChecks(t, rig, contract, state, every)
 			for _, request := range kept[index] {
 				unreadableStateHolds(t, state.Describe(request.caller, request.call, true)+", repeated under the key it was kept under while the caller read the project, against an id no row holds repeated under its own kept key",
 					state.row, state.missing,
@@ -777,7 +751,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	for _, setter := range setters {
 		t.Run(setter.state.Name()+" by "+setter.caller.name, func(t *testing.T) {
 			unreadableStatePairs(t, rig, setter.state, []unreadableStateCaller{setter.caller})
-			unreadableStateChecks(t, rig, setter.state, []unreadableStateCaller{setter.caller})
+			unreadableStateChecks(t, rig, contract, setter.state, []unreadableStateCaller{setter.caller})
 		})
 	}
 }

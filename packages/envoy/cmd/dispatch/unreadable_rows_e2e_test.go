@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -293,7 +295,10 @@ func (a unreadableLiveAnswer) String() string {
 	return fmt.Sprintf("%d %q %.600s", a.status, a.code, strings.TrimSpace(a.body))
 }
 
-const liveBaseBinEnv = "DISPATCH_TEST_BASE_BIN"
+const (
+	liveBaseBinEnv   = "DISPATCH_TEST_BASE_BIN"
+	liveHookedBinEnv = "DISPATCH_TEST_HOOKED_BIN"
+)
 
 func liveProgramSum(t *testing.T, process *dispatchProcess) string {
 	t.Helper()
@@ -303,6 +308,22 @@ func liveProgramSum(t *testing.T, process *dispatchProcess) string {
 	}
 	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
+}
+
+func liveBuild(t *testing.T, process *dispatchProcess) (tags, rest string) {
+	t.Helper()
+	info, err := buildinfo.ReadFile(process.Cmd.Path)
+	if err != nil {
+		t.Fatalf("read the build information of %s: %v", process.Cmd.Path, err)
+	}
+	info.Settings = slices.DeleteFunc(info.Settings, func(setting debug.BuildSetting) bool {
+		if setting.Key != "-tags" {
+			return false
+		}
+		tags = setting.Value
+		return true
+	})
+	return tags, info.String()
 }
 
 func requireLiveBuildsDiffer(t *testing.T, head, base *dispatchProcess) {
@@ -322,6 +343,7 @@ func TestUnreadableRowsLive(t *testing.T) {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
 	head := openAPILiveBinary(t, liveHeadBinEnv)
+	hooked := openAPILiveBinary(t, liveHookedBinEnv)
 	mergeBase := openAPILiveBinary(t, liveBaseBinEnv)
 	dispatchSlots.reserve(t, 3)
 	rig := newE2ERig(t)
@@ -329,11 +351,14 @@ func TestUnreadableRowsLive(t *testing.T) {
 	settings["DISPATCH_SIGNING_KEY"] = e2eRandom(t)
 	client := openAPILiveClient(t, "127.0.0.1")
 	servers := [2]*unreadableLiveServer{
-		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
-		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, mergeBase, storetest.Empty(t), settings, false)),
+		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, dispatchOptions{Binary: head}, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
+		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, dispatchOptions{Binary: mergeBase, EarlierBuild: true}, storetest.Empty(t), settings, false)),
 	}
 	requireLiveBuildsDiffer(t, servers[0].server.process, servers[1].server.process)
-	servers[0].hooks = unreadableStart(t, rig, head, servers[0].server.process.databaseURL, settings, true).process
+	for _, live := range servers {
+		live.requireNoHooks(t)
+	}
+	servers[0].hooks = unreadableStart(t, rig, dispatchOptions{Binary: hooked}, servers[0].server.process.databaseURL, settings, false).process
 	unreadableLiveSameCredentials(t, servers[0].server.process, servers[0].hooks)
 
 	for _, caller := range servers[0].callers {
@@ -454,8 +479,11 @@ func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess
 		served.Cmd.Process.Pid, served.Cmd.Path, servedSum, served.port, served.database)
 	t.Logf("the read-check process: pid %d, binary %s, sha256 %s, port %d, database %s",
 		hooked.Cmd.Process.Pid, hooked.Cmd.Path, hookedSum, hooked.port, hooked.database)
-	if servedSum != hookedSum {
-		t.Errorf("the read-check process runs a binary of sha256 %s, and the pair-serving head one of %s, want one binary", hookedSum, servedSum)
+	servedTags, servedBuild := liveBuild(t, served)
+	hookedTags, hookedBuild := liveBuild(t, hooked)
+	if servedTags != "" || hookedTags != "testhooks" || servedBuild != hookedBuild {
+		t.Errorf("the pair-serving head is built with tags %q and\n%s\nand the read-check process with tags %q and\n%s\nwant one source and the tag testhooks at the read-check process alone",
+			servedTags, servedBuild, hookedTags, hookedBuild)
 	}
 	servedEnv, hookedEnv := environment(served), environment(hooked)
 	names := map[string]bool{}
@@ -478,16 +506,12 @@ func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess
 		switch {
 		case servedSet == hookedSet && servedValue == hookedValue:
 			same = append(same, name)
-		case name == "DISPATCH_TEST_HOOKS" || slices.Contains(unreadableLiveProcessOwn, name):
+		case slices.Contains(unreadableLiveProcessOwn, name):
 			t.Logf("the environments differ in %s: the pair-serving head %s, the read-check process %s", name, shown(servedEnv, name), shown(hookedEnv, name))
 		default:
-			t.Errorf("the environments differ in %s, which only DISPATCH_TEST_HOOKS and each process's own %v may: the pair-serving head %s, the read-check process %s",
+			t.Errorf("the environments differ in %s, which only each process's own %v may: the pair-serving head %s, the read-check process %s",
 				name, unreadableLiveProcessOwn, shown(servedEnv, name), shown(hookedEnv, name))
 		}
-	}
-	if _, set := servedEnv["DISPATCH_TEST_HOOKS"]; set || hookedEnv["DISPATCH_TEST_HOOKS"] != "1" {
-		t.Errorf("DISPATCH_TEST_HOOKS is %s at the pair-serving head and %s at the read-check process, want unset and \"1\"",
-			shown(servedEnv, "DISPATCH_TEST_HOOKS"), shown(hookedEnv, "DISPATCH_TEST_HOOKS"))
 	}
 	t.Logf("the environments hold the same value of %s", strings.Join(same, ", "))
 }
@@ -571,10 +595,23 @@ var unreadableLiveReadCheckKinds = map[unreadableLiveKind]string{
 	unreadableLiveApproval: "ask", unreadableLiveResult: "result",
 }
 
-func (l *unreadableLiveServer) readCheck(t *testing.T, caller unreadableLiveCaller, kind unreadableLiveKind, id string) bool {
+func (l *unreadableLiveServer) askReadCheck(t *testing.T, process *dispatchProcess, caller unreadableLiveCaller, kind unreadableLiveKind, id string) serviceDescReply {
 	t.Helper()
 	path := "/api/v2/_test/read-check/" + unreadableLiveReadCheckKinds[kind] + "/" + id
-	answer := capabilityLiveSend(t, l.client, l.hooks, caller.credential, http.MethodGet, path, "", "")
+	return capabilityLiveSend(t, l.client, process, caller.credential, http.MethodGet, path, "", "")
+}
+
+func (l *unreadableLiveServer) requireNoHooks(t *testing.T) {
+	t.Helper()
+	answer := l.askReadCheck(t, l.server.process, l.callers[0], unreadableLiveMessage, unreadableLiveMissing)
+	if code := errorCodeOf(string(answer.body)); answer.status != http.StatusNotFound || code != "NO_ROUTE" {
+		t.Fatalf("the %s's pair-serving process serves a test hook: %s answered %d %q, want 404 \"NO_ROUTE\": %.512s", l.name, answer.request, answer.status, code, answer.body)
+	}
+}
+
+func (l *unreadableLiveServer) readCheck(t *testing.T, caller unreadableLiveCaller, kind unreadableLiveKind, id string) bool {
+	t.Helper()
+	answer := l.askReadCheck(t, l.hooks, caller, kind, id)
 	answer.require(t, http.StatusOK, "")
 	read := openAPILiveJSON[struct {
 		Admitted *bool `json:"admitted"`
@@ -1342,6 +1379,8 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 		rows[unreadableLiveAsk] = append(rows[unreadableLiveAsk], unreadableLiveRow{
 			name: "the question on " + files, relationship: conversation.relationship, id: conversation.ask, author: conversation.session, askKind: "question"})
 	}
+	l.server.exec(t, "the project of session "+unreadableLiveStranger,
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, unreadableLiveStranger, capabilityLiveProject)
 	return rows
 }
 

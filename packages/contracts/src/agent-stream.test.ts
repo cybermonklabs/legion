@@ -25,6 +25,9 @@ import {
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
+  readAgentStreamEventKind,
+  readAgentStreamFailure,
+  readShellCommandReport,
   shellCommandFrom,
   shellCommandReportOutput,
   splitAgentStreamPiCardText,
@@ -131,6 +134,47 @@ test("an Envoy card's heading names its sender, or names none", () => {
     body: "Hi.",
     heading: "Envoy message:",
   });
+});
+
+test("an event's kind is one the contract names, and any other value reads as no kind", () => {
+  expect(readAgentStreamEventKind("notice")).toBe("notice");
+  expect(readAgentStreamEventKind("compaction")).toBe("compaction");
+  expect(readAgentStreamEventKind(undefined)).toBeUndefined();
+  expect(readAgentStreamEventKind("teammate")).toBeUndefined();
+  expect(readAgentStreamEventKind("Notice")).toBeUndefined();
+  expect(readAgentStreamEventKind(["notice"])).toBeUndefined();
+});
+
+test("a reply's failure is a title with optional words, and a malformed one reads as no failure", () => {
+  const { partChars } = AGENT_STREAM_LIMITS;
+  const longest = capAgentStreamText("w".repeat(partChars + 1), partChars);
+  expect(readAgentStreamFailure({ title: "Reply failed", words: "429" })).toEqual({
+    title: "Reply failed",
+    words: "429",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed" })).toEqual({ title: "Reply failed" });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: longest })).toEqual({
+    title: "Reply failed",
+    words: longest,
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: `${longest}x` })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: "" })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", words: 429 })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: "Reply failed", stack: "x" })).toEqual({
+    title: "Reply failed",
+  });
+  expect(readAgentStreamFailure({ title: " ", words: "429" })).toBeUndefined();
+  expect(readAgentStreamFailure({ title: `${longest}x` })).toBeUndefined();
+  expect(readAgentStreamFailure({ words: "429" })).toBeUndefined();
+  expect(readAgentStreamFailure("Reply failed")).toBeUndefined();
+  expect(readAgentStreamFailure(null)).toBeUndefined();
+  expect(readAgentStreamFailure(undefined)).toBeUndefined();
 });
 
 describe("the parts of a card that delivers a Dispatch message", () => {
@@ -308,6 +352,72 @@ test("a signal status names a signal or a positive number", () => {
   }
 });
 
+const NOTHING = "The command printed nothing.";
+
+test.each([
+  ["printed and ended well", "```\nhello\n```", { exitCode: 0, notes: [], output: "hello" }],
+  [
+    "nested fences",
+    "````\n```text\nhello\n```\n````",
+    { exitCode: 0, notes: [], output: "```text\nhello\n```" },
+  ],
+  ["silent", NOTHING, { exitCode: 0, notes: [NOTHING] }],
+  [
+    "nonzero exit",
+    `${NOTHING}\n\nThe command ended with exit status 3.`,
+    { exitCode: 3, notes: [NOTHING] },
+  ],
+  [
+    "exit status past a safe number",
+    `${NOTHING}\n\nThe command ended with exit status 99999999999999999999.`,
+    { notes: [NOTHING, "The command ended with exit status 99999999999999999999."] },
+  ],
+  [
+    "killed",
+    `${NOTHING}\n\nThe command was killed by SIGTERM.`,
+    { notes: [NOTHING, "The command was killed by SIGTERM."] },
+  ],
+  [
+    "cut, timed out and withheld",
+    [
+      "```\nhello\n```",
+      "The output was cut at 8000 characters.",
+      "The command was stopped after 120000 ms.",
+      "The agent was not handed this output: this session is no longer the one open here.",
+    ].join("\n\n"),
+    {
+      notes: [
+        "The output was cut at 8000 characters.",
+        "The command was stopped after 120000 ms.",
+        "The agent was not handed this output: this session is no longer the one open here.",
+      ],
+      output: "hello",
+    },
+  ],
+  [
+    "failed to start",
+    `${NOTHING}\n\nThe command could not start: shell not found.`,
+    { notes: [NOTHING, "The command could not start: shell not found."] },
+  ],
+])(
+  "a %s report reads as what the command printed, its exit code and its notes",
+  (_, report, read) => {
+    expect(readShellCommandReport(report)).toEqual(read);
+  }
+);
+
+test("a report that does not complete reads as nothing", () => {
+  for (const report of [
+    "Not a report.",
+    "```\nhello",
+    "```\nhello\n```\n\nThe command ended with exit status null.",
+    `${NOTHING}\n\nThe command could not start: shell not found\nCheck settings.`,
+    `${NOTHING}\n\nThe command was killed by 036.`,
+  ]) {
+    expect(readShellCommandReport(report)).toBeUndefined();
+  }
+});
+
 for (const { name, valid, value } of stop.turnFrames) {
   test(`turn frame: ${name}`, () => {
     expect(isAgentStreamTurnFrame(value)).toBe(valid);
@@ -384,6 +494,17 @@ describe("the subagents frame", () => {
         parseAgentStreamHistoryRequest({ before: transcriptCursor, type: "history", v: 1 })
       ).not.toBeNull();
     }
+  });
+
+  test("a subagent names the call that started it by that call's id, or names none", () => {
+    const named = { ...frame, subagents: [{ ...child, toolCallId: "call_1" }] };
+    expect(isAgentStreamSubagentsFrame(named)).toBe(true);
+    expect(isAgentStreamSubagentsFrame(frame)).toBe(true);
+    const refused = [7, "", "x".repeat(1_000)].map((toolCallId) => ({
+      ...frame,
+      subagents: [{ ...child, toolCallId }],
+    }));
+    expect(refused.filter(isAgentStreamSubagentsFrame)).toEqual([]);
   });
 
   test("a subagent this reader does not know refuses the frame", () => {

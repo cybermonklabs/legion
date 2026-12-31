@@ -192,7 +192,6 @@
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
 ["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
-["TestEveryRowAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestEveryRowThatDoesNotAnswerAsOfRefusesIt"]	300
 ["TestEveryV2CreateStoresItsNode"]	300
 ["TestExternalIssueCreationReusesPullRequestLink"]	300
@@ -250,7 +249,6 @@
 ["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
-["TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300
 ["TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide"]	300
 ["TestTheEventFeedClosesOnceItsPersonNoLongerResolves"]	300

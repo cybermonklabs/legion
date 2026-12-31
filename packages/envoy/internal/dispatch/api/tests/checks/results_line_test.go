@@ -13,10 +13,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -745,6 +745,8 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		{"literal marks join a dropped run", "Read … dispatch-* … paths", "Read … paths"},
 		{"only dropped words", "dispatch-* depends_on", ""},
 		{"only literal marks", "… …", ""},
+		{"a host in full-width letters drops for its normal form", "Opened \uff44ispatch.example/runs/7 again.", "Opened … again."},
+		{"a word whose normal form differs stays as written", "The \ufb01le passed.", "The \ufb01le passed."},
 		{
 			"a cut immediately after a mark",
 			strings.Repeat("a", 70) + " title, dispatch-* paths",
@@ -772,7 +774,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			check := *api.NewResolvedCheckForTest(api.ResolvedCheckFieldsForTest{CheckBlockRef: api.CheckBlockRefForTest{BlockID: "k1"}})
+			check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "k1"}})
 			check.Attributes.When = "before_merge"
 			result := displaymodel.CheckResult{
 				Role: "implementer", Verdict: "pass", CommitSHA: apitest.HeadCommit, Observed: row.reading,
@@ -783,7 +785,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			} else {
 				recordedWant += row.want
 			}
-			recorded := api.CheckResultLineForTest(check, result, words)
+			recorded := issues.CheckResultLineForTest(check, result, words)
 			if recorded != recordedWant {
 				t.Errorf("recorded line = %q, want %q", recorded, recordedWant)
 			}

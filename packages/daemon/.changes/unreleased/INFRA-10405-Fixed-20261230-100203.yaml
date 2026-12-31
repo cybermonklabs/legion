@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The daemon again applies a person's review of a document, a new document version and the opening, answer or close of a request as each arrives, as it did before scheduling moved to Dispatch tasks.
+  So a pending basis opens its spec step when the person approves the ancestor's version, and a changes request or a closed request reaches the gates that wait on it.
+time: 2026-12-30T10:02:03Z
+custom:
+  Issue: INFRA-10405

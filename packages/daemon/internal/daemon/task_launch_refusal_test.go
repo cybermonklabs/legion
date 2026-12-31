@@ -176,7 +176,7 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 	p.dispatch = &pacedLaunchDispatch{snapshot: snapshot, refuse: func(report.Binding) error { return nil }}
 	p.w = &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, records: record.NewStore(), dispatch: p.dispatch, dispatchProject: "LEGION",
 		projectID: p.project, outbox: &outbox{supervisor: p.sup}, log: slog.New(slog.NewJSONHandler(p.logs, nil)), issueReconcileWake: make(chan struct{}, 1)}
-	queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, read dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
 		err := apply(ctx, p, read)
 		p.applied <- struct{}{}
 		return err

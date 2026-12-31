@@ -465,7 +465,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if want := []OwedItemBlock{{Kind: ItemAsk, ID: askID}}; !slices.Equal(owed, want) {
 		t.Fatalf("the items owed a block index = %v, want %v", owed, want)
 	}
-	indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins)
+	indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the owed ask = %v, %v; want it indexed", indexed, err)
 	}
@@ -476,7 +476,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if again, err := OwedItemBlocks(ctx, database.Pool, 10); err != nil || len(again) != 0 {
 		t.Fatalf("the items owed after the index = %v, %v; want none", again, err)
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins); err != nil || indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins); err != nil || indexed {
 		t.Fatalf("index the ask again = %v, %v; want nothing indexed", indexed, err)
 	}
 }
@@ -552,7 +552,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 		t.Fatalf("index the ask's question and its parts: %v", err)
 	}
 
-	if got := tx.reads("select (" + askScope + ")::text"); got != 1 {
+	if got := tx.reads("left join artifacts s on s.id = " + askScope); got != 1 {
 		t.Errorf("the write read the document its text belongs to %d times; want once", got)
 	}
 	if got := tx.reads(`k.block_artifact_id = d.id and k.block_id is not null`); got != 1 {

@@ -5,6 +5,7 @@ package rest_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -14,6 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// TestAFoldBesideDesignGatesIsJudgedAsItsCall: the check of a fold that also sends design gates denies
+// it for the reason its call answers, whether or not the gates alone would be refused.
+func TestAFoldBesideDesignGatesIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	session := rig.Class("a session", rig.Worker(t, "session-folds"))
+	gate := map[string]any{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document}
+	for name, gates := range map[string][]any{"gates the write takes": {gate}, "gates that name one step twice": {gate, gate}} {
+		t.Run(name, func(t *testing.T) {
+			step, call := rig.JudgedStep(t, session, "PATCH /api/v2/issues/{key}", rig.Issue.Key, map[string]any{
+				"status": "done", "folded_into": core.LegionProjectOfForTest(rig.Issue.Key) + "-99999", "fold_reason": "Another issue carries the work.",
+				"expected_sequence": 1, "design_gates": gates,
+			})
+			want := apitest.WantDenied("INVALID_ISSUE")
+			if step.Verdict != want.Verdict || step.Code != want.Code || !strings.Contains(step.Message, "design_gates") {
+				t.Fatalf("the step is %+v, want %s for the gates beside the fold; its call answered %d %s", step, want, call.Status, call.Body)
+			}
+			apitest.RequireStepAsCall(t, name, step, call, want)
+		})
+	}
+}
 
 func TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
 	t.Parallel()
