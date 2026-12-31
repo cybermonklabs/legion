@@ -105,6 +105,7 @@ type catalogueReader struct {
 	answers   map[string]heldAnswer
 	rendered  map[string]bool
 	stopped   bool
+	filling   bool
 }
 
 func (a *answer) readCatalogue(ctx context.Context) error {
@@ -128,7 +129,9 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 			return err
 		}
 		left = append(left, name)
+		r.filling = true
 		calls, why, unsaid, err := a.request.Reads.Fill(ctx, r, name, a.request.Level != levelFast)
+		r.filling = false
 		if r.stopped {
 			return nil
 		}
@@ -310,7 +313,11 @@ func (r *catalogueReader) Decide(ctx context.Context, state json.RawMessage, que
 	if r.stopped {
 		return nil, errNoCall
 	}
-	found, err := r.a.decideRead(ctx, state, questions, doCatalogue)
+	kept := r.a.kept()
+	if r.filling {
+		kept = r.a.keptToFill()
+	}
+	found, err := r.a.decideKeeping(ctx, state, questions, doCatalogue, kept)
 	r.stopped = errors.Is(err, errNoCall)
 	return found, err
 }
