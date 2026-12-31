@@ -123,7 +123,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		var tree, stored *pmdoc.Node
 		var err error
-		stagedLinks := 0
 		switch made.from {
 		case FromStoredUpdates:
 			tree = text.held.tree
@@ -145,9 +144,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if latestErr == nil {
 				stored = latestTree
 			}
-			var read pmdoc.WrittenReadBack
-			tree, _, read, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
-			stagedLinks = read.DroppedImageLinks
+			tree, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -182,7 +179,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err != nil {
 			return rebuiltDocument{}, err
 		}
-		tree, made.rendered.stagedLinks = made.rendered.tree, stagedLinks
+		tree = made.rendered.tree
 		if markdown != nil {
 			checks := checkBlockNodes(tree)
 			introduced := introducedCIChecks(checks, stored)
@@ -229,7 +226,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
-	s.logDroppedImageLinks(artifactID, rebuilt.rendered)
+	s.logDroppedImageLinks(artifactID, rebuilt.rendered.droppedLinks)
 	report.Source = rebuilt.from
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
