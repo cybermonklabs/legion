@@ -1,0 +1,14 @@
+# nats-accounts-stops-at-the-first-refused-account: the answers about the accounts after a refused one are not looked at.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_has_an_error_for_one_account_and_another_start_in_a_later_one
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -393,7 +393,7 @@
+ 			twice = true
+ 		}
+ 		loud = cmp.Or(loud, errs[i])
+-		if answers[i].Server.Name != "" {
++		if loud == nil && answers[i].Server.Name != "" {
+ 			loud = cmp.Or(loud, take(account, answers[i]))
+ 		}
+ 	}

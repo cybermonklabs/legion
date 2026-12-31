@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A secret request in Dispatch's Inbox opens the secrets broker's page in a new tab, so the Inbox
+  keeps the reader's place. It opened over the Inbox before. When the reader comes back to the
+  Inbox's tab, Dispatch reads the list of requests again, so a request that was decided leaves it.
+time: 2026-12-28T12:00:00Z
+custom:
+  Issue: INFRA-9238

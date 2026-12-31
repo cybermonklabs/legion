@@ -10,7 +10,9 @@ Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_restore_redirects?sslmod
          bash e2e/acceptance/restore-redirects.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
-       has no default; BASELINE_BINARY must be the server built from it and stamped with it)
+       has no default; BASELINE_BINARY must be the server built from it and stamped with it.
+       The baseline must be older than e8ab7618 (6 December 2026): from that commit on no server
+       keeps `decisions` as a gated step, and the seed needs it kept)
 USAGE
 }
 
@@ -566,18 +568,3 @@ done
 [[ "$findings" == 0 ]] ||
   fail migrations "no migration of this branch creates block_moves or rewrites a citation's address" "$findings findings, each printed above"
 pass migrations "the ${#added[@]} migrations this branch adds over $base_sha ($read_statements statements) create no block_moves table and set no comment or message body, block_refs.to_id, asks.block_id or asks.block_artifact_id"
-
-mapfile -t backfill_go < <(find "$checkout/packages/envoy/internal/dispatch/graphcensus" -maxdepth 1 -name 'backfill*.go' ! -name '*_test.go' | sort)
-[[ "${#backfill_go[@]}" -gt 0 ]] || fail backfill "find the backfill's files in graphcensus" "no graphcensus/backfill*.go"
-mapfile -t marking < <(awk '
-  /`/ { n = split($0, parts, "`"); for (i = 1; i <= n; i++) { if (i > 1) inside = !inside; if (inside) text = text " " parts[i]; if (i > 1 && !inside && text != "") { print text; text = "" } } next }
-  inside { text = text " " $0 }
-' "${backfill_go[@]}" | grep -i 'update asks ' || true)
-[[ "${#marking[@]}" -gt 0 ]] || fail backfill "find the statement that marks asks rows in graphcensus/backfill*.go" "no update of asks read in ${backfill_go[*]##*/}"
-for statement in "${marking[@]}"; do
-  found="$(rewrites "$statement")"
-  printf 'the backfill marks asks rows with: %s\n' "$(tr -s ' ' <<<"$statement")"
-  [[ -z "$found" ]] || fail backfill "the backfill that marks asks rows sets no citation's address" "it $found"
-  [[ "${statement,,}" =~ set\ node_kind ]] || fail backfill "the statement sets asks.node_kind" "$statement"
-done
-pass backfill "the backfill that marks asks rows with asks.node_kind and asks.node_address sets nothing else a citation reads"

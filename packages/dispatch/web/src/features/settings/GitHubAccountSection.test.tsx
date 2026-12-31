@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { disarm } from "../../__tests__/armed-press";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -82,6 +83,25 @@ test("Disconnect GitHub hands the focus on once its write lands", async () => {
   }
 });
 
+test("Disconnect GitHub, held while its write is out, keeps the focus, and a second press sends nothing", async () => {
+  const answer = Promise.withResolvers<GitHubAccountStatus>();
+  const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
+  const page = renderSection(new Promise(() => {}));
+  try {
+    const name = "Disconnect GitHub";
+    const pressed = await screen.findByRole("button", { name });
+    await pressHeld(userEvent.setup(), pressed, {
+      name,
+      sent: () => disconnect.mock.calls.length,
+    });
+    expect(pressed).toHaveAttribute("aria-busy", "true");
+  } finally {
+    await act(async () => answer.resolve(unlinked));
+    page.done();
+    disconnect.mockRestore();
+  }
+});
+
 test("Disconnect GitHub answered KEY_COMMITTED hands the focus on once its re-read lands", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -113,6 +133,37 @@ test("Disconnect GitHub answered KEY_COMMITTED hands the focus on once its re-re
   } finally {
     page.done();
     stopFocusFixup();
+    disconnect.mockRestore();
+  }
+});
+
+test("the account that the page reads after a disconnect stands over the disconnect's own answer", async () => {
+  const answer = Promise.withResolvers<GitHubAccountStatus>();
+  const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
+  const page = renderSection(Promise.resolve({ ...connected, github_login: "alice-since" }));
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Disconnect GitHub" }));
+    await act(async () => answer.resolve(unlinked));
+    expect(await screen.findByText("alice-since")).toBeInTheDocument();
+  } finally {
+    page.done();
+    disconnect.mockRestore();
+  }
+});
+
+test("a disconnect that nobody confirmed says so, and what pressing again does", async () => {
+  const disconnect = spyOn(api, "disconnectGitHubAccount").mockRejectedValue(
+    new SendStoppedError()
+  );
+  const page = renderSection(Promise.resolve(connected));
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Disconnect GitHub" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Dispatch has not confirmed the disconnect: it may have been made. Pressing Disconnect " +
+        "GitHub again sends a new disconnect, so check first which account is connected now."
+    );
+  } finally {
+    page.done();
     disconnect.mockRestore();
   }
 });

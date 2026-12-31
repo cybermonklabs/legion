@@ -17,6 +17,7 @@ import { expect } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
 import { expectTextOnlyDecisions, seedDecisionBody } from "./decision-bodies";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const author = { id: "e2e-text-blocks-agent", kind: "session" as const };
@@ -29,6 +30,7 @@ const test = stubbed(async () => {
     body: ':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- B: second\n:::\n',
     issueKey: issue.key,
   });
+  await markIssuesRead([issue.key]);
   return { comment, issue: issue.key };
 });
 

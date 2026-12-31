@@ -32,6 +32,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -39,6 +40,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
+import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -61,9 +63,11 @@ import type {
   Message,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { COMPOSER_ANSWER_WORDS } from "../issue-page/page-words-l";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -295,7 +299,8 @@ function composerHeld(): boolean {
 function focusedName(): string {
   const active = document.activeElement;
   if (active === null || active === document.body) return "the page's body";
-  return active.getAttribute("aria-label") ?? active.textContent ?? active.tagName;
+  const label = active instanceof HTMLTextAreaElement ? active.labels[0]?.textContent : undefined;
+  return active.getAttribute("aria-label") ?? label ?? active.textContent ?? active.tagName;
 }
 
 let collaboratorsRead: Mock<typeof api.getIssueCollaborators>;
@@ -505,31 +510,35 @@ test("an emptied draft takes its pills with it at once", async () => {
   }
 });
 
-test("pills the draft's reading draws while a press is down wait until that press's click has run", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer();
+for (const [pointerType, waits] of [
+  ["mouse", 0],
+  ["touch", LATEST_TAP_CLICK_MS],
+] as const) {
+  test(`pills the draft's reading draws while a ${pointerType} press is down wait until that press's click is no longer awaited`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { view } = renderComposer();
 
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See CORE-2");
-    const send = screen.getByRole("button", { name: "Send" });
-    // run the task after it in the same call: the press is fired, which moves no clock.
-    fireEvent.pointerDown(send);
-    await settleRefPickerSearch();
-    await tick(20);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    // The same press's release, fired as its start is.
-    fireEvent.pointerUp(send);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    await jump(1);
-    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See CORE-2");
+      const send = screen.getByRole("button", { name: "Send" });
+      fireEvent.pointerDown(send, { pointerType });
+      await settleRefPickerSearch();
+      await tick(20);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      fireEvent.pointerUp(send, { pointerType });
+      if (waits > 0) await jump(waits / 2);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      await jump(Math.max(waits / 2, 1));
+      expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
+    } finally {
+      realClock();
+      view.unmount();
+    }
+  });
+}
 
 test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
   jest.useFakeTimers();
@@ -2588,6 +2597,61 @@ test("a block cut and pasted elsewhere keeps its id in the edit's save", async (
     view.unmount();
     getCommentBody.mockRestore();
     saveCommentBody.mockRestore();
+  }
+});
+
+test("an edit whose answer was lost and whose repeat is answered KEY_COMMITTED ends as saved and reads the comments again", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
+  const answers = [
+    new NetworkError("/api/v2/comments/comment-1/body", new TypeError("Failed to fetch")),
+    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }),
+  ];
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation(
+    async (request, bounds) => {
+      bounds.sent?.(request);
+      throw answers.shift();
+    }
+  );
+  const queryClient = newQueryClient();
+  const comments = new QueryObserver(queryClient, {
+    initialData: ["Original"],
+    queryFn: async () => ["Updated"],
+    queryKey: ["comments", "CORE-1"],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = comments.subscribe(() => {});
+  const onSent = jest.fn();
+  const { view } = renderComposer({
+    edit: { body: "Original", id: "comment-1" },
+    onSent,
+    queryClient,
+  });
+
+  try {
+    await tick(0);
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    await user.clear(field);
+    await user.click(field);
+    await user.paste("Updated");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await tick(0);
+    expect(saveCommentBody).toHaveBeenCalledTimes(1);
+    expect(onSent).not.toHaveBeenCalled();
+    await jump(1_000);
+    expect(saveCommentBody).toHaveBeenCalledTimes(2);
+    expect(new Set(saveCommentBody.mock.calls.map(([, bounds]) => bounds.key)).size).toBe(1);
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(comments.getCurrentResult().data).toEqual(["Updated"]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    stop();
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+    queryClient.clear();
+    realClock();
   }
 });
 
@@ -4709,6 +4773,64 @@ const hostLook: OutlineLook = {
   uploading: "Uploading the file…",
 };
 
+test("a stopped edit in the issue page's box says what a Retry does to the comment, before and after its key runs out", async () => {
+  const words = COMPOSER_ANSWER_WORDS;
+  const answers: OutlineLook["answers"] = {
+    changedEdit: words.changed_edit,
+    deletedReply: words.deleted_reply,
+    delivery: words.delivery,
+    elsewhere: words.elsewhere,
+    goneReply: words.gone_reply,
+    keptReply: words.kept_reply,
+    late: words.late,
+    refusals: words.send_refusals,
+    refused: words.refused,
+    stopped: words.stopped,
+    upload: words.upload,
+  };
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation((request, bounds) => {
+    bounds.sent?.(request);
+    return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
+  });
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({
+    box: "issue-page-composer",
+    edit: { body: "Original", id: "comment-1" },
+    outline: { ...hostLook, answers },
+  });
+  const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+  try {
+    await tick(0);
+    await user.click(screen.getByLabelText("Edit comment"));
+    await user.paste(" and more");
+    await user.click(screen.getByRole("button", { name: /^(?:Post|Save)$/u }));
+    await failToTheDeadline();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+    expect(said()).toBe(
+      "Dispatch has not confirmed your comment: it may have been posted. Retry sends it again. " +
+        "If you retry within 24 hours of the first try, Dispatch makes this change only once. " +
+        "After 24 hours, a Retry is a new write, so check first that nobody has made a newer " +
+        "change."
+    );
+    await jump(IDEMPOTENCY_KEY_TTL_MS);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await tick(0);
+    expect(said()).toBe(
+      "Dispatch has not confirmed your comment: it may have been posted. The first try is 24 " +
+        "hours old or more, so a Retry is a new write. Check first that nobody has made a newer " +
+        "change."
+    );
+  } finally {
+    realClock();
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
 test("the issue page's box draws its host's Retry word beside a refused upload and a refused send", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
     new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." })
@@ -4744,6 +4866,34 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+test("a file pasted in a host's box that lost its answer and was then refused says that it may be stored", async () => {
+  jest.useFakeTimers();
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockImplementationOnce((_owner, _input, bounds) => {
+      bounds.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError()));
+    })
+    .mockRejectedValue(refusedBeforeKey());
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+
+  try {
+    fireEvent.paste(screen.getByLabelText("Comment"), {
+      clipboardData: { files: [new File(["b"], "chart.png")] },
+    });
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    await untilAttempted(uploadArtifact, 2);
+    await tick(0);
+    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed the upload: it may have been stored. With a Retry, it can be stored twice."
+    );
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    realClock();
   }
 });
 

@@ -1,0 +1,3 @@
+v1 v2 PARENT_TOO_DEEP 409, v1 PARENT_INPUT 409	409	application/json	{}	{"code":"PARENT_INPUT","error":"m"}
+v2 problem v2 PARENT_TOO_DEEP 409, v1 PARENT_INPUT 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_too_deep","title":"Conflict","status":409,"detail":"m","code":"PARENT_TOO_DEEP","error":"m"}
+v2 v2 PARENT_TOO_DEEP 409, v1 PARENT_INPUT 409	409	application/json	{}	{"code":"PARENT_TOO_DEEP","error":"m"}

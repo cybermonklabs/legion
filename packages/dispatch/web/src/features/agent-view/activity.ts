@@ -55,9 +55,19 @@ export function planCount({ entries }: AgentStreamPlanFrame): {
   };
 }
 
-export function planWords(plan: AgentStreamPlanFrame): string {
+export function planTally(plan: AgentStreamPlanFrame): {
+  readonly count: string;
+  readonly unit: string;
+} {
   const { done, total } = planCount(plan);
-  return `${done}/${total} done`;
+  return total === 0
+    ? { count: `${plan.entries.length}`, unit: "dropped" }
+    : { count: `${done}/${total}`, unit: "done" };
+}
+
+export function planWords(plan: AgentStreamPlanFrame): string {
+  const { count, unit } = planTally(plan);
+  return `${count} ${unit}`;
 }
 
 function countIn({ subagents }: AgentStreamSubagentsFrame, wanted: AgentStreamSubagentState) {
@@ -115,15 +125,23 @@ export function withEndedOf(
   return left.length === 0 ? next : { ...next, subagents: [...left, ...next.subagents] };
 }
 
-export function ranWords(
-  subagent: Pick<AgentStreamSubagent, "endedAt" | "startedAt" | "state">,
-  now: number
+export function spanWords(
+  startedAt: number | undefined,
+  until: number | undefined
 ): string | undefined {
-  const { startedAt } = subagent;
-  const until = subagent.endedAt ?? (agentStreamSubagentEnded(subagent) ? undefined : now);
   if (startedAt === undefined || until === undefined) return undefined;
   const seconds = Math.max(0, Math.floor((until - startedAt) / 1_000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export function ranWords(
+  subagent: Pick<AgentStreamSubagent, "endedAt" | "startedAt" | "state">,
+  now: number
+): string | undefined {
+  return spanWords(
+    subagent.startedAt,
+    subagent.endedAt ?? (agentStreamSubagentEnded(subagent) ? undefined : now)
+  );
 }

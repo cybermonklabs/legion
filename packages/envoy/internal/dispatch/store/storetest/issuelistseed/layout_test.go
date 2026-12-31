@@ -205,3 +205,31 @@ func TestTheCorpusWritesTheServersVocabulary(t *testing.T) {
 		}
 	}
 }
+
+// ProductionAt lays out Tenfold's subtrees and board from Tenfold's size on, and Production's
+// below it: at 178,440 issues the largest subtree holds 8,690 issues below its root and P01 more
+// than 250 open issues whose number writeBoard gives an open ask, one page of the continued list;
+// at 35,004 the largest subtree is Production's of 869, with no board.
+func TestTheProductionAtProfileTakesTenfoldsTreesAndBoardAtItsSize(t *testing.T) {
+	t.Parallel()
+	small := productionAtLayout(35004)
+	small.count()
+	if small.board || small.corpus.LargestSubtreeIssues != 869 {
+		t.Errorf("ProductionAt(35004) writes a board (%t) and its largest subtree holds %d issues below its root, want no board and 869", small.board, small.corpus.LargestSubtreeIssues)
+	}
+	large := productionAtLayout(178440)
+	large.count()
+	if !large.board || large.corpus.LargestSubtreeIssues != 8690 {
+		t.Errorf("ProductionAt(178440) writes a board (%t) and its largest subtree holds %d issues below its root, want a board and 8,690", large.board, large.corpus.LargestSubtreeIssues)
+	}
+	asked := 0
+	for _, node := range large.issues {
+		if node.project == 0 && node.open && node.number%85 == 7 {
+			asked++
+		}
+	}
+	if asked <= 250 {
+		t.Errorf("%d of ProductionAt(178440)'s open P01 issues hold an open ask, want more than one page of 250", asked)
+	}
+	t.Logf("ProductionAt(178440): %d open P01 issues hold an open ask; the largest subtree is %s's", asked, large.corpus.LargestSubtree)
+}

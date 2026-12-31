@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Daemon API contract entry 20261231133701 (`locator-outside-task`) records `locator.outsideTask`
+  on every claim view of `GET /legion/v1/state`, of `GET /legion/v1/issues/{key}/record` and of
+  the operator's claim routes: `true` on the locator of a worker launched for a task of another
+  issue, which the tmux and sandbox runtimes write on that worker's locator alone. The key arrived
+  with the repository access of a taken task and no entry had recorded it. A caller below the entry
+  is served every claim view without the key.
+time: 2026-12-31T13:38:00Z
+custom:
+  Issue: locator-outside-task

@@ -329,16 +329,14 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Its newest eligible observation decides, including fail after pass. " +
 		"Keep earlier valid observations: supersession needs no retraction. Correct false evidence with a retraction. " +
 		"A new deployment or changed observation input needs a new live observation. " +
-		"Record missing deploy evidence as a failed live result only for a production or graph check. Dispatch reads it as not known. " +
-		"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed. " +
-		"The look can still be pending. " +
-		"Do not invent a behaviour failure that nobody observed. " +
+		"Record no result for a production or graph check that cannot be observed yet: its program's deploy does not hold the merge, or what the check observes does not run the merge. " +
+		"Report pending for it. " +
+		"Dispatch can count a fail recorded for that as an observed failure, which starts a next change. " +
+		"Run any other check at the commit its line names and record what you observed. " +
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
-		"A production or graph check's fail goes at the merge commit where dispatch results names no deploy of its program. " +
-		"It goes there too where that deploy does not hold the merge. " +
-		"Dispatch then reads that check as not known, and your report carries the fail. ")
+		"Where dispatch results names no deploy of its program, record an observed fail at the merge commit. ")
 	if len(reassessment) > 0 {
 		text.WriteString("A fail leaves this next change open for its corrective work. Send it to no controller. ")
 	} else {
@@ -348,13 +346,13 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
 		text.WriteString(" Report pending for a requirement still unobserved. " +
-			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"Record no result for it. " +
 			"This last look's pending carries no wake_at and closes the check as not run. " +
 			"Before reporting it, write on the pull request why the check did not run within the bound.")
 	} else {
 		text.WriteString(" Report pending when production does not carry the merge yet, or a requirement is still unobserved. " +
 			"Name what is missing in the summary. " +
-			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"Record no result for it. " +
 			"A pending report also carries wake_at, an RFC 3339 time: when you want your next look. " +
 			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
 			"A time less than a minute ahead is moved out to a minute. " +
@@ -519,7 +517,8 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 		}
 	}
 	e.logOnCommit(ctx, "workflow: production check look ended without a report", "issue", check.Issue, "mergeCommit", check.MergeSHA,
-		"look", check.Looks, "cause", cause, "failedLooks", check.FailedLooks, "wake", check.WakeAt)
+		"pullRequest", fmt.Sprintf("%s#%d", check.Repo, check.Number), "role", check.Role, "look", check.Looks, "last", check.Last,
+		"cause", cause, "failedLooks", check.FailedLooks, "wake", check.WakeAt)
 	var err error
 	if startHeld && !check.Last {
 		err = e.nameHoldRecheck(ctx, tx, check)
@@ -807,34 +806,6 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 	check, err := e.store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
 	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
 		return intake.Result{}, err
-	}
-	first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if first {
-		issue, err := e.store.Issue(ctx, tx, check.Issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		parked := issue != nil && record.VerificationParked(*issue)
-		next := "The check closes as not run."
-		switch {
-		case parked && check.Last:
-			next = "The issue is parked, so the check stays open, and its last look starts again when the issue resumes."
-		case !check.Last:
-			next = fmt.Sprintf("Legion checks again at its ordinary retry time and starts %s if it can run. The final look is due at %s.",
-				check.Role, check.BoundAt.UTC().Format(time.RFC3339))
-			if parked {
-				next += " While the issue is parked no look starts, and the next one waits for its resume."
-			}
-		}
-		notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
-			Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
-				check.Repo, check.Number, check.Issue, fact.Cause, next)}
-		if err := e.enqueue(ctx, tx, check.Issue, notice); err != nil {
-			return intake.Result{}, err
-		}
 	}
 	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, time.Time{}, true)
 }

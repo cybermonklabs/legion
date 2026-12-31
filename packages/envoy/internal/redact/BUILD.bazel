@@ -4,6 +4,7 @@ go_library(
     name = "redact",
     srcs = [
         "failure.go",
+        "refusals.go",
         "url.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/redact",
@@ -20,11 +21,13 @@ go_test(
     size = "small",  # keep
     srcs = [
         "brokeranswer_test.go",
+        "brokerrefusals_test.go",
         "failure_test.go",
         "tlsalert_class_test.go",
         "url_test.go",
         "walk_test.go",
     ],
+    data = ["//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json"],
     embed = [":redact"],
     deps = [
         "//packages/envoy/cipheraddr",

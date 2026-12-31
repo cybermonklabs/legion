@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -30,8 +31,10 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 	for _, operator := range []bool{false, true} {
 		t.Run(fmt.Sprint("operator=", operator), func(t *testing.T) {
 			w := newStartWorld(t)
+			var holdSigner ed25519.PrivateKey
 			if operator {
 				public, private := holdKey(t)
+				holdSigner = private
 				credential, err := OperatorReader(w.fixture.CredentialsFile, w.fixture.ReaderServiceAccount, "operators", "envoy-operator", w.fixture.BrokerAudience, []ed25519.PublicKey{public})
 				require.NoError(t, err)
 				w.req.Credential = credential
@@ -42,6 +45,19 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 			require.NoError(t, err)
 			for _, hold := range []string{"", "own"} {
 				w.req.HoldID = hold
+				if hold != "" {
+					if operator {
+						row := signedRelease(t, holdSigner, 1)
+						row.Row.Phase, row.HoldID, row.Effective.Phase = "held", hold, "held"
+						signedAt, err := utc(row.SignedAt)
+						require.NoError(t, err)
+						row.Sig, err = signedrecord.Sign(holdSigner, signedrecord.HoldRow(uint64(row.Gen), row.Row.Phase, hold, signedAt))
+						require.NoError(t, err)
+						answerHold(t, w, row)
+					} else {
+						holdOwnRow(t, w)
+					}
+				}
 				require.NotNil(t, w.run(t).Reading)
 			}
 			require.Equal(t, 4, w.fixture.Effects().Mints)

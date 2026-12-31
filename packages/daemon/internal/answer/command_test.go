@@ -830,11 +830,18 @@ func TestHostCheck(t *testing.T) {
 		})
 	}
 	t.Run("the agents' release", func(t *testing.T) {
-		host, err := CheckHost(ctx, "", env(omp), procgroup.NoReaper, "omp/18.18.6")
+		version := exec.CommandContext(testwait.Context(t), omp, "--version")
+		version.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
+		printed, err := version.Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if host.Release != "omp/18.18.6" || !strings.Contains(host.Invocation, "omp") {
+		agents := strings.TrimSpace(string(printed))
+		host, err := CheckHost(ctx, "", env(omp), procgroup.NoReaper, agents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host.Release != agents || !strings.Contains(host.Invocation, "omp") {
 			t.Errorf("host = %+v", host)
 		}
 	})

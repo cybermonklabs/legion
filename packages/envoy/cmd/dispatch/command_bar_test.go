@@ -25,13 +25,13 @@ func TestTheCommandBarGroupSelectsTheProviderModel(t *testing.T) {
 		t.Errorf("provider request model = %v, want %q", got, deployment)
 	}
 	empty := resolveWith(t, nil).Writing.CommandBarModel
-	answerer, err := newAnswerer(empty, modelpace.New(modelpace.Config{}))
+	answerer, _, err := newAnswerer(empty, modelpace.New(modelpace.Config{}))
 	if err != nil || answerer != nil {
 		t.Fatalf("unconfigured command bar created an answerer: %v, %v", answerer, err)
 	}
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "KEY_FILE", "TOKENS_PER_MINUTE"} {
 		t.Run(field, func(t *testing.T) {
-			refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + field: ""}), commandBarModel+field+" missing")
+			refusedWith(t, mapWithout(anthropicGroup(commandBarModel, nil), commandBarModel+field), commandBarModel+field+" missing")
 		})
 	}
 }
@@ -127,7 +127,7 @@ func firstCardRequest(t *testing.T, deployment string) map[string]any {
 		commandBarModel + "KEY_FILE":          key,
 		commandBarModel + "TOKENS_PER_MINUTE": "300000",
 	}).Writing.CommandBarModel
-	answerer, err := newAnswerer(group, modelpace.New(modelpace.Config{}))
+	answerer, _, err := newAnswerer(group, modelpace.New(modelpace.Config{}))
 	if err != nil || answerer == nil {
 		t.Fatalf("newAnswerer: %v, %v", answerer, err)
 	}

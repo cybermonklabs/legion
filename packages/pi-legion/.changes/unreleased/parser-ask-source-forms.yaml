@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Build scenario parsers against legacy API, shared-core and extracted-asks source commits
+  with the matching ask-route adapter. Refuse partial or mixed source declarations instead
+  of importing packages absent from the selected commit.
+custom:
+  Issue: INFRA-7486

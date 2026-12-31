@@ -17,10 +17,18 @@
       ]
     },
     "status": {
-      "type": [
-        "null",
-        "string"
-      ]
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
     },
     "write_id": {
       "type": "string"

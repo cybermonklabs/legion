@@ -64,11 +64,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
-	if c != nil {
-		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
-			(*begins)(requestCtx)
-		}
-	}
+	c.beforeConfirmedPublishForTest(requestCtx)
 	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
 	if errors.Is(err, errHeldStateUnread) {
 		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
@@ -159,15 +155,17 @@ func errWindowElapsed(subject string) error {
 }
 
 type connState struct {
+	at         time.Time
 	lastError  error
 	connected  bool
 	reconnects uint64
 }
 
 func observe(conn *nats.Conn) connState {
+	at := time.Now()
 	lastError := conn.LastError()
 	connected := conn.IsConnected()
-	return connState{lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
+	return connState{at: at, lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
 }
 
 func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
@@ -184,14 +182,15 @@ func confirmedAcross(subject string, before, after connState) error {
 	if !after.connected || after.reconnects != before.reconnects {
 		return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", ErrPublishUnconfirmed, subject)
 	}
-	if sameError(after.lastError, before.lastError) {
+	if SameError(after.lastError, before.lastError) {
 		return nil
 	}
 	if denied := publishDenial(after.lastError, subject); denied != nil {
 		return denied
 	}
-	return fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
-		ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))
+	return undecidedPublish{subject: subject, before: before, after: after,
+		error: fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
+			ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))}
 }
 
 func publishDenial(err error, subject string) error {
@@ -202,7 +201,12 @@ func publishDenial(err error, subject string) error {
 	return nil
 }
 
-func sameError(a, b error) bool {
+// SameError reports whether a and b are the same error value. nats.go records each permissions
+// violation as a new error, so a denial never equals the error it replaced. A value that cannot be
+// compared, such as a struct with a slice in it, counts as different rather than panicking. A
+// caller that reads a connection's last error before and after a request asks it whether the
+// request drew a new one (cmd/listener's bucketRefusal among them).
+func SameError(a, b error) bool {
 	if a == nil || b == nil {
 		return a == b
 	}

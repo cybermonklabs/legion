@@ -709,6 +709,24 @@ func (s *Server) FreezeReplies(t testing.TB) func() {
 
 func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject string) uint64 {
 	t.Helper()
+	stored, err := s.storedOn(t, ctx, stream, subject)
+	if err != nil {
+		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+	}
+	return stored
+}
+
+func (s *Server) StoredOnInWait(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
+	t.Helper()
+	stored, err := s.storedOn(t, ctx, stream, subject)
+	if err != nil && !testwait.PastGiveUp(ctx) {
+		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+	}
+	return stored, err
+}
+
+func (s *Server) storedOn(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
+	t.Helper()
 	srv := s.natsServer()
 	if srv == nil {
 		t.Fatalf("read stream %s of a NATS server that is not running", stream)
@@ -721,9 +739,9 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 	}
 	info, err := js.StreamInfo(stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+		return 0, err
 	}
-	return info.State.Subjects[subject]
+	return info.State.Subjects[subject], nil
 }
 
 func (s *Server) ConsumersOn(t testing.TB, ctx context.Context, stream string) int {
@@ -985,6 +1003,13 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
 	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
+	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
 		settings = options[0]
@@ -1039,7 +1064,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, options .
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 
@@ -1352,6 +1376,7 @@ type logCapture struct {
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
 	outOfRoom                  error
+	also                       io.Writer
 }
 
 const (
@@ -1366,6 +1391,9 @@ func (c *logCapture) write(level, format string, args ...any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
+	if c.also != nil {
+		fmt.Fprintf(c.also, "%s [%s] %s\n", time.Now().UTC().Format("15:04:05.000"), level, line)
+	}
 	switch {
 	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
 		c.jetStreamFrom = observeBegin()

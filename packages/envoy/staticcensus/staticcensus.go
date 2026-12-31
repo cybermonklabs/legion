@@ -94,8 +94,8 @@ type StaticUsers struct{ users []staticUser }
 // import in the file shows it. A refusal names the block and the key, and quotes no value, since
 // auth.conf can hold a credential.
 //
-// It does not read what an account's jetstream and exports hold, auth_callout, or the values of a
-// user's subscribe lists and allowed_connection_types.
+// It does not read what an account's jetstream and exports hold, auth_callout, server_metadata, or the
+// values of a user's subscribe lists and allowed_connection_types.
 //
 // nats-server keeps no name for an nkey user. A user's name is the comment line of one word that
 // the render writes above it, where the user's line is its own JSON object and nothing else; another

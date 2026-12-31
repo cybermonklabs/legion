@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Codex live view draws a call that a code-mode `exec` script runs, which Codex records only as an `item_completed` record: one call row and one result row for each command, patch, MCP tool or dynamic tool record, where the record stands in the rollout.
+  Each row has the name and arguments of the direct call of the same kind, and the record's kind, view, start and end times, exit code, output and failed state, live and on every page. A declined or failed record reads failed.
+  A patch row's patch is written from the changes Codex recorded, so its paths and hunk headers can differ from the patch in the script.
+  A record of a call that has its own row, a collaboration or subagent record, and a command the person ran in Codex's own shell draw no row.
+time: 2026-12-29T23:58:25Z
+custom:
+  Issue: LINUX-2501

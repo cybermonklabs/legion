@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch places an ask or a comment of an issue in the issue's conversation tree. `POST /api/v1/issues/{key}/asks`,
+  `POST /api/v2/issues/{key}/asks` and the two comment routes of an issue take `under`, the `dispatch://` address of the
+  node the item is written under: the issue itself, `dispatch://KEY`, for the top of the tree, or an ask, a comment or a
+  message of that issue for an ask. The write stores one current `part_of` from the new item to that node, and the answer
+  and the `ask.opened` or `comment.created` event carry `under`, the node's canonical address. A comment under an ask or a
+  comment is the reply it would be with `ask_id` or `reply_to`, and carries no `under`. A comment under a message is
+  refused, and the refusal names the reply route, `POST /api/v2/issues/{key}/messages` with `in_reply_to`. An `under` that names no node of the issue the
+  writer can read is refused `400 UNDER_INPUT` with the same words whether it is malformed, not a node's exact address,
+  missing, deleted, of another issue or unreadable. An `under` beside an anchor, or on a project document, is refused `400 INVALID_ASK` or
+  `400 INVALID_COMMENT`. A write that names no `under` answers and stores what it did before. The store census reads the
+  new `part_of` as a fact no table projects.
+time: 2026-12-29T01:51:52Z
+custom:
+  Issue: conversation-tree-under

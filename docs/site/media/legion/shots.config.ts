@@ -9,7 +9,6 @@ import {
   approve,
   closeOnChecks,
   DELIVERY_DATE,
-  enterVerifying,
   file,
   handOver,
   linkPullRequest,
@@ -121,7 +120,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "spec-approval",
-      alt: "The architect's request to approve the spec, selected in the Inbox's reading column: Approve and Request changes at the head of the column, and the version it asks about below them.",
+      alt: "The architect's request to approve the spec, selected in the Inbox's reading column: the version it asks about, with Approve and Request changes in the card's foot at the bottom of the column.",
       route: (journey) => {
         if (journey.approval === undefined) throw new Error("the spec approval was not requested");
         return `/?item=${journey.approval}`;
@@ -138,17 +137,17 @@ const legion: ShotSet<LegionJourney> = {
           "data-inbox-selected",
           "true"
         );
-        const head = pane.locator("header").first();
-        await expect(head.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
+        const foot = pane.locator("[data-held-foot]").first();
+        await expect(foot.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
         await expect(
-          head.getByRole("button", { exact: true, name: "Request changes" })
+          foot.getByRole("button", { exact: true, name: "Request changes" })
         ).toBeVisible();
         await expect(pane.getByRole("region", { name: /^Document version / })).toBeVisible();
       },
     },
     {
       id: "status-events",
-      alt: "The issue after the phases ran: Retro in its header, and its Activity tab newest first: the Legion daemon's status update, the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
+      alt: "The issue after the architect accepted it: In progress in its header, and its Activity tab newest first: the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
       route: activity,
       viewport: "desktop",
       theme: "light",
@@ -184,10 +183,7 @@ const legion: ShotSet<LegionJourney> = {
       route: conversation,
       viewport: "desktop",
       theme: "light",
-      prepare: async (journey) => {
-        await enterVerifying(journey);
-        await closeOnChecks(journey);
-      },
+      prepare: closeOnChecks,
       ready: async (page) => {
         await expect(turns(page)).toContainText("Signed off.");
         await expect(statusOf(page)).toHaveAttribute("data-issue-status", "done");

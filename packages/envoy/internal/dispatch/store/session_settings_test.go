@@ -251,6 +251,53 @@ func RemoveEmptySessionParamsForTest(config *pgx.ConnConfig) {
 	}
 }
 
+func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, url := migratedToOne(t)
+	store := openStoreAt(t, url)
+	const setting = "idle_in_transaction_session_timeout"
+	if _, err := store.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set `+setting+` = ''1h''', current_database()); end $$`); err != nil {
+		t.Fatalf("make 1h the database's own default: %v", err)
+	}
+	read := func(t *testing.T, name string, want time.Duration, query sessionQuery) {
+		t.Helper()
+		var bound int64
+		if err := query(ctx, `select setting::bigint from pg_settings where name = '`+setting+`'`).Scan(&bound); err != nil {
+			t.Fatalf("%s: read %s: %v", name, setting, err)
+		}
+		if got := time.Duration(bound) * time.Millisecond; got != want {
+			t.Errorf("%s ends an idle transaction after %s, want %s", name, got, want)
+		}
+	}
+	plain, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("control: connect without Dispatch's settings: %v", err)
+	}
+	t.Cleanup(func() { plain.Close(context.Background()) })
+	read(t, "control: a plain connection to the database", time.Hour, plain.QueryRow)
+	eachSessionDispatchOpens(t, ctx, store, func(name string, query sessionQuery) {
+		t.Helper()
+		read(t, name, IdleTransactionTimeout, query)
+	})
+	config, err := ConnConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect with ConnConfig: %v", err)
+	}
+	t.Cleanup(func() { direct.Close(context.Background()) })
+	read(t, "a connection of ConnConfig", IdleTransactionTimeout, direct.QueryRow)
+	connected, err := Connect(ctx, url, "idle-bound")
+	if err != nil {
+		t.Fatalf("connect with Connect: %v", err)
+	}
+	t.Cleanup(func() { connected.Close(context.Background()) })
+	read(t, "a connection of Connect", IdleTransactionTimeout, connected.QueryRow)
+}
+
 func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -456,10 +503,14 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
 	separate("document rooms", s.Pool.Rooms)
+	separate("document checks", s.Pool.DocumentChecks)
 	separate("document room appends", s.Pool.RoomAppends)
 	separate("document compaction", s.Pool.Compaction)
+	separate("background index builds", s.Pool.IndexBuilds)
 	separate("event horizon", s.Pool.Horizon)
 	separate("health", s.Pool.healthPool)
+	separate("GitHub targeted GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(false) })
+	separate("GitHub bulk GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(true) })
 	separate("loop leases", func() (*pgxpool.Pool, error) {
 		leases, err := s.Pool.Leases()
 		if err != nil {

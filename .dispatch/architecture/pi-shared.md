@@ -1,6 +1,9 @@
 ---
 title: Oh My Pi plugin interface
 parent: legion
-depends_on: {envoy-client: build}
+depends_on:
+  contracts: build
+  envoy-client: build
+  test-fixtures: build
 paths: [packages/pi-shared]
 ---

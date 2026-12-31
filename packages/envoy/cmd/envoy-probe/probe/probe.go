@@ -3,8 +3,11 @@
 // interval as a second session of its own, and serves on /metrics, for each path, the time of its
 // last accepted send, the send time of its oldest message with no receipt, the count of messages
 // with no receipt the receipt bound after their send, and a send-to-receipt histogram, all on its
-// own clock (series.go). cmd/envoy-probe runs it; README.md there has its settings, its standard
-// output and the observation build's control routes, whose operations are control.go's.
+// own clock (series.go). Where its settings name one more session, it also holds that one on the
+// native path with nativeclient, as an agent's session with no role, and serves since when the read
+// service has not said that its presence stands (native.go). cmd/envoy-probe runs it; README.md there
+// has its settings, its standard output and the observation build's control routes, whose operations
+// are control.go's.
 package probe
 
 import (
@@ -44,6 +47,11 @@ const (
 	roleRoute        = "/v1/roles/"
 	sendRoute        = "/v1/messages/send"
 	publishRoute     = "/v1/messages/publish"
+)
+
+const (
+	pluginName   = "envoy-probe"
+	sessionTitle = "envoy probe"
 )
 
 const requestTimeout = 10 * time.Second
@@ -87,6 +95,7 @@ type Probe struct {
 
 	holderHTTP, senderHTTP *http.Client
 	session                *cipherclient.Client
+	native                 *nativeSession
 	ctx                    context.Context
 
 	passes     sync.Mutex
@@ -116,7 +125,8 @@ type registration struct {
 
 // New is a probe of settings: it registers its series and readies each session's credential, the
 // token file's bearer or, with none, a broker session credential traded for each session, whose
-// first trade it makes here. It dials nothing and serves nothing until Run.
+// first trade it makes here. The session on the native path makes its first trade in Run, so that
+// none of its refusals keeps the probe from starting. New dials nothing and serves nothing until Run.
 func New(settings Settings, deps Deps) (*Probe, error) {
 	heartbeat := contracts.SessionHeartbeat
 	if heartbeatBuild != "" {
@@ -160,6 +170,13 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 	p.session = holder
 	p.holderHTTP = listenerClient(cipherclient.NewTokenTransport(holder, nil))
 	p.senderHTTP = listenerClient(cipherclient.NewTokenTransport(sender, nil))
+	if settings.NativeSessionID != "" {
+		client, err := tradingClient(deps.Getenv, settings.NativeSessionID, nativePath)
+		if err != nil {
+			return nil, err
+		}
+		p.native = newNativeSession(settings.NativeSessionID, p.instance, client, nativePresence(deps.Getenv), p.clock, p.log, p.out, registry)
+	}
 	return p, nil
 }
 
@@ -168,6 +185,19 @@ func listenerClient(transport http.RoundTripper) *http.Client {
 }
 
 func sessionClient(getenv func(string) string, own string) (*cipherclient.Client, error) {
+	client, err := tradingClient(getenv, own)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tradeTimeout)
+	defer cancel()
+	if _, err := client.Token(ctx); err != nil {
+		return nil, fmt.Errorf("trade for session %s: %w", own, err)
+	}
+	return client, nil
+}
+
+func tradingClient(getenv func(string) string, own string, paths ...string) (*cipherclient.Client, error) {
 	subject, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		return nil, err
@@ -183,20 +213,10 @@ func sessionClient(getenv func(string) string, own string) (*cipherclient.Client
 	if err != nil {
 		return nil, err
 	}
-	session := cipherclient.TradeSession(getenv, own)
-	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session,
-		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+	return cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: cipherclient.TradeSession(getenv, own),
+		Projects: projects, Paths: paths, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
 	})
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), tradeTimeout)
-	defer cancel()
-	if _, err := client.Token(ctx); err != nil {
-		return nil, fmt.Errorf("trade for session %s: %w", session, err)
-	}
-	return client, nil
 }
 
 type bearer struct {
@@ -226,7 +246,8 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // each retry that does not land, until one lands; a claim the listener refuses or does not answer
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
-// error.
+// error. A session on the native path runs beside all this from the subscription on, and says its
+// goodbye once ctx ends, for requestTimeout at most; what becomes of it ends nothing here.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
 	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
@@ -245,7 +266,7 @@ func (p *Probe) Run(ctx context.Context) error {
 		option, keeper := natscred.Session(p.session)
 		options = append(options, bus.WithCredential(option, keeper))
 	}
-	conn, err := bus.Dial("envoy-probe", p.settings.NATSURLs, p.lookup, options...)
+	conn, err := bus.Dial(pluginName, p.settings.NATSURLs, p.lookup, options...)
 	if err != nil {
 		return fmt.Errorf("dial the hub %s names: %w", NATSURLsSetting, err)
 	}
@@ -263,11 +284,17 @@ func (p *Probe) Run(ctx context.Context) error {
 		return fmt.Errorf("flush the subscription of %s: %w", subject, err)
 	}
 
+	if p.native != nil {
+		go p.native.run(ctx, nativeDials(p.settings.NATSURLs, p.native.id, p.lookup))
+	}
 	p.registerAll(ctx)
 	go p.keepRegistered(ctx)
 	p.startSending()
 	<-ctx.Done()
 	p.stop()
+	if p.native != nil {
+		p.native.end()
+	}
 	return nil
 }
 
@@ -397,8 +424,8 @@ func (p *Probe) registerSession(ctx context.Context, holder bool) bool {
 	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	response, err := p.post(callCtx, client, subscribeRoute, listenerwire.SubscribeRequest{
-		SessionID: sessionID, Topics: []string{}, Capabilities: []string{}, Title: "envoy probe",
-		Plugin: "envoy-probe", PluginVersion: buildversion.String(), ClientInstanceID: p.instance, Delivery: delivery,
+		SessionID: sessionID, Topics: []string{}, Capabilities: []string{}, Title: sessionTitle,
+		Plugin: pluginName, PluginVersion: buildversion.String(), ClientInstanceID: p.instance, Delivery: delivery,
 	})
 	if err != nil {
 		p.log.Warn("envoy-probe: the registration was not answered; "+p.notLanded(ctx, holder), "session", sessionID, "error", err)
@@ -620,6 +647,8 @@ type line struct {
 	Copies        int        `json:"copies,omitempty"`
 	SourceSession string     `json:"source_session,omitempty"`
 	Topic         string     `json:"topic,omitempty"`
+	Code          string     `json:"code,omitempty"`
+	Since         *time.Time `json:"since,omitempty"`
 }
 
 type output struct {

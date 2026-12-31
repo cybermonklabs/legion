@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -18,12 +21,59 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type wakeCall struct {
-	enrollmentID, requestID, state string
+	sessionID, requestID, state string
+}
+
+func sessionOf(enrollmentID string) string { return "ses-" + enrollmentID }
+
+type listenerToken struct{}
+
+func (listenerToken) Read() (string, error) { return "listener-token", nil }
+
+func (listenerToken) Forget() {}
+
+func wakesOf(t *testing.T, m *Machine) func() []wakeCall {
+	t.Helper()
+	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id = 'ses-' || id where session_id is null`); err != nil {
+		t.Fatalf("name the enrollments' sessions: %v", err)
+	}
+	var mu sync.Mutex
+	var sent []wakeCall
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Payload == nil {
+			t.Errorf("the listener was sent a body it cannot read: %+v, %v", body, err)
+			return
+		}
+		var payload struct {
+			RequestID string `json:"request_id"`
+			State     string `json:"state"`
+		}
+		if err := json.Unmarshal([]byte(*body.Payload), &payload); err != nil {
+			t.Errorf("the wake's payload %s: %v", *body.Payload, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, wakeCall{body.TargetSession, payload.RequestID, payload.State})
+		_, _ = w.Write([]byte(`{"event_id":"stored"}`))
+	}))
+	t.Cleanup(listener.Close)
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, Log: slog.New(slog.DiscardHandler),
+		Listener: &wake.Envoy{URL: listener.URL, Account: listenerToken{}, HTTP: listener.Client()}}
+	return func() []wakeCall {
+		mu.Lock()
+		defer mu.Unlock()
+		read := sent
+		sent = nil
+		return read
+	}
 }
 
 // TestSweeperTickExpiresPendingRequestsAndMachineLogins exercises one Tick's whole contract: an
@@ -66,18 +116,12 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 		t.Fatalf("insert a spent device code: %v", err)
 	}
 
-	var mu sync.Mutex
-	var woken []wakeCall
+	woken := wakesOf(t, m)
 	sweeper := &Sweeper{
 		Enrollments:   enrollments(t, m.Store),
 		Machine:       m,
 		MachineLogins: machineLogins(t, m),
 		OAuth:         oauthstore.New(m.Store.Pool),
-		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
-			mu.Lock()
-			defer mu.Unlock()
-			woken = append(woken, wakeCall{enrollmentID, requestID, state})
-		},
 	}
 
 	sweeper.Tick(ctx)
@@ -95,24 +139,23 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 		t.Fatalf("fresh request state = %+v, %v, want still pending", gotFresh, err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(woken) != 2 {
-		t.Fatalf("woken = %+v, want exactly 2 calls (one per request that left pending)", woken)
+	calls := woken()
+	if len(calls) != 2 {
+		t.Fatalf("woken = %+v, want exactly 2 calls (one per request that left pending)", calls)
 	}
-	wantEnrollments := map[string]string{overdue.ID: enr, overdue2.ID: enr2}
-	for _, w := range woken {
+	wantSessions := map[string]string{overdue.ID: sessionOf(enr), overdue2.ID: sessionOf(enr2)}
+	for _, w := range calls {
 		if w.state != "expired" {
 			t.Fatalf("wake state = %q, want expired", w.state)
 		}
-		wantEnrollment, ok := wantEnrollments[w.requestID]
+		wantSession, ok := wantSessions[w.requestID]
 		if !ok {
 			t.Fatalf("woken for unexpected request %q", w.requestID)
 		}
-		if w.enrollmentID != wantEnrollment {
-			t.Fatalf("wake for request %q named enrollment %q, want %q", w.requestID, w.enrollmentID, wantEnrollment)
+		if w.sessionID != wantSession {
+			t.Fatalf("wake for request %q went to session %q, want %q", w.requestID, w.sessionID, wantSession)
 		}
-		delete(wantEnrollments, w.requestID)
+		delete(wantSessions, w.requestID)
 	}
 
 	var loginEvent string
@@ -168,11 +211,35 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 	}
 }
 
+// TestSweeperDeletesOnlyExpiredGoogleAccountTokens: the sweep deletes each expired record, a
+// released token's and a reservation still pending alike, and keeps each live one of both kinds.
+func TestSweeperDeletesOnlyExpiredGoogleAccountTokens(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	if _, err := m.Store.Pool.Exec(t.Context(), `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
+		values ('expired@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), true, clock_timestamp() - interval '1 minute'),
+		       ('expired-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() - interval '1 second'),
+		       ('live@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), true, clock_timestamp() + interval '1 hour'),
+		       ('live-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() + interval '1 minute')`); err != nil {
+		t.Fatal(err)
+	}
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper.Tick(t.Context())
+	var accounts []string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(account) from google_account_live_tokens`).Scan(&accounts); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(accounts)
+	if want := []string{"live-pending@example-project.iam.gserviceaccount.com", "live@example-project.iam.gserviceaccount.com"}; !slices.Equal(accounts, want) {
+		t.Fatalf("accounts after sweep = %v; want only the live ones, %v", accounts, want)
+	}
+}
+
 // sweepsOfATick is how many sweeps one Tick runs, each with a failure line of its own: the count
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 8
+const sweepsOfATick = 10
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose
@@ -218,7 +285,8 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 	closed.Close()
 	down := &store.Store{Pool: closed}
 	capture := &logtest.Recorder{}
-	sweeper := &Sweeper{Enrollments: enrollments(t, down), Machine: &Machine{Store: down}, MachineLogins: machineLogins(t, &Machine{Store: down}), OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool}
+	sweeper := &Sweeper{Enrollments: enrollments(t, down), Machine: &Machine{Store: down, Wakes: &wake.Wakes{Pool: closed}}, MachineLogins: machineLogins(t, &Machine{Store: down}), OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}
 
 	var failed, recovered []string
 	for _, sw := range sweeps {
@@ -279,14 +347,11 @@ func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 		t.Fatalf("pass the lapsed session's request deadline: %v", err)
 	}
 
-	var woken []wakeCall
-	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool),
-		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
-			woken = append(woken, wakeCall{enrollmentID, requestID, state})
-		}}
+	woken := wakesOf(t, m)
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
 	sweeper.Tick(ctx)
-	if len(woken) != 0 {
-		t.Fatalf("Tick woke %+v; a request its ended enrollment cancelled wakes no one", woken)
+	if calls := woken(); len(calls) != 0 {
+		t.Fatalf("Tick woke %+v; a request its ended enrollment cancelled wakes no one", calls)
 	}
 
 	var revoked bool
@@ -578,5 +643,45 @@ func TestSweeperRetiresIssuerKeysApartFromSpentOAuthState(t *testing.T) {
 	}
 	if state := keyState(secondKey); state != "retired" {
 		t.Fatalf("second key state after recovery tick = %q, want retired", state)
+	}
+}
+
+func TestASweepThatCannotKeepATokensFactsDeletesNothingAndIsReported(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, _, _, _ := newFixture(t)
+	capture := &logtest.Recorder{}
+	sweeper := &Sweeper{
+		Enrollments:   enrollments(t, m.Store),
+		Machine:       m,
+		MachineLogins: machineLogins(t, m),
+		OAuth:         oauthstore.New(m.Store.Pool),
+		Interval:      time.Hour,
+		Log:           slog.New(capture),
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+		values ('expired', 'r', '{"session":{"extra":{"session":"one-session"}}}', now() - interval '1 second');
+		alter table oauth_token_facts add constraint planted check (false) not valid`); err != nil {
+		t.Fatalf("seed an expired token whose facts cannot be kept: %v", err)
+	}
+	for _, step := range []struct {
+		name, line    string
+		tokens, facts int
+	}{
+		{"while no facts can be kept", "WARN " + sweeps[sweepSpentOAuthState].failed + " sweep=" + sweeps[sweepSpentOAuthState].name, 1, 0},
+		{"once facts can be kept", "INFO " + SweepRecoveredMessage + " sweep=" + sweeps[sweepSpentOAuthState].name, 0, 1},
+	} {
+		before := len(capture.Records())
+		sweeper.Tick(ctx)
+		if lines := sweepLines(capture.Records()[before:]); !slices.Equal(lines, []string{step.line}) {
+			t.Errorf("%s, the tick logged %q, want %q", step.name, lines, step.line)
+		}
+		var tokens, facts int
+		if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from oauth_access_tokens), (select count(*) from oauth_token_facts)`).Scan(&tokens, &facts); err != nil || tokens != step.tokens || facts != step.facts {
+			t.Errorf("%s, the tick left %d tokens and %d facts (%v), want %d and %d", step.name, tokens, facts, err, step.tokens, step.facts)
+		}
+		if _, err := m.Store.Pool.Exec(ctx, `alter table oauth_token_facts drop constraint if exists planted`); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

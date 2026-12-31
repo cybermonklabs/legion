@@ -67,7 +67,7 @@ const (
 )
 
 func (g *Guard) Visibility(ctx context.Context, slug string) (Visibility, error) {
-	return g.visibility(ctx, slug, true)
+	return g.visibility(ctx, slug, !g.opts.FreshVisibility)
 }
 
 func (g *Guard) FreshVisibility(ctx context.Context, slug string) (Visibility, error) {

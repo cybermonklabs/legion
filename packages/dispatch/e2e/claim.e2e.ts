@@ -87,3 +87,41 @@ test("Release beside the claim on today's issue header frees the issue", async (
     await context.close();
   }
 });
+
+// SLOW(>=2s): a cold issue load, and a release the page and the server both show
+test("on a touch screen 1440 px wide, a tap just under Release releases the claim and leaves the issue open", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Claimed" });
+  const token = await mintAgentToken("claim-e2e", "alice");
+  await setLiveSessions([{ session_id: "claim-e2e-session", title: "Implementer" }]);
+  await claimIssue(issue.key, {
+    actor: { id: "claim-e2e-session", kind: "session", origin: { session_title: "Implementer" } },
+    as: "agent",
+    token,
+  });
+
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto(`/issues/${issue.key}`);
+    const release = page.getByRole("button", { name: `Release the claim on ${issue.key}` });
+    await expect(release).toBeVisible();
+    const above = await release.boundingBox();
+    const below = await page.getByRole("button", { name: "Close issue" }).boundingBox();
+    if (above === null || below === null) throw new Error("a button of the header is not drawn");
+    const left = Math.max(above.x, below.x);
+    const right = Math.min(above.x + above.width, below.x + below.width);
+    expect(right, "Release stands over Close issue").toBeGreaterThan(left);
+
+    await page.touchscreen.tap((left + right) / 2, above.y + above.height + 6);
+    await expect(release).toHaveCount(0);
+    expect(await getIssue(issue.key)).toMatchObject({ claim: null, status: issue.status });
+  } finally {
+    await context.close();
+  }
+});
