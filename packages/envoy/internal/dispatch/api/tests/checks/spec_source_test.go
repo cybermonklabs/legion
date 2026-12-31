@@ -121,8 +121,24 @@ func aProjectNamesItsSpecSources(t *testing.T, version string) {
 	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.SpecSourceFake("acme/app", "acme/lib", "acme/web"))
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	if sources := listSpecSources(t, handler, version, "CORE"); len(sources) != 0 {
-		t.Fatalf("a new project lists the spec sources %+v, want none", sources)
+	list := func() []string {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/projects/CORE/spec-sources", nil, "alice")
+		apitest.RequireTaken(t, "list the spec sources of CORE", response, http.StatusOK)
+		var sources []model.SpecSource
+		if version == "v1" {
+			sources = apitest.DecodeBody[[]model.SpecSource](t, response)
+		} else {
+			sources = apitest.DecodeBody[core.PageForTest[model.SpecSource]](t, response).Items
+		}
+		names := []string{}
+		for _, source := range sources {
+			names = append(names, source.Repo+"@"+source.Branch)
+		}
+		return names
+	}
+	if sources := list(); len(sources) != 0 {
+		t.Fatalf("a new project lists the spec sources %v, want none", sources)
 	}
 	put := func(t *testing.T, repo, branch string) model.SpecSource {
 		t.Helper()
@@ -141,7 +157,7 @@ func aProjectNamesItsSpecSources(t *testing.T, version string) {
 	if moved := put(t, "acme/app", "release"); moved.Branch != "release" || !moved.CreatedAt.Equal(app.CreatedAt) {
 		t.Errorf("the second PUT of acme/app reads %+v, want the same source on release", moved)
 	}
-	if got, want := apitest.SpecSourceStrings(listSpecSources(t, handler, version, "CORE")), []string{"acme/app@release", "acme/lib@main"}; !slices.Equal(got, want) {
+	if got, want := list(), []string{"acme/app@release", "acme/lib@main"}; !slices.Equal(got, want) {
 		t.Errorf("CORE lists the spec sources %v, want %v", got, want)
 	}
 
@@ -158,7 +174,8 @@ func aProjectNamesItsSpecSources(t *testing.T, version string) {
 		{"a repository that is no source", http.MethodDelete, specSourcePath(version, "CORE", "acme/web"), "SOURCE_NOT_FOUND", nil, http.StatusNotFound},
 	} {
 		response := apitest.DispatchRequest(t, handler, refused.method, refused.path, refused.body, "alice")
-		if response.Code != refused.status || apitest.ResponseCode(t, response) != refused.code {
+		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		if response.Code != refused.status || refusal.Code != refused.code {
 			t.Errorf("%s answers %d %s, want %d %s", refused.name, response.Code, response.Body.String(), refused.status, refused.code)
 		}
 	}
@@ -171,7 +188,7 @@ func aProjectNamesItsSpecSources(t *testing.T, version string) {
 		t.Fatalf("remove acme/lib from CORE's spec sources: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireSourceEvent(t, database, "settings.spec_source.updated-writer.json", removed, true)
-	if got, want := apitest.SpecSourceStrings(listSpecSources(t, handler, version, "CORE")), []string{"acme/app@release"}; !slices.Equal(got, want) {
+	if got, want := list(), []string{"acme/app@release"}; !slices.Equal(got, want) {
 		t.Errorf("after the removal CORE lists the spec sources %v, want %v", got, want)
 	}
 	if got, want := specSourceEvents(t, database), []string{
