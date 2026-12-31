@@ -177,7 +177,7 @@ export function heldReferencedBySources(pages: Pages | undefined): ReadonlyMap<s
 
 export interface ReferencedByReadAgain {
   readonly rows: number;
-  readonly count: number;
+  readonly count: number | undefined;
 }
 
 export interface ReferencedByEnd {
@@ -295,6 +295,13 @@ function leftOf(
     : undefined;
 }
 
+function mayMissARow(
+  { refreshFailed, surface }: ReferencedByReadState,
+  pages: Pages | undefined
+): boolean {
+  return surface === "details" && refreshFailed && pages !== undefined && pages.pages.length > 1;
+}
+
 function readsAgain(
   state: ReferencedByReadState,
   pages: Pages | undefined,
@@ -302,7 +309,11 @@ function readsAgain(
   window: number
 ): boolean {
   const held = heldRows(pages);
-  return held <= window && !follows(pages) && leftOf(state, pages, count, held) !== undefined;
+  return (
+    held <= window &&
+    !follows(pages) &&
+    (leftOf(state, pages, count, held) !== undefined || mayMissARow(state, pages))
+  );
 }
 
 export function referencedByView(
@@ -459,11 +470,9 @@ export class ReferencedByReads implements ReferencedByRead {
   #press(window: number, resolve: (covered: boolean) => void): void {
     const pages = this.#held();
     const count = this.#answered();
-    const listed = listedCountOf(pages, count);
-    const again =
-      listed !== undefined && readsAgain(this.#state, pages, count, window)
-        ? { count: listed, rows: heldRows(pages) }
-        : undefined;
+    const again = readsAgain(this.#state, pages, count, window)
+      ? { count: listedCountOf(pages, count), rows: heldRows(pages) }
+      : undefined;
     const reach = window + REFERENCED_BY_PAGE_ROWS;
     if (pages !== undefined && again === undefined && !stopsShort(pages, reach)) resolve(true);
     else this.#asks.add({ again, pressed: true, resolve, window: reach });
@@ -636,7 +645,9 @@ export class ReferencedByReads implements ReferencedByRead {
       const end = this.#state.end;
       if (end?.pages !== first || end.count !== undefined) return;
       const formed = { ...end, count: answer?.count ?? again.count };
-      const lifted = [...this.#counts].some(([count, sent]) => countLifts(formed, count, sent));
+      const lifted =
+        formed.count === undefined ||
+        [...this.#counts].some(([count, sent]) => countLifts(formed, count, sent));
       this.#set({ end: lifted ? undefined : formed });
     });
   }

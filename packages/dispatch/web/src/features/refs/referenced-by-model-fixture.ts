@@ -117,6 +117,7 @@ export type ModelEvent =
   | { readonly kind: "edit" }
   | { readonly kind: "evict" }
   | { readonly kind: "mount" }
+  | { readonly kind: "move-last" }
   | { readonly kind: "open" }
   | { readonly kind: "press" }
   | { readonly kind: "remove-first" }
@@ -143,6 +144,7 @@ export function readName(read: Pick<SentRead, "kind" | "offset" | "seq">): strin
 const REFRESHES: readonly ModelEvent["kind"][] = [
   "add-first",
   "add-last",
+  "move-last",
   "remove-first",
   "refresh",
 ];
@@ -169,6 +171,7 @@ function editOf(row: number, edit: number): DispatchEvent {
 class Server {
   list: number[];
   skew = 0;
+  readonly addedAfter = new Map<number, number>();
   #next = 1000;
 
   constructor(rows: number) {
@@ -183,9 +186,14 @@ class Server {
     return this.list.length + this.skew;
   }
 
-  added(): number {
+  added(sent: number): number {
     this.#next += 1;
+    this.addedAfter.set(this.#next, sent);
     return this.#next;
+  }
+
+  listedSince(read: number): number[] {
+    return this.list.filter((row) => (this.addedAfter.get(row) ?? 0) < read);
   }
 }
 
@@ -349,7 +357,7 @@ export class Model {
       events.push({ kind: "retry" });
     }
     events.push({ kind: "add-first" }, { kind: "add-last" });
-    if (this.server.list.length > 1) events.push({ kind: "remove-first" });
+    if (this.server.list.length > 1) events.push({ kind: "remove-first" }, { kind: "move-last" });
     events.push({ kind: "count-refresh" });
     if (pageReads(pending).length > 0 && pages?.rows[0] !== undefined) {
       events.push({ kind: "edit" });
@@ -390,11 +398,19 @@ export class Model {
         await this.driver.run(() => undefined);
         break;
       case "add-first":
-        this.server.list.unshift(this.server.added());
+        this.server.list.unshift(this.server.added(before.sent.length));
         await this.driver.run(refresh);
         break;
       case "add-last":
-        this.server.list.push(this.server.added());
+        this.server.list.push(this.server.added(before.sent.length));
+        await this.driver.run(refresh);
+        break;
+      case "move-last":
+        this.server.list = [
+          this.server.added(before.sent.length),
+          ...this.server.list.slice(-1),
+          ...this.server.list.slice(0, -1),
+        ];
         await this.driver.run(refresh);
         break;
       case "remove-first":
@@ -690,7 +706,11 @@ export class Model {
 
   #liftOnCount(): void {
     const end = this.#reader.end;
-    if (end === undefined || typeof end.count !== "number") return;
+    if (end === undefined || end.count === "pending") return;
+    if (end.count === undefined) {
+      this.#reader.end = undefined;
+      return;
+    }
     for (const [seq, value] of this.#reader.countAnswers) {
       if (seq > end.first && seq !== end.countSeq && value !== end.count) {
         this.#reader.end = undefined;
@@ -789,8 +809,7 @@ export class Model {
           before.pages !== undefined &&
           !before.pages.follows &&
           before.pages.rows.length === rows &&
-          answered !== undefined &&
-          answered > rows;
+          ((answered !== undefined && answered > rows) || this.#mayMissARow(before.pages));
     return {
       again,
       gone: false,
@@ -1008,6 +1027,10 @@ export class Model {
     return this.#reader.failure?.refresh === true && this.setup.form === DETAILS;
   }
 
+  #mayMissARow(pages: HeldPages): boolean {
+    return this.#silent() && pages.seqs.length > 1;
+  }
+
   #checkPress(press: Press, after: Snapshot): void {
     const { observed, pages } = after;
     const drew = observed.rows.length > press.rowsBefore;
@@ -1080,6 +1103,17 @@ export class Model {
         fail(
           "I1",
           `with nothing in flight and no failure the rows drawn are [${observed.rows.join(",")}], not the first ${expected.length} of the server's list [${expected.join(",")}] (window ${this.#reader.window})`
+        );
+      }
+    }
+
+    const first = pages?.seqs[0];
+    if (observed.open && first !== undefined && pageReads(pending).length === 0) {
+      const missing = this.server.listedSince(first).filter((row) => !observed.rows.includes(row));
+      if (missing.length > 0 && observed.more === undefined && observed.retry === undefined) {
+        fail(
+          "I14",
+          `with no page read out the list does not draw [${missing.join(",")}], listed since the first held page was sent, and offers neither Show more nor Retry`
         );
       }
     }
@@ -1215,11 +1249,21 @@ export class Model {
 
     if (details && observed.open && pages !== undefined && !end && !loud) {
       const follows = pages.rows.length > rows || pages.follows;
-      if (follows && (answered === undefined || answered <= rows)) {
+      const again = this.#mayMissARow(pages);
+      const above = answered !== undefined && answered > rows;
+      if (!follows && !again && !above && observed.more !== undefined) {
+        fail(
+          "I11",
+          `Show more stands with all ${rows} held rows drawn, no page after them, no count above them and no failed refresh over more than one page`
+        );
+      }
+      if ((follows || again) && !above) {
         if (observed.more === undefined) {
           fail(
             "I11",
-            `the held pages say a row follows the ${rows} rows drawn, and no Show more stands`
+            follows
+              ? `the held pages say a row follows the ${rows} rows drawn, and no Show more stands`
+              : `a failed refresh stands over the ${pages.seqs.length} pages held, and no Show more stands`
           );
         }
         if (observed.more.left !== undefined) {
@@ -1311,6 +1355,9 @@ export class Model {
       pages === undefined ? null : [pages.rows, pages.follows, pages.seqs.map(rank)],
       pending.map((read) => [read.kind, read.offset ?? null, rank(read.seq)]),
       this.server.list,
+      [pages?.seqs[0], walk].map((read) =>
+        read === undefined ? null : this.server.list.length - this.server.listedSince(read).length
+      ),
       this.server.skew,
       this.#reader.window,
       this.#reader.latestCount === undefined

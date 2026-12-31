@@ -102,6 +102,7 @@ export interface NamedCase {
     | "refresh, pages evicted"
     | "refresh, Retry"
     | "refresh failed, press over held rows"
+    | "refresh failed, a row missed"
     | "refresh while closed, remount"
     | "refresh while closed, the open's read fails"
     | "refresh while open, the open's window waits"
@@ -115,6 +116,8 @@ const COUNTED_46_AT_20 =
   "Details, 45 rows counted 46, the server counting 46, window 20, pages held";
 const COUNTED_46_AT_40 =
   "Details, 45 rows counted 46, the server counting 46, window 40, pages held";
+const COUNTED_45_AT_40 =
+  "Details, 45 rows counted 46, the server counting 45, window 40, pages held";
 const COUNTED_46_COUNTING_45 =
   "Details, 45 rows counted 46, the server counting 45, window 60, pages held";
 
@@ -371,6 +374,44 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "fail page@0",
     ],
     setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "refresh failed, a row missed",
+    name: "the first link goes while a press's page is out, so that page skips the 41st, the refresh fails, and the count equals the rows drawn",
+    prefix: ["press", "remove-first", "answer page@40", "fail page@0", "answer all"],
+    setup: setupNamed(COUNTED_45_AT_40),
+  },
+  {
+    group: "refresh failed, a row missed",
+    name: "the first link goes while a press's page is out, the refresh and every count fail, and the next press reads from the first page",
+    prefix: ["press", "remove-first", "answer page@40", "fail page@0", "fail count", "press"],
+    setup: setupNamed("Details, 45 rows, count failed, window 40, pages held"),
+  },
+  {
+    group: "refresh failed, a row missed",
+    name: "two links go and a new link moves the last source to the top while a press's page is out, the refresh fails, and the count equals the rows drawn",
+    prefix: [
+      "press",
+      "remove-first",
+      "remove-first",
+      "move-last",
+      "answer page@40",
+      "fail page@0",
+      "answer all",
+    ],
+    setup: setupNamed(COUNTED_45_AT_40),
+  },
+  {
+    group: "refresh failed, a row missed",
+    name: "the first link goes while a press's page is out, so that page is empty and the 21st is missed, and the refresh fails",
+    prefix: ["press", "remove-first", "answer page@20", "answer count", "fail page@0"],
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
+  },
+  {
+    group: "refresh failed, a row missed",
+    name: "a refresh fails over one held page, and Show more does not come",
+    prefix: ["add-first", "fail page@0", "fail count"],
+    setup: setupNamed("Details, 20 rows, window 20, pages held"),
   },
   {
     group: "refresh while closed, remount",

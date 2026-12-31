@@ -3,8 +3,10 @@ body: |-
   A press on Show more in an issue's Referenced by list settles by the read that answers it. Before,
   a press made while the list was being refreshed could take the refresh's result for its own: Show
   more could go away while rows still followed, the list could stay shorter than the press asked
-  for, or a failed read could leave no Retry. A page of the list also no longer reads the comments
-  and asks that only stand under the issue in its conversation, which it never drew.
+  for, or a failed read could leave no Retry. After a failed refresh, a list of more than one page
+  in Details keeps Show more, because such a list can miss a row, and a press reads the list again
+  from its first page. A page of the list also no longer reads the comments and asks that only stand
+  under the issue in its conversation, which it never drew.
 time: 2026-12-30T22:35:00Z
 custom:
     Issue: referenced-by-presses

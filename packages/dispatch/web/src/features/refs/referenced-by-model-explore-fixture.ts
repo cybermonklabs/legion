@@ -38,6 +38,7 @@ const WEIGHTS: Readonly<Partial<Record<ModelEvent["kind"], number>>> = {
   evict: 0.15,
   fail: 3,
   mount: 2,
+  "move-last": 0.7,
   open: 4,
   press: 4,
   "remove-first": 1.5,
