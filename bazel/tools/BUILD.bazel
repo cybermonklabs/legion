@@ -283,6 +283,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "oras",
+    repository = "oras",
+    target = "oras",
+)
+
+linux_tool(
     name = "docker",
     repository = "docker",
     target = "docker",

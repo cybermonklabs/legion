@@ -1,0 +1,106 @@
+name: Tool Mirrors
+
+# Stores the copy of every `second_source: ghcr-mirror` row of the tool manifests in
+# ghcr.io/cybermonklabs/legion/ci, under the row's digest (.github/scripts/publish-tool-mirrors.py
+# says what it does with each row). .github/scripts/ci-tools.sh and bazel/ci_tools.bzl read that
+# copy when a row's primary does not serve the bytes.
+#
+#   push to main      publishes, when a manifest, the publisher or this file changes.
+#   schedule          publishes once a day: it fills a copy an outage left cold, and tags again a
+#                     copy that lost its tag.
+#   workflow_dispatch publishes the manifests of the dispatched commit, or of `ref`, so a pull
+#                     request's new pins get their copies before it merges:
+#                     `gh workflow run tool-mirrors.yaml -f ref=<the pull request's head>`.
+#   pull_request      checks: reads the package, fetches and verifies each missing copy, and pushes
+#                     nothing. It holds no write scope.
+#
+# //:tool_mirrors_test holds the push and pull request paths to the publisher's manifest list.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/ci-tools.yaml
+      - .github/scripts/ci-tools.sh
+      - .github/scripts/publish-tool-mirrors.py
+      - .github/workflows/tool-mirrors.yaml
+      - bazel/tools/pins.yaml
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: *paths
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch or commit whose manifests to publish. Empty publishes the dispatched commit's.
+        type: string
+        default: ""
+
+# A pull request's newer head cancels its older check. A publish is never cancelled; one waits for
+# the publish of the same manifests before it.
+concurrency:
+  group: tool-mirrors-${{ github.event_name == 'pull_request' && 'check' || 'publish' }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - &install-oras
+        name: Install ORAS
+        run: |
+          . .github/scripts/ci-tools.sh
+          ci_tools_fetch oras "$RUNNER_TEMP/oras.tar.gz"
+          mkdir -p "$RUNNER_TEMP/oras"
+          tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP/oras" oras
+          echo "$RUNNER_TEMP/oras" >> "$GITHUB_PATH"
+
+      - name: Check every copy
+        run: python3 .github/scripts/publish-tool-mirrors.py --check
+
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    # A safety bound for a hung fetch or push. The old copier's job had 25 minutes for this work
+    # and the image copies beside it.
+    timeout-minutes: 30
+    cache-mode: none
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *checkout
+      - *install-oras
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # ORAS reads the login above from the Docker configuration; this step holds no token.
+      - name: Fill every missing copy
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          if [ -z "$REF" ]; then
+            exec python3 .github/scripts/publish-tool-mirrors.py
+          fi
+          case $REF in
+            -* | *[!A-Za-z0-9._/-]*)
+              echo "::error::ref '$REF' is not a branch name or a commit"
+              exit 1
+              ;;
+          esac
+          git fetch --no-tags --depth=1 origin "$REF"
+          exec python3 .github/scripts/publish-tool-mirrors.py --ref FETCH_HEAD

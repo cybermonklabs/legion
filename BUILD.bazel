@@ -687,6 +687,34 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "tool_mirrors_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "tool_mirrors_test",
+    ],
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/scripts/publish-tool-mirrors.py",
+        ".github/scripts/tool_mirrors_test.py",
+        ".github/workflows/tool-mirrors.yaml",
+        "MODULE.bazel",
+        "//bazel:archives.MODULE.bazel",
+        "//bazel/images:images.MODULE.bazel",
+        "//bazel/tools:pins.yaml",
+        "//bazel/tools:tools.MODULE.bazel",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "crane",
+        "oras",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "ci_concurrency_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
