@@ -1524,7 +1524,9 @@ case $verb in
         # commit is the run's dispatch_commit, or FAKE_HEALTHZ_COMMIT's JSON value where that is set.
         # FAKE_HEALTHZ_OUTBOX is the outbox's fields (outbox_inbox, outbox_one_at_a_time) as a JSON
         # fragment, none where it is unset, as an older build answers; a read that asks for the
-        # status (curl -w '%{http_code}') gets 200 on a line of its own.
+        # status (curl -w '%{http_code}') gets 200 on a line of its own. FAKE_HEALTHZ_NO_OUTBOX names,
+        # between spaces, the pods that run no outbox: each answers those fields null, as
+        # cmd/dispatch's outboxProbe does for a process without the outbox publisher's job.
         oh_pub=false
         [ -z "${FAKE_OUTBOX_HOLDER:-}" ] || [[ " $* " != *" exec ${FAKE_OUTBOX_HOLDER} "* ]] || oh_pub=true
         hz_commit=null
@@ -1533,7 +1535,11 @@ case $verb in
         elif [ -f "$FAKE_DIR/lock.json" ]; then
           hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
         fi
-        printf '{"ok":true,"nats":true,%s"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "${FAKE_HEALTHZ_OUTBOX:+$FAKE_HEALTHZ_OUTBOX,}" "$oh_pub" "${hz_commit:-null}"
+        hz_outbox=${FAKE_HEALTHZ_OUTBOX:-}
+        for hz_pod in ${FAKE_HEALTHZ_NO_OUTBOX:-}; do
+          [[ " $* " != *" exec $hz_pod "* ]] || hz_outbox='"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null'
+        done
+        printf '{"ok":true,"nats":true,%s"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "${hz_outbox:+$hz_outbox,}" "$oh_pub" "${hz_commit:-null}"
         [[ $* != *'%{http_code}'* ]] || echo 200
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
@@ -2734,7 +2740,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_SESSIONS FAKE_EXEC_RAW \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED \
   FAKE_PRODUCTION_LISTENER FAKE_PRODUCTION_DISPATCH_LISTENER FAKE_PRODUCTION_REFUSED FAKE_SENDER_ENDED_EARLY
@@ -10131,7 +10137,7 @@ pass "up --outbox-lane-window N renders DISPATCH_OUTBOX_LANE_WINDOW=N on every D
 
 part_outbox_prewindow() {
 
-local sdir hz watch_first watch_last run_at stopped case_name frag words
+local sdir hz watch_first watch_last run_at stopped case_name frag words silent holder
 replay_mix_setup "$tmp/root-outbox-prewindow" --outbox-lane-window 200
 printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 4' 'envoy_dispatch_outbox_send_seconds_count 12' \
   'envoy_dispatch_outbox_windows_total{outcome="batch"} 3' 'envoy_dispatch_outbox_windows_total{outcome="one_at_a_time"} 1' >"$fake/metrics.dispatch-5d9c"
@@ -10178,6 +10184,32 @@ done
 rm -f -- "$fake/podlog.dispatch-5d9c"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the outbox's pre-window checks exited $RC: $(cat "$tmp/out")"
+replay_mix_setup "$tmp/root-outbox-prewindow-split" --layout split --outbox-lane-window 200
+split_pods
+FAKE_OUTBOX_HOLDER=dispatch-worker-w1 FAKE_HEALTHZ_NO_OUTBOX='dispatch-a1 dispatch-a2' FAKE_HEALTHZ_OUTBOX='"outbox_inbox":"confirmed","outbox_one_at_a_time":false' \
+  run_cluster replay-mix --namespace "$ns" split --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix at 200 on layout split, whose api pods run no outbox and whose worker answers as it should, exited $RC: $(tail -n 5 "$tmp/out")"
+jq -e '.checked and .problems == [] and [.pods[] | [.pod, .healthz.outbox_inbox]] == [["dispatch-a1", null], ["dispatch-a2", null], ["dispatch-worker-w1", "confirmed"]]' \
+  "$run_dir/steps/split/outbox-healthz.json" >/dev/null ||
+  fail "the split step's outbox-healthz.json does not hold each pod's /healthz and a passed check: $(cat "$run_dir/steps/split/outbox-healthz.json" 2>/dev/null)"
+for case_name in none pending refused batches absent holder; do
+  silent='dispatch-a1 dispatch-a2' holder=dispatch-worker-w1 frag='"outbox_inbox":"confirmed","outbox_one_at_a_time":false'
+  case $case_name in
+    none) silent='dispatch-a1 dispatch-a2 dispatch-worker-w1' holder="" words='no Dispatch pod runs an outbox' ;;
+    pending) frag='"outbox_inbox":"pending","outbox_one_at_a_time":false' words='dispatch-worker-w1: outbox_inbox "pending"' ;;
+    refused) frag='"outbox_inbox":"refused","outbox_one_at_a_time":false' words='dispatch-worker-w1: outbox_inbox "refused"' ;;
+    batches) frag='"outbox_inbox":"confirmed","outbox_one_at_a_time":true' words='dispatch-worker-w1: outbox_one_at_a_time true' ;;
+    absent) silent=dispatch-a1 frag='' words='dispatch-a2: outbox_inbox null, no outbox_one_at_a_time (a build older than the field)' ;;
+    holder) holder=dispatch-a1 words='dispatch-a1: outbox_inbox null, outbox_one_at_a_time null' ;;
+  esac
+  base=$(wc -l <"$fake/kubectl.log")
+  FAKE_OUTBOX_HOLDER=$holder FAKE_HEALTHZ_NO_OUTBOX=$silent FAKE_HEALTHZ_OUTBOX=$frag run_cluster replay-mix --namespace "$ns" "split-$case_name" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+  { ((RC != 0)) && grep -qF "the outbox's pre-window check stopped the run before any load" "$tmp/out" && grep -qF -- "$words" "$tmp/out" && [ -z "$(rline 'run -source mix')" ]; } ||
+    fail "replay-mix at 200 on layout split did not stop before its load on $case_name, naming it (exit $RC): $(tail -n 3 "$tmp/out")"
+done
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the split layout's pre-window checks exited $RC: $(cat "$tmp/out")"
 pod_up "$tmp/root-outbox-prewindow-unchecked"
 rm -f -- "$fake/metrics.dispatch-5d9c"
 FAKE_OUTBOX_DB='7|5' run_cluster replay-mix --namespace "$ns" older --mix "$replay_mix_file" "${embed_args[@]}" \
