@@ -143,7 +143,8 @@ Files that end in `_test.qnt` hold scripted runs, and files that end in `_checks
 | [`way_a_written_test.qnt`](way_a_written_test.qnt) | `way_a_written_test` |
 
 All of them come from one source file, cut by the names of its modules.
-Four test files also hold a run of their own, which [Planted faults](#planted-faults) names: `way_a_gap_1_test.qnt`, `way_a_gap_3_test.qnt`, `way_a_gap_4_test.qnt` and `way_a_writes_5_test.qnt`.
+Six test files also hold runs of their own, which [Planted faults](#planted-faults) names: `way_a_gap_1_test.qnt`, `way_a_gap_3_test.qnt`, `way_a_gap_4_test.qnt`, `way_a_row_loss_4_test.qnt`, `way_a_row_loss_5_test.qnt` and `way_a_writes_5_test.qnt`.
+`way_a.qnt` and `way_a_row_loss_checks.qnt` also hold the start `rowLoss71`, which is not from the source.
 `way_a_stays.qnt` and `way_a_stays_test.qnt` hold more than the source: a new cut from it would take away their numbered gaps, the copy whose answer is lost, and `NoRepeatInStay`.
 [`parts.json`](parts.json) records the SHA-256 of that source, and of each file as it is here.
 
@@ -255,8 +256,9 @@ The manifest names the scripted runs that end with the broken property, or leave
 So each run and search passes on the form, and at least one property breaks on the fault's copy.
 The runs `restoreKeepsMemoryTest`, `lookOnlyAtStartTest` and `listBeforePlaceTest` are not from the source file: a random search meets the traces of their faults too seldom.
 `secondGapWhileCopyStandsTest` is not from it either: it shows that a second gap breaks `GapOnce` while the copy before it still stands.
-Nor are the start `rowLoss71` and its two runs, `olderRowAt71CaseRowTest` and `olderRowAt72FaultRowTest`: without them no run tells a limit of 71 hours from one of 72.
-`lateReadRowAt71CaseRowTest` and `renewedRowAt71CaseRowTest` show a list that is written again in the same hour.
+Nor are the start `rowLoss71` and the four runs at 71 hours: `olderRowAt71CaseRowTest`, `olderRowAt72FaultRowTest`, `lateReadRowAt71CaseRowTest` and `renewedRowAt71CaseRowTest`.
+Without them no run tells a limit of 71 hours from one of 72.
+The last two show a list that is written again in that hour.
 Where the form refuses a step that the fault takes, the run goes on only on the fault's copy.
 
 `MovedNoUnaskedCopy` allows a copy that the gap entry of a bucket loss covers, since the new owner then takes the start place of a later list again.
