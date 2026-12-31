@@ -389,13 +389,11 @@ func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissio
 func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, repository string, admissionCap int) *personHandoverRig {
 	t.Helper()
 	baseURL := scratch.base
-	cfg := workflowConfig(t, natsURL)
+	cfg := testConfigOn(t, blockersDatabase(t))
 	cfg.Project = project
-	cfg.Projects = map[string]config.Project{cfg.Project: {}}
-	cfg.PostgresDSN = blockersDatabase(t)
+	cfg = workflowConfigWith(t, cfg, natsURL, func(*testing.T, string) string { return baseURL })
 	cfg.AdmissionCap = admissionCap
 	cfg.ControllerWakeInterval = time.Hour
-	cfg.DispatchURL = baseURL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}

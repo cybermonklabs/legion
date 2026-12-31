@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -170,6 +172,20 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	r := newPersonHandoverRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	var workers sync.Map
+	observeLaunch := func(ctx context.Context) error {
+		launch, ok := taskLaunchFrom(ctx)
+		if ok && launch.Snapshot.Plan != nil && launch.Snapshot.Approval.Approved &&
+			!launch.Outside && launch.WorkerIssue == launch.Snapshot.Issue &&
+			slices.ContainsFunc(launch.Snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+				return slot.Attempt != "" && !slot.Cancelled && slot.ClosedAt == nil && slot.ID == launch.Definition.ID
+			}) {
+			workers.Store(launch.WorkerIssue, true)
+		}
+		return nil
+	}
+	r.bootRuntime = fake.NewRuntime()
+	r.bootRuntime.OnSpawn, r.bootRuntime.OnResume = observeLaunch, observeLaunch
 	logPhase("fixture created")
 	r.boot()
 	logPhase("daemon booted")
@@ -231,7 +247,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	}
 	logPhase("gates approved")
 	for i := range issues {
-		r.readDrawn(&issues[i])
+		r.readDrawn(&issues[i], &workers)
 	}
 	logPhase("draws and first tasks read")
 	t.Logf("the ten issues came to %+v", issues)
@@ -358,12 +374,15 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 	return answer
 }
 
-func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
+func (r *personHandoverRig) readDrawn(issue *drawnIssue, workers *sync.Map) {
 	r.t.Helper()
 	r.readGroup(issue)
 	var selected dispatch.WorkflowSnapshot
 	var started []string
 	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis and Legion to launch its worker", func() bool {
+		if _, launched := workers.Load(issue.key); !launched {
+			return false
+		}
 		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
 		started = nil
 		for _, slot := range selected.Tasks {
