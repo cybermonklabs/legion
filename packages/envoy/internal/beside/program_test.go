@@ -527,7 +527,9 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 		status, _ := p.call(t, http.MethodGet, "/v1/registry/"+next, nil)
 		return status == http.StatusOK
 	})
-	p.server.Claim(t, next, "lead")
+	// Only a session that names the one before it gets the messages of that one.
+	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: next, Role: "lead", Soft: true, PreviousSessionID: hubSession})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
 	p.awaitWaiting(t, 1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
