@@ -40,10 +40,20 @@ func graphPropagationClasses() RowSecurityList {
 
 func installPropagation(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
 	t.Helper()
+	installRenderedPropagation(t, database, renderTestPropagation(t, classes, tables), tables)
+}
+
+func renderTestPropagation(t *testing.T, classes RowSecurityList, tables []string) rowSecurityStatements {
+	t.Helper()
 	statements, err := rowSecuritySQL(classes, tables)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return statements
+}
+
+func installRenderedPropagation(t *testing.T, database *Store, statements rowSecurityStatements, tables []string) {
+	t.Helper()
 	changeRow(t, database, `alter table key_fills add column if not exists started_at timestamptz;
 do $$
 declare held record;

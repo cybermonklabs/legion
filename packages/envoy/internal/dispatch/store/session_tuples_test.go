@@ -19,15 +19,24 @@ import (
 
 func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database := openTestStore(t)
-	classes := graphPropagationClasses()
-	installPropagation(t, database, classes, graphRowSecurityTables...)
-	setSessionHistory(t, database, "-infinity")
-	for _, project := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
+	return sessionTuplesFixture(t)(t)
+}
+
+func sessionTuplesFixture(t *testing.T) func(*testing.T) (*Store, RowSecurityList) {
+	t.Helper()
+	statements := renderTestPropagation(t, graphPropagationClasses(), graphRowSecurityTables)
+	return func(t *testing.T) (*Store, RowSecurityList) {
+		t.Helper()
+		database := openTestStore(t)
+		classes := graphPropagationClasses()
+		installRenderedPropagation(t, database, statements, graphRowSecurityTables)
+		setSessionHistory(t, database, "-infinity")
+		for _, project := range []string{"ALPHA", "BETA"} {
+			plant(t, database, "projects", map[string]any{"key": project})
+		}
+		applySessionTuplesControl(t, database, classes)
+		return database, classes
 	}
-	applySessionTuplesControl(t, database, classes)
-	return database, classes
 }
 
 func sessionTupleNode(t *testing.T, database *Store, kind, id string) {
@@ -95,9 +104,10 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 }
 
 func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T) {
+	open := sessionTuplesFixture(t)
 	for _, filled := range []bool{false, true} {
 		t.Run(fmt.Sprint(filled), func(t *testing.T) {
-			database, _ := openSessionTuplesStore(t)
+			database, _ := open(t)
 			if filled {
 				changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 			}
@@ -416,6 +426,7 @@ func TestSessionTuplesIndexCursorUsesAllKindsAndBothDirections(t *testing.T) {
 }
 
 func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
+	open := sessionTuplesFixture(t)
 	for _, state := range []struct {
 		name, enter string
 		limited     bool
@@ -429,7 +440,7 @@ func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
 			insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
 	} {
 		t.Run(state.name, func(t *testing.T) {
-			database, _ := openSessionTuplesStore(t)
+			database, _ := open(t)
 			sessionTupleSeed(t, database, "paced", 201, 0, 0)
 			sessionTupleUse(t, database, "paced", "ALPHA")
 			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
