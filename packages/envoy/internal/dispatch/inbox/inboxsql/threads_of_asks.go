@@ -43,14 +43,14 @@ const AskReplyChains = `
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
 // scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
 // aligned with it.
-const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at`
+const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at, requested_by`
 
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions
 // with CommentDeliveryColumns. It must list the same columns in the same order and types as
 // CommentDeliveryColumns, a typed null where a mention has no value: a column it lacks fails the
 // union, and a column out of place is read as another. scanCommentSideTables reads a mention's
 // comment id, target, delivery and resolved session id by their places in this list.
-const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
+const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz, null::jsonb`
 
 // CommentMentionAtCut keeps a mention written with its comment or added by an edit at or
 // before the cut ($2). A null cut keeps every mention.

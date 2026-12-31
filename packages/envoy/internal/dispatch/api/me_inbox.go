@@ -464,8 +464,8 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (core.AskThread
 }
 
 const (
-	commentSideKindColumn = 12
-	commentSideFields     = 13
+	commentSideKindColumn = 13
+	commentSideFields     = 14
 )
 
 func (s *server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
