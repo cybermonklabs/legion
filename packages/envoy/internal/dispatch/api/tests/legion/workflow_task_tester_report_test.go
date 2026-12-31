@@ -389,8 +389,9 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 	}
 }
 
-// An earlier daemon's tester failed work that had already merged, and the workflow import decides
-// that report. The import records one defect of the merged work and tells the issue architect once.
+// An earlier daemon's tester failed work that had already merged: the check at the tested commit
+// failed, and the workflow import decides that report from it. The import records one defect of the
+// merged work and tells the issue architect once.
 func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
@@ -424,6 +425,8 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 				"launches": []map[string]any{{"number": 1, "session": tester.Token, "binding_id": uuid.NewString(), "placement": placement("test")}}},
 		},
 	}
+	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
+		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 2)
 	after := f.Workflow(t)
 	if !apitest.TaskAttemptIn(t, after, work).Delivered || !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: failure.ID}}) {
@@ -835,9 +838,9 @@ func testerAttemptView(t *testing.T, f testserver.TaskSettlementFixture, attempt
 	return testerAttempt{}
 }
 
-// One failed tester report names merged inputs a and b and unmerged input c and gives no commit.
-// Dispatch records one defect for each merged input, whose own protected merge stays on main, and
-// returns c alone to its implementer.
+// The check fails at the tested commit, and one failed tester report names merged inputs a and b and
+// unmerged input c and gives no commit. Dispatch records one defect for each merged input, whose own
+// protected merge stays on main, and returns c alone to its implementer.
 func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "a", "role": "implementer", "merges": false},
@@ -875,6 +878,8 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := confirmTaskAt(t, f, attempt, tester, unmerged.pull, unmerged.head)
+	publishTesterHeads(t, f, taskTesterHead(unmerged.head, unmerged.pull,
+		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 	receipt := f.ReportFor(t, attempt, binding, tester,
 		report.Facts{Summary: "Tests fail on all three inputs", Verdict: "fail", FailedTasks: []string{"a", "b", "c"}, Body: "{}"})
 	if decision := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Decision; decision != report.TaskFail {
@@ -910,9 +915,10 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 	}
 }
 
-// K has no merge task and merges outside the plan, on its protected base. F's tester then fails and
-// names only K. Dispatch keeps the failed report as one defect of K and tells the architect; K does
-// not return, the tester's pass of F stands, and F's own merge task completes its protected merge.
+// K has no merge task and merges outside the plan, on its protected base. F's tester then fails: the
+// check fails at F's tested commit, and the report names only K. Dispatch keeps the failed report as
+// one defect of K and tells the architect; K does not return, the tester's pass of F stands, and F's
+// own merge task completes its protected merge.
 func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "k", "role": "implementer", "merges": false},
@@ -934,6 +940,8 @@ func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *test
 	tester := f.Worker(t, "session-tester")
 	failure := report.Facts{Summary: "K's integrated work fails F's tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead,
 		FailedTasks: []string{"k"}, Body: "{}"}
+	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
+		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 	receipt := f.ReportFor(t, test, confirmTaskAt(t, f, test, tester, apitest.SettlementPull, apitest.TaskWorkflowHead), tester, failure)
 	after := f.Workflow(t)
 	if !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: k, Receipt: receipt.ID}}) {
