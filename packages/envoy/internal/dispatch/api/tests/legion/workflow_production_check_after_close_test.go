@@ -129,6 +129,17 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 		h.requireNoRelaunch(t, h.check, "")
 	})
 
+	// Only the issue's own team keeps its production check after the close: the done issue's daemon
+	// keeps the check's worker and relaunches it (INFRA-10393, option B). A team of another issue holds
+	// the check as its outside task, whose daemon does not relaunch it on a closed source issue, so
+	// HeldProductionCheck does not hold it and Dispatch refuses its relaunch.
+	t.Run("another team's production check does not relaunch", func(t *testing.T) {
+		t.Parallel()
+		h := newHeldProductionCheckHeldBy(t, false, true)
+		h.closeOrdinarily(t)
+		h.requireNoRelaunch(t, h.check, "")
+	})
+
 	// R13 (spec#b-w-retro-merge): only the generated production check of a merge is the configured
 	// check that is owed after the close. A plan task with the same role is not.
 	t.Run("a plan tester is not the generated check", func(t *testing.T) {
@@ -191,7 +202,9 @@ const (
 // heldProductionCheck is a generated production check whose first launch is confirmed and has no
 // report, built through real routes as TestGeneratedProductionChecksTheVerifiedProtectedDelivery
 // builds one. The issue's own team holds its plan task, so the check's attempt names the issue as
-// its team issue, and requireCurrentTaskLaunchTeam judges that team after the close.
+// its team issue, and requireCurrentTaskLaunchTeam judges that team after the close. holder and
+// holderTeam are the daemon and the team run that hold the check: the issue's own, or another
+// issue's for an outside take.
 type heldProductionCheck struct {
 	testserver.TaskSettlementFixture
 	own             string
@@ -200,9 +213,19 @@ type heldProductionCheck struct {
 	worker          testserver.TourCaller
 	probe           string
 	relaunchBinding string
+	holder          testserver.TourCaller
+	holderTeam      string
 }
 
 func newHeldProductionCheck(t *testing.T, probe bool) *heldProductionCheck {
+	t.Helper()
+	return newHeldProductionCheckHeldBy(t, probe, false)
+}
+
+// newHeldProductionCheckHeldBy builds the held check; with outside, an active team of another issue
+// takes the check as its outside task (apitest.OutsideTaskTakeBody), as
+// TestFoldedSourceRefusesFirstLaunchOfHeldOutsideGeneratedRetro takes a generated retro.
+func newHeldProductionCheckHeldBy(t *testing.T, probe, outside bool) *heldProductionCheck {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	h := &heldProductionCheck{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}, own: strings.Repeat("a", 40)}
@@ -251,19 +274,31 @@ func newHeldProductionCheck(t *testing.T, probe bool) *heldProductionCheck {
 		t.Fatalf("the protected delivery yielded production duties %+v, want one ready duty", slots)
 	}
 	h.slot = slots[0]
-	h.check = testserver.TakeGeneratedRolesTask(t, h.TaskSettlementFixture, h.slot)
-	h.worker, h.binding = h.Worker(t, "session-held-production-check"), uuid.NewString()
+	h.holder, h.holderTeam = h.Daemon, h.Team
+	teamIssue := h.Issue.Key
+	if outside {
+		executing, team := testserver.ActiveTaskTeam(t, h.RouteTour)
+		take := apitest.OutsideTaskTakeBody(executing.Issue.Key, team, h.slot.ReadinessRevision, apitest.SettlementRepo, h.slot.Role)
+		h.check = apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "an active team of another issue takes the production check",
+			h.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(h.slot.Key)+"/take", executing.Daemon, take), http.StatusOK)).Attempt
+		h.holder, h.holderTeam, teamIssue = executing.Daemon, team, executing.Issue.Key
+		h.worker = executing.Worker(t, "session-held-production-outside-check")
+	} else {
+		h.check = testserver.TakeGeneratedRolesTask(t, h.TaskSettlementFixture, h.slot)
+		h.worker = h.Worker(t, "session-held-production-check")
+	}
+	h.binding = uuid.NewString()
 	apitest.WantStatus(t, "confirm the check's first launch on the protected delivery",
-		h.Call(t, http.MethodPut, heldLaunchPath(h.check, 1)+apitest.DurableReportBind, h.Daemon, map[string]any{
-			"team_run": h.Team, "session": h.worker.Token, "binding_id": h.binding,
+		h.Call(t, http.MethodPut, heldLaunchPath(h.check, 1)+apitest.DurableReportBind, h.holder, map[string]any{
+			"team_run": h.holderTeam, "session": h.worker.Token, "binding_id": h.binding,
 			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": h.own,
 			"readiness_revision": h.LaunchRevision(t, h.check),
 		}), http.StatusOK)
 	held := h.Workflow(t)
 	attempt := apitest.TaskAttemptIn(t, held, h.check)
-	if !held.Open || !attempt.Current || attempt.Report != nil || attempt.TeamIssue != h.Issue.Key || attempt.TeamRun != h.Team ||
+	if !held.Open || !attempt.Current || attempt.Report != nil || attempt.TeamIssue != teamIssue || attempt.TeamRun != h.holderTeam ||
 		len(attempt.Launches) != 1 || attempt.Launches[0].Retired || !apitest.TaskSlotIn(t, held, h.slot.ID).LaunchReady {
-		t.Fatalf("want the open issue's own team to hold the confirmed, unreported, launch-ready check: %+v", attempt)
+		t.Fatalf("want the team of %s to hold the open issue's confirmed, unreported, launch-ready check: %+v", teamIssue, attempt)
 	}
 	return h
 }
@@ -359,13 +394,13 @@ func (h *heldProductionCheck) openRelease(t *testing.T, release workflowstore.Ta
 
 func (h *heldProductionCheck) retire(t *testing.T, attempt string, number int, query string) {
 	t.Helper()
-	apitest.WantStatus(t, "the daemon retires the ended launch", h.Call(t, http.MethodDelete, heldLaunchPath(attempt, number)+query, h.Daemon, nil), http.StatusOK)
+	apitest.WantStatus(t, "the daemon retires the ended launch", h.Call(t, http.MethodDelete, heldLaunchPath(attempt, number)+query, h.holder, nil), http.StatusOK)
 }
 
 func (h *heldProductionCheck) confirmSecond(t *testing.T, attempt, binding string, revision int64, more map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	body := apitest.WithFields(map[string]any{"team_run": h.Team, "binding_id": binding, "readiness_revision": revision}, more)
-	return h.Call(t, http.MethodPut, heldLaunchPath(attempt, 2)+apitest.DurableReportBind, h.Daemon, body)
+	body := apitest.WithFields(map[string]any{"team_run": h.holderTeam, "binding_id": binding, "readiness_revision": revision}, more)
+	return h.Call(t, http.MethodPut, heldLaunchPath(attempt, 2)+apitest.DurableReportBind, h.holder, body)
 }
 
 func (h *heldProductionCheck) planID(t *testing.T) string {
