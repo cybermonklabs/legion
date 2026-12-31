@@ -209,6 +209,85 @@ func testDeliveredEndRecoveryWakesAtExpiry(t *testing.T, failRetry bool) {
 	}
 }
 
+func TestDeliveredEndRecoveryRetriesAtTheLaterExpiryAfterAReadFailure(t *testing.T) {
+	t.Parallel()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+	issue := r.issues[0].key
+	first := seedDeliveredRecoveryCount(t, r, issue, "305d47c9-89ee-55be-8799-b8af898d4e20", "fixture/expiry", 5)
+	second := seedDeliveredRecoveryCount(t, r, issue, "405d47c9-89ee-55be-8799-b8af898d4e20", "fixture/expiry", 5)
+	r.heldOutbox.hold(issue, record.OutboxKindStepRecord)
+
+	type response struct {
+		at     time.Time
+		status int
+	}
+	responses := make(chan response, 8)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+issue+"/steps" {
+			http.NotFound(w, req)
+			return
+		}
+		at := time.Now()
+		if requests.Add(1) == 2 {
+			http.Error(w, "Dispatch is temporarily unavailable", http.StatusServiceUnavailable)
+			responses <- response{at, http.StatusServiceUnavailable}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+		responses <- response{at, http.StatusOK}
+	}))
+	t.Cleanup(server.Close)
+	expireAfter := func(count deliveredRecoveryCount, delay time.Duration) time.Time {
+		t.Helper()
+		var expires time.Time
+		err := r.st.Pool().QueryRow(t.Context(), `update step_late_counts
+			set kept_at = now() - make_interval(secs => $1 - $2)
+			where project = $3 and issue = $4 and id = $5 and agent = $6
+			returning kept_at + make_interval(secs => $1)`,
+			record.LateCountKept.Seconds(), delay.Seconds(), count.Project, issue, count.Record.ID, count.Record.Agent).Scan(&expires)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return expires
+	}
+	firstExpiry, secondExpiry := expireAfter(first, 2*time.Second), expireAfter(second, 4*time.Second)
+	cfg := engineConfig(r.cfg, "", nil)
+	cfg.RecoverDeliveredEnds = true
+	recovery := &workflowRuntime{pool: r.st.Pool(), dispatchProject: r.cfg.Project, log: quietLogger(),
+		engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+	reader := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	window, cancel := context.WithDeadline(t.Context(), secondExpiry.Add(1500*time.Millisecond))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- recovery.runLegacyEndReads(window, t.Context(), reader, []legacyEndIssue{{
+			key: issue, delay: bootRetryMax, counts: []legacyEndCount{{LateCount: first.LateCount}, {LateCount: second.LateCount}},
+		}}, true)
+	}()
+	reply := testwait.Receive(t, "the successful read before both expiries", responses)
+	if reply.status != http.StatusOK || !reply.at.Before(firstExpiry) {
+		t.Fatalf("first response = %+v, want an empty list before the first expiry %s", reply, firstExpiry)
+	}
+	reply = testwait.Receive(t, "the failure at the first expiry", responses)
+	if reply.status != http.StatusServiceUnavailable || reply.at.Before(firstExpiry) || !reply.at.Before(secondExpiry) {
+		t.Fatalf("second response = %+v, want HTTP 503 between expiries %s and %s", reply, firstExpiry, secondExpiry)
+	}
+	err := testwait.Receive(t, "recovery of both expired counts to finish", done)
+	if a, b := first.pending(t, r), second.pending(t, r); err != nil || a != 0 || b != 0 {
+		t.Fatalf("recovery left %d and %d rows pending after staggered expiry with one 503, HTTP reads %d, error %v", a, b, requests.Load(), err)
+	}
+	reply = testwait.Receive(t, "a fresh read at the second expiry", responses)
+	if reply.status != http.StatusOK || reply.at.Before(secondExpiry) || requests.Load() != 3 {
+		t.Fatalf("third response = %+v, reads %d, want one successful read at the second expiry %s", reply, requests.Load(), secondExpiry)
+	}
+	t.Log("one 503 at the first expiry retained the later expiry; the third HTTP read resolved both pending rows")
+}
+
 type deadlineStepEndReader struct {
 	*dispatch.HTTPClient
 	heldIssue string

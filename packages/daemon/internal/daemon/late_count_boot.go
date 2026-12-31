@@ -32,19 +32,22 @@ type stepEndReader interface {
 	IssueStepEnds(context.Context, string) ([]dispatch.StepEnd, error)
 }
 
+type legacyEndCount struct {
+	record.LateCount
+	expiry time.Time
+}
+
 type legacyEndIssue struct {
 	key     string
-	counts  []record.LateCount
+	counts  []legacyEndCount
 	due     time.Time
 	delay   time.Duration
-	expiry  time.Time
 	lastErr error
 }
 
 type legacyEndResult struct {
-	issue  legacyEndIssue
-	expiry time.Time
-	err    error
+	issue legacyEndIssue
+	err   error
 }
 
 func (w *workflowRuntime) runDeliveredEndRecovery(running context.Context, window time.Duration) {
@@ -90,7 +93,7 @@ func (w *workflowRuntime) recoverDeliveredLateCounts(reading, writing context.Co
 			byIssue[count.Issue] = i
 			queue = append(queue, legacyEndIssue{key: count.Issue, delay: bootRetryFirst})
 		}
-		queue[i].counts = append(queue[i].counts, count)
+		queue[i].counts = append(queue[i].counts, legacyEndCount{LateCount: count})
 	}
 	return w.runLegacyEndReads(reading, writing, reader, queue, retry)
 }
@@ -103,9 +106,15 @@ func (w *workflowRuntime) runLegacyEndReads(reading, writing context.Context, re
 		workers.Go(func() {
 			readCtx, writeCtx := pg.ForConcurrentWorker(reading), pg.ForConcurrentWorker(writing)
 			for issue := range jobs {
-				pending, expiry, err := w.recoverLegacyIssue(readCtx, writeCtx, reader, issue)
+				started := time.Now()
+				for i := range issue.counts {
+					if !issue.counts[i].expiry.After(started) {
+						issue.counts[i].expiry = time.Time{}
+					}
+				}
+				pending, err := w.recoverLegacyIssue(readCtx, writeCtx, reader, issue)
 				issue.counts = pending
-				results <- legacyEndResult{issue: issue, expiry: expiry, err: err}
+				results <- legacyEndResult{issue: issue, err: err}
 			}
 		})
 	}
@@ -137,9 +146,6 @@ func (w *workflowRuntime) runLegacyEndReads(reading, writing context.Context, re
 				timer.Reset(delay)
 				wake = timer.C
 			} else {
-				if !next.expiry.After(now) {
-					next.expiry = time.Time{}
-				}
 				dispatchJob = jobs
 			}
 		}
@@ -155,11 +161,10 @@ func (w *workflowRuntime) runLegacyEndReads(reading, writing context.Context, re
 			if retry && len(issue.counts) != 0 && reading.Err() == nil {
 				now := time.Now()
 				issue.due = now.Add(issue.delay)
-				if !result.expiry.IsZero() {
-					issue.expiry = result.expiry
-				}
-				if !issue.expiry.IsZero() && issue.expiry.Before(issue.due) {
-					issue.due = issue.expiry
+				for _, count := range issue.counts {
+					if !count.expiry.IsZero() && count.expiry.Before(issue.due) {
+						issue.due = count.expiry
+					}
 				}
 				w.log.Error("legion daemon could not recover delivered legacy step ends; retrying",
 					"issue", issue.key, "retryIn", issue.due.Sub(now), "error", result.err)
@@ -177,19 +182,19 @@ func (w *workflowRuntime) runLegacyEndReads(reading, writing context.Context, re
 }
 
 type legacyEndProof struct {
-	record.LateCount
+	legacyEndCount
 	end time.Time
 }
 
-func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, reader stepEndReader, issue legacyEndIssue) ([]record.LateCount, time.Time, error) {
+func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, reader stepEndReader, issue legacyEndIssue) ([]legacyEndCount, error) {
 	var retained []legacyEndProof
-	var remote []record.LateCount
-	var pending []record.LateCount
+	var remote []legacyEndCount
+	var pending []legacyEndCount
 	var diagnostics error
 	attempt, cancel := context.WithTimeout(reading, keepFinalBound)
 	_, err := store.ReadOnly(attempt, w.pool, "read retained legacy step ends", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
 		for _, count := range issue.counts {
-			end, found, err := record.LegacyLateCountEnd(ctx, tx, count)
+			end, found, err := record.LegacyLateCountEnd(ctx, tx, count.LateCount)
 			if err != nil {
 				return struct{}{}, err
 			}
@@ -197,22 +202,23 @@ func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, r
 			case !found:
 				remote = append(remote, count)
 			case end.IsZero():
+				count.expiry = time.Time{}
 				pending = append(pending, count)
 				diagnostics = errors.Join(diagnostics, fmt.Errorf("read %s's retained step ends: ambiguous end for step %s", issue.key, count.Record.ID))
 			default:
-				retained = append(retained, legacyEndProof{LateCount: count, end: end})
+				retained = append(retained, legacyEndProof{legacyEndCount: count, end: end})
 			}
 		}
 		return struct{}{}, nil
 	})
 	cancel()
 	if err != nil {
-		return issue.counts, time.Time{}, fmt.Errorf("read %s's retained step ends: %w", issue.key, err)
+		return issue.counts, fmt.Errorf("read %s's retained step ends: %w", issue.key, err)
 	}
-	_, err = w.applyLegacyEndProofs(writing, retained, &pending)
+	err = w.applyLegacyEndProofs(writing, retained, &pending)
 	diagnostics = errors.Join(diagnostics, err)
 	if len(remote) == 0 {
-		return pending, time.Time{}, diagnostics
+		return pending, diagnostics
 	}
 
 	attempt, cancel = context.WithTimeout(reading, keepFinalBound)
@@ -225,32 +231,31 @@ func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, r
 	}
 	cancel()
 	if err != nil {
-		return append(pending, remote...), time.Time{},
+		return append(pending, remote...),
 			errors.Join(diagnostics, fmt.Errorf("read %s's delivered step ends: %w", issue.key, err))
 	}
 	var proofs []legacyEndProof
 	for _, count := range remote {
-		end, absent := deliveredLegacyStepEnd(count, ends)
+		end, absent := deliveredLegacyStepEnd(count.LateCount, ends)
 		if !end.IsZero() || absent {
-			proofs = append(proofs, legacyEndProof{LateCount: count, end: end})
+			proofs = append(proofs, legacyEndProof{legacyEndCount: count, end: end})
 		} else {
 			pending = append(pending, count)
 			diagnostics = errors.Join(diagnostics, fmt.Errorf("read %s's delivered step ends: ambiguous end for step %s", issue.key, count.Record.ID))
 		}
 	}
-	expiry, err := w.applyLegacyEndProofs(writing, proofs, &pending)
-	return pending, expiry, errors.Join(diagnostics, err)
+	err = w.applyLegacyEndProofs(writing, proofs, &pending)
+	return pending, errors.Join(diagnostics, err)
 }
 
-func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []legacyEndProof, pending *[]record.LateCount) (time.Time, error) {
+func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []legacyEndProof, pending *[]legacyEndCount) error {
 	if len(proofs) == 0 {
-		return time.Time{}, nil
+		return nil
 	}
 	records := record.NewStore()
-	var waiting []record.LateCount
-	var expiry time.Time
+	var waiting []legacyEndCount
 	err := w.recoveryMirrorTransaction(ctx, "recover delivered step ends and count their finals", func(ctx context.Context, tx pgx.Tx) error {
-		waiting, expiry = nil, time.Time{}
+		waiting = nil
 		for _, proof := range proofs {
 			result, err := records.ResolveLegacyStepEnd(ctx, tx, proof.LateCount, proof.end)
 			if err != nil {
@@ -262,10 +267,9 @@ func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []leg
 				}
 			}
 			if result.Pending {
-				waiting = append(waiting, proof.LateCount)
-				if !result.Expiry.IsZero() && (expiry.IsZero() || result.Expiry.Before(expiry)) {
-					expiry = result.Expiry
-				}
+				count := proof.legacyEndCount
+				count.expiry = result.Expiry
+				waiting = append(waiting, count)
 			}
 			if result.Dropped {
 				pg.OnCommit(ctx, func() {
@@ -278,15 +282,15 @@ func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []leg
 	})
 	if err != nil {
 		for _, proof := range proofs {
-			*pending = append(*pending, proof.LateCount)
+			*pending = append(*pending, proof.legacyEndCount)
 		}
-		return time.Time{}, fmt.Errorf("recover %s's legacy step counts: %w", proofs[0].Issue, err)
+		return fmt.Errorf("recover %s's legacy step counts: %w", proofs[0].Issue, err)
 	}
 	*pending = append(*pending, waiting...)
 	if len(waiting) != 0 {
-		return expiry, fmt.Errorf("the legacy count for %s is still waiting for an end or expiry", waiting[0].Record.ID)
+		return fmt.Errorf("the legacy count for %s is still waiting for an end or expiry", waiting[0].Record.ID)
 	}
-	return expiry, nil
+	return nil
 }
 
 func deliveredLegacyStepEnd(count record.LateCount, ends []dispatch.StepEnd) (end time.Time, absent bool) {
