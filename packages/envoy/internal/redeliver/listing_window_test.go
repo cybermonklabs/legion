@@ -233,6 +233,25 @@ func runSweep(t *testing.T, sweeper *redeliver.Sweeper) redeliver.Report {
 	return report
 }
 
+func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep()
+	h.clock.Advance(redeliver.Interval)
+	now := h.clock.Now()
+	h.deliverEvenly(28*180, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Minute))
+	unanswered := h.deliverAt("guid-no-answer", "workflow_job", 0, now.Add(-time.Minute))
+	h.deliverEvenly(28*60, "workflow_job", now.Add(-time.Minute+time.Millisecond), now)
+
+	report := h.sweep()
+	if got := outcome(report, "guid-no-answer"); got != redeliver.Redelivered {
+		t.Fatalf("the delivery that got no answer: outcome %q, want %q", got, redeliver.Redelivered)
+	}
+	if got, want := h.requests(), []int64{unanswered.ID}; !slices.Equal(got, want) {
+		t.Fatalf("redelivery requests %v, want %v", got, want)
+	}
+}
+
 func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -292,6 +311,104 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	}
 	if got := h.cursor(); !got.Equal(h.clock.Now()) {
 		t.Fatalf("the sweep that finished the listing wrote the cursor %s, want its start %s", got.Format(time.RFC3339), h.clock.Now().Format(time.RFC3339))
+	}
+}
+
+const (
+	progressNotWritten = "webhook redelivery listing progress not written; the next sweep reads again what this one read"
+	cursorNotWritten   = "webhook redelivery cursor not written"
+)
+
+// A sweep writes its listing progress after each page it reads. Once it has read the listing to
+// the end, it writes its cursor and deletes its progress. A write that fails is logged and the sweep
+// goes on. After a failed progress write, the next sweep reads again the pages the failed sweep read
+// after its last progress write that landed. After a failed cursor write, it reads again every page
+// the failed sweep read, because the sweep deletes its progress all the same. When every write
+// lands, the next sweep reads again only the newest page, which every sweep reads. Here the listing
+// has five pages. The failed sweep stops at a 502 on its fourth listing request, or it reads all
+// five pages. Each failure on the pages is of a closed delivery, so GitHub gets no redelivery
+// request.
+func TestASweepAfterAFailedListingWriteReadsAgainOnlyPagesTheFailedSweepRead(t *testing.T) {
+	t.Parallel()
+	const pages, stopAfter = 5, 3
+	for _, tc := range []struct {
+		name          string
+		call, key     string
+		refuseFrom    int
+		whole         bool
+		warning       string
+		gets, repeats int
+	}{
+		{name: "every write lands", gets: 3, repeats: 1},
+		{name: "no progress write lands", call: "Put", key: "listing", refuseFrom: 1, warning: progressNotWritten, gets: 5, repeats: 3},
+		{name: "the third progress write fails", call: "Put", key: "listing", refuseFrom: 3, warning: progressNotWritten, gets: 4, repeats: 2},
+		{name: "the whole listing read and every write lands", whole: true, gets: 1, repeats: 1},
+		{name: "the whole listing read and the cursor write fails", call: "Update", key: "cursor", refuseFrom: 1, whole: true, warning: cursorNotWritten, gets: pages, repeats: pages},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.sweep()
+			start := h.clock.Now()
+			h.clock.Advance(10 * time.Minute)
+			h.failClosedEvenly(pages*100, "guid-closed-filler", start.Add(time.Minute), start.Add(6*time.Minute))
+
+			failing := h.sweeper()
+			if tc.call != "" {
+				writes := 0
+				failing, _ = h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: tc.call, prefix: tc.key, when: func() bool {
+					writes++
+					return writes >= tc.refuseFrom
+				}})
+			}
+			before := len(h.webhook.ListingCursors())
+			if !tc.whole {
+				h.webhook.FailListingAfter(stopAfter, http.StatusBadGateway)
+			}
+			report, err := failing.Sweep(t.Context())
+			sent := h.webhook.ListingCursors()[before:]
+			read := sent
+			if tc.whole {
+				if err != nil || !report.Complete || len(sent) != pages {
+					t.Fatalf("checkpoint setup: the sweep that read the whole listing answered %v, is complete=%t and sent %d listing requests, want no error, complete and %d",
+						err, report.Complete, len(sent), pages)
+				}
+			} else {
+				if err == nil || len(sent) != stopAfter+1 {
+					t.Fatalf("checkpoint setup: the sweep whose listing request %d GitHub answered 502 answered %v after %d listing requests, want an error after %d",
+						stopAfter+1, err, len(sent), stopAfter+1)
+				}
+				read = sent[:stopAfter]
+			}
+			for _, warning := range []string{progressNotWritten, cursorNotWritten} {
+				n := h.logs.count(warning, "level=WARN")
+				if want := warning == tc.warning; (n > 0) != want {
+					t.Fatalf("checkpoint fault: the failed sweep logged %q %d times, want it logged=%t:\n%s", warning, n, want, h.logs)
+				}
+			}
+
+			h.clock.Advance(30 * time.Second)
+			before = len(h.webhook.ListingCursors())
+			next := runSweep(t, h.sweeper())
+			again := h.webhook.ListingCursors()[before:]
+			repeats := 0
+			for _, cursor := range again {
+				if slices.Contains(read, cursor) {
+					repeats++
+				}
+			}
+			t.Logf("the next sweep sent %d listing requests, %d of them for pages the failed sweep read", len(again), repeats)
+			if len(again) != tc.gets || repeats != tc.repeats {
+				t.Errorf("checkpoint next-sweep-gets: the next sweep sent listing requests for the cursors %q, %d of them for pages the failed sweep read (%q), want %d requests and %d pages read again",
+					again, repeats, read, tc.gets, tc.repeats)
+			}
+			if !next.Complete || len(h.requests()) != 0 {
+				t.Errorf("the next sweep is complete=%t and GitHub got the redelivery requests %v, want complete and none", next.Complete, h.requests())
+			}
+			if got := h.cursor(); !got.Equal(h.clock.Now()) {
+				t.Errorf("the next sweep wrote the cursor %s, want its start %s", got.Format(time.RFC3339), h.clock.Now().Format(time.RFC3339))
+			}
+		})
 	}
 }
 

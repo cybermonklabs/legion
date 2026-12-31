@@ -730,7 +730,7 @@ func runningSweep(sweeper *redeliver.Sweeper) {
 func TestARedeliveryThatGotNoAnswerIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-no-answer", http.StatusGatewayTimeout, time.Minute)
+	h.fail("guid-no-answer", 0, time.Minute)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
 
 	if got := outcome(h.sweep(), "guid-no-answer"); got != redeliver.Redelivered {
