@@ -177,6 +177,10 @@ export function rowStores(row: z.ZodType): boolean {
   return !STORE_NOTHING.has(row);
 }
 
+const emptied = /* @__PURE__ */ lazySchema("emptied", () =>
+  z.union([z.undefined(), writeObject({ value: z.looseObject({}).nullable() })])
+);
+
 const advance = /* @__PURE__ */ lazySchema("advance", () =>
   z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape)
 );
@@ -386,6 +390,11 @@ export const WRITE_ROWS = {
   reportUnsubscribeRequest: /* @__PURE__ */ lazySchema("WRITE_ROWS.reportUnsubscribeRequest", () =>
     z.unknown()
   ),
+  followAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.followAsk", () =>
+    writeObject({ session_id: z.string(), since: z.string() })
+  ),
+  unfollowAsk: emptied,
+  deleteArtifact: emptied,
   writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
     writeObject({ id: z.string() })
   ),

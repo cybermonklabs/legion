@@ -208,8 +208,9 @@ export interface DeclaredAnswer {
 export function answersOf(route: string): DeclaredAnswer[] {
   const { document: held } = versionOf(route);
   const out: DeclaredAnswer[] = [];
-  const declared = Object.keys(operationOf(route).operation.responses).filter((status) =>
-    status.startsWith("2")
+  const { responses } = operationOf(route).operation;
+  const declared = Object.keys(responses).filter(
+    (status) => status.startsWith("2") && responses[status]?.content !== undefined
   );
   for (const status of declared.map(Number)) {
     const schema = answerSchema(route, status);

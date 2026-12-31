@@ -74,7 +74,10 @@ test("every DispatchClient method reaches Dispatch through its one request funct
           expect({ name, method, key }).toEqual({
             name,
             method,
-            key: expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
+            key:
+              name === "reportWorkflowRun"
+                ? "bound-report-attempt"
+                : expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
           });
           keys.push(key as string);
         } else {
