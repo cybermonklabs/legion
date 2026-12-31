@@ -45,6 +45,15 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	return program, settings
 }
 
+func TestTheSkillsGoIntoCodexsHome(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	want := filepath.Join(settings.Home, "skills")
+	if host, got := program.Skills(); host != "codex" || got != want {
+		t.Errorf("the skills of %s go to %s, want those of codex in %s", host, got, want)
+	}
+}
+
 func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)

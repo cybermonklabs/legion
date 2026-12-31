@@ -248,33 +248,66 @@ func TestACodexConversationOfTheOldWayIsKeptUntilSomeoneAsksForAFreshSession(t *
 	}
 }
 
+// codexSpecsInTurn gives each launch the next of its programs.
+type codexSpecsInTurn struct {
+	*testSpecs
+	programs []string
+}
+
+func (s *codexSpecsInTurn) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := codexSpecs{s.testSpecs, s.programs[0]}.SpawnSpec(ctx, c)
+	s.programs = s.programs[1:]
+	return spec, err
+}
+
 func TestASavedCodexConversationThatIsGoneGivesWayToANewOne(t *testing.T) {
 	t.Parallel()
-	r := newCodexRig(t, "codex", codexClaim("", savedByTheLauncher()))
-	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
-	r.must(RequestSpawn{Claim: testToken})
-	if starts := r.starts(0); len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
-		t.Fatalf("the start made %s, want a Resume by the ID and then a Spawn", startsText(starts))
+	for name, tc := range map[string]struct {
+		program string // of the new conversation
+		saved   SavedConversation
+	}{
+		"in the launcher":           {"codex", SavedConversation{Program: "codex", Namespace: string(testToken)}},
+		"in the old way since then": {"", SavedConversation{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newByIDRig(t, codexClaim("", savedByTheLauncher()), func(h *harness) {
+				h.deps.Specs = &codexSpecsInTurn{h.specs, []string{"codex", tc.program}}
+			})
+			r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
+			r.must(RequestSpawn{Claim: testToken})
+			if starts := r.starts(0); len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
+				t.Fatalf("the start made %s, want a Resume by the ID and then a Spawn", startsText(starts))
+			}
+			if c := r.claim(); c.Session != "" || c.Abandoned.Session != idSession || c.SessionRun.Saved != tc.saved {
+				t.Errorf("the claim records the session %q, the saved %+v and left %q, want none, %+v and %s", c.Session, c.SessionRun.Saved, c.Abandoned.Session, tc.saved, idSession)
+			}
+			r.wantLost(SessionLossGone)
+		})
 	}
-	if c := r.claim(); c.Session != "" || c.Abandoned.Session != idSession || c.SessionRun.Saved.Session != "" {
-		t.Errorf("the claim records the session %q, the saved %+v and left %q, want none, none and %s", c.Session, c.SessionRun.Saved, c.Abandoned.Session, idSession)
-	}
-	r.wantLost(SessionLossGone)
 }
 
 func TestADaemonThatRestartsKnowsWhichCodexConversationTheLauncherSaved(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		program, file string
+		task          bool
 		want          SavedConversation
 	}{
-		"an agent that the launcher runs": {"codex", "", savedByTheLauncher()},
-		"an agent of the old way":         {"", "/claim/3/sessions/rollout-" + idSession + ".jsonl", SavedConversation{}},
+		"an agent that the launcher runs":             {"codex", "", false, savedByTheLauncher()},
+		"an agent that the launcher runs, for a task": {"codex", "", true, savedByTheLauncher()},
+		"an agent of the old way":                     {"", "/claim/3/sessions/rollout-" + idSession + ".jsonl", false, SavedConversation{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newCodexRig(t, tc.program, queuedClaim())
-			r.must(RequestSpawn{Claim: testToken})
+			if tc.task {
+				if err := r.m.StartTaskProcess(r.ctx, "", nil); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.must(RequestSpawn{Claim: testToken})
+			}
 			opened := tc.want
 			opened.Session = ""
 			if saved := r.claim().SessionRun.Saved; saved != opened {

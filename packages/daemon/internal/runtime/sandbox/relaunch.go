@@ -268,8 +268,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replacement = volumeReset(s, pod)
 		}
 	}
-	if replacement != "" && l.runsCodexBridge() && (spec.ResumeSessionFile != "" ||
-		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
+	// A start names the file of a conversation only while that file, on this volume, is its only copy.
+	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
+		l.runsCodexBridge() && spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation) {
 		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
 	}
 	covered := roundCovers(l.kind)
