@@ -428,6 +428,7 @@ linters:
         search:
           list-mode: lax
           files:
+            - "**/internal/dispatch/textversions/filltest/**"
             - "**/internal/dispatch/upkeep/**"
             - "!$test"
           # refs, a package of graph, is not denied: search reads its list of window kinds there until
@@ -1488,6 +1489,7 @@ linters:
             - "!**/internal/dispatch/texttreefill/*.go"
             - "!**/internal/dispatch/texttrees/*.go"
             - "!**/internal/dispatch/textversions/*.go"
+            - "!**/internal/dispatch/textversions/filltest/*.go"
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
             - "!**/internal/dispatch/xidwindowtest/*.go"
@@ -1618,7 +1620,6 @@ linters:
             - "**/dispatchwire/events/deploys.go"
             - "**/dispatchwire/documents/**"
             - "**/dispatchwire/events/documents.go"
-            - "**/dispatchwire/github/**"
             - "**/dispatchwire/events/github.go"
             - "**/dispatchwire/going/**"
             - "**/dispatchwire/events/going.go"
