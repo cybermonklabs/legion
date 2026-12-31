@@ -1,0 +1,9 @@
+kind: Added
+time: 2026-12-31T21:27:08Z
+custom:
+  Issue: INFRA-9191
+body: |-
+  The listener counts each registration move that it refuses with 403 in
+  `envoy_registrations_refused_total` under the cause `registration_move_refused`: a token that names a
+  registration to replace but does not attest a person's pod for the session, or keeps the replaced key,
+  and a move that the session's known-session record does not match.
