@@ -3457,6 +3457,7 @@ async function stoppedOnTheWayIn(
 
 /** The plugin in Claude Code looks for its server fast for about 31 seconds. */
 const FIRST_SEARCH_MS = 45_000;
+const FAILS_WITHIN_MS = 1_500;
 const HEARS_MS = 60_000;
 /** How long a person waits at most for a message once the server is back: about half a minute. */
 const COMES_WITHIN_MS = 40_000;
@@ -3691,7 +3692,15 @@ async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: 
     await relay
       .post(relay.rig.dispatch, `/api/v1/agents/${next.id}/messages`, { body: words[name], delivery: "steer" }, true)
       .then(
-        ({ id }) => (ids[name] = id),
+        async ({ id }) => {
+          // Dispatch stores a message to a session without the plugin's part in Claude Code, and marks its delivery as failed.
+          await Bun.sleep(FAILS_WITHIN_MS);
+          const { message } = await relay.messageThread(id as string);
+          const deliveries = message.deliveries as Json[];
+          if (deliveries.length > 0 && deliveries.every(({ state }) => state === "failed"))
+            notSent[name] = String(deliveries.at(-1)!.error).slice(0, 300);
+          else ids[name] = id as string;
+        },
         (error: unknown) => (notSent[name] = String(error).slice(0, 300))
       );
     return ids[name] !== undefined;
@@ -3722,7 +3731,7 @@ async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: 
   await host.capture("the-server-is-back");
   // The session can take mail again only once the plugin's two parts have met.
   const takesMailAfterMs = (await soon(() => isTaken("after"), COMES_WITHIN_MS)) ? Date.now() - backAt : null;
-  const sentAt = Date.now();
+  const sentAt = Date.now() - FAILS_WITHIN_MS;
   await Promise.all([
     ...(ids.meanwhile === undefined ? [] : [comes("meanwhile", backAt)]),
     ...(ids.after === undefined ? [] : [comes("after", sentAt)]),
