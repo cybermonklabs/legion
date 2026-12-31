@@ -325,6 +325,14 @@ pub struct Unit {
     /// says that such a unit waits for it while it is not settled. Without them nobody waits for a unit that never ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<Below>,
+    /// The paths, as an output's are given, of files that the host keeps beside the results of this unit and that a result
+    /// need not name, such as a lock that a run which keeps nothing leaves as it is. The engine never takes such a file away,
+    /// nor counts it as left by another result, only because the result that it puts back has none at that path
+    /// ([`crate::engine::Engine::what_is_left`]). A result that has the path, or a directory above it, as an output still puts
+    /// that back there. It holds as long as the project lists the unit: of a unit that it no longer has, what its results had
+    /// at such a path counts as left like any other output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<Below>,
 }
 
 /// What is known to matter before a unit runs.

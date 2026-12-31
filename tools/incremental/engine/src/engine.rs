@@ -265,6 +265,8 @@ pub struct Engine<'a> {
     made_in_run: HashMap<String, BTreeSet<String>>,
     /// The newest answer to the units of the project, and to those that each unit makes, each with the units of that answer.
     listed: BTreeMap<Option<String>, (Answer, Rc<[Unit]>)>,
+    /// Of each listed unit, the paths at which it keeps files beside its results that no result need name ([`Unit::leaves`]).
+    leaves: HashMap<String, Rc<[Below]>>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
     load: Option<load::State>,
     /// What units see and use in part.
@@ -809,6 +811,7 @@ impl<'a> Engine<'a> {
             made_now: HashMap::new(),
             made_in_run: HashMap::new(),
             listed: BTreeMap::new(),
+            leaves: HashMap::new(),
             load: None,
             lists: Lists::default(),
             loaded: Vec::new(),
@@ -1643,6 +1646,7 @@ impl<'a> Engine<'a> {
             self.facts.clear();
             self.shared.clear();
             self.listed.clear();
+            self.leaves.clear();
         }
         self.moved();
         let answer = self.answer_to_the_load();
@@ -2543,7 +2547,20 @@ impl<'a> Engine<'a> {
         let units: Rc<[Unit]> = units.into();
         self.take_lists(units.iter())?;
         self.listed.insert(of_unit, (answer, units.clone()));
+        self.leaves = self
+            .listed
+            .values()
+            .flat_map(|(_, units)| units.iter())
+            .filter(|unit| !unit.leaves.is_empty())
+            .map(|unit| (unit.unit.clone(), unit.leaves.as_slice().into()))
+            .collect();
         Ok(units)
+    }
+
+    /// Whether this unit, as the project lists it now, keeps a file at this path beside its results, which no result need name
+    /// ([`Unit::leaves`]): such a file is nobody's leftover.
+    fn leaves_at(&self, unit: &str, path: &Below) -> bool {
+        self.leaves.get(unit).is_some_and(|leaves| leaves.contains(path))
     }
 
     /// The units whose newest result rests on something that the engine sees as another thing today: a file, a directory,
@@ -5367,6 +5384,7 @@ impl<'a> Engine<'a> {
         for kept in others.flat_map(BTreeMap::values) {
             if let Kept::Path(path, content) = kept
                 && !outputs.values().any(|now| left::is_same_place(kept, now))
+                && !self.leaves_at(unit, path)
             {
                 each(path, content, LazyCell::force(&now));
             }
@@ -5412,7 +5430,8 @@ impl<'a> Engine<'a> {
             if !is_whole_as_left && !self.is_as_left(&path, &content) {
                 continue;
             }
-            if self.is_input(&place.join(&path.path)) {
+            // What the unit keeps there beside its results stays, and so does the directory then.
+            if self.leaves_at(unit, &path) || self.is_input(&place.join(&path.path)) {
                 is_whole = false;
             } else {
                 inside.push(place.join(&path.path));

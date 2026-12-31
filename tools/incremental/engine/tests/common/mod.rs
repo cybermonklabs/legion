@@ -568,6 +568,7 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
         time_ms: None,
         carry_runs: 0,
         writes: Vec::new(),
+        leaves: Vec::new(),
         sees: None,
         views: BTreeMap::new(),
     }
