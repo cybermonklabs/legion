@@ -27,6 +27,8 @@ import { TREE_WORDS } from "./tree-words";
 
 export const POST_PAUSE_MS = 10_000;
 
+export const NEW_POST_PAUSE_MS = 120_000;
+
 const RETRY_MS = [2_000, 5_000, 10_000, 30_000] as const;
 
 export interface LinePlace {
