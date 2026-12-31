@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -571,17 +570,7 @@ func openCheckerRetro(t *testing.T, rig *checkerRig, agent claim.Token) {
 // endCheckerRetro ends the retro after the close of the rig's issue with its report.
 func endCheckerRetro(t *testing.T, rig *checkerRig) {
 	t.Helper()
-	issue := readIssue(t, rig.st.Pool(), custodyTestIssue)
-	if err := store.Transact(t.Context(), rig.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, ended, err := record.NewStore().EndRetroAfterClose(ctx, tx, issue.Key, issue.Generation, time.Now().UTC().Truncate(time.Microsecond),
-			record.RetroOutcomePassed, record.RetroEndReport)
-		if err == nil && !ended {
-			err = fmt.Errorf("no open retro after the close of %s run %d", issue.Key, issue.Generation)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("end the retro after the close: %v", err)
-	}
+	endCheckerRetroAs(t, rig, record.RetroOutcomePassed, record.RetroEndReport)
 }
 
 func TestTheDoneReleaseLogsWhatItReleasedAndWhatItKept(t *testing.T) {
