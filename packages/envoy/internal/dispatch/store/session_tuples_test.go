@@ -19,14 +19,20 @@ import (
 
 func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
+	opened := time.Now()
 	database := openTestStore(t)
+	t.Logf("session worker probe: opened database in %s", time.Since(opened))
+	installed := time.Now()
 	classes := graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
+	t.Logf("session worker probe: installed propagation in %s", time.Since(installed))
+	prepared := time.Now()
 	setSessionHistory(t, database, "-infinity")
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
 	applySessionTuplesControl(t, database, classes)
+	t.Logf("session worker probe: prepared fixture in %s", time.Since(prepared))
 	return database, classes
 }
 
@@ -434,12 +440,18 @@ func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
 			insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
 	} {
 		t.Run(state.name, func(t *testing.T) {
+			started := time.Now()
+			t.Cleanup(func() { t.Logf("session worker probe: body and cleanup in %s", time.Since(started)) })
 			database, _ := openSessionTuplesStore(t)
+			seeded := time.Now()
 			sessionTupleSeed(t, database, "paced", 201, 0, 0)
 			sessionTupleUse(t, database, "paced", "ALPHA")
 			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
 			changeRow(t, database, `update key_fill_control set paused = true`)
 			changeRow(t, database, state.enter)
+			t.Logf("session worker probe: seeded session and policy in %s", time.Since(seeded))
+			body := time.Now()
+			defer func() { t.Logf("session worker probe: exercised worker in %s", time.Since(body)) }()
 			clock := clocktest.New(time.Unix(0, 0))
 			clock.MoveAtEachArm(t)
 			drain := func() (waited int) {
