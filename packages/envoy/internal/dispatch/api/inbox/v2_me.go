@@ -45,7 +45,6 @@ func markWriteRefusals() []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.MarkStateInvalid, Code: apicode.InvalidState},
 		apicode.Refusal{Condition: apicode.SnoozeInvalid, Code: apicode.SnoozeInput},
 		apicode.Refusal{Condition: apicode.MarkStateMoved, Code: apicode.StateStale},
-		apicode.Refusal{Condition: apicode.MarkSessionUnread, Code: apicode.SessionScope},
 	)
 }
 
@@ -68,17 +67,13 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"message thread), a row only for a thread the caller wrote in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
-const hiddenAgentMarkText = "While a project is private, only the person's own sign-in writes the mark of an agent " +
-	"session that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the " +
-	"session exists."
-
 const markWriteText = "issue: each field replaces the stored " +
 	"one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the " +
 	"stored one is 409 STATE_STALE with the stored mark as " +
 	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
-	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
+	"caller's sidebar or unpins it. document read_version: replaces, from 0 to 2147483647 (the largest version " +
 	"number the store holds). thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
@@ -221,20 +216,6 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 	return s.RequireHeldV2(w, r, id, "message", statement, core.MissingMessageV2(id), viewer...)
 }
 
-func (s *Server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, id string) bool {
-	if viewer, _ := core.ViewerFrom(r.Context()); core.ViewerHidesRows(r.Context()) {
-		found, sees, err := core.ReadSightRow(r.Context(), s.Database(), core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
-		}
-		if canonical, valid := access.CanonicalID(id); valid && found && !sees {
-			r = core.MarkHidden(r, []string{canonical}, nil)
-		}
-	}
-	return s.RequireArtifactV2(w, r, id)
-}
-
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
@@ -242,7 +223,7 @@ func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		return s.requireMarkedDocument(w, r, id)
+		return s.RequireArtifactV2(w, r, id)
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":
