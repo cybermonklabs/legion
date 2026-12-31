@@ -118,11 +118,13 @@ func TestAnAnswerMadeFromAListOpenToFullMembersIsWithheldFromARestrictedOne(t *t
 			apitest.SeedExec(t, w.Db, "name the vault", `update projects set name = $1 where key = 'VAULT'`, "Harbour code "+apitest.HarbourCode)
 			apitest.SeedExec(t, w.Db, "work in both projects", `update issues set status = 'in_progress'`)
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			apitest.RequireCommandStatus(t, "let bob see VAULT", apitest.DispatchRequest(t, w.Alice, http.MethodPut,
+				"/api/v2/projects/VAULT/access/persons/"+apitest.CommandWitnessBob, nil, ""), http.StatusOK)
 			run := w.Claimed(t, w.Bob, "what does the vault hold")
 			run.Reads(t, path, "VAULT")
 			run.Finishes(t, reply)
 			if got := barRunReply(t, w.Bob, run.RunField.ID); got != reply {
-				t.Fatalf("a full member, whom %s answers, reads %q", path, got)
+				t.Fatalf("a full member on the list of VAULT, whom %s answers, reads %q", path, got)
 			}
 			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
 			apitest.RequireCommandStatus(t, "the list as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), http.StatusForbidden)

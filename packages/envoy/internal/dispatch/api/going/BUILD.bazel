@@ -24,6 +24,7 @@ go_library(
         "going_line.go",
         "going_new_issue.go",
         "going_plan_adapter.go",
+        "going_plan_beside.go",
         "going_plan_calls.go",
         "going_plan_review.go",
         "going_plan_undo.go",

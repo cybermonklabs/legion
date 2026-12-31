@@ -1,4 +1,4 @@
-package api
+package going
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) goingBesideLeft(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
+func (s *Server) goingBesideLeft(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
 	reversed := func(name string) bool {
 		return slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK && (name == "" || field.Field == name) })
 	}
@@ -81,7 +81,7 @@ func goingDetachedField(field string, count int) []goingplan.UndoField {
 	return nil
 }
 
-func (s *server) goingCallLeft(ctx context.Context, run string, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
+func (s *Server) goingCallLeft(ctx context.Context, run string, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
 	if effect.Undo == nil || !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) {
 		return nil, nil
 	}
