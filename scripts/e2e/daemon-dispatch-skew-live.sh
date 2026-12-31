@@ -223,6 +223,15 @@ exit_signal() {
   echo 'skew run interrupted during its exit; the exit goes on and the run fails' | tee -a "$evidence/interrupted.txt" || true
 }
 
+on_signal() {
+  if [[ " ${FUNCNAME[*]} " != *" finish "* ]]; then
+    interrupt_group
+    return
+  fi
+  exit_signal
+  [[ ${exit_decided:-false} == false ]] || exit 1
+}
+
 exit_steps() {
   local rc=0
   final_census "$1" | tee "$evidence/final-census.txt" || rc=1
@@ -254,8 +263,8 @@ shielded() {
 
 finish() {
   local rc=$? now=${EPOCHREALTIME//[!0-9]/} end steps_end close_end
+  trap on_signal INT TERM HUP
   trap - EXIT
-  trap exit_signal INT TERM HUP
   end=$((now + 15000000)) steps_end=$((now + 20000000)) close_end=$((now + 25000000))
   if [[ -n $interrupted_at ]]; then
     end=$((now + 12000000))
@@ -267,6 +276,7 @@ finish() {
   shielded "$steps_end" exit_steps "$end" || rc=1
   close_stream "$close_end" || rc=1
   shielded "$((close_end + 2000000))" rm -rf -- "$work" || rc=1
+  exit_decided=true
   [[ ${exit_cancelled:-false} == false ]] || rc=1
   exit "$rc"
 }
@@ -294,9 +304,9 @@ if (($# == 0)); then
   unset DOCKER_CONTEXT
   mkdir -p "$evidence"
   work=$(mktemp -d "${TEST_TMPDIR:?}/skew-live.XXXXXXXX")
-  guard='' group='' interrupted=false interrupted_at='' rc=0 redactor='' exit_cancelled=false
+  guard='' group='' interrupted=false interrupted_at='' rc=0 redactor='' exit_cancelled=false exit_decided=false
   trap finish EXIT
-  trap interrupt_group INT TERM HUP
+  trap on_signal INT TERM HUP
   resolved_work=$(realpath "$work") || fail 'cannot resolve the scratch directory'
   work=$resolved_work
   export SKEW_WORK=$work

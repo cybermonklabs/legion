@@ -128,7 +128,12 @@ When a check of an arm fails, the launcher writes the last 80 lines of the scrip
 At exit, also after a failure or a signal, the launcher runs the steps below.
 A SIGTERM, SIGINT or SIGHUP during these steps does not stop them:
 the launcher appends `skew run interrupted during its exit; the exit goes on and the run fails` to `interrupted.txt`, finishes the steps, and exits 1.
-The launcher keeps its handler for those signals installed for the whole exit, also while it starts each step's child, so no signal in that time is lost.
+The launcher has one handler for those signals for the whole run.
+It knows that the exit has begun when the exit's function `finish` is on Bash's call stack (`FUNCNAME`),
+so a signal at the first instruction of the exit already gets this treatment, and no signal ends the exit with its steps undone.
+The exit installs that handler again as its first command, since the handler of an interruption ignores the signals while it stops the test's process group.
+After step 6 the launcher marks the exit status decided; a signal after that still appends the line and makes the launcher exit 1 at once.
+The launcher keeps its handler installed for the whole exit, also while it starts each step's child, so no signal in that time is lost.
 Steps 2 to 4 run in a child of their own process group, and so does step 6.
 Bash's job control (`set -m`) gives the child its own process group when it starts it, and the child ignores those signals itself.
 So a signal to the launcher's process group, such as the SIGTERM of `bazel/sh/deadline.sh`, does not reach the child or the processes it starts.
