@@ -5,8 +5,12 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -246,6 +251,9 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		t.Fatalf("read the database's time: %v", err)
 	}
 	cut := asof.CutAt(now)
+	target := testserver.WithAsOf(t, "/api/v1/issues/"+issues[0].key, cut)
+	want := read(viewers[2], target, true, nil)
+	profilePastIssueRead(t, database, target, viewers[2].login, want)
 	before := refstest.Main1c54deaeStatement(t)
 	twice := doubleCounts(before)
 	for _, issue := range issues {
@@ -279,5 +287,111 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 				}
 			}
 		}
+	}
+}
+
+func profilePastIssueRead(t *testing.T, database *store.Store, target, login, want string) {
+	t.Helper()
+	plans := &explainedStatements{}
+	explaining, backend := explainingConnectionWithTracer(t, database, plans, apitest.RequestTracer{},
+		"set client_min_messages = notice",
+		"set auto_explain.sample_rate = 1",
+		"set auto_explain.log_timing = on",
+		"set auto_explain.log_verbose = on",
+		"set auto_explain.log_settings = on",
+		"set auto_explain.log_parameter_max_length = 0")
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Store: explaining, DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	})
+	plans.Take(t)
+	trace := &apitest.RequestTrace{}
+	var seven int
+	ctx := context.WithValue(t.Context(), apitest.RequestTraceKey{}, trace)
+	if err := explaining.Pool.QueryRow(ctx, "select 7 as issue_read_profile_control").Scan(&seven); err != nil || seven != 7 {
+		t.Fatalf("profile control answered %d: %v", seven, err)
+	}
+	control := plans.Take(t)
+	if got := trace.Read(); len(got) != 1 || len(control) != 1 || got[0].Sql != control[0].text || control[0].backend != backend {
+		t.Fatalf("profile control: %d traced statements, %d plans, want one exact statement and plan on backend %d", len(got), len(control), backend)
+	}
+	t.Logf("profile control: one exact statement and one analyzed plan on backend %d", backend)
+	where := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if where == "" {
+		t.Fatal("profile output directory is missing")
+	}
+	for _, name := range []string{"first", "second", "third"} {
+		trace := &apitest.RequestTrace{}
+		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
+		request.Header.Set(texttrees.Header, "1")
+		request = request.WithContext(context.WithValue(request.Context(), apitest.RequestTraceKey{}, trace))
+		answer := httptest.NewRecorder()
+		started := time.Now()
+		handler.ServeHTTP(answer, request)
+		elapsed := time.Since(started)
+		if answer.Code != http.StatusOK || answer.Body.String() != want {
+			t.Fatalf("profile %s: status %d or body differs from the ordinary read:\n%s\nwant\n%s", name, answer.Code, answer.Body.String(), want)
+		}
+		statements := trace.Read()
+		seen := plans.Take(t)
+		if len(statements) == 0 || len(seen) == 0 {
+			t.Fatalf("profile %s: %d traced statements, %d plans; require both", name, len(statements), len(seen))
+		}
+		type capture struct {
+			SQL      string
+			Utility  bool
+			Backend  uint32
+			Millis   float64
+			Plan     json.RawMessage
+			Settings json.RawMessage
+		}
+		out := make([]capture, 0, len(statements))
+		pos := 0
+		for _, statement := range statements {
+			item := capture{SQL: statement.Sql, Backend: statement.Conn.PgConn().PID()}
+			if item.Backend != backend {
+				t.Fatalf("profile %s: statement uses backend %d, want %d", name, item.Backend, backend)
+			}
+			if pos < len(seen) && strings.TrimSpace(item.SQL) == strings.TrimSpace(seen[pos].text) {
+				plan := seen[pos]
+				if plan.backend != item.Backend {
+					t.Fatalf("profile %s: statement from backend %d received a plan from %d", name, item.Backend, plan.backend)
+				}
+				item.Plan, item.Settings, item.Millis = plan.plan, plan.settings, plan.millis
+				pos++
+			} else {
+				words := strings.Fields(strings.ToUpper(item.SQL))
+				if len(words) == 0 {
+					t.Fatalf("profile %s: query trace has an empty statement", name)
+				}
+				switch strings.TrimRight(words[0], ";") {
+				case "BEGIN", "COMMIT", "ROLLBACK", "SET", "RESET", "SHOW", "SAVEPOINT", "RELEASE":
+					item.Utility = true
+				default:
+					next := "none"
+					if pos < len(seen) {
+						next = seen[pos].text
+					}
+					t.Fatalf("profile %s: statement %.400q has no plan at position %d, next plan %.400q", name, item.SQL, pos, next)
+				}
+			}
+			out = append(out, item)
+		}
+		if pos != len(seen) {
+			t.Fatalf("profile %s: used %d plans, captured %d", name, pos, len(seen))
+		}
+		entry := struct {
+			Name      string
+			BodySize  int
+			ElapsedMS float64
+			SQL       []capture
+		}{name, len(want), float64(elapsed) / float64(time.Millisecond), out}
+		payload, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(where, fmt.Sprintf("past-issue-read-%s.json", name)), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("profile %s: %d statements, %d analyzing plans, %d matching body bytes, %s", name, len(out), pos, len(want), elapsed)
 	}
 }
