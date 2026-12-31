@@ -1,30 +1,35 @@
 package envoyops
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
 
-// ConfigView is what envoy config view shows: the settings file and why it was chosen, whether
-// Envoy is on, the listener URL, where the bearer comes from and its kind, the NATS seed's kind,
-// and the session predicate's answer. It holds no secret.
+	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/envoysettings"
+	"github.com/sjawhar/envoy/listenerclient"
+)
+
+// ConfigView is what envoy config view shows: Path, the envoy.json read; Enabled, whether Envoy is
+// on; URL, the listener's URL, nil when Envoy is off; Bearer, where the listener bearer comes from
+// and its kind, never its value; Seed, envoy.natsSeed's kind (none, empty, literal or command);
+// Session, the session predicate's answer; and Reason, why each setting is what it is. It holds no
+// secret.
 type ConfigView struct {
-	// Path is the envoy.json read.
-	Path string `json:"path"`
-	// Enabled says whether Envoy is on.
-	Enabled bool `json:"enabled"`
-	// URL is the listener's URL, nil when Envoy is off.
-	URL *string `json:"url"`
-	// Bearer is where the listener bearer comes from, never its value.
-	Bearer BearerView `json:"bearer"`
-	// Seed is envoy.natsSeed's kind: none, empty, literal or command.
-	Seed string `json:"seed"`
-	// Session is the session predicate's answer.
-	Session SessionView `json:"session"`
-	// Reason says why each setting is what it is.
-	Reason ConfigReason `json:"reason"`
+	Path    string       `json:"path"`
+	Enabled bool         `json:"enabled"`
+	URL     *string      `json:"url"`
+	Bearer  BearerView   `json:"bearer"`
+	Seed    string       `json:"seed"`
+	Session SessionView  `json:"session"`
+	Reason  ConfigReason `json:"reason"`
 }
 
 // BearerView is the bearer's source (ENVOY_TOKEN_FILE, ENVOY_TOKEN or envoy.token; nil for none)
-// and kind: none, file (ENVOY_TOKEN_FILE), literal (ENVOY_TOKEN or a literal envoy.token) or
-// command (an envoy.token that starts with !).
+// and kind: none, file (ENVOY_TOKEN_FILE), literal (ENVOY_TOKEN or a literal envoy.token), command
+// (an envoy.token that starts with !) or empty (an empty envoy.token, which cannot be sent).
 type BearerView struct {
 	Source *string `json:"source"`
 	Kind   string  `json:"kind"`
@@ -35,7 +40,8 @@ type BearerView struct {
 // and a broker trade names, and ReplyAddress what a direct message names as source_session; both
 // are nil when none is detected, and nil with a socket, whose GET /session names them and is not
 // read here. Socket is ENVOY_AGENT_SOCKET when set; GoHarness is ENVOY_AGENT_SOCKET_KIND=go-harness.
-// Harness and HarnessPID name the nearest harness ancestor. TradeName says who names the broker
+// Harness and HarnessPID name the nearest harness ancestor; both are nil with a socket, since the
+// predicate reads no ancestry then. TradeName says who names the broker
 // trade's session: "session" (the detected owner session), "socket" (the socket's session) or
 // "cipherclient" (no session is detected, so the broker client chooses from its own environment).
 // Reason is the predicate's one line.
@@ -68,18 +74,118 @@ type ConfigReason struct {
 // envoy.json command and reads no token file. A refused setting is an *Error with
 // CodeSettings.
 func ViewConfig(config Config) (ConfigView, error) {
-	return ConfigView{}, notBuilt()
+	s, err := envoysettings.Load(config.Lookup, config.SettingsPath)
+	if err != nil {
+		return ConfigView{}, settingsError(err)
+	}
+	view := ConfigView{
+		Path:    s.Path,
+		Enabled: s.Enabled,
+		URL:     optional(s.URL),
+		Bearer:  BearerView{Source: optional(s.BearerSource), Kind: bearerKind(s)},
+		Seed:    s.SeedKind,
+		Session: sessionView(agentsession.Detect(config.Lookup, config.Ancestry)),
+		Reason: ConfigReason{
+			Path:       s.PathSource,
+			FileExists: s.FileFound,
+			EnabledBy:  optional(s.EnabledBy),
+			Off:        optional(s.OffReason),
+			URL:        optional(s.URLSource),
+		},
+	}
+	return view, nil
+}
+
+func bearerKind(s envoysettings.Settings) string {
+	switch s.BearerSource {
+	case "ENVOY_TOKEN_FILE":
+		return "file"
+	case "ENVOY_TOKEN":
+		return "literal"
+	case "envoy.token":
+		data, err := os.ReadFile(s.Path)
+		if err != nil {
+			return "literal"
+		}
+		var file struct {
+			Envoy struct {
+				Token string `json:"token"`
+			} `json:"envoy"`
+		}
+		if json.Unmarshal(data, &file) != nil {
+			return "literal"
+		}
+		switch {
+		case file.Envoy.Token == "":
+			return "empty"
+		case strings.HasPrefix(file.Envoy.Token, "!"):
+			return "command"
+		}
+		return "literal"
+	}
+	return "none"
+}
+
+func sessionView(d agentsession.Detection) SessionView {
+	view := SessionView{
+		Agent:     d.Agent,
+		Socket:    optional(d.Socket),
+		GoHarness: d.GoHarness,
+		Harness:   optional(string(d.Harness)),
+		TradeName: "cipherclient",
+		Reason:    d.Reason,
+	}
+	if d.HarnessPID != 0 {
+		pid := d.HarnessPID
+		view.HarnessPID = &pid
+	}
+	switch {
+	case d.Socket != "":
+		view.TradeName = "socket"
+	case d.Session != "":
+		view.OwnerSession, view.ReplyAddress, view.TradeName = optional(d.Session), optional(d.ReplyAddress), "session"
+	}
+	return view
+}
+
+func optional(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+func settingsError(err error) *Error {
+	return &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
 }
 
 // CheckBearer resolves the bearer the view names, reading ENVOY_TOKEN_FILE's file or running
 // envoy.token's command, and returns an *Error with CodeBearerUnusable naming the field, never
 // the value, when it cannot be sent. No bearer is no error.
-func CheckBearer(ctx context.Context, config Config) error { return notBuilt() }
+func CheckBearer(ctx context.Context, config Config) error {
+	s, err := envoysettings.Load(config.Lookup, config.SettingsPath)
+	if err != nil {
+		return settingsError(err)
+	}
+	if _, err := s.Bearer(ctx); err != nil {
+		return &Error{Code: CodeBearerUnusable, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+	}
+	return nil
+}
 
 // CheckSeed resolves envoy.natsSeed, running its command if it has one, and returns an *Error
 // with CodeSeedUnusable naming the field, never the value, when the NATS reader could not take
 // it. No seed is no error.
-func CheckSeed(ctx context.Context, config Config) error { return notBuilt() }
+func CheckSeed(ctx context.Context, config Config) error {
+	s, err := envoysettings.Load(config.Lookup, config.SettingsPath)
+	if err != nil {
+		return settingsError(err)
+	}
+	if _, err := s.CheckSeed(ctx); err != nil {
+		return &Error{Code: CodeSeedUnusable, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+	}
+	return nil
+}
 
 // ConfigCheck is what envoy config check reports: Passed when the file passes every check of
 // envoy.json, else Reasons lists every failed check as "field: reason". Path is the file checked.
@@ -95,7 +201,35 @@ type ConfigCheck struct {
 // ConfigCheck with Passed false; the error is an *Error with CodeSettings when no file can be
 // chosen.
 func CheckConfig(config Config) (ConfigCheck, error) {
-	return ConfigCheck{}, notBuilt()
+	lookup := func(name string) (string, bool) {
+		switch name {
+		case "ENVOY_URL", "ENVOY_NATS_URL", "ENVOY_TOKEN", "ENVOY_TOKEN_FILE":
+			return "", false
+		}
+		if config.Lookup == nil {
+			return "", false
+		}
+		return config.Lookup(name)
+	}
+	s, err := envoysettings.Load(lookup, config.SettingsPath)
+	var refused *envoysettings.FileError
+	switch {
+	case errors.As(err, &refused):
+		check := ConfigCheck{Path: refused.Path, Reasons: []string{}}
+		for _, problem := range refused.Problems {
+			if problem.Field == "" {
+				check.Reasons = append(check.Reasons, problem.Reason)
+			} else {
+				check.Reasons = append(check.Reasons, problem.String())
+			}
+		}
+		return check, nil
+	case err != nil:
+		return ConfigCheck{}, settingsError(err)
+	case !s.FileFound:
+		return ConfigCheck{Path: s.Path, Passed: true, Reasons: []string{"no file at " + s.Path + ", so Envoy reads no settings from it"}}, nil
+	}
+	return ConfigCheck{Path: s.Path, Passed: true, Reasons: []string{}}, nil
 }
 
 // The codes of the bearer and seed checks.
