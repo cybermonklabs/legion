@@ -243,14 +243,15 @@ func runtimeResultsReads(t *testing.T) {
 	undecided := groupCancelLines(output, runtimeListenerUndecidedLine)
 	unlogged := map[int]string{}
 	for _, number := range []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow} {
-		fact, missing := "settlement not verified", fmt.Sprintf("[%d]", suiteOf(number))
+		fact, missing := "settlement not verified", []string{fmt.Sprintf("[%d]", suiteOf(number))}
 		if number == gateOverflow || number == gateBranchOverflow {
-			fact, missing = "record overflowed", "[]"
+			// The server's slice is nil here: slog's text writes it as [], and JSON as null.
+			fact, missing = "record overflowed", []string{"[]", "null"}
 		}
 		if !slices.ContainsFunc(undecided, func(line map[string]string) bool {
-			return line["level"] == "INFO" && line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && line["missing_suites"] == missing
+			return line["level"] == "INFO" && line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && slices.Contains(missing, line["missing_suites"])
 		}) {
-			unlogged[number] = fmt.Sprintf("no INFO line at %s with fact %q and missing_suites %s", head(number), fact, missing)
+			unlogged[number] = fmt.Sprintf("no INFO line at %s with fact %q and missing_suites %s", head(number), fact, strings.Join(missing, " or "))
 		}
 	}
 	attemptsLogged := slices.ContainsFunc(undecided, func(line map[string]string) bool {
