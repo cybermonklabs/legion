@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -21,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This " +
 			"write appends no event. The settings row records who created it and when it last changed. Needs " +
 			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
+		Going:      goingapi.Declared{Row: "Read the Legion daemon of", Words: map[string]string{"state_url": "state address"}},
 		Handler:    (&server{Server: s}).putLegionSetting,
 		Refusals:   slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{legionStateURLInvalidRefusal, pathProjectMalformedRefusal, core.ProjectMissingRefusal}),
 		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putLegionSettingInput{}},

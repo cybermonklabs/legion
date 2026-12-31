@@ -53,6 +53,8 @@ const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
 
+var GoingLaterWriterAmongForTest = goingLaterWriterAmong
+
 type GoingLineForTest = goingLine
 
 type GoingLineInputForTest = goingLineInput
@@ -88,6 +90,8 @@ func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
 	p, facts := mountedPolicy(route), routeFactsOf(route)
 	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
 }
+
+func GoingUnwrittenKindsForTest() []string { return slices.Clone(goingUnwrittenKinds) }
 
 var KeptGoingFieldForTest = keptGoingField
 

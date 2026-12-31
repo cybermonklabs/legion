@@ -267,12 +267,32 @@ func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 		}
 	}
 	planner := &core.AgentListener{}
-	for _, tool := range []string{"dispatch_whoami", "dispatch_limits", "dispatch_priorities", agentwire.ReadRoster} {
-		path, refusal := core.AgentListenerReadPathForTest(planner, t.Context(), agentwire.CallRequest{Tool: tool})
+	for _, read := range []struct {
+		path   string
+		served bool
+	}{
+		{"/api/v2/me", true}, {"/api/v2/priorities?limit=5", true}, {"/etc/passwd", false}, {"file:///etc/passwd", false},
+		{"https://example.com/api/v2/me", false}, {"//example.com/api/v2/me", false}, {"../etc/passwd", false},
+	} {
+		path, refusal := core.AgentListenerReadPathForTest(planner, t.Context(), agentwire.CallRequest{Tool: agentwire.ReadTool,
+			Arguments: apitest.CommandJSON(t, map[string]string{"path": read.path})})
 		named++
-		if refusal != nil || !strings.HasPrefix(path, "/api/") || !served[http.MethodGet+" "+path] {
-			t.Errorf("the planner's read %s goes to %q (%v), which is no route of Dispatch's table", tool, path, refusal)
+		pattern, _, _ := strings.Cut(path, "?")
+		switch {
+		case read.served && (refusal != nil || !served[http.MethodGet+" "+pattern]):
+			t.Errorf("the planner's read of %s goes to %q (%v), which is no route of Dispatch's table", read.path, path, refusal)
+		case !read.served && refusal == nil:
+			t.Errorf("the planner reads %s as %q, which is no path of Dispatch's routes", read.path, path)
 		}
+	}
+	for _, tool := range []string{"dispatch_whoami", "dispatch_limits", "dispatch_priorities", "read_file", "run_command"} {
+		if path, refusal := core.AgentListenerReadPathForTest(planner, t.Context(), agentwire.CallRequest{Tool: tool}); refusal == nil ||
+			refusal.Code != apicode.AgentUnknownTool.FrameName() {
+			t.Errorf("the planner's read %s goes to %q (%v), want %s", tool, path, refusal, apicode.AgentUnknownTool.FrameName())
+		}
+	}
+	if !served[http.MethodGet+" /api/v2/agents"] {
+		t.Errorf("the planner's roster (%s) reads GET /api/v2/agents, which is no route of Dispatch's table", agentwire.ReadRoster)
 	}
 	if named < 20 {
 		t.Fatalf("the test read %d routes of the agent's tools; want the whole catalogue", named)

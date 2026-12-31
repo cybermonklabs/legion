@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"credential scoped to one project is refused. 404 PRIORITY_NOT_FOUND for an id no priority carries, or "+
 			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
 		Handler:  (&server{Server: s}).patchPriorityV2,
-		Going:    goingapi.Declared{People: []string{"owner"}},
+		Going:    goingapi.Declared{People: []string{"owner"}, Row: "Change"},
 		Resource: "priorities", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchPriorityInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},

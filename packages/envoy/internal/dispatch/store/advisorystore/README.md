@@ -57,7 +57,7 @@ A row that no recorded edge names stands where the code of its writers takes it;
 
 `going-plan-writes` comes before the deploy, dependency, rank and owner locks.
 A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
-An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
+An approved call takes it first as a session lock on a connection of its own that holds no transaction (`serializeGoingWrites`), and frees it, or closes that connection, once the canonical route has written on other connections, so no transaction stands open while the route waits for Envoy; the approved call's reads run on the pool.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
 A reversal that waits for that lock holds no deploy key, so the call in flight can take the deploy keys of its own close and end.
 
