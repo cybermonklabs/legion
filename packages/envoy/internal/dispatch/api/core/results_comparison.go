@@ -224,7 +224,7 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) (comparison, error) {
 	if repo, answered := c.RepositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
@@ -235,7 +235,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
-		return err
+		return comparison{}, err
 	}
 	for index := range check.Results {
 		result := &check.Results[index]
@@ -245,7 +245,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
-	return nil
+	return compared, nil
 }
 
 func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {

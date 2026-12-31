@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"crypto/cipher"
 
 	"net/http"
 
@@ -19,6 +20,8 @@ import (
 var AgentListenerServeForTest = (*AgentListener).serve
 
 var AnswerNotModifiedForTest = AnswerNotModified
+
+var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
 
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
 
@@ -131,6 +134,8 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
+type DocumentTestHooksForTest = DocumentTestHooks
+
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -204,6 +209,16 @@ type PrioritySideForTest = PrioritySide
 
 const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
 
+const QuestionMapETagPrefixForTest = QuestionMapETagPrefix
+
+func QuestionMapETagSealAeadsForTest(v *QuestionMapETagSeal) []cipher.AEAD { return v.Aeads }
+
+var QuestionMapETagSealOpenOpaqueForTest = QuestionMapETagSeal.OpenOpaque
+
+var QuestionMapETagSealSealForTest = QuestionMapETagSeal.Seal
+
+type QuestionMapTagStateForTest = QuestionMapTagState
+
 type ReceivingBodiesForTest = ReceivingBodies
 
 var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
@@ -247,6 +262,10 @@ type UploadRecoveryForTest = uploadRecovery
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
+
+type ServerQuestionsStateFieldsForTest struct {
+	QuestionMapSeal QuestionMapETagSeal
+}
 
 var ServerOwedBlockTextForTest = (*Server).owedBlockText
 

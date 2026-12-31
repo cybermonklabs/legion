@@ -1561,6 +1561,7 @@ type dispatchOptions struct {
 	Binary          string
 	EarlierBuild    bool
 	Env             map[string]string
+	Dir             string
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
@@ -1572,6 +1573,15 @@ type dispatchOptions struct {
 	// whose `settings` cannot be read predates the settings table and the testhooks tag, and keeps
 	// every one.
 	ListedSettingsOnly bool
+}
+
+func namedApplication(env map[string]string, application string) map[string]string {
+	named := maps.Clone(env)
+	if named == nil {
+		named = map[string]string{}
+	}
+	named["DISPATCH_TEST_APPLICATION_NAME"] = application
+	return named
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1621,7 +1631,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		held = cmdtest.HoldPort(t)
 		port = held.Port
 	}
-	cmd.Dir = home
+	cmd.Dir = options.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = home
+	}
 	environment := map[string]string{
 		"HOME":                              home,
 		"XDG_CONFIG_HOME":                   home,

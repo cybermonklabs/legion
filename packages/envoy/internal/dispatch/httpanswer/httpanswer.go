@@ -279,7 +279,7 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 	}
 	panics.Inc([2]string{"answer", label})
 	route := cmp.Or(w.observation.Route, r.Pattern, "unmatched")
-	cmp.Or(w.options.Logger, slog.Default()).Error("dispatch: a handler panicked", "method", accesslog.Clip(r.Method), "route", accesslog.Clip(route), "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+	cmp.Or(w.options.Logger, slog.Default()).Error("dispatch: a handler panicked", "method", accesslog.ClipShown(r.Method), "route", accesslog.ClipShown(route), "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
 	return answered
 }
 
