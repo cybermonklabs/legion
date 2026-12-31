@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -216,15 +215,19 @@ func (w projects) Public(_ context.Context, project string) rolelease.Answer {
 	return rolelease.Yes
 }
 
-func (w projects) Named(context.Context) ([]string, error) {
+func (w projects) Private(context.Context) ([]string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	var private []string
 	for project, public := range w.public {
-		if public == rolelease.Unknown {
+		switch public {
+		case rolelease.Unknown:
 			return nil, fmt.Errorf("nobody can say whether %s is public", project)
+		case rolelease.No:
+			private = append(private, project)
 		}
 	}
-	return slices.Collect(maps.Keys(w.public)), nil
+	return private, nil
 }
 
 type notices struct{ *World }

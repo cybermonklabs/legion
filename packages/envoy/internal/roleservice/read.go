@@ -106,7 +106,6 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 			return true
 		}
 		list := r.private(ctx)
-		sure = sure && list.known
 		return list.known && !slices.ContainsFunc(list.projects, func(project string) bool { return !slices.Contains(r.by.Projects, project) })
 	}
 	text, err = read.Cut(frameprojects.Reader{
@@ -139,28 +138,13 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 
 func (r *reader) private(ctx context.Context) privateList {
 	if r.list == nil {
-		list := r.listPrivate(ctx)
-		r.list = &list
+		projects, err := r.stores.Projects.Private(ctx)
+		if err != nil {
+			r.logger.WarnContext(ctx, "nobody can say which projects are private", "role", r.facts.Lease.Role.Key(), "error", err)
+		}
+		r.list = &privateList{projects: projects, known: err == nil}
 	}
 	return *r.list
-}
-
-func (r *reader) listPrivate(ctx context.Context) privateList {
-	named, err := r.stores.Projects.Named(ctx)
-	if err != nil {
-		r.logger.WarnContext(ctx, "nobody can say which projects are private", "role", r.facts.Lease.Role.Key(), "error", err)
-		return privateList{}
-	}
-	list, public := privateList{known: true}, r.public(ctx)
-	for _, project := range named {
-		switch public(project) {
-		case rolelease.Unknown:
-			return privateList{}
-		case rolelease.No:
-			list.projects = append(list.projects, project)
-		}
-	}
-	return list
 }
 
 // Page gives the holder of a role its unread messages in stored order.
