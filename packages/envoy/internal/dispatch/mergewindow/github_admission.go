@@ -55,7 +55,7 @@ func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, po
 func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 	o := pr.GitHubReadiness
 	if o == nil || pr.Head == "" || o.Head != pr.Head || o.BaseRef != pr.BaseRef ||
-		base == "" || o.Base != base && !pr.ReadinessBeforePush || slices.Contains(pr.Unread, UnreadState) || pr.ReadOwedSince != nil {
+		base == "" || o.Base != base || slices.Contains(pr.Unread, UnreadState) || pr.ReadOwedSince != nil {
 		return nil
 	}
 	return o

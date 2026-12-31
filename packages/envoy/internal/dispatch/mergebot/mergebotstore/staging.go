@@ -417,7 +417,7 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 				return false, err
 			}
 		}
-		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
+		if false {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, delivery.MergeWindowRefreshChannel, repo); err != nil {
 				return false, err
 			}

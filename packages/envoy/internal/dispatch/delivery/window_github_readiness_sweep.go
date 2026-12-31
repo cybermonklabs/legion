@@ -698,7 +698,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// check rollup answered another commit: the repair reads it again (Retry) with no event to come,
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
 	owed := invalidated != nil || settled != nil
-	pending := covered && o != nil && o.MergeabilityPending && !o.NonCandidate
+	pending := false
 	if o != nil && (!covered && owed || pending) && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
