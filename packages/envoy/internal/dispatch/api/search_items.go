@@ -22,7 +22,7 @@ const (
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.TryDrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap,
+// then on each signal of wake, a wake on events.EventsChannel, at most once each searchItemsWorkerGap,
 // until ctx ends. A statement that queued a row
 // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:

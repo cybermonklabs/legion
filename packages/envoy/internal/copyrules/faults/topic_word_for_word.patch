@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/copyrules/topic.go
++++ b/packages/envoy/internal/copyrules/topic.go
+@@ -27,13 +27,13 @@
+ // envelope's role topic names the role, and failing that its role mark.
+ func StoredRole(storedSubject, envelopeTopic, roleMark string) (role string, marked bool, refusal string) {
+ 	if lane, ok := strings.CutPrefix(storedSubject, contracts.RoleTopicPrefix); ok {
+-		if roleMark != "" || !sameRoleClaim(lane, envelopeTopic) {
++		if roleMark != "" || !sameRoleClaim(lane, envelopeTopic) || envelopeTopic != storedSubject {
+ 			return lane, false, ForgedTopic
+ 		}
+ 		return lane, false, ""
+ 	}
+ 	if publishedBySender(storedSubject) {
+-		if roleMark != "" || !sameSender(storedSubject, envelopeTopic) {
++		if roleMark != "" || envelopeTopic != storedSubject {
+ 			return "", false, ForgedTopic
+ 		}
+ 		return "", false, ""
