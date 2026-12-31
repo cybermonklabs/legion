@@ -117,4 +117,4 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
-    Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
+    Compare the removal of a document (`internal/dispatch/api/documents/artifact_removal.go`).

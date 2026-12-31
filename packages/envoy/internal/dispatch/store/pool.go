@@ -733,7 +733,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
-//   - delivery-resume: the resume of owed deliveries (api.RunDeliveryResume), apart from the
+//   - delivery-resume: the resume of owed deliveries (conversations.RunDeliveryResume), apart from the
 //     maintenance sweep's lease.
 //   - settlement-resumption: the document settlement resumption
 //     (docs.Service.RunSettlementResumption).
@@ -781,7 +781,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
-// compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
+// compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
