@@ -131,11 +131,14 @@ func (b *liveDispatch) openDelegations(key string) []string {
 	return open
 }
 
+// liveTaskSlotKey keys a task's slot as Dispatch does (envoy dispatch/workflowstore/task_plan.go:43-51 PlanTask.TaskKey)
+// and the daemon reads it (task_workflow_import.go:833-835 importedTaskKey): by its block, else "default/" and its ID.
+// The board's plans hold no slot key of their own.
 func liveTaskSlotKey(task dispatch.WorkflowTask) string {
 	if task.BlockID != "" {
 		return task.BlockID
 	}
-	return task.ID
+	return "default/" + task.ID
 }
 
 func (w *liveTaskWork) slot(key string) *liveTaskSlot {
@@ -387,15 +390,14 @@ func (b *liveDispatch) serveTaskWork(key string, w http.ResponseWriter, req *htt
 	}
 	path := req.URL.Path
 	if rest, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/"); ok && req.Method == http.MethodPost {
-		task, operation, _ := strings.Cut(rest, "/")
-		switch operation {
-		case "take":
+		// A task key may hold a slash, as "default/<id>" does, so the operation is read from the end of the path.
+		if task, take := strings.CutSuffix(rest, "/take"); take {
 			b.takeTaskLocked(key, work, task, w, req)
-		case "release/close":
+		} else if task, closing := strings.CutSuffix(rest, "/release/close"); closing {
 			b.closeTaskLocked(key, work, task, w, req)
-		case "release/open":
+		} else if task, opening := strings.CutSuffix(rest, "/release/open"); opening {
 			b.openTaskLocked(key, work, task, w, req)
-		default:
+		} else {
 			return false
 		}
 		return true
@@ -1156,14 +1158,16 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 	if slot := slotOf(waiting, "implementer"); slot.Ready || slot.ReadinessRevision != 1 {
 		t.Fatalf("the parent's own task is %+v while its child is open, want not ready at readiness revision 1", slot)
 	}
-	if delegation := slotOf(waiting, "child-1"); delegation.Ready || delegation.Child == nil || delegation.Child.Issue != child || !delegation.Child.Open {
+	if delegation := slotOf(waiting, "default/child-1"); delegation.Ready || delegation.Child == nil || delegation.Child.Issue != child || !delegation.Child.Open {
 		t.Fatalf("the parent's delegation is %+v, want never ready and naming its open child %s", delegation, child)
 	}
-	if len(waiting.Children) != 1 || waiting.Children[0].Issue != child || waiting.Children[0].TaskKey != "child-1" {
-		t.Fatalf("the parent's children are %+v, want %s bound to child-1", waiting.Children, child)
+	_, err = client.TakeTask(ctx, parent, "default/child-1", dispatch.TaskTake{TeamRun: uuid.NewString(), RequestID: uuid.NewString(), ReadinessRevision: 1})
+	refused("a take of the parent's delegation, which is never ready", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if len(waiting.Children) != 1 || waiting.Children[0].Issue != child || waiting.Children[0].TaskKey != "default/child-1" {
+		t.Fatalf("the parent's children are %+v, want %s bound to default/child-1", waiting.Children, child)
 	}
-	if bound := read(child, "the parent's child").Parent; bound == nil || *bound != (dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "child-1"}) {
-		t.Fatalf("the child's parent is %+v, want %s's task child-1", bound, parent)
+	if bound := read(child, "the parent's child").Parent; bound == nil || *bound != (dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child-1"}) {
+		t.Fatalf("the child's parent is %+v, want %s's task default/child-1", bound, parent)
 	}
 	newlyPublished()
 	childTake := report.TaskTake{TeamRun: uuid.NewString(), RequestID: uuid.NewString(),
