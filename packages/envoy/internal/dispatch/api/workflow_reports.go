@@ -169,7 +169,7 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	}
 	if write.readGitHub {
 		if err := s.recheckBrokerWriter(r, tx, writer.Caller); err != nil {
-			return nil, nil, err
+			return nil, nil, refuseWrite(ctx, core.WriteCredentialOf(ctx), err)
 		}
 	}
 	answer, err := run(&write)
@@ -555,8 +555,6 @@ func (s *server) retireReportLaunch(write *runReportWrite) (any, error) {
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
-// releaseMergerCI starts the CI fix that a generated merger's launch held, once that launch is
-// retired without a report: no merger is left to handle the failure (R7a).
 func (s *server) releaseMergerCI(write *runReportWrite) error {
 	ctx := write.request.Context()
 	var key string
@@ -635,8 +633,6 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 	return writer.Actor, nil
 }
 
-// A request key belongs to the credential owner. Check the report's narrower
-// session authority before that key can disclose an earlier answer.
 func (s *server) authorizeRunReportKey(w http.ResponseWriter, r *http.Request) bool {
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
@@ -663,30 +659,15 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	if err != nil {
 		return err
 	}
-	project, err := readReportProject(ctx, pool, target.Issue)
+	project, err := readRunReportAccess(ctx, pool, writer, target)
 	if err != nil {
 		return err
-	}
-	stop := core.AuthTimeOf(ctx).Span()
-	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, pool, target.Issue, target.Run)
-	stop()
-	if err == nil {
-		err = core.TaskSourceScope(ctx, pool, writer, target.Issue)
-	}
-	if err != nil {
-		return err
-	}
-	if teamIssue != "" && writer.CallerProject != teamProject {
-		return core.ErrReportSession
-	}
-	if teamProject != "" {
-		project = teamProject
 	}
 	input := core.V2Body[report.Submission](r)
 	if input.Launch == 0 || input.Launch > math.MaxInt64 {
 		return core.Errorf(apicode.RunReportInput, "launch must be a positive integer")
 	}
-	stop = core.AuthTimeOf(ctx).Span()
+	stop := core.AuthTimeOf(ctx).Span()
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
 	stop()
 	if err != nil {
@@ -701,14 +682,30 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	return nil
 }
 
-func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
+func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueWriter, target core.RunReportTarget) (string, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	var project string
-	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, target.Issue).Scan(&project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
-	return project, err
+	if err != nil {
+		return "", err
+	}
+	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, q, target.Issue, target.Run)
+	if err == nil {
+		err = core.TaskSourceScope(ctx, q, writer, target.Issue)
+	}
+	if err != nil {
+		return "", err
+	}
+	if teamIssue != "" && writer.CallerProject != teamProject {
+		return "", core.ErrReportSession
+	}
+	if teamProject != "" {
+		project = teamProject
+	}
+	return project, nil
 }
 
 func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, target core.RunReportTarget, number int64) (workflowstore.RunLaunch, error) {
@@ -779,7 +776,6 @@ func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
 	if !keyed {
 		return core.ErrRequestKeyTakenOver
 	}
-	// Binding recovery already locked this claim and checked its attempt.
 	answer, err := json.Marshal(receipt)
 	if err != nil {
 		return fmt.Errorf("encode the accepted report answer: %w", err)
@@ -800,8 +796,6 @@ func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
 	return nil
 }
 
-// The router proves the bound submitter before this lookup. A different launch
-// or submitter must not read the original decision even under the same owner.
 func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request, owner, key, digest string) bool {
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -1192,33 +1186,10 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var project string
-	stop := core.AuthTimeOf(ctx).Span()
-	err = pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.Issue).Scan(&project)
-	stop()
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = core.Errorf(apicode.IssueNotFound, "issue not found")
-		}
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	stop = core.AuthTimeOf(ctx).Span()
-	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, pool, target.Issue, target.Run)
-	stop()
-	if err == nil {
-		err = core.TaskSourceScope(ctx, pool, writer, target.Issue)
-	}
+	project, err := readRunReportAccess(ctx, pool, writer, target)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if teamIssue != "" && writer.CallerProject != teamProject {
-		s.WriteHandlerError(w, r, core.ErrReportSession)
-		return
-	}
-	if teamProject != "" {
-		project = teamProject
 	}
 	replay := point.Receipt != ""
 	if replay {
