@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
-// An unreached row is one that no grant built on the listener grant allows, so none takes its deny.
 type earlyFamilyRow struct {
 	capture, deny       string
 	hostOnly, unreached bool
@@ -222,7 +221,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"Dispatch", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
-		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
+		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
 		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionMove", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
