@@ -320,7 +320,7 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 ) error {
 	held := in.stored
 	if differentPullRequestIDs(in.pullID, held.pullID) {
-		return ErrPullRequestNotFound
+		return errAnotherPullRequest
 	}
 	refused := headIdentity(in).refusedID
 	if refused == held.refusedID && (held.pullID > 0 || in.pullID <= 0) {
@@ -332,7 +332,10 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 	// before changing the delivery row, as the full head writer does. A row
 	// read before it held its pull request's id may have had another write
 	// store one during the fetch: the read's inputs land only where that id
-	// is the read's own.
+	// is the read's own. Where it is another's, the read got another pull
+	// request (errAnotherPullRequest), and the refresh stores the row's own
+	// inputs back at once, as for an answer its fetch refuses; the gone
+	// back-off would read the number again.
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
@@ -350,7 +353,7 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 		return err
 	}
 	if found && differentPullRequestIDs(in.pullID, locked.pullID) {
-		return ErrPullRequestNotFound
+		return errAnotherPullRequest
 	}
 	if refused != held.refusedID && (!found || !held.sameRow(locked)) {
 		return nil

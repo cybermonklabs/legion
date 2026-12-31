@@ -1541,12 +1541,84 @@ func TestTheAttributionRefreshKeepsTheInputsOfTheOriginalPullRequest(t *testing.
 	}
 }
 
+// A read that begins while the head row holds no pull request id reads the number's answer and its
+// commit list, as main does. Where another write stores the original's id during that read, the
+// store refuses the answer under the row lock (errAnotherPullRequest), and the refresh stores the
+// row's own inputs back at once, as for an answer its fetch refuses. A later pass, past any back-off,
+// asks GitHub nothing; the gone back-off would read the number again, one read more than main's.
+func TestTheAttributionRefreshSettlesARowWhoseIDAnotherWriteStoresDuringTheRead(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	replacementIssue := seedHeadIssue(t, r.ctx, r.pool, 4)
+	original := writerPull{repo: parentRepo, number: 1507, pullID: 82011, headRepo: forkRepo, title: "Draw it for " + r.issue,
+		headRef: "legion/" + r.issue, commits: []string{"Original work\n\nDispatch: " + r.issue}}
+	r.storedPassRow(original, new(forkRepo), writerSeed{
+		headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: writerBaseID, issue: r.issue,
+	}, &r.issue)
+	if _, err := r.pool.Exec(r.ctx, `
+		update pull_request_heads set pull_request_id = null, held_repository_id = $3 where repo = $1 and number = $2;
+	`, original.repo, original.number, writerForkID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetAttributionInputs(r.ctx, r.pool, original.repo, original.number); err != nil {
+		t.Fatal(err)
+	}
+
+	replacement := r.serve(writerPull{repo: parentRepo, number: original.number, pullID: 82022,
+		headRepo: forkRepo, headID: writerOtherID, headRef: "legion/" + replacementIssue,
+		commits: []string{"Replacement work\n\nDispatch: " + replacementIssue}})
+	var reads atomic.Int64
+	r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", replacement.repo, replacement.number), func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
+			original.repo, original.number, original.pullID); err != nil {
+			t.Error(err)
+		}
+		payload := replacement.json()
+		payload["base"].(map[string]any)["repo"] = repositoryJSON(parentRepo, writerBaseID+1)
+		mustEncode(t, w, payload)
+	})
+	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("the refresh read the replacement pull request %d times, want 1", got)
+	}
+	r.storedPass()
+	r.storedCredits("after the read that another write's id refused", original, r.issue, r.issue)
+
+	var branchKeys, titleOnlyKeys []string
+	var stale bool
+	if err := r.pool.QueryRow(r.ctx, `
+		select attribution_branch_keys, attribution_title_only_keys, attribution_inputs_stale
+		from delivery_pull_requests where repo = $1 and number = $2`,
+		original.repo, original.number).Scan(&branchKeys, &titleOnlyKeys, &stale); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(branchKeys, titleOnlyKeys, stale) != fmt.Sprint([]string{r.issue}, []string{r.issue}, false) {
+		t.Errorf("the original pull has branch keys %v, title-only keys %v, stale %t, want [%s], [%s], false",
+			branchKeys, titleOnlyKeys, stale, r.issue, r.issue)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update delivery_pull_requests set attribution_retry_after = now() - interval '1 second'
+		where repo = $1 and number = $2 and attribution_retry_after is not null`, original.repo, original.number); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Errorf("a later refresh read the replacement pull request again: %d reads in all, want 1", got)
+	}
+}
+
 // StoreAttributionInputs stores a read's inputs only on the row of the pull request the read got.
-// The refresh above never reaches it with a replacement, since its fetch refuses one first
-// (fetchAttributionFacts); this test holds the store's own guards. A replacement of the number,
-// whose pull request id is another, takes the gone path (ErrPullRequestNotFound), whether the row
-// held the original's id when the read began or another write stored that id during the read. A
-// row whose id is unknown, or whose id another write stored as the read's own, takes the inputs.
+// The refresh above never reaches it with a replacement whose id the row held, since its fetch
+// refuses one first (fetchAttributionFacts); this test holds the store's own guards. A replacement
+// of the number, whose pull request id is another, is refused as another pull request
+// (errAnotherPullRequest, a gone error), whether the row held the original's id when the read began
+// or another write stored that id during the read. A row whose id is unknown, or whose id another
+// write stored as the read's own, takes the inputs.
 func TestTheStoreKeepsAReplacementsInputsOffTheOriginalPullRequest(t *testing.T) {
 	t.Parallel()
 	const original, replacement = 82011, 82022
@@ -1597,8 +1669,8 @@ func TestTheStoreKeepsAReplacementsInputsOffTheOriginalPullRequest(t *testing.T)
 				t.Fatal(scanErr)
 			}
 			stored := slices.Equal(branchKeys, []string{other})
-			if tc.refused && (!errors.Is(err, ErrPullRequestNotFound) || stored) {
-				t.Errorf("the store of pull request %d's inputs answered %v and left branch keys %v, want ErrPullRequestNotFound and the original's keys", tc.read, err, branchKeys)
+			if tc.refused && (!errors.Is(err, errAnotherPullRequest) || stored) {
+				t.Errorf("the store of pull request %d's inputs answered %v and left branch keys %v, want errAnotherPullRequest and the original's keys", tc.read, err, branchKeys)
 			}
 			if !tc.refused && (err != nil || !stored) {
 				t.Errorf("the store of pull request %d's inputs answered %v and left branch keys %v, want them stored: [%s]", tc.read, err, branchKeys, other)

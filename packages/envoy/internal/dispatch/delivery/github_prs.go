@@ -23,9 +23,10 @@ var ErrPullRequestNotFound = errors.New("pull request not found or gone")
 
 // errAnotherPullRequest is an answer whose pull request id is not the one the head row holds:
 // GitHub serves another pull request at the number (the repository made again under its old name,
-// and the number reached again). It takes the gone path; a refresh of stored inputs then stores the
-// row's own inputs back (storeReplacedAttributionInputs), since every later read would find the
-// other pull request again.
+// and the number reached again). fetchAttributionFacts answers it where the row held that id when
+// the read began, and StoreAttributionInputs where another write stored it during the read. It
+// takes the gone path; a refresh of stored inputs then stores the row's own inputs back
+// (storeReplacedAttributionInputs), since every later read would find the other pull request again.
 var errAnotherPullRequest = fmt.Errorf("%w: GitHub serves another pull request at the number", ErrPullRequestNotFound)
 
 // FetchedPullRequest is one pull request's GitHub facts: everything RawPullRequest needs for the

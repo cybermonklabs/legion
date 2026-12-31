@@ -625,8 +625,9 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		// neither stamps nor clears the row's refusal and judges no credit; the delivery row takes
 		// the answer, as on main, whose completion wrote no head row. Its inputs are not marked
 		// stale: a read of them asks GitHub for the head row's pull request, which the number no
-		// longer serves (fetchAttributionFacts answers ErrPullRequestNotFound), and the gone back-off
-		// lists a stale row again each day (attributionGoneBackOff).
+		// longer serves (fetchAttributionFacts answers errAnotherPullRequest), and only stores the
+		// row's inputs back (storeReplacedAttributionInputs), so the mark would cost that read for
+		// nothing.
 		replaced = differentPullRequestIDs(observed.pullID, head.pullID)
 		if attributionHeadRepo == nil {
 			attributionHeadRepo = &pr.Repo
