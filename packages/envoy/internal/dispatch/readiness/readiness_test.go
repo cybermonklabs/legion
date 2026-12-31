@@ -28,6 +28,7 @@ const (
 	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
 	noAnswers     = "delete from release_pass_receipts where pass = 'person-answers-fill'"
+	noNodes       = "delete from release_pass_receipts where pass = 'person-nodes-fill'"
 	noLastEvent   = "delete from release_pass_receipts where pass = 'issue-last-event-fill'"
 )
 
@@ -45,6 +46,8 @@ var readinessCases = []struct {
 	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
 	{name: "person answers receipt absent", change: noAnswers, missing: "pass person-answers-fill"},
 	{name: "person answers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-answers-fill'`, missing: "pass person-answers-fill"},
+	{name: "person nodes receipt absent", change: noNodes, missing: "pass person-nodes-fill"},
+	{name: "person nodes receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-nodes-fill'`, missing: "pass person-nodes-fill"},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
 	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
 	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
@@ -76,7 +79,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
 		build.HoldDecisionsStep, build.ParentStatusRepair = true, false
-		requireMissing(t, database, build, "pass issue-last-event-fill", "pass version-counts-fill", "pass person-answers-fill")
+		requireMissing(t, database, build, "pass issue-last-event-fill", "pass version-counts-fill", "pass person-answers-fill", "pass person-nodes-fill")
 	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +186,7 @@ func recordBuildPassReceipts(t *testing.T, database *store.Store, build string) 
 		readiness.PassIssueLastEventFill,
 		readiness.PassVersionCountsFill,
 		readiness.PassPersonAnswersFill,
+		readiness.PassPersonNodesFill,
 		readiness.PassDecisionsPhase1,
 	} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build); err != nil {

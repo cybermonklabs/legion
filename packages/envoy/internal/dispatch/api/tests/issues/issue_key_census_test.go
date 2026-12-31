@@ -1091,9 +1091,9 @@ func issueKeyBodyRows() []issueKeyRow {
 			"dry_run": true, "prevented_by": []any{map[string]any{"risk": 1, "checks": []any{block}, "reason": "It holds."}},
 		})),
 		writing(answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
-			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
+			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending", "person_nodes"),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
-			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
+			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "person_nodes", "text_trees"),
 		refused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
 			only(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",

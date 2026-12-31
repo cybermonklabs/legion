@@ -44,6 +44,7 @@ const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
 	personAnswersReleasePass
+	personNodesReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	decisionsReleasePass
@@ -90,6 +91,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+		},
+	},
+	personNodesReleasePass: {
+		Name: readiness.PassPersonNodesFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillPersonNodes(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled or repaired person_nodes for the ties stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
 		},
 	},
 	workflowStepOrderReleasePass: {

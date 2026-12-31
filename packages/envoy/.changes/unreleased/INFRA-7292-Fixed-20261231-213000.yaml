@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes` and
+  `GET /api/v2/nodes?person=`) loads fast however long it is, on every page and for every reader.
+  Each page of a list of 170,000 entries read the whole list, and the first one took more than a
+  minute from disk. Dispatch now keeps one short row for each node that a person wrote or received in
+  the new table `person_nodes`, and counts the comments by hour in `person_node_hours`. The answers
+  are the same.
+  The release pass `person-nodes-fill` writes the rows of the nodes stored before this release, and
+  `/readyz` names `pass person-nodes-fill` until it has ended. Each later release runs it again, and
+  it repairs a row or a count that differs from the log of ties.
+time: 2026-12-31T21:30:00Z
+custom:
+  Issue: INFRA-7292

@@ -85,6 +85,12 @@ With `spec-terms` first, a version write under a spec root would take its root's
 Two writers take them the other way: a PATCH that reopens an issue under the parent-status rule, and the decisions step's restore.
 Each of them first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
 
+`person-nodes-session` and then `person-nodes-person` come after `priority-members`, because the deferred trigger that takes them, `person_nodes_settle`, runs behind every other deferred trigger of a commit.
+The triggers that tell it what a write changed are themselves deferred, and they only insert a note.
+No trigger asks for another lock after them, and PostgreSQL's own lock for the notifications of a commit comes last of all, held by a transaction that waits for nothing more.
+So a save that holds a row or another key while it waits for a person never waits in a circle.
+`person_nodes_lock` takes the keys of one name in ascending order, for all the sessions or people of the commit at once.
+
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
 <!-- advisory lock order -->
@@ -159,6 +165,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `build-announce`
 - `meaning-vectors-owner`
 - `priority-members`
+- `person-nodes-session`
+- `person-nodes-person`
 - `clickhouse-migration`
 - `deferred-index-build`
 - `migration-run`

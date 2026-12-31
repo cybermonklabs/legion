@@ -308,6 +308,9 @@ outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
 people none issues
 person_answers project content
+person_node_hours project content
+person_node_notes server content
+person_nodes owned content
 podview_metric_cache server content
 podview_metric_refreshes none content
 post_body_history owned content

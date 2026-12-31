@@ -356,6 +356,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_person_words_destinations",
 		"events_person_words_published",
 		"person_answers_page",
+		"person_nodes_page",
+		"person_nodes_uncounted",
 		"events_delivery_receipts",
 		"events_backlog_moves",
 		"doc_room_state_removed_at",

@@ -604,8 +604,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
-  (while this build's receipt is missing),
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass person-answers-fill` and
+  `pass person-nodes-fill` (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass decisions-phase-1` (while this build's receipt is missing),
@@ -1845,8 +1845,8 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
-   the decisions step's first phase, the parent status repair (with a project in
+   the `person_answers` fill, the `person_nodes` fill, the workflow step order fill, the workflow
+   task attempt keys fill, the decisions step's first phase, the parent status repair (with a project in
    `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
    publication and pruning. It logs how many asks are outside the anchor artifact index, zero
    included. After the release passes, it builds the
@@ -2122,6 +2122,13 @@ What most of the release passes leave, and how some of them fail:
   without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
   what is missing. It ends with a vacuum of the table, and records a receipt in
   `release_pass_receipts` for this build.
+- The `person_nodes` fill writes the row of each node that a person wrote or received before the
+  table's triggers, and corrects the counts of the hours of the person's list.
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
+  without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
+  missing. Every run compares each person's rows with the log of ties, so a later
+  release's run repairs a row or a count that differs. It logs how many rows it wrote, ends with a
+  vacuum of the tables, and records a receipt in `release_pass_receipts` for this build.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

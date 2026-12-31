@@ -170,7 +170,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "workflow-step-order-fill",
+	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "person-nodes-fill", "workflow-step-order-fill",
 		"workflow-task-attempt-keys-fill", "decisions-phase-1", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -220,7 +220,7 @@ func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.
 	}
 }
 
-func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.T) {
+func TestAStepOnServerListsWhatTheReleasePassesFilledForAPerson(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -231,24 +231,40 @@ func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		values ('REL-1', 1, 'ask.answered', '{"kind":"user","id":"operator@example.com"}',
 			'{"id":"00000000-0000-4000-8000-000000000001","answer":{"user":"operator@example.com","at":"2026-12-01T00:00:00Z","body":"Yes"}}', false);
+		insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-000000000002', 'REL-1', '{"kind":"user","id":"operator@example.com"}', 'A remark');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('person', 'operator@example.com', 'person', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0),
+			('comment', '00000000-0000-4000-8000-000000000002', 'comment', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0)
+		on conflict (kind, id) do nothing;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('comment', '00000000-0000-4000-8000-000000000002', 'authored_by', 'person', 'operator@example.com', now(), '{"kind":"user","id":"operator@example.com"}', 0, true);
+		set constraints all immediate;
 		delete from person_answers;
-		delete from release_pass_receipts where pass = 'person-answers-fill';`)
+		delete from person_nodes;
+		delete from person_node_hours;
+		delete from release_pass_receipts where pass in ('person-answers-fill', 'person-nodes-fill');`)
 	p := stepProcess(t, db, env)
-	waitReadyz(t, p, "pass person-answers-fill")
+	waitReadyz(t, p, "pass person-answers-fill", "pass person-nodes-fill")
 	releaseResult(t, env, 0, "", "migrate")
 	waitReadyz(t, p)
-	answer := p.send(t, http.MethodGet, "/api/v1/me/answers", "", asUser("operator@example.com"))
-	var listed struct {
-		Total int
-		Rows  []struct {
-			AskID string `json:"ask_id"`
+	for address, want := range map[string]string{
+		"/api/v1/me/answers":                        "00000000-0000-4000-8000-000000000001",
+		"/api/v1/people/operator@example.com/nodes": "00000000-0000-4000-8000-000000000002",
+	} {
+		answer := p.send(t, http.MethodGet, address, "", asUser("operator@example.com"))
+		var listed struct {
+			Total int
+			Rows  []struct {
+				ID    string `json:"id"`
+				AskID string `json:"ask_id"`
+			}
 		}
-	}
-	if err := json.Unmarshal(answer.body, &listed); err != nil {
-		t.Fatalf("decode the person's answers %d %s: %v", answer.status, answer.body, err)
-	}
-	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].AskID != "00000000-0000-4000-8000-000000000001" {
-		t.Fatalf("the person's answers after migrate are %d %s, want the one answer stored before the triggers", answer.status, answer.body)
+		if err := json.Unmarshal(answer.body, &listed); err != nil {
+			t.Fatalf("decode %s %d %s: %v", address, answer.status, answer.body, err)
+		}
+		if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].ID != want && listed.Rows[0].AskID != want {
+			t.Errorf("%s after migrate answers %d %s, want the one item stored before the triggers, %s", address, answer.status, answer.body, want)
+		}
 	}
 }
 

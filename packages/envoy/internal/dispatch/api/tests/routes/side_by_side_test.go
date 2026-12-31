@@ -317,6 +317,11 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 		t.Fatalf("fill the person answers of %s: %v", of.Name, err)
 	}
 	t.Logf("person_answers fill completed: world=%s rows=%d", of.Name, filled)
+	filled, err = store.FillPersonNodes(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("fill the person nodes of %s: %v", of.Name, err)
+	}
+	t.Logf("person_nodes fill completed: world=%s rows=%d", of.Name, filled)
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes of %s: %v", of.Name, err)
 	}

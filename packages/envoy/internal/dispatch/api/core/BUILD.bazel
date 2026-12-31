@@ -222,7 +222,6 @@ go_library(
         "parent_status_reopen_authority.go",
         "parent_status_rule.go",
         "person_mentions.go",
-        "person_nodes.go",
         "plan_document_authority.go",
         "plans.go",
         "policy.go",
