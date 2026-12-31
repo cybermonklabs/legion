@@ -243,7 +243,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AZURE_TENANT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_CLIENT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":        {"unread-on-purpose", nil},
-	"DISPATCH_API_V1_END":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},

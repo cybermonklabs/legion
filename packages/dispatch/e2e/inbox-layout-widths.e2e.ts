@@ -8,15 +8,18 @@
  */
 import { chromium } from "@playwright/test";
 
+import { BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
+import { createIssue, createProject, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions } from "./inbox-layout-widths";
 import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
-import { expect, type Page, test } from "./test";
-import { centerOf, touchDrag } from "./touch";
+import { holdReads } from "./single-reads";
+import { expect, type Locator, type Page, test } from "./test";
+import { centerOf, pressFinger, touchDrag } from "./touch";
 import { asUser, signIn } from "./users";
 
 /** Where the Inbox has `id` open: the reading view's row below the split width, the selected
@@ -40,6 +43,95 @@ async function expectOpen(page: Page, id: string, what: string): Promise<void> {
     .poll(() => new URL(page.url()).searchParams.get("item"), { message: `${what}: the address` })
     .toBe(id);
 }
+
+function answerBox(page: Page): Locator {
+  return inboxPane(page)
+    .locator("[data-held-foot]")
+    .getByRole("textbox", { exact: true, name: "Your answer" });
+}
+
+// SLOW(>=2s): three questions seeded, then three windows, each stepped with Next and Previous.
+test("beside the list Previous item and Next item stand in its bar and step the opened item", async ({
+  browser,
+}) => {
+  await seedQuestions(3);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const width of [SPLIT_WIDTH, 1180, 1279]) {
+      const named = `${width} px`;
+      await openInbox(page, width, 3);
+      const [first, second] = await drawnIds(page);
+      if (first === undefined || second === undefined) {
+        throw new Error(`${named}: the list holds no second row`);
+      }
+      await selectRow(page, first);
+      await expectOpen(page, first, `${named}: the first item`);
+      const previous = page.getByRole("button", { exact: true, name: "Previous item" });
+      const next = page.getByRole("button", { exact: true, name: "Next item" });
+      await expect(previous, `${named}: no item before the first`).toBeDisabled();
+      const bar = await boxOf(page.locator("[data-inbox-head]"), `${named}: the bar`);
+      const pane = await boxOf(inboxPane(page), `${named}: the pane`);
+      const at = await boxOf(next, `${named}: Next item`);
+      expect(at.x + at.width, `${named}: Next item ends left of the item`).toBeLessThanOrEqual(
+        pane.x
+      );
+      expect(at.y, `${named}: Next item starts in the bar`).toBeGreaterThanOrEqual(bar.y);
+      expect(at.y + at.height, `${named}: Next item ends in the bar`).toBeLessThanOrEqual(
+        bar.y + bar.height
+      );
+      await next.click();
+      await expectOpen(page, second, `${named}: after Next item`);
+      await previous.click();
+      await expectOpen(page, first, `${named}: after Previous item`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two questions seeded, then each step pressed by key and by pointer at the list's end.
+test("at 1146 px Next item and Previous item at the list's end are held and keep the focus, and j and k step on from there", async ({
+  browser,
+}) => {
+  await seedQuestions(2);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await openInbox(page, 1146, 2);
+    const [first, second] = await drawnIds(page);
+    if (first === undefined || second === undefined) {
+      throw new Error("the list holds no second row");
+    }
+    await selectRow(page, first);
+    await expectOpen(page, first, "the first item");
+    const ends = async (name: string, id: string) => {
+      const step = page.getByRole("button", { exact: true, name });
+      await step.focus();
+      await page.keyboard.press("Enter");
+      await expectOpen(page, id, `${name} to the list's end`);
+      await expect(step, `${name} at the list's end keeps the focus`).toBeFocused();
+      await expect(step, `${name} at the list's end is held`).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await page.keyboard.press("Enter");
+      await step.click({ force: true });
+      await expectOpen(page, id, `${name} pressed at the list's end`);
+      await expect(step, `${name} pressed at the list's end keeps the focus`).toBeFocused();
+    };
+    await ends("Next item", second);
+    await page.keyboard.press("k");
+    await expectOpen(page, first, "k from the held Next item");
+    await page.keyboard.press("j");
+    await expectOpen(page, second, "j from Next item");
+    await ends("Previous item", first);
+    await page.keyboard.press("j");
+    await expectOpen(page, second, "j from the held Previous item");
+  } finally {
+    await alice.close();
+  }
+});
 
 // Review Focus 3: an item the reader opened stays open when the window crosses the split width
 // either way - in the column beside the list from the split width, and in the phone layout's
@@ -206,7 +298,7 @@ test("resizing across the split preserves the draft, focus and selected answer t
   if (item === undefined) throw new Error("the Inbox needs a seeded question");
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH - 1 });
   await page.goto(`/?item=${item}`);
-  const answer = paneScroller(page).getByRole("textbox", { name: "Your answer", exact: true });
+  const answer = answerBox(page);
   await answer.fill("Keep the ledger open.");
   await answer.press("Home");
   await answer.press("ArrowRight");
@@ -246,7 +338,7 @@ test("a draft started in the automatic first pane stays open when the phone fold
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBeNull();
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH });
   await expectOpen(page, id, "the automatic first item after widening");
-  const answer = paneScroller(page).getByRole("textbox", { name: "Your answer", exact: true });
+  const answer = answerBox(page);
   await answer.click();
   await page.keyboard.type("Keep this");
   await expect(answer).toHaveValue("Keep this");
@@ -335,8 +427,7 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // it - a swipe to the left the next, to the right the previous - as the strip's Previous and
 // Next do; one swipe is one navigation, to that item, and never the browser's own back gesture;
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
-// SLOW(>=2s): five questions and two threads seeded, then three windows, each swiped through four
-// times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
+// SLOW(>=2s): eight items seeded, then three windows, each swiped, stepped, scrolled and panned.
 test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
   test.slow();
   const names = ["eastern", "northern", "western", "southern", "coastal"];
@@ -344,6 +435,29 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     wideQuestion(names[index] ?? "")
   );
   const replyIds: string[] = [];
+  const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
+  for (const ask of asks) {
+    cards.set(ask, {
+      card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
+      kind: "question",
+    });
+  }
+  const moved = await createIssue({
+    project: "CORE",
+    spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
+    title: "Ledger cluster move",
+  });
+  const approval = withOpenedAsk(
+    await requestApproval(
+      moved.primary_artifact_id,
+      { summary: "The mirror-first plan." },
+      asSession()
+    )
+  ).ask.id;
+  cards.set(approval, {
+    card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
+    kind: "approval",
+  });
   for (const [index, root] of [
     "The mirror's window moved an hour later last night, and nobody said why.",
     "The replica waited three hours after the drain, against the two the cap allows.",
@@ -354,6 +468,10 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       "The window moves back tonight."
     );
     replyIds.push(replyRowId(thread));
+    cards.set(replyRowId(thread), {
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      kind: "thread",
+    });
   }
   const wide = asks[2] ?? "";
   for (const size of SWIPE_WINDOWS) {
@@ -370,19 +488,33 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await page.goto("/");
       await expect(
         page.locator("[data-inbox-row]"),
-        `${named}: the seven seeded items`
-      ).toHaveCount(7);
-      // The list has drawn its seven rows, which the line above waited for, so this reads them.
-      const [, , third, fourth, fifth] = await drawnIds(page);
-      if (third === undefined || fourth === undefined || fifth === undefined) {
-        throw new Error(`${named}: the list holds no fifth row`);
+        `${named}: the eight seeded items`
+      ).toHaveCount(8);
+      const drawn = await drawnIds(page);
+      const from = Math.max(0, drawn.indexOf(approval) - 1);
+      const [start, next, after] = drawn.slice(from, from + 3);
+      if (start === undefined || next === undefined || after === undefined) {
+        throw new Error(`${named}: the list holds no three items around the approval`);
       }
       const view = readingView(page);
+      const swiped = new Set<string>();
       const opened = async (what: string, id: string) => {
         await expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
         expect(new URL(page.url()).searchParams.get("item"), `${named}: ${what}: the address`).toBe(
           id
         );
+        const shown = cards.get(id);
+        if (shown === undefined) throw new Error(`${named}: ${id} is no seeded item`);
+        await expect(
+          view.locator(shown.card),
+          `${named}: ${what}: the ${shown.kind} card`
+        ).toBeVisible();
+        if (shown.kind === "approval") {
+          await expect(
+            view.getByRole("region", { name: /^Document version/u }),
+            `${named}: ${what}: the approval's document`
+          ).toBeVisible();
+        }
       };
       const moveTo = async (move: () => Promise<void>, what: string, id: string) => {
         const addresses: string[] = [];
@@ -404,24 +536,26 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
           `${named}: ${what}, in one navigation and no other: ${JSON.stringify(addresses)}`
         ).toEqual([id]);
       };
-      const swipeTo = (way: "left" | "right", what: string, id: string) =>
-        moveTo(() => swipeItem(page, way), what, id);
+      const swipeTo = async (way: "left" | "right", what: string, id: string) => {
+        await moveTo(() => swipeItem(page, way), what, id);
+        swiped.add(cards.get(id)?.kind ?? id);
+      };
 
-      await page.goto(`/?item=${third}`);
-      await opened("the third item is open", third);
-      await swipeTo("left", "a swipe to the left opens the next item", fourth);
-      await swipeTo("left", "a second swipe to the left opens the item after it", fifth);
-      await swipeTo("right", "a swipe to the right opens the previous item", fourth);
-      await swipeTo("right", "a second swipe to the right opens the third item again", third);
+      await page.goto(`/?item=${start}`);
+      await opened("the first item of the walk is open", start);
+      await swipeTo("left", "a swipe to the left opens the next item", next);
+      await swipeTo("left", "a second swipe to the left opens the item after it", after);
+      await swipeTo("right", "a swipe to the right opens the previous item", next);
+      await swipeTo("right", "a second swipe to the right opens the first item again", start);
 
       const strip = view.locator("[data-inbox-reading-bar]");
       await strip.getByRole("button", { exact: true, name: "Next item" }).click();
-      await opened("Next opens the item a swipe to the left opens", fourth);
+      await opened("Next opens the item a swipe to the left opens", next);
       await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
-      await opened("Previous opens the item a swipe to the right opens", third);
+      await opened("Previous opens the item a swipe to the right opens", start);
 
       await page.goto("/");
-      await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(8);
       const order = await drawnIds(page);
       const [firstReply, secondReply] = order.filter((id) => replyIds.includes(id));
       if (firstReply === undefined || secondReply === undefined) {
@@ -462,6 +596,10 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         );
         await expect(page).toHaveURL(firstAddress);
       });
+      expect(
+        [...swiped].sort(),
+        `${named}: the swipes land on an ask card, an approval card and a thread card`
+      ).toEqual(["approval", "question", "thread"]);
 
       // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
       // the item and opens nothing.
@@ -519,6 +657,52 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await context.close();
       await own.close();
     }
+  }
+});
+
+// SLOW(>=2s): two threads seeded, then a browser of its own that opens the Inbox twice.
+test("a swipe that lands on a thread's loading rows opens the item beside it, though the thread's read ends under the finger", async ({
+  baseURL,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger cluster move" });
+  const threads = new Map<string, string>();
+  for (const root of ["Who moved the mirror's window?", "Why did the replica wait?"]) {
+    const thread = await seedCommentThread(issue.key, root, "The window moves back tonight.");
+    threads.set(replyRowId(thread), thread);
+  }
+  const own = await chromium.launch({ channel: "chromium" });
+  const context = await own.newContext({
+    baseURL,
+    hasTouch: true,
+    viewport: { height: 768, width: SPLIT_WIDTH - 1 },
+  });
+  try {
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    const [beside = "", opened = ""] = await drawnIds(page);
+    const read = `/api/v1/comments/${threads.get(opened)}`;
+    const held = await holdReads(page, (asked) => asked.pathname === read);
+    await page.goto(`/?${new URLSearchParams({ item: opened })}`);
+    const view = readingView(page);
+    await expect(view).toHaveAttribute("data-inbox-reading-row", opened);
+    const loading = view.getByRole("status", { exact: true, name: "Opening the thread" });
+    const from = await centerOf(loading);
+    const finger = await pressFinger(page, from);
+    held.release();
+    await expect(loading, "the read ends under the finger").toHaveCount(0);
+    await finger.moveTo({ x: from.x + 300, y: from.y });
+    await finger.lift();
+    await expect(view, "the item the swipe opens").toHaveAttribute(
+      "data-inbox-reading-row",
+      beside
+    );
+    expect(new URL(page.url()).searchParams.get("item"), "the address").toBe(beside);
+  } finally {
+    await context.close();
+    await own.close();
   }
 });
 
@@ -640,9 +824,10 @@ test.describe("the middle-width Inbox", () => {
       const toolbar = size.width < SPLIT_WIDTH ? "[data-inbox-phone-bar]" : "[data-inbox-head]";
       expect(await designFindings(page, toolbar, "presses"), `${size.width}px toolbar`).toEqual([]);
       await first.locator("time").first().tap();
-      const scroller = paneScroller(page);
-      const card = scroller
-        .locator(":is([data-ask-card], [data-ask-record], [data-inbox-approval-question])")
+      const card = inboxPane(page)
+        .locator(
+          ":is(article[data-ask-card], article[data-inbox-thread-card], [data-ask-record], [data-inbox-approval-question])"
+        )
         .filter({ visible: true })
         .first();
       await expect(card).toBeVisible();
@@ -727,6 +912,7 @@ test.describe("the middle-width Inbox", () => {
       const filter = head.getByRole("button", { exact: true, name: "Filter · 9" });
       const compose = head.getByRole("button", { exact: true, name: "New message" });
       const more = head.getByRole("button", { exact: true, name: "More" });
+      const steps = head.getByRole("button", { name: /^(Previous|Next) item$/ });
 
       const taps = await page.evaluateHandle(() => {
         const events: string[] = [];
@@ -747,12 +933,18 @@ test.describe("the middle-width Inbox", () => {
         }
         return events;
       });
-      for (const narrow of [false, true]) {
-        if (narrow) {
+      for (const list of [undefined, BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH]) {
+        const narrow = list === LIST_MIN_WIDTH;
+        const named = list === undefined ? "default" : `${list}px`;
+        if (list !== undefined) {
           const start = await centerOf(divider);
-          await touchDrag(page, start, { x: start.x - 320, y: start.y }, 0);
-          await expect(divider).toHaveAttribute("aria-valuenow", "320");
+          const drawn = Number(await divider.getAttribute("aria-valuenow"));
+          await touchDrag(page, start, { x: start.x - drawn + list, y: start.y }, 0);
+          await expect(divider).toHaveAttribute("aria-valuenow", String(list));
         }
+        await expect(steps, `${named} list: Previous item and Next item`).toHaveCount(
+          narrow ? 0 : 2
+        );
         await expect(search).toBeVisible();
         const placeholderRoom = await search.evaluate((input: HTMLInputElement) => {
           const style = getComputedStyle(input);
@@ -763,10 +955,9 @@ test.describe("the middle-width Inbox", () => {
             Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
           return input.clientWidth - padding - canvas.measureText(input.placeholder).width;
         });
-        expect(
-          placeholderRoom,
-          `${size.width}px viewport, ${narrow ? "320 px list" : "default list"}`
-        ).toBeGreaterThanOrEqual(0);
+        expect(placeholderRoom, `${size.width}px viewport, ${named} list`).toBeGreaterThanOrEqual(
+          0
+        );
         const trailing = await boxOf(compose, "New message");
         const dividing = await boxOf(divider, "list divider");
         expect(dividing.x - trailing.x - trailing.width).toBeGreaterThanOrEqual(12);
@@ -774,12 +965,12 @@ test.describe("the middle-width Inbox", () => {
         await nextFrames(page);
         await page.screenshot({
           animations: "disabled",
-          path: info.outputPath(`${size.width}-${narrow ? "minimum" : "default"}-filters.png`),
+          path: info.outputPath(`${size.width}-${named}-filters.png`),
         });
 
         await filter.tap();
         const events = await taps.evaluate((seen) => seen.splice(0));
-        await info.attach(`${size.width}-${narrow ? "minimum" : "default"}-touch`, {
+        await info.attach(`${size.width}-${named}-touch`, {
           body: JSON.stringify(events),
           contentType: "application/json",
         });
