@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 
@@ -43,10 +44,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		})
 	})
 	runner.startJob(jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
-	maintenanceInterval := api.MaintenanceSweepInterval
-	if boot.MaintenanceSweepInterval > 0 {
-		maintenanceInterval = boot.MaintenanceSweepInterval
-	}
+	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, api.MaintenanceSweepInterval)
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {
 		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])

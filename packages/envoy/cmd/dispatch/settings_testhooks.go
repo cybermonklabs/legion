@@ -46,6 +46,18 @@ type bootTestSettings struct {
 	DeliveryCommit            string
 	GoingFrozenSearch         *core.GoingFrozenSearch
 	RoomFaults                roombus.FaultSettings
+	EmbedderOff               bool
+	PoolBudget                int
+	PoolIdle                  time.Duration
+	MigrateWaitOnce           bool
+	SearchIndexBackground     bool
+	ReconcileAtStart          bool
+	CIReconcileAtStart        bool
+	ArchitectureImportAtStart bool
+	MergeBotFast              bool
+	SearchFillShortHold       bool
+	ListenerRosterUncached    bool
+	IndexBuildJobOff          bool
 }
 
 var testSettingRows = []setting{
