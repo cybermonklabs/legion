@@ -3,13 +3,14 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { digestOfWords } from "@legion/envoy-client/host/identity"
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
+  type ClaudeRecordRuntimeOptions,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
   moveOwedCards,
@@ -46,8 +47,17 @@ afterEach(async () => {
   await Promise.all(Array.from(runtimes, (runtime) => runtime.close()))
   runtimes.clear()
 })
-function runtimeOn(records: ReturnType<typeof createClaudeHostRecords>): ClaudeRecordRuntime {
-  const runtime = createClaudeRecordRuntime({ binding, records, storeRetryMs: 1, rowPollMs: 1 })
+function runtimeOn(
+  records: ReturnType<typeof createClaudeHostRecords>,
+  options: Pick<ClaudeRecordRuntimeOptions, "knowsTakes" | "opened"> = {},
+): ClaudeRecordRuntime {
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    ...options,
+  })
   runtimes.add(runtime)
   return runtime
 }
@@ -94,6 +104,45 @@ async function savedCard(runtime: ClaudeRecordRuntime, mail: ReturnType<typeof f
   await runtime.owe(owed, { kind: "card", subject, raw })
   return { ...mail, owed }
 }
+
+test("a message may be a repeat only where an ended process handed it over and no record shows its end", async () => {
+  const f = await fixture()
+  const card = (eventId: string): HandledIdentity => ({ sessionId, source: "github", eventId })
+  const message = (id: string): HandledIdentity => ({
+    sessionId,
+    source: "dispatch",
+    eventId: `event-${id}`,
+    person: {
+      resource: "message",
+      id,
+      attempt: 1,
+      mode: "steer",
+      target: `session:${sessionId}`,
+    },
+  })
+  await f.runtime.handOver(card("open card"))
+  await f.runtime.handOver(card("shown card"))
+  await f.row("shown", await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"))
+  const effect = await f.runtime.row(card("shown card"), () => undefined)
+  const shown = { kind: "conversation", shown: true, effect } as const
+  await f.runtime.complete(card("shown card"), shown)
+  await f.runtime.attempt(message("written"), "the words")
+  await f.runtime.attempt(message("refused"), "the words")
+  await f.runtime.attemptRefused(message("refused"))
+  const identities = [
+    card("open card"),
+    card("shown card"),
+    card("new card"),
+    message("written"),
+    message("refused"),
+  ]
+  const repeatsIn = (runtime: ClaudeRecordRuntime) =>
+    identities.filter(runtime.mayBeRepeat).map(({ eventId }) => eventId)
+  expect(repeatsIn(f.runtime)).toEqual([])
+  const opened = await f.runtime.read()
+  expect(repeatsIn(runtimeOn(f.records, { opened }))).toEqual(["open card", "event-written"])
+  expect(repeatsIn(runtimeOn(f.records, { opened, knowsTakes: true }))).toEqual(["open card"])
+})
 
 test("record outage before admission makes no harness effect", async () => {
   const f = await fixture()
@@ -670,6 +719,60 @@ test.each([
       end.resolve("taken")
       expect(await pending).toBe(true)
     }
+  },
+)
+
+test.each(["before", "after"] as const)(
+  "a person's card on its way as a Stop begins, which the mod asks to write %s the Stop ends, is not written, and its person is told",
+  async (when) => {
+    const f = await fixture()
+    const asks = Promise.withResolvers<void>()
+    const told: (string | undefined)[] = []
+    const ways: string[] = []
+    const delivery = createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => f.runtime,
+      notifier: {
+        notification: async () => undefined,
+        async card({ mayWrite }) {
+          ways.push("handed over")
+          await asks.promise
+          try {
+            await mayWrite?.()
+          } catch (error) {
+            ways.push("refused")
+            throw error
+          }
+          ways.push("written")
+          return { settlement: new Promise<MessageEnd>(() => undefined) }
+        },
+      },
+      router: () => undefined,
+      reply: async (_, { error }) => {
+        told.push(error)
+      },
+      stderr: () => undefined,
+    })
+    const first = delivery.enqueue(attemptOfPost(1), openDelivery).catch(() => false)
+    await until("the card to be on its way", () => ways.length === 1)
+    const stop = delivery.markWaitingPersonMessages()
+    if (when === "before") asks.resolve()
+    await settled()
+    expect(ways).toEqual(["handed over"])
+    stop.finish([])
+    asks.resolve()
+    await until("Claude Code to have its answer", () => ways.length === 2)
+    expect(ways).toEqual(["handed over", "refused"])
+    expect(await first).toBe(false)
+    await until("the end of the card to be saved", async () => {
+      return (await f.runtime.read()).completions.length > 0
+    })
+
+    expect(await delivery.enqueue(attemptOfPost(1), openDelivery)).toBe(true)
+    expect(ways).toHaveLength(2)
+    expect(told).toEqual([CLAUDE_STOP_NOT_KNOWN])
+    const { completions } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["stop-not-known"])
   },
 )
 

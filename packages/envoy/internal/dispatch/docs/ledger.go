@@ -51,6 +51,7 @@ type Ledger struct {
 	wholeTexts      map[string]wholeText
 	uploads         []uploadOrphans
 	owedSettlements []string
+	committed       []func()
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
 	flushes         []*RoomFlush
@@ -650,6 +651,11 @@ func (l *Ledger) Commit(ctx context.Context) error {
 // CommitReading is Commit with a last read of the written transaction before it commits.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
 	defer store.HoldTurn(l.tx)()
+	if err := CheckTransactionSchema(ctx); err != nil {
+		_ = l.writes.Tx().Rollback(ctx)
+		l.Discard()
+		return err
+	}
 	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}
@@ -659,8 +665,13 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	for _, room := range l.owedSettlements {
 		l.service.scheduleSettle(room)
 	}
+	for _, done := range l.committed {
+		done()
+	}
 	return nil
 }
+
+func (l *Ledger) onceCommitted(done func()) { l.committed = append(l.committed, done) }
 
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
@@ -713,9 +724,13 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.versions = nil
 	if err != nil {
-		if store.CommitStoredNothing(err) {
+		switch {
+		case IsTransactionSchemaChanged(err):
+			_ = l.tx.Rollback(ctx)
 			l.release()
-		} else {
+		case store.CommitStoredNothing(err):
+			l.release()
+		default:
 			l.finishLiveWrites()
 		}
 		l.flushes = nil
@@ -876,6 +891,7 @@ func (l *Ledger) release() {
 	l.owners = nil
 	l.lockedOwners = nil
 	l.events = nil
+	l.committed = nil
 	l.signals = nil
 	l.forgetOwnerTakes()
 	l.endRebuilds()

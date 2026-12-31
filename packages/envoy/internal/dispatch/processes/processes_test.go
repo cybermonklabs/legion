@@ -1755,6 +1755,20 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 	}
 }
 
+func liveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
+	if err := LockRegistry(ctx, tx); err != nil {
+		return 0, fmt.Errorf("lock the live run capability: %w", err)
+	}
+	var shape int
+	if err := tx.QueryRow(ctx, `
+		select coalesce(max(going_run_shape), 0) from server_processes
+		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
+	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
+		return 0, fmt.Errorf("read the live run capability: %w", err)
+	}
+	return shape, nil
+}
+
 func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1766,7 +1780,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		got, err := LiveGoingRunShape(ctx, tx)
+		got, err := liveGoingRunShape(ctx, tx)
 		if err != nil || got != want {
 			t.Fatalf("live run shape = %d, %v, want %d", got, err, want)
 		}
@@ -1827,7 +1841,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	}
 	read := make(chan readResult, 1)
 	go func() {
-		got, err := LiveGoingRunShape(ctx, recovery)
+		got, err := liveGoingRunShape(ctx, recovery)
 		read <- readResult{got, err}
 	}()
 	if result, returned := storetest.WaitForQueuedBehind(t, gate, recovery.Conn().PgConn().PID(), read); returned {
@@ -1874,7 +1888,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = decision.Rollback(context.Background()) })
-	if got, err := LiveGoingRunShape(ctx, decision); err != nil || got != instance.GoingRunShape {
+	if got, err := liveGoingRunShape(ctx, decision); err != nil || got != instance.GoingRunShape {
 		t.Fatalf("shape without the lapsed process = %d, %v", got, err)
 	}
 	held, err := registration.pool.Acquire(ctx)

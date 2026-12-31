@@ -6,6 +6,7 @@ go_library(
     name = "processes",
     srcs = [
         "legion_fence.go",
+        "nohooks.go",
         "operating_limits.go",
         "processes.go",
         "testhooks.go",
