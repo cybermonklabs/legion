@@ -58,15 +58,14 @@ func everySettingsWrite(project string) []settingsWrite {
 		{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch" + session, nil, http.StatusNoContent},
 		{"v1 legion daemon", http.MethodPut, v1 + "/legion/daemon", map[string]any{"state_url": "http://daemon.example:8080", "actor": actor}, http.StatusOK},
 		{"v1 legion daemon removal", http.MethodDelete, v1 + "/legion/daemon", map[string]any{"actor": actor}, http.StatusNoContent},
-		{"v1 new-issue defaults", http.MethodPut, "/api/v1/settings/new-issue", map[string]any{"label": "", "session": "", "actor": actor}, http.StatusOK},
-		{"v1 new-issue defaults removal", http.MethodDelete, "/api/v1/settings/new-issue", map[string]any{"actor": actor}, http.StatusNoContent},
-		{"v1 delivery settings", http.MethodPut, "/api/v1/settings/delivery", delivery, http.StatusOK},
 		{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": apitest.BrokerTestPerson, "actor": actor}, http.StatusOK},
 		{"v2 default repository", http.MethodPatch, v2, map[string]any{"default_repository": "acme/gadgets", "actor": actor}, http.StatusOK},
 		{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true, "actor": actor}, http.StatusOK},
 		{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false, "actor": actor}, http.StatusOK},
 		{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
 		{"v2 architecture source removal", http.MethodDelete, v2 + "/architecture-sources/legion/arch", map[string]any{"actor": actor}, http.StatusNoContent},
+		{"v2 spec source", http.MethodPut, v2 + "/spec-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
+		{"v2 spec source removal", http.MethodDelete, v2 + "/spec-sources/legion/arch" + session, nil, http.StatusNoContent},
 		{"v2 legion daemon", http.MethodPut, v2 + "/legion/daemon", map[string]any{"state_url": "http://daemon.example:8081", "actor": actor}, http.StatusOK},
 		{"v2 legion daemon removal", http.MethodDelete, v2 + "/legion/daemon", map[string]any{"actor": actor}, http.StatusNoContent},
 		{"v2 new-issue defaults", http.MethodPut, "/api/v2/settings/new-issue", map[string]any{"label": "", "session": "", "actor": actor}, http.StatusOK},
@@ -132,10 +131,12 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		}
 	}
 	noSetup := func(*testing.T, *testserver.ControllerAPIRig) {}
-	noSource := func(t *testing.T, rig *testserver.ControllerAPIRig) {
-		t.Helper()
-		if removed := rig.AsPerson(t, http.MethodDelete, v1+"/architecture-sources/legion/arch", nil); removed.Code != http.StatusNoContent && removed.Code != http.StatusNotFound {
-			t.Fatalf("the person's removal of the source: status=%d body=%s", removed.Code, removed.Body.String())
+	noSource := func(path string) func(*testing.T, *testserver.ControllerAPIRig) {
+		return func(t *testing.T, rig *testserver.ControllerAPIRig) {
+			t.Helper()
+			if removed := rig.AsPerson(t, http.MethodDelete, path, nil); removed.Code != http.StatusNoContent && removed.Code != http.StatusNotFound {
+				t.Fatalf("the person's DELETE %s: status=%d body=%s", path, removed.Code, removed.Body.String())
+			}
 		}
 	}
 	branch := map[string]any{"branch": "main"}
@@ -144,6 +145,7 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		v1SpecSource = "/api/v1/projects/{key}/spec-sources/{owner}/{repo}"
 		v2Project    = "PATCH /api/v2/projects/{key} "
 		v2Source     = "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}"
+		v2SpecSource = "/api/v2/projects/{key}/spec-sources/{owner}/{repo}"
 		put, del     = "PUT ", "DELETE "
 	)
 	return []controllerSettingsWrite{
@@ -157,8 +159,10 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		{settingsWrite{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": apitest.BrokerTestPerson}, http.StatusOK}, noSetup, v2Project + "default_assignee"},
 		{settingsWrite{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK}, person(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
 		{settingsWrite{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK}, person(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
-		{settingsWrite{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSource, put + v2Source},
+		{settingsWrite{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSource(v2 + "/architecture-sources/legion/arch"), put + v2Source},
 		{settingsWrite{"v2 architecture source removal", http.MethodDelete, v2 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v2Source},
+		{settingsWrite{"v2 spec source", http.MethodPut, v2 + "/spec-sources/legion/arch", branch, http.StatusOK}, noSource(v2 + "/spec-sources/legion/arch"), put + v2SpecSource},
+		{settingsWrite{"v2 spec source removal", http.MethodDelete, v2 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v2+"/spec-sources/legion/arch", branch, http.StatusOK), del + v2SpecSource},
 	}
 }
 

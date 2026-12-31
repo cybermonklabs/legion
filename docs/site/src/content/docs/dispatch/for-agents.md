@@ -141,8 +141,9 @@ chose, and `dispatch whoami` names the person the token acts for.
 
 To select an ask's recipient at creation, send `asked_of` with the person's email to
 `POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks`. To find email addresses,
-use `GET /api/v1/people`. The directory returns names and emails; a name is null until a sign-in
-supplies it. A time-cut token cannot read the present-only directory.
+use `GET /api/v2/users`. Each item holds `login`, the person's email, and `name`, which is null until
+a sign-in supplies it. A page holds 50 items by default and 200 at most (`limit`), and `offset` reads
+the next one. A time-cut token cannot read the present-only directory.
 
 ## The commands
 
@@ -644,7 +645,7 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
 `DELETE` take no `Idempotency-Key`.
-The observation-history route validates its own windows and paging at both versions.
+The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
 tag `testhooks`, serves, keep their `/api/v1` rules the same way.

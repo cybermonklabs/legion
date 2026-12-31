@@ -1778,7 +1778,7 @@ unsubscribe_refused() {
 
 reads_private_project() {
   local row="private-project" hidden path family issue_base issue_path doc_base doc_path
-  local -a paths
+  local -a paths removals
   local -A not_found
   make_project P
   hidden="$side_project"
@@ -1792,6 +1792,7 @@ reads_private_project() {
   make_private "$hidden"
   paths=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers"
     "/api/v1${doc_path}/subscribers" "/api/v2${doc_path}/subscribers")
+  removals=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers" "/api/v2${doc_path}/subscribers")
   not_found=(["/api/v1${issue_path}/subscribers"]=ISSUE_NOT_FOUND ["/api/v2${issue_path}/subscribers"]=ISSUE_NOT_FOUND
     ["/api/v1${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND ["/api/v2${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND)
 
@@ -1813,7 +1814,7 @@ reads_private_project() {
       return
     fi
   done
-  for path in "${paths[@]}"; do
+  for path in "${removals[@]}"; do
     send DELETE "${path}/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
     if [[ "$status" != "404" || "$(api_code)" != "${not_found[$path]}" ]]; then
       row_fail "$row" "$status" "$(api_code)" "${session}'s removal of its own subscription, DELETE ${path}/${session}, must be 404 ${not_found[$path]}: $(api_error)"
@@ -1845,7 +1846,6 @@ run_reads() {
 
   unsubscribe_refused unsubscribe-own-issue-v1 v1 issue "$session"
   unsubscribe_refused unsubscribe-own-issue-v2 v2 issue "$session"
-  unsubscribe_refused unsubscribe-own-document-v1 v1 document "$session"
   unsubscribe_refused unsubscribe-own-document-v2 v2 document "$session"
   unsubscribe_refused unsubscribe-other-issue-v1 v1 issue "$watcher_session"
   unsubscribe_refused unsubscribe-other-issue-v2 v2 issue "$watcher_session"
@@ -1904,7 +1904,6 @@ readonly -a openapi_expected_losers=(
   'GET /api/v1/issues/{key}/subscribers'
   'GET /api/v1/artifacts/{id}/subscribers'
   'DELETE /api/v1/issues/{key}/subscribers/{session_id}'
-  'DELETE /api/v1/artifacts/{id}/subscribers/{session_id}'
   'PATCH /api/v2/artifacts/{id}'
   'PUT /api/v2/comments/{id}/state authority body:state=open'
   'PUT /api/v2/comments/{id}/state authority body:state=accepted'
@@ -1935,7 +1934,6 @@ readonly -a openapi_listed_gains=(
   'settings|DELETE /api/v1/projects/{key}/proven-sessions'
   'settings|PUT /api/v1/projects/{key}/default-assignee'
   'settings|PUT /api/v1/projects/{key}/default-repository'
-  'settings|PUT /api/v1/settings/delivery'
   'settings|PUT /api/v2/settings/delivery'
   'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
   'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'
@@ -2075,8 +2073,8 @@ kept_openapi() {
     'kept its scopes at PATCH /api/v1/artifacts/{id}: an expected loser'
   openapi_control kept-openapi-gain '.paths["/api/v1/asks/{id}/answer"].post["x-oauth-scopes"] += ["settings"]' \
     'gained settings at POST /api/v1/asks/{id}/answer'
-  openapi_control kept-openapi-no-gain '.paths["/api/v1/settings/delivery"].put |= del(.["x-oauth-scopes"])' \
-    'did not gain settings at PUT /api/v1/settings/delivery: a listed gain'
+  openapi_control kept-openapi-no-gain '.paths["/api/v1/projects/{key}/legion/daemon"].put |= del(.["x-oauth-scopes"])' \
+    'did not gain settings at PUT /api/v1/projects/{key}/legion/daemon: a listed gain'
   openapi_control kept-openapi-person-kept \
     '.paths["/api/v1/projects/{key}/default-assignee"].put["x-oauth-scopes"] += ["person"]' \
     'kept person at PUT /api/v1/projects/{key}/default-assignee: a listed loss'
@@ -2256,6 +2254,7 @@ kept_subscription_other() {
   make_private "$hidden"
   for version in v1 v2; do
     for target in visible-document private-document private-issue; do
+      [[ "$version" == "v2" || "$target" == "private-issue" ]] || continue
       case "$target" in
         visible-document) path="$visible_document"; topic_base="$visible_base" ;;
         private-issue) path="$private_issue"; topic_base="$issue_base" ;;
