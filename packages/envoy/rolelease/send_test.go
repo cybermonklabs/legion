@@ -35,19 +35,24 @@ func TestSendDecisions(t *testing.T) {
 	lapsed := []string{"stored", "session_stopped", "holder_lapsed", "no_source_session"}
 	unseen := []string{"stored", "wait", "wait", "wait"}
 	lines := map[string][]string{
-		"no lease":                      nobody,
-		"a lease that only notes a gap": nobody,
-		"released":                      nobody,
-		"live":                          delivered,
-		"seen 300 s ago":                delivered,
-		"seen 301 s ago":                lapsed,
-		"seen 2 h ago":                  lapsed,
-		"no presence":                   lapsed,
-		"no presence, store 300 s old":  unseen,
-		"no presence, store 301 s old":  lapsed,
-		"presence unread":               unseen,
-		"handed back 299 s ago, live":   delivered,
-		"handed back 300 s ago, live":   nobody,
+		"no lease":                           nobody,
+		"a lease that only notes a gap":      nobody,
+		"released":                           nobody,
+		"live":                               delivered,
+		"seen 300 s ago":                     delivered,
+		"seen 301 s ago":                     lapsed,
+		"seen 2 h ago":                       lapsed,
+		"no presence":                        lapsed,
+		"no presence, store 300 s old":       unseen,
+		"no presence, store 301 s old":       lapsed,
+		"presence unread":                    unseen,
+		"handed back 299 s ago, live":        delivered,
+		"handed back 300 s ago, live":        nobody,
+		"claimed 119 s ago, no presence":     unseen,
+		"claimed 120 s ago, no presence":     lapsed,
+		"claimed 119 s ago, seen 10 min ago": unseen,
+		"claimed 120 s ago, seen 10 min ago": lapsed,
+		"claimed 119 s ago, seen 300 s ago":  delivered,
 	}
 	table(t, columns, lines, func(t *testing.T, f rolelease.Facts, column, want string) {
 		in := map[string]rolelease.SendInput{

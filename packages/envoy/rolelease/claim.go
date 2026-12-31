@@ -29,7 +29,8 @@ const lossWait = 30 * time.Second
 // clock may still be behind that of an epoch from before. A hard claim rests on no presence. A soft one that
 // rests on something unknown is unavailable. It wins against a live holder in one case: a process began a new
 // session, and names its last one, of the same principal, as the one that it replaces. A process without an id
-// counts as the same one there, as the listener counts it.
+// counts as the same one there, as the listener counts it. The next process of the holder's own session goes by
+// the last one's presence alone, and does not wait for the first heartbeat of a claim.
 func Claim(in ClaimInput) ClaimDecision {
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case No:
@@ -42,6 +43,9 @@ func Claim(in ClaimInput) ClaimDecision {
 	}
 	held := in.Held()
 	own := held.Holds && held.Holder.Session == in.By.Session
+	if own {
+		held.State = in.Presence.State(in.Now)
+	}
 	itself := own && held.Holder.Process == in.Ask.ClientInstanceID
 	switch {
 	case !held.Holds, itself && !held.Holder.HandedBackAt.IsZero():
