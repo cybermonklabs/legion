@@ -615,6 +615,36 @@ const LIST_PAGE = 200;
 
 const LIST_READINGS = 3;
 
+type SessionAnswersPage = Pick<SessionAnswersV2, "session_id" | "from"> &
+  Partial<ListPage<SessionAnswer>>;
+
+export type SessionAnswersList = Pick<SessionAnswersResponse, "session_id" | "since"> &
+  Partial<Pick<SessionAnswersResponse, "items" | "total">>;
+
+function sessionAnswersOf(
+  { session_id, from: since, total }: SessionAnswersPage,
+  items: readonly SessionAnswer[] | null | undefined
+): SessionAnswersList {
+  return {
+    session_id,
+    since,
+    ...(total === undefined ? {} : { total }),
+    ...(items ? { items: [...items] } : {}),
+  };
+}
+
+function answersPastCap(
+  items: readonly SessionAnswer[],
+  maxChars: number
+): readonly SessionAnswer[] | undefined {
+  let chars = 0;
+  const last = items.findIndex(({ text, dispatch_words }) => {
+    chars += text.length + (dispatch_words?.length ?? 0);
+    return chars > maxChars;
+  });
+  return last < 0 ? undefined : items.slice(0, last + 1);
+}
+
 function listMoved(path: readonly string[]): Error {
   return new Error(
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
@@ -2103,45 +2133,44 @@ export class DispatchClient {
 
   async sessionAnswers(
     sessionID: string,
-    options: {
-      readonly since?: string;
-      readonly maxChars?: number;
-      readonly commandOutcomes?: boolean;
-      readonly targetedComments?: boolean;
-      readonly signal?: AbortSignal;
-    } = {},
+    options: { readonly since?: string; readonly maxChars?: number } = {},
     read: AsOfRead = {}
-  ): Promise<
-    Omit<SessionAnswersResponse, "items" | "total"> &
-      Partial<Pick<SessionAnswersResponse, "items" | "total">>
-  > {
-    return this.#read(
-      ["api", "v1", "agents", sessionID, "answers"],
-      {
-        ...(options.since === undefined ? {} : { since: options.since }),
-        ...(options.maxChars === undefined ? {} : { max_chars: options.maxChars }),
-        ...(options.commandOutcomes === undefined
-          ? {}
-          : { command_outcomes: options.commandOutcomes }),
-        ...(options.targetedComments === undefined
-          ? {}
-          : { targeted_comments: options.targetedComments }),
-      },
-      read,
-      options.signal
+  ): Promise<SessionAnswersList> {
+    const { since, maxChars } = options;
+    const path = ["api", "v2", "agents", sessionID, "answers"];
+    const query = { command_outcomes: "true", ...(since === undefined ? {} : { from: since }) };
+    if (maxChars !== undefined) {
+      const page = await this.#read<SessionAnswersPage>(
+        path,
+        { ...query, max_chars: maxChars, limit: LIST_PAGE, offset: 0 },
+        read
+      );
+      const items = page.items ?? [];
+      if (items.length < LIST_PAGE || answersPastCap(items, maxChars) !== undefined) {
+        return sessionAnswersOf(page, page.items);
+      }
+    }
+    const { first, rows } = await this.#wholeDocument<
+      SessionAnswer,
+      SessionAnswersPage & ListPage<SessionAnswer>
+    >(path, ({ kind, id }) => `${kind}/${id}`, query, read);
+    return sessionAnswersOf(
+      first,
+      maxChars === undefined ? rows : (answersPastCap(rows, maxChars) ?? rows)
     );
   }
 
-  async allSessionAnswers(
-    sessionID: string
-  ): Promise<Pick<SessionAnswersResponse, "since" | "total" | "items">> {
-    const { first, rows } = await this.#wholeDocument<
-      SessionAnswer,
-      Pick<SessionAnswersV2, "from"> & ListPage<SessionAnswer>
-    >(["api", "v2", "agents", sessionID, "answers"], ({ kind, id }) => `${kind}/${id}`, {
-      command_outcomes: "true",
-    });
-    return { since: first.from, total: first.total, items: rows };
+  async sessionAnswersAtCut(
+    sessionID: string,
+    options: { readonly maxChars?: number },
+    read: AsOfRead
+  ): Promise<SessionAnswersList> {
+    const { maxChars } = options;
+    return this.#read(
+      ["api", "v1", "agents", sessionID, "answers"],
+      { command_outcomes: "true", ...(maxChars === undefined ? {} : { max_chars: maxChars }) },
+      read
+    );
   }
 
   async agentStates(sessions: readonly string[]): Promise<AgentStateRow[]> {
@@ -3649,12 +3678,13 @@ export class DispatchClient {
   async #wholeDocument<Row, Page extends ListPage<Row>>(
     path: readonly string[],
     keyOf: (row: Row) => string,
-    query: object = {}
+    query: object = {},
+    read: AsOfRead = {}
   ): Promise<{ readonly first: Page; readonly rows: Row[] }> {
     let first!: Page;
     const rows = await everyRow<Row>(
       async (page) => {
-        const answer = await this.#json<Page>("GET", path, undefined, { ...query, ...page });
+        const answer = await this.#read<Page>(path, { ...query, ...page }, read);
         if (page.offset === 0) first = answer;
         return answer;
       },

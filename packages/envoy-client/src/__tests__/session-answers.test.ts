@@ -634,7 +634,7 @@ function dispatchAt(): ActiveDispatchConfig {
 const newSession = () => `ses-answers-${randomUUID()}`;
 
 const listed = (items: readonly SessionAnswer[], total = items.length) =>
-  json({ session_id: "ses", since: hoursAgo(72), total, items });
+  json({ session_id: "ses", from: hoursAgo(72), to: null, total, items, limit: 200, offset: 0 });
 const recent = [
   message("m-new", hoursAgo(1), "newest words"),
   message("m-old", hoursAgo(2), "older words"),
@@ -691,7 +691,7 @@ const failedReads: readonly {
   {
     kind: "a proxy's 404 page",
     reason:
-      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 404 Not Found with a body that is not Dispatch's error JSON \(.*\), which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
+      /^HTTP_404: GET \S+\/api\/v2\/agents\/[^/\s]+\/answers\?command_outcomes=true&from=[^&\s]+&max_chars=8000&limit=200&offset=0 answered 404 Not Found with a body that is not Dispatch's error JSON \(.*\), which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
     deadlineMs: 2_000,
     respond: () =>
       page(404, "<html><body><h1>404 Not Found</h1><hr>nginx</body></html>", "Not Found"),
@@ -699,7 +699,7 @@ const failedReads: readonly {
   {
     kind: "a 404 with an empty body",
     reason:
-      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 404 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
+      /^HTTP_404: GET \S+\/api\/v2\/agents\/[^/\s]+\/answers\?command_outcomes=true&from=[^&\s]+&max_chars=8000&limit=200&offset=0 answered 404 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
     deadlineMs: 2_000,
     respond: () => new Response("", { status: 404 }),
   },
@@ -712,7 +712,7 @@ const failedReads: readonly {
   {
     kind: "a 200 HTML sign-in page",
     reason:
-      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 200 with a body that is not JSON \("Sign in"\), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
+      /^HTTP_200: GET \S+\/api\/v2\/agents\/[^/\s]+\/answers\?command_outcomes=true&from=[^&\s]+&max_chars=8000&limit=200&offset=0 answered 200 with a body that is not JSON \("Sign in"\), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
     deadlineMs: 2_000,
     respond: () => page(200, "<!doctype html><html><title>Sign in</title><form></form></html>"),
   },
@@ -726,12 +726,12 @@ const failedReads: readonly {
     kind: "a 200 with null items",
     reason: "Dispatch answered with something that is not an answers list",
     deadlineMs: 2_000,
-    respond: () => json({ session_id: "s", since: hoursAgo(72), total: 0, items: null }),
+    respond: () => json({ session_id: "s", from: hoursAgo(72), total: 0, items: null }),
   },
   {
     kind: "a 200 with an empty body",
     reason:
-      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 200 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
+      /^HTTP_200: GET \S+\/api\/v2\/agents\/[^/\s]+\/answers\?command_outcomes=true&from=[^&\s]+&max_chars=8000&limit=200&offset=0 answered 200 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
     deadlineMs: 2_000,
     respond: () => new Response("", { status: 200 }),
   },
@@ -809,7 +809,7 @@ describe("readSessionAnswers", () => {
       since: SINCE,
     });
     expect(paths).toEqual([
-      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
+      `/api/v2/agents/${session}/answers?command_outcomes=true&from=${encodeURIComponent(SINCE)}&max_chars=8000&limit=200&offset=0`,
     ]);
     expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8"))).toEqual({
       dispatch_url: dispatch.url,
@@ -1553,6 +1553,107 @@ describe("readSessionAnswers", () => {
   });
 });
 
+const withinCap = (rows: readonly SessionAnswer[], maxChars: number) => {
+  let chars = 0;
+  const last = rows.findIndex(({ text, dispatch_words = "" }) => {
+    chars += text.length + dispatch_words.length;
+    return chars > maxChars;
+  });
+  return last < 0 ? rows : rows.slice(0, last + 1);
+};
+
+const oldRoute = (rows: readonly SessionAnswer[]) => ({
+  total: rows.length,
+  items: withinCap(rows, 8_000),
+});
+
+function newRoute(rows: readonly SessionAnswer[], query: URLSearchParams): Response {
+  const limit = Number(query.get("limit") ?? 50);
+  const offset = Number(query.get("offset") ?? 0);
+  const page = rows.slice(offset, offset + limit);
+  const maxChars = query.get("max_chars");
+  return json({
+    session_id: "ses",
+    from: query.get("from"),
+    to: null,
+    items: maxChars === null ? page : withinCap(page, Number(maxChars)),
+    total: rows.length,
+    limit,
+    offset,
+  });
+}
+
+const rowsOf = (count: number, chars: (index: number) => number): SessionAnswer[] =>
+  Array.from({ length: count }, (_, index) =>
+    message(
+      `m-${index}`,
+      new Date(NOW - (index + 1) * 60_000).toISOString(),
+      "x".repeat(chars(index))
+    )
+  );
+
+describe("readSessionAnswers keeps and prints the list that the old route gave", () => {
+  const read = async (serve: (query: URLSearchParams) => Response) => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    const { calls, fetchImpl } = fakeDispatchFetch({
+      handler: (call) => serve(call.url.searchParams),
+    });
+    const { text } = await readSessionAnswers({
+      session,
+      dispatch,
+      env: envAt(root),
+      fetchImpl,
+      now: () => NOW,
+      deadlineMs: 5_000,
+    });
+    const { total, items } = JSON.parse(readFileSync(cacheFile(root, session), "utf-8"));
+    return {
+      kept: { total, items },
+      text,
+      froms: calls.map(({ url }) => url.searchParams.get("from")),
+    };
+  };
+
+  test.each([
+    ["no row", [], 1],
+    ["fewer rows than the default page", rowsOf(3, () => 20), 1],
+    ["more rows than the default page", rowsOf(120, () => 20), 1],
+    ["the cap inside the first page", rowsOf(60, () => 500), 1],
+    [
+      "the cap at the last row of a full page",
+      rowsOf(250, (index) => (index === 199 ? 41 : 40)),
+      1,
+    ],
+    ["rows past the first page and under the cap", rowsOf(450, () => 10), 4],
+    ["the cap inside the second page", rowsOf(300, () => 35), 3],
+    [
+      "Dispatch's own words in the count",
+      rowsOf(300, () => 20).map((row) => ({ ...row, dispatch_words: "y".repeat(15) })),
+      3,
+    ],
+  ] as [string, SessionAnswer[], number][])("%s", async (_, rows, requests) => {
+    const was = oldRoute(rows);
+    const { kept, text, froms } = await read((query) => newRoute(rows, query));
+    expect(kept).toEqual(JSON.parse(JSON.stringify(was)));
+    expect(text).toBe(renderSessionAnswers(was.items, { now: NOW, total: was.total }).text);
+    expect(froms).toEqual(Array(requests).fill(SINCE));
+  });
+
+  test("a row that arrives between two pages", async () => {
+    const rows = rowsOf(300, () => 10);
+    const arrived = [message("m-new", hoursAgo(0), "newest words"), ...rows];
+    let reads = 0;
+    const { kept } = await read((query) => {
+      reads += 1;
+      return newRoute(reads < 3 ? rows : arrived, query);
+    });
+    expect(kept).toEqual(oldRoute(arrived));
+    expect(reads).toBe(5);
+  });
+});
+
 describe("readSessionAnswers under a token that carries a cut", () => {
   const CUT = "2026-10-27T09:00:00.000000Z";
   const unworded = { ...answer, ask: { id: "ask-1" } } as unknown as SessionAnswer;
@@ -1581,8 +1682,8 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(fresh.text).toContain(`Question: left out at ${CUT}`);
     expect(fresh.text).not.toContain("undefined");
     expect(paths).toEqual([
-      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
-      `/api/v1/agents/${session}/answers?max_chars=8000&command_outcomes=true&targeted_comments=true`,
+      `/api/v2/agents/${session}/answers?command_outcomes=true&from=${encodeURIComponent(SINCE)}&max_chars=8000&limit=200&offset=0`,
+      `/api/v1/agents/${session}/answers?command_outcomes=true&max_chars=8000`,
     ]);
     expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8")).as_of).toBe(CUT);
 
@@ -1598,6 +1699,63 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(reloaded.source).toBe("cache");
     expect(reloaded.text).toContain(`Question: left out at ${CUT}`);
   });
+
+  const refused = (status: number, code: string) => json({ code, error: "refused" }, status);
+
+  test("a token with a cut that the new route refuses is read on the old route, and the next read asks it at once", async () => {
+    const session = newSession();
+    const { paths, fetchImpl } = fakeDispatchFetch({
+      handler: ({ url }) =>
+        url.pathname.startsWith("/api/v2/") ? refused(403, "AS_OF_TOKEN_NOT_SERVED") : atCut(),
+    });
+    const options = {
+      session,
+      dispatch: dispatchAt(),
+      env: envAt(stateDir()),
+      fetchImpl,
+      now: () => NOW,
+    };
+    const atTheCut = `/api/v1/agents/${session}/answers?command_outcomes=true&max_chars=8000`;
+
+    const first = await readSessionAnswers(options);
+    expect(first.source).toBe("fresh");
+    expect(first.text).toContain(`Question: left out at ${CUT}`);
+    expect(paths).toEqual([
+      `/api/v2/agents/${session}/answers?command_outcomes=true&from=${encodeURIComponent(SINCE)}&max_chars=8000&limit=200&offset=0`,
+      atTheCut,
+    ]);
+
+    expect((await readSessionAnswers(options)).text).toBe(first.text);
+    expect(paths.slice(2)).toEqual([atTheCut]);
+  });
+
+  test.each([
+    [400, "AS_OF_NOT_SERVED"],
+    [400, "QUERY_KEY_UNKNOWN"],
+    [401, "UNAUTHORIZED"],
+    [403, "ACTOR_SESSION_MISMATCH"],
+    [403, "READ_ONLY_TOKEN"],
+    [404, "SESSION_NOT_FOUND"],
+    [500, "INTERNAL"],
+  ])(
+    "a %d %s of the new route is a failed read, and the old route is not asked",
+    async (status, code) => {
+      const { paths, fetchImpl } = fakeDispatchFetch({
+        handler: ({ url }) =>
+          url.pathname.startsWith("/api/v2/") ? refused(status, code) : listed(recent),
+      });
+      const read = await readSessionAnswers({
+        session: newSession(),
+        dispatch: dispatchAt(),
+        env: envAt(stateDir()),
+        fetchImpl,
+        now: () => NOW,
+      });
+      expect(read).toMatchObject({ source: "failure", reason: `${code}: refused` });
+      expect(paths.length).toBeGreaterThan(0);
+      expect(paths.filter((path) => !path.startsWith("/api/v2/"))).toEqual([]);
+    }
+  );
 
   test("a named omission clears the previous list; a malformed absent header preserves it", async () => {
     const root = stateDir();
@@ -1748,7 +1906,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
       });
     const { calls, fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
     const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
-    const sinces = () => calls.map((call) => call.url.searchParams.get("since"));
+    const sinces = () => calls.map((call) => call.url.searchParams.get("from"));
     const omitted: SessionAnswersRead = {
       text: `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${later}. Do not use an earlier list as the answer at this cut.`,
       source: "omitted",
@@ -1815,7 +1973,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const sinces: (string | null)[] = [];
     const { fetchImpl } = fakeDispatchFetch({
       handler: (call) => {
-        const asked = call.url.searchParams.get("since");
+        const asked = call.url.searchParams.get("from");
         sinces.push(asked);
         const since = asked === null ? cutAt - 72 * hour : Date.parse(asked);
         if (since < cutAt - 7 * 24 * hour) {
@@ -1827,7 +1985,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
         const items = [written, older].filter(
           (item) => Date.parse(item.at) >= since && Date.parse(item.at) <= cutAt
         );
-        const body = { session_id: session, since: asked, total: items.length, items };
+        const body = { session_id: session, since: asked, from: asked, total: items.length, items };
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: { "Content-Type": "application/json", [DISPATCH_AS_OF_HEADER]: cut },
@@ -1877,7 +2035,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     let tokenCut: number | undefined = firstCutAt;
     const { fetchImpl } = fakeDispatchFetch({
       handler: (call) => {
-        const asked = call.url.searchParams.get("since");
+        const asked = call.url.searchParams.get("from");
         sinces.push(asked);
         const end = tokenCut ?? Date.now();
         const since = asked === null ? end - 72 * hour : Date.parse(asked);
@@ -1887,7 +2045,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
         const items = [atFirst, atLater, recent].filter(
           (item) => Date.parse(item.at) >= since && Date.parse(item.at) <= end
         );
-        const body = { session_id: session, since: asked, total: items.length, items };
+        const body = { session_id: session, since: asked, from: asked, total: items.length, items };
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: {

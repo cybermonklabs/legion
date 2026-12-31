@@ -168,7 +168,10 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
         if (url.pathname.endsWith("/answers")) {
           return Response.json({
             session_id: session,
-            since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+            from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+            to: null,
+            limit: 200,
+            offset: 0,
             total: 0,
             items: [],
           })

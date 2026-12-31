@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The plugin reads what people wrote to a session (`answers.json` and the list in the session's
+  context) from `GET /api/v2/agents/{session_id}/answers`. The list and the file are the same as
+  before. For a read-only token that carries a past time, the plugin still reads
+  `GET /api/v1/agents/{session_id}/answers`, because the new route does not answer a past time.
+time: 2026-12-31T19:40:00Z
+custom:
+  Issue: INFRA-10471
