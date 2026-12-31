@@ -345,6 +345,33 @@ user (event compaction)
   text: The earlier conversation was shortened.`)
 }
 
+func TestACompactionThatIsStoppedOrWritesItsSummaryInPieces(t *testing.T) {
+	t.Parallel()
+	update := func(id, status string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"compaction_update","compactionId":%q,"status":%q}`, id, status)
+	}
+	piece := func(id, words string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"compaction_summary_chunk","compactionId":%q,"content":{"type":"text","text":%q}}`, id, words)
+	}
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), update("k1", "in_progress"), piece("k1", "We fixed "), piece("k1", "the test."), update("k1", "completed"),
+		update("k2", "in_progress"), update("k2", "cancelled"), update("k3", "in_progress"), piece("k3", "We "), update("k3", "cancelled"),
+		piece("k4", "They "), piece("k4", "spoke."), turnEnded("t1", "cancelled"))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (event compaction)
+  text: Compaction:
+  text: We fixed the test.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation was not shortened.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation was not shortened.
+user (event compaction)
+  text: Compaction:
+  text: They spoke.`)
+}
+
 func TestTheStateBesideTheConversation(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -667,10 +694,11 @@ func partsOfSizesGiveTheWhole(t *testing.T, l *launcher, sizes ...partSize) {
 func TestACommandThatNeverStopsPrinting(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
+	l.partBytes = 100_000
 	l.say(programSession, turnStarted("t1"), person("d1", "Start the server."),
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Bash","rawInput":{},"status":"pending","title":"Terminal"}`)
 	for range 100 {
-		l.say(programSession, printed("c1", strings.Repeat("x", 64<<10)))
+		l.say(programSession, printed("c1", strings.Repeat("x", 6_500)))
 	}
 	l.say(programSession, turnEnded("t1", "end_turn"), turnStarted("t2"), person("d2", "Next"), said("m2", "Answer"), turnEnded("t2", "end_turn"),
 		printed("c1", "still here"))
@@ -821,12 +849,7 @@ func TestANewStartOfTheProgramIsANewConversation(t *testing.T) {
 	}
 	oldCursor := place{log: "log-1", line: 5, picture: noPicture}.cursor()
 
-	l.dropClients()
-	testwait.Eventually(t, "the view ends when the connection does", func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.ended == 1
-	})
+	v.losesItsAgent(l)
 	l.mu.Lock()
 	l.log, l.start, l.lines = "log-2", logStart+60_000, nil
 	l.mu.Unlock()
@@ -864,12 +887,7 @@ func TestANewStartLeavesNothingOfTheOldOneBesideTheConversation(t *testing.T) {
 			t.Fatalf("%s = %s before the new start, want %s in it", kind, got, want)
 		}
 	}
-	l.dropClients()
-	testwait.Eventually(t, "the view ends when the connection does", func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.ended == 1
-	})
+	v.losesItsAgent(l)
 	v.stop()
 	l.mu.Lock()
 	l.log, l.start, l.lines = "log-2", logStart+60_000, nil
@@ -919,12 +937,7 @@ func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 	source := newSource(t, l, agentstream.NewMemory())
 	v := watch(t, source)
 	page := newScreen(t).apply(v.replay().Frames)
-	l.dropClients()
-	testwait.Eventually(t, "the view ends when the connection does", func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.ended == 1
-	})
+	v.losesItsAgent(l)
 	v.stop()
 	l.say(programSession, claudeTurn[6:]...)
 	page.apply(watch(t, source).replay().Frames).want(claudeShown)
@@ -940,7 +953,7 @@ func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
 	}{
 		"lines came meanwhile":      {joinTimeout, func(l *launcher) { l.say(programSession, missing...) }, true},
 		"no line came":              {joinTimeout, func(*launcher) {}, true},
-		"it was lost at once":       {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, false},
+		"it was lost at once":       {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, true},
 		"the program started again": {joinTimeout, func(l *launcher) { l.mu.Lock(); l.log = "log-2"; l.mu.Unlock() }, false},
 		"lines are gone":            {joinTimeout, func(l *launcher) { l.say(programSession, missing...); l.drop(int64(len(l.lines) - 2)) }, false},
 		"lines go while they are read": {joinTimeout, func(l *launcher) {
@@ -961,8 +974,17 @@ func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
 			page := newScreen(t).apply(v.replay().Frames)
 			source.longRead, source.rows = 3000, 1
 			reads, _ := l.counted()
-			source.clock.(*clocktest.Fake).Advance(lost.lived)
+			fake := source.clock.(*clocktest.Fake)
+			next := fake.Now().Add(joinTimeout)
+			fake.Advance(lost.lived)
 			l.away(func() { lost.meanwhile(l) })
+			if lost.lived < joinTimeout {
+				fake.AwaitArmedAt(t, "the pause before the next dial", next)
+				if _, dials := l.counted(); dials != 1 {
+					t.Errorf("a connection that was lost at once was dialed %d times without a pause", dials)
+				}
+				fake.Set(next)
+			}
 			ended := func() bool {
 				v.mu.Lock()
 				defer v.mu.Unlock()
@@ -1050,12 +1072,7 @@ func TestALineThatIsMissingForGoodHoldsNothingUp(t *testing.T) {
 	if dials != 1 || asked > 1 {
 		t.Errorf("the missing line cost %d joins and %d reads, want 1 and at most 1", dials, asked)
 	}
-	l.dropClients()
-	testwait.Eventually(t, "the view ends when the connection does", func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.ended == 1
-	})
+	v.losesItsAgent(l)
 	v.stop()
 	newScreen(t).apply(watch(t, source).replay().Frames).want(page.text())
 }

@@ -38,6 +38,9 @@ var ErrNoResponder = errors.New("agent stream: no responder on the session's con
 // ErrTooManyViews: Dispatch has as many live views open as it can, so nothing was sent to the session.
 var ErrTooManyViews = errors.New("agent stream: too many live views are open")
 
+// ErrConnecting: the session is still being connected to, so nobody knows yet whether it answers.
+var ErrConnecting = errors.New("agent stream: still connecting to the session")
+
 var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
 
 // The settings that Source.Set changes.

@@ -72,6 +72,7 @@ func TestAnAgentBehindTheRelay(t *testing.T) {
 	l.say(programSession, person("d2", "Go on."))
 	v.waitFor("a line that comes live", page, func() bool { return strings.Contains(page.text(), "Go on.") })
 
+	source.clock.(*clocktest.Fake).Advance(joinTimeout)
 	stop()
 	<-ended
 	testwait.Eventually(t, "the view ends with the program beside the agent", func() bool {
@@ -106,6 +107,22 @@ func TestAnAgentPastTheRelaysLimitOfViews(t *testing.T) {
 	}
 }
 
+func TestAPageThatAsksDuringTheDialHearsThatItGoesOn(t *testing.T) {
+	t.Parallel()
+	silent := func(ctx context.Context, _ string) (io.ReadWriteCloser, error) {
+		<-ctx.Done()
+		return nil, context.Cause(ctx)
+	}
+	source := New(OverRelay(silent, registration{words: []string{"acp"}}), agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := source.Replay(ctx, dispatchSession); !errors.Is(err, agentstream.ErrConnecting) {
+		t.Errorf("the page got the error %v, want %v", err, agentstream.ErrConnecting)
+	}
+}
+
 func TestADialThatHearsNothingIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, each := range map[string]struct {
@@ -114,7 +131,7 @@ func TestADialThatHearsNothingIsTriedAgain(t *testing.T) {
 		want          error
 	}{
 		"the fourth dial opens":      {silent: 3, dials: 4},
-		"none opens":                 {silent: 4, dials: 4, want: context.DeadlineExceeded},
+		"none opens":                 {silent: 4, dials: 4, want: agentstream.ErrNoResponder},
 		"nobody is there":            {silent: 1, dials: 2, answer: acprelay.ErrNobody, want: agentstream.ErrNoResponder},
 		"there are too many viewers": {silent: 0, dials: 1, answer: acprelay.ErrTooManyViewers, want: agentstream.ErrTooManyViews},
 	} {

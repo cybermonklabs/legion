@@ -196,7 +196,7 @@ func (f *fold) add(l line) {
 		f.toolCall(l, u.Kind == "tool_call")
 	case "session_message":
 		f.sessionMessage(l)
-	case "compaction_update":
+	case "compaction_update", "compaction_summary_chunk":
 		f.compaction(l)
 	case "notice":
 		heading := map[string]string{"warning": "Warning:", "error": "Error:"}[u.Severity]
@@ -398,8 +398,18 @@ func (f *fold) compaction(l line) {
 	known := f.events[key]
 	body := wordsOf(u.Summary)
 	switch {
+	case u.Kind == "compaction_summary_chunk":
+		body = wordsOf(readBlocks(u.Content))
+		if known != nil && known.parts[1].text.String() != compacting {
+			known.parts[1].text.add(body, contracts.AgentStreamPartChars)
+			known.size += len(body)
+			known.touch(l)
+			return
+		}
 	case u.Status == "failed":
 		body = "The earlier conversation could not be shortened."
+	case u.Status == "cancelled":
+		body = "The earlier conversation was not shortened."
 	case body != "":
 	case u.Status == "in_progress":
 		body = compacting

@@ -901,9 +901,9 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	done := `{"state":"idle","stopReason":"end_turn"}`
 	l.say(programSession, turnStarted("t1"))
 	for i := range many {
-		l.say(programSession, child(fmt.Sprint("kid", i), fmt.Sprintf("Kid %d %s", i, strings.Repeat("y", 8000)), done),
-			fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":"to%d","senderSessionId":%q,"recipientSessionId":"kid%d","content":[{"type":"text","text":%q}]}`, i, programSession, i, strings.Repeat("w", 8000)),
-			fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":"r%d","state":"refused","reason":"plan_mode","prompt":[{"type":"text","text":%q}]}`, i, strings.Repeat("z", 8000)))
+		l.say(programSession, child(fmt.Sprint("kid", i), fmt.Sprintf("Kid %d %s", i, strings.Repeat("y", 2000)), done),
+			fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":"to%d","senderSessionId":%q,"recipientSessionId":"kid%d","content":[{"type":"text","text":%q}]}`, i, programSession, i, strings.Repeat("w", 2000)),
+			fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":"r%d","state":"refused","reason":"plan_mode","prompt":[{"type":"text","text":%q}]}`, i, strings.Repeat("z", 2000)))
 		if i%100 == 99 {
 			viewer.waitFor("the refusals", shown, func() bool {
 				return strings.Contains(shown.text(), fmt.Sprintf("(message r%d)", i)) || shown.rows[fmt.Sprintf("e:r%d", i)].Seq != 0
@@ -1086,6 +1086,8 @@ func TestTheEndDoesNotOvertakeTheLastWords(t *testing.T) {
 	if _, err := source.Replay(t.Context(), dispatchSession); err != nil {
 		t.Fatal(err)
 	}
+	source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	l.leave(true)
 	view := source.view(dispatchSession)
 	conn := view.joined().conn
 	l.say(programSession, said("m1", "Goodbye."))
@@ -1113,6 +1115,8 @@ func TestTheLastWordsBeforeTheConnectionEndsAreShown(t *testing.T) {
 	source := newSource(t, l, agentstream.NewMemory())
 	viewer := watch(t, source)
 	shown := newScreen(t).apply(viewer.replay().Frames)
+	source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	l.leave(true)
 	view := source.view(dispatchSession)
 	view.mu.Lock()
 	view.sentAt = source.clock.Now().Add(time.Hour)

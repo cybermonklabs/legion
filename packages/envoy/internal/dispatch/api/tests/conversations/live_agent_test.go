@@ -345,6 +345,59 @@ func TestAViewPastTheLimitOfOpenViewsSaysSoAndOpensWhenThereIsRoom(t *testing.T)
 	}
 }
 
+type connectingSource struct {
+	*agentstream.Memory
+	answers chan error
+}
+
+func (s connectingSource) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
+	if err := <-s.answers; err != nil {
+		return nil, err
+	}
+	return s.Memory.Replay(ctx, sessionID)
+}
+
+func TestAViewThatStillConnectsSaysNothingUntilItKnows(t *testing.T) {
+	t.Parallel()
+	source := connectingSource{Memory: agentstream.NewMemory(), answers: make(chan error, 1)}
+	source.SetReplay(apitest.PlannerSessionID, agentstream.Frame(`{"v":1,"kind":"the-replay"}`))
+	fake := clocktest.New(time.Now())
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source, Clock: fake}, nil)
+	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	next := func(event, want string) {
+		t.Helper()
+		if data := client.AgentFrame(t, "agent", event); data != want {
+			t.Fatalf("the page was told %s, want %s", data, want)
+		}
+	}
+	again := func(answer error) {
+		t.Helper()
+		at := fake.Now().Add(access.AgentStreamWatchIntervalForTest)
+		fake.AwaitArmedAt(t, "the view's next try", at)
+		source.answers <- answer
+		fake.Set(at)
+	}
+	source.answers <- agentstream.ErrConnecting
+	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
+	again(agentstream.ErrConnecting)
+	again(agentstream.ErrNoResponder)
+	next("responder", `{"v":1,"responding":false}`)
+	if reason := client.EndedAs(t, "agent"); reason != access.LiveEndedBehindForTest {
+		t.Fatalf("the view ended as %q, want %q", reason, access.LiveEndedBehindForTest)
+	}
+
+	source.answers <- agentstream.ErrNoResponder
+	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
+	next("responder", `{"v":1,"responding":false}`)
+	again(agentstream.ErrConnecting)
+	fake.AwaitArmedAt(t, "the try after it", fake.Now().Add(access.AgentStreamWatchIntervalForTest))
+	source.Publish(apitest.PlannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
+	again(nil)
+	next("responder", `{"v":1,"responding":true}`)
+	next("replay", `{"v":1,"kind":"the-replay"}`)
+	next("frame", `{"v":1,"kind":"message","seq":1}`)
+}
+
 func TestARequestPastTheLimitOfOpenViewsSaysThatNothingWasSent(t *testing.T) {
 	t.Parallel()
 	source := &crowdedSource{Memory: agentstream.NewMemory()}

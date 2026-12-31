@@ -497,9 +497,12 @@ func (v *view) join(ctx context.Context) error {
 	v.mu.Unlock()
 	select {
 	case <-j.done:
-		return j.err
+		if j.err == nil || errors.Is(j.err, agentstream.ErrTooManyViews) {
+			return j.err
+		}
+		return fmt.Errorf("%w: %w", agentstream.ErrNoResponder, j.err)
 	case <-ctx.Done():
-		return ctx.Err()
+		return agentstream.ErrConnecting
 	}
 }
 
@@ -595,15 +598,18 @@ func (s *Source) newest(ctx context.Context, c *client) (*fold, error) {
 }
 
 func (v *view) joinAgain() bool {
+	ctx, cancel := context.WithCancel(v.source.ctx)
+	defer cancel()
 	v.mu.Lock()
-	f := v.fold
-	if v.closed || v.source.clock.Now().Sub(v.since) < joinTimeout {
+	if v.closed {
 		v.mu.Unlock()
 		return false
 	}
+	f, pause := v.fold, joinTimeout-v.source.clock.Now().Sub(v.since)
 	j := &joining{done: make(chan struct{})}
-	v.joining, v.fold, v.client = j, nil, nil
+	v.joining, v.fold, v.client, v.leave = j, nil, nil, cancel
 	v.mu.Unlock()
+	_ = v.source.clock.Sleep(ctx, pause)
 	v.connect(j, f)
 	return j.err == nil
 }

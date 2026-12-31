@@ -287,6 +287,12 @@ func (l *launcher) append(line string) {
 	}
 }
 
+func (l *launcher) leave(gone bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.gone = gone
+}
+
 func (l *launcher) dropClients() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -342,6 +348,19 @@ func watch(t *testing.T, source *Source) *viewer {
 	v.stop = sync.OnceFunc(stop)
 	t.Cleanup(v.stop)
 	return v
+}
+
+func (v *viewer) losesItsAgent(l *launcher) {
+	v.t.Helper()
+	v.source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	l.leave(true)
+	l.dropClients()
+	testwait.Eventually(v.t, "the view ends when its agent goes", func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.ended == 1
+	})
+	l.leave(false)
 }
 
 func (v *viewer) replay() replayFrame {
