@@ -52,6 +52,7 @@ option() {
 case $1 in
   run)
     case " $* " in
+      ' run --rm --network none --cpus 1 --memory 256m -v '*'/kubectl:ro '*'/kubectl version --client=true ') apply kubectl-version; exit 0 ;;
       *' run -d '*) key=pg ;;
       *' --userns=host '*) key=probe ;;
       *' chown '*) key=cleanup ;;
@@ -203,18 +204,19 @@ chmod +x "$bin"/*
 
 setup() {
   fx=$work/$1
-  mkdir -p "$fx/containers" "$fx/clusters" "$fx/base" "$fx/tmp" "$fx/repo/scripts/e2e/lib"
+  mkdir -p "$fx/containers" "$fx/clusters" "$fx/base" "$fx/tmp" "$fx/repo/scripts/e2e/lib" "$fx/repo/node_modules"
   cp "$script" "$fx/repo/scripts/e2e/first-message-pod-kind.sh"
   {
     cat "$sandbox_lib"
     printf '%s\n' 'kind_sandbox_install_kind() { kind_bin=$(command -v kind); }'
     if [ "${2:-}" != real-create ]; then
-      printf '%s\n' 'kind_sandbox_create() { kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane; : >"$FIXTURE/clusters/$1"; }'
+      printf '%s\n' 'kind_sandbox_create() { kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane; : >"$FIXTURE/cluster-created"; : >"$FIXTURE/clusters/$1"; }'
     fi
     printf '%s\n' \
       'kind_sandbox_install_agent_sandbox() { :; }' \
       'kind_sandbox_install_gvisor() { :; }' \
-      'kind_sandbox_load_image() { :; }' \
+      'kind_sandbox_worker_image() { : >"$FIXTURE/image-read"; return 1; }' \
+      'kind_sandbox_load_image() { : >"$FIXTURE/image-read"; }' \
       'kind_sandbox_internal_kubeconfig() { : >"$1"; }'
   } >"$fx/repo/scripts/e2e/lib/kind-sandbox.sh"
   {
@@ -420,6 +422,23 @@ part_early() {
   run_case
   check "evidence directory that cannot be made: the run fails" "$(is "$status" 1)"
   check "evidence directory that cannot be made: the work directory is gone" "$(no_work_dir)"
+
+  local image='' missing diagnostic
+  for missing in node_modules kubectl; do
+    setup "preflight-$missing"
+    if [ "$missing" = node_modules ]; then
+      rmdir "$fx/repo/node_modules"
+      diagnostic='node_modules is missing'
+    else
+      echo fail >"$fx/fault.kubectl-version"
+      diagnostic='does not run in a container'
+    fi
+    run_case
+    check "$missing preflight: exits 1" "$(is "$status" 1)"
+    check "$missing preflight: names the failure" "$(contains "$(<"$fx/err")" "$diagnostic")"
+    check "$missing preflight: never reads the worker image or creates a cluster" \
+      "$([ ! -e "$fx/image-read" ] && [ ! -e "$fx/cluster-created" ] && echo true || echo false)"
+  done
 }
 
 part_driver_fails() {

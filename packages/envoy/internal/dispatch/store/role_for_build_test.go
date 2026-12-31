@@ -274,7 +274,7 @@ func TestARequestOfThisBuildWorksAsTheOwnerWhileRowSecurityIsOff(t *testing.T) {
 		end $$;
 		revoke all on function public.dispatch_role_for_build(integer) from public;
 		grant execute on function public.dispatch_role_for_build(integer) to dispatch_app`)
-	request, err := OpenRequestPool(ctx, database.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

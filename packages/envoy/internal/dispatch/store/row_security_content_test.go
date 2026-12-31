@@ -161,7 +161,7 @@ func TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	turnRowSecurityOnForTest(t, database)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

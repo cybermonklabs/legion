@@ -71,7 +71,7 @@ func TestACarriedResultTakesTheProtectionOfEveryPassItCopies(t *testing.T) {
 			}
 			if build.earlier {
 				changeRow(t, database, `alter table check_results enable trigger user`)
-				if err := database.FillKeys(t.Context(), discardLog); err != nil {
+				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 					t.Fatal(err)
 				}
 			}

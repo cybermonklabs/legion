@@ -51,7 +51,7 @@ func TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges(t *testing.
 			probe.observe = func(ctx context.Context, conn *pgx.Conn) error {
 				return conn.QueryRow(ctx, `select current_user::text, (select relforcerowsecurity from pg_catalog.pg_class where oid = 'public.issues'::regclass), (select coalesce(array_agg(key order by key), '{}') from public.issues)`).Scan(&role, &forced, &keys)
 			}
-			request, err := OpenRequestPool(t.Context(), probe.system.Pool)
+			request, err := openRequestPoolAtItsShare(t.Context(), probe.system.Pool)
 			if err == nil {
 				request.Close()
 				t.Fatalf("the server started, want a refusal that says %q", row.want)

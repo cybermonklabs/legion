@@ -23,19 +23,12 @@ func openRoomStatePolicy(t *testing.T) (database *store.Store, request *store.Po
 			('OLD', 'Old', 'alice', 'private'), ('NEW', 'New', 'alice', 'private'), ('PUB', 'Public', 'alice', 'public')`,
 		`insert into artifacts (id, project_key, slug, name, kind, created_by)
 			values ('` + roomStateDocument + `', 'OLD', 'plan', 'plan.md', 'doc', '{"kind":"user","id":"alice"}')`,
-		`update row_security_switch set turned_on_at = clock_timestamp(), seen_at = null`,
-		`update row_security_switch set seen_at = clock_timestamp()`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	request, err := store.OpenRequestPoolForTest(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("open the request pool: %v", err)
-	}
-	t.Cleanup(request.Close)
-	return database, request
+	return database, storetest.Request(t, database).Pool
 }
 
 func roomStateReader(t *testing.T, person string, open bool, sees ...string) context.Context {

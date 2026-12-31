@@ -167,7 +167,7 @@ func TestAnEventOfAnUndeclaredTypeIsReadByWhoeverSeesEveryProject(t *testing.T) 
 	changeRow(t, database, `delete from key_fills`)
 	changeRow(t, database, `set session_replication_role = replica; `+write+`; reset session_replication_role`)
 	contentWant(t, database, `select count(*)::text from events where target_project_keys is null`, "3")
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
@@ -225,7 +225,7 @@ func TestANoticeIsReadByWhoeverSeesEveryProject(t *testing.T) {
 	changeRow(t, database, `delete from events`)
 	changeRow(t, database, `delete from key_fills`)
 	changeRow(t, database, `set session_replication_role = replica; `+notices(4000000)+`; `+named(4000000)+`; reset session_replication_role`)
-	if err := database.FillKeys(context.Background(), discardLog); err != nil {
+	if err := database.fillKeys(context.Background(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"events"})

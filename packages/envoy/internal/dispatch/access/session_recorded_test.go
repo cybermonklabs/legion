@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -57,11 +59,11 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	exec(`insert into session_owners (session_id, login) values ('listed-tied', 'alice@example.com')`)
 	early := []string{"listed-unused", byNobody, byPerson, inPublic, inPrivate, withLostList, "listed-wrote", "listed-acted", "listed-tied"}
 	list(early...)
-	if err := database.MigrateThrough(ctx, liveSessionRows); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, liveSessionRows); err != nil {
 		t.Fatalf("make the rows of the live sessions: %v", err)
 	}
 	list(append(early, "listed-late")...)
-	if err := database.MigrateThrough(ctx, historicalSessionRows); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, historicalSessionRows); err != nil {
 		t.Fatalf("make the rows of the other listed sessions: %v", err)
 	}
 	if err := database.Migrate(ctx); err != nil {

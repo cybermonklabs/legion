@@ -180,7 +180,7 @@ func TestOrphanTaskRulesStayUnplacedAndCannotVouchForAnIssue(t *testing.T) {
 	}{{"migrated", "-", 1}, {"filled", NobodyTarget, 0}} {
 		t.Run(phase.name, func(t *testing.T) {
 			if phase.name == "filled" {
-				if err := database.FillKeys(ctx, discardLog); err != nil {
+				if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 					t.Fatalf("fill stored keys without resolving the orphan: %v", err)
 				}
 			}

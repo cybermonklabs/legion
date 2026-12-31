@@ -136,7 +136,7 @@ func applyHistoricalSessionsThroughTheFill(t *testing.T, database *Store) {
 	t.Helper()
 	applyHistoricalSessions(t, database)
 	migrateAbove(t, database, historicalSessionVersion, latestVersion)
-	if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
 }
@@ -166,7 +166,7 @@ func wantHistoricalSession(t *testing.T, database *Store, session, want string) 
 func wantTranscript(t *testing.T, database *Store, session string, outside bool) {
 	t.Helper()
 	turnRowSecurityOnForTest(t, database)
-	request, err := OpenRequestPool(context.Background(), database.Pool)
+	request, err := openRequestPoolAtItsShare(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}

@@ -55,7 +55,7 @@ func requireLimiting(t *testing.T, pool *Pool, when, want string) {
 func openSwitchStore(t *testing.T) (database *Store, request *Pool) {
 	t.Helper()
 	database = openTestStore(t)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestNoRequestReadsOrTurnsTheSwitch(t *testing.T) {
 func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	t.Parallel()
 	database, request := openSwitchStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	checks := "the database has no validated checks of the stored keys"

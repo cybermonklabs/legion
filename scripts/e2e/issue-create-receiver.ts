@@ -371,7 +371,7 @@ async function seed() {
     ],
     personEnvironment(),
     async (code) => {
-      const lookup = await browser("POST", "/api/v1/credential-requests/machine-lookup", { code });
+      const lookup = await browser("POST", "/api/v2/machine-login-lookups", { code });
       const pending = objectSchema.parse(lookup.data);
       need(lookup.response.status === 200 && pending.record_id, "real-consent-lookup");
       need(
