@@ -202,7 +202,10 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			if err := a.judgeGeneral(ctx, final); err != nil {
 				return Outcome{}, err
 			}
-			if refusal = a.check(final); refusal == "" {
+			if refusal = a.check(final); refusal == "" && try == 0 {
+				refusal = a.othersLeftOut(final)
+			}
+			if refusal == "" {
 				if refused, err = a.unsupported(ctx, final); err != nil {
 					return Outcome{}, err
 				}
@@ -492,6 +495,25 @@ func (a *answer) check(text string) string {
 		return "it says Dispatch holds no answer, but a read did not answer, so what Dispatch holds is not known: say which part could not be read."
 	}
 	return ""
+}
+
+// othersLeftOut asks once for the issues that a count's fact names beside the count, when the
+// draft names none of some of them.
+func (a *answer) othersLeftOut(text string) string {
+	named := map[string]bool{}
+	for _, key := range issueKey.FindAllString(text, -1) {
+		named[strings.ToUpper(key)] = true
+	}
+	var missing []string
+	for _, key := range a.others {
+		if !named[key] {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "it leaves out " + strings.Join(missing, ", ") + ", which the fact of the count names beside it: name them, and keep every other sentence."
 }
 
 // unheldKey is the first issue key of a project the person reads that text names and that the
