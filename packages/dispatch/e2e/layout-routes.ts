@@ -5,7 +5,7 @@ import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
 import {
-  inboxApprovalDrawn,
+  inboxApprovalCardDrawn,
   type ReviewedRoute,
   type ReviewSeed,
   reviewRoutes,
@@ -204,7 +204,7 @@ const inboxItemOpened: LayoutState = {
 const inboxApprovalOpened: LayoutState = {
   act: async (page, seed) => {
     await openInboxRow(page, seed.inboxApproval);
-    await inboxApprovalDrawn(page).first().waitFor();
+    await inboxApprovalCardDrawn(page).first().waitFor();
   },
   name: "approval-opened",
 };
