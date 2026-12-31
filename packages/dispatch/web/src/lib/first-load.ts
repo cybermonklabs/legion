@@ -1,9 +1,8 @@
 import type { ElementPaint } from "./browser-timing-draws";
-import { lastReadEnd, observedBetween, readsInFlight } from "./read-observation";
+import { lastReadEnd, observedBetween, READS_QUIET_MS, readsInFlight } from "./read-observation";
 import { rumMark } from "./rum";
 import { type FirstLoadRecord, TIMING_MARK } from "./timing-contract";
 
-const FIRST_LOAD_QUIET_MS = 1_500;
 const FIRST_LOAD_CAP_MS = 15_000;
 const CHECK_MS = 100;
 const SAME_LOAD_MS = 100;
@@ -240,7 +239,7 @@ export function startFirstLoad(view: FirstLoadView, trigger: FirstLoadTrigger): 
     if (
       readsEnd === undefined &&
       readsInFlight() === 0 &&
-      now - Math.max(begun, lastReadEnd()) >= FIRST_LOAD_QUIET_MS
+      now - Math.max(begun, lastReadEnd()) >= READS_QUIET_MS
     ) {
       readsEnd = now;
     }

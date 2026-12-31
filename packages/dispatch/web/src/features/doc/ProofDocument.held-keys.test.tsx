@@ -153,7 +153,10 @@ test("the first held key says that the text is coming back, in a live region tha
   await act(async () => fake.callbacks[1]?.onSynced());
   await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
   expect(fake.editors[1]?.returnedCursors).toEqual([
-    { place: { anchor: 1, head: 1, type: "text" }, reveal: true },
+    {
+      place: { anchor: 1, anchorBlock: null, head: 1, headBlock: null, type: "text" },
+      reveal: true,
+    },
   ]);
   expect(document.activeElement).toBe(fake.editors[1]?.root ?? null);
   expect(status.textContent).toBe("");

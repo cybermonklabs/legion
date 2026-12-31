@@ -319,7 +319,10 @@ export function fakeDocumentRuntime(
     );
     editors.push(editor);
     const construction: EditorConstruction = {
-      cursorPlace: () => ({ anchor: editors.length, head: editors.length, type: "text" }),
+      cursorPlace: () => {
+        const at = editors.length;
+        return { anchor: at, anchorBlock: null, head: at, headBlock: null, type: "text" };
+      },
       destroy: async () => {
         await handle.destroy();
       },

@@ -15,7 +15,6 @@ import { beginRead, endRead } from "../../lib/read-observation";
 import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
 import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
-import { keepHoldOverReload } from "./typing-hold";
 
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
@@ -185,7 +184,6 @@ function reloadForChunkFailure(): void {
     }
     chunkReloadAskedAt ??= now;
     chunkReloadTaken = true;
-    keepHoldOverReload();
     return true;
   });
 }
@@ -295,10 +293,7 @@ export function DeploymentResilience(): ReactNode {
           !holdsUnkeptInput() &&
           spendChunkReload(Date.now())
         ) {
-          void reloadAfterSave(() => {
-            keepHoldOverReload();
-            return true;
-          });
+          void reloadAfterSave();
           return;
         }
         if (retired || !dismissed.current) setUpdateAvailable(true);

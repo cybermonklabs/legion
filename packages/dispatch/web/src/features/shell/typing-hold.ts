@@ -1,6 +1,9 @@
+import type { CursorPlace } from "@legion/proof-editor";
 import { armsListTabExit } from "@legion/proof-editor/list-tab-exit";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { readsAreQuiet } from "../../lib/read-observation";
+import { pageStorage, readEntry, removeEntry, type Shape, shape } from "../writes/tab-storage";
 import { appKeymap, MODIFIER_KEYS, takesText } from "./keymap";
 
 export const DOCUMENT_PLACE = "data-document-place";
@@ -19,9 +22,18 @@ const OWN_MODAL = '[aria-modal="true"]';
 const MOVES_OR_DELETES = /^(?:Arrow\w+|Backspace|Delete|Enter| )$/;
 const THE_EDITORS_KEYS = /^(?:[abeikxyz/[\]]|Shift\+[bz])$/;
 
+export interface AnswerPlace {
+  readonly ask: string;
+  readonly direction: "forward" | "backward" | "none";
+  readonly end: number;
+  readonly start: number;
+}
+
 export interface LeftCursor {
   readonly at: { readonly left: number; readonly top: number } | undefined;
-  readonly kept: unknown;
+  readonly inView: boolean;
+  /** None where the field that had the cursor is neither the text nor an answer box. */
+  readonly place: AnswerPlace | { readonly text: CursorPlace } | undefined;
 }
 
 export interface HeldKeys {
@@ -55,6 +67,44 @@ interface KeptHold {
   readonly document: string;
   readonly question: string | undefined;
 }
+
+const YJS_ID = shape.record({ client: shape.number, clock: shape.number });
+const YJS_POSITION = shape.record({
+  assoc: shape.optional(shape.number),
+  item: shape.optional(YJS_ID),
+  tname: shape.optional(shape.string),
+  type: shape.optional(YJS_ID),
+});
+const KEPT_HOLD: Shape<KeptHold> = shape.record({
+  address: shape.string,
+  cursor: shape.optional(
+    shape.record({
+      at: shape.optional(shape.record({ left: shape.number, top: shape.number })),
+      inView: shape.boolean,
+      place: shape.optional(
+        shape.either(
+          shape.record({
+            ask: shape.string,
+            direction: shape.oneOf("forward", "backward", "none"),
+            end: shape.number,
+            start: shape.number,
+          }),
+          shape.record({
+            text: shape.record({
+              anchor: YJS_POSITION,
+              anchorBlock: shape.nullable(shape.string),
+              head: YJS_POSITION,
+              headBlock: shape.nullable(shape.string),
+              type: shape.string,
+            }),
+          })
+        )
+      ),
+    })
+  ),
+  document: shape.string,
+  question: shape.optional(shape.string),
+});
 
 let typing: Typing | undefined;
 let heldKeys: HeldKeys | undefined;
@@ -195,7 +245,6 @@ function onKey(event: KeyboardEvent): void {
   if (MODIFIER_KEYS[key]) return;
   const down = type === "keydown";
   const modified = altKey || ctrlKey || metaKey;
-  if (ownReload !== undefined && theBrowsersOwn(event)) forgetOwnReload();
   if (!held() || typing === undefined) {
     if (down) readTheKey(event, modified);
     return;
@@ -246,15 +295,19 @@ export function shownPlaceOf(artifactId: string): HTMLElement | undefined {
   return [...places].find((place) => place.checkVisibility?.() !== false);
 }
 
+/** Whether a page that has just loaded again may still draw the document that had the cursor. */
+export function pageStillDraws(): boolean {
+  return typing?.reloaded === true && !readsAreQuiet();
+}
+
 function pressesTheLostText(
   place: HTMLElement,
-  reloaded: boolean,
   { clientX, clientY }: MouseEvent,
   target: Element
 ): boolean {
   if (target.closest(`[${HELD_KEYS_LINE}]`) !== null) return true;
   const now = place.isConnected ? place : shownPlaceOf(place.getAttribute(DOCUMENT_PLACE) ?? "");
-  if (now === undefined) return reloaded && target.closest(CONTROL) === null;
+  if (now === undefined) return pageStillDraws() && target.closest(CONTROL) === null;
   const text = now.querySelector<HTMLElement>(EDITOR);
   if (now.contains(target)) {
     return text?.isContentEditable !== true && target.closest(CONTROL) === null;
@@ -272,9 +325,9 @@ function onPress(event: MouseEvent): void {
   const text = event.target.closest(EDITOR);
   if (text !== null) pages.set(text, pageNow());
   if (typing === undefined || (lost && modalOver(event.target) === "native")) return;
-  const { field, place, reloaded } = typing;
+  const { field, place } = typing;
   const stays = lost
-    ? place !== undefined && pressesTheLostText(place, reloaded === true, event, event.target)
+    ? place !== undefined && pressesTheLostText(place, event, event.target)
     : field.contains(event.target);
   if (!stays) setTyping(undefined);
 }
@@ -294,6 +347,10 @@ function onFocus({ target }: Event): void {
     held();
   }
   if (next !== undefined) appKeymap.dropPending();
+}
+
+function onScrolledByHand(): void {
+  if (typing?.cursor?.inView && held()) typing.cursor = { ...typing.cursor, inView: false };
 }
 
 function onFocusLost({ relatedTarget }: FocusEvent): void {
@@ -345,7 +402,8 @@ function onPageHide(): void {
   if (ownReload === undefined) return;
   forgetOwnReload();
   for (const leave of leavers) leave();
-  if (!typing?.document || !(held() || holdsCursor(typing))) return;
+  const keeps = held() || (typing !== undefined && holdsCursor(typing));
+  if (!keeps || !typing?.document) return;
   const kept: KeptHold = {
     address: pageNow().address,
     cursor: typing.cursor,
@@ -353,19 +411,16 @@ function onPageHide(): void {
     question: typing.question,
   };
   try {
-    window.sessionStorage.setItem(RELOAD_STORAGE_KEY, JSON.stringify(kept));
+    pageStorage()?.setItem(RELOAD_STORAGE_KEY, JSON.stringify(kept));
   } catch {}
 }
 
 function takeHoldOverReload(): void {
-  let kept: KeptHold | null;
-  try {
-    kept = JSON.parse(window.sessionStorage.getItem(RELOAD_STORAGE_KEY) ?? "null");
-    window.sessionStorage.removeItem(RELOAD_STORAGE_KEY);
-  } catch {
-    return;
-  }
-  if (kept === null || kept.address !== pageNow().address) return;
+  const storage = pageStorage();
+  if (storage === undefined) return;
+  const kept = readEntry(storage, RELOAD_STORAGE_KEY);
+  removeEntry(storage, RELOAD_STORAGE_KEY);
+  if (!KEPT_HOLD(kept) || kept.address !== pageNow().address) return;
   const gone = document.createElement("div");
   gone.setAttribute(DOCUMENT_PLACE, kept.document);
   pages.set(gone, pageNow());
@@ -398,6 +453,8 @@ export function holdKeysOfALostText(): () => void {
   window.addEventListener("focusin", onFocus, capture);
   window.addEventListener("focusout", onFocusLost, capture);
   window.addEventListener("pagehide", onPageHide, capture);
+  window.addEventListener("wheel", onScrolledByHand, { ...capture, passive: true });
+  window.addEventListener("touchmove", onScrolledByHand, { ...capture, passive: true });
   takeHoldOverReload();
   return () => {
     listening.abort();

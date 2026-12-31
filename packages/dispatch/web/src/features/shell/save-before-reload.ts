@@ -5,6 +5,8 @@ import {
 import type { SaveOutcome } from "@legion/proof-editor/transport";
 import { useState } from "react";
 
+import { keepHoldOverReload } from "./typing-hold";
+
 export const SAVE_BOUND_MS = 5_000;
 
 function answeredWithinBound(saving: Promise<SaveOutcome[]>): Promise<SaveOutcome[] | undefined> {
@@ -19,18 +21,22 @@ function afterSave<T>(then: () => T): Promise<T> {
   return answeredWithinBound(saving).then(then);
 }
 
+function reloadThePage(): void {
+  keepHoldOverReload();
+  window.location.reload();
+}
+
 export function reloadAfterSave(stillNeeded: () => boolean = () => true): Promise<void> {
   return afterSave(() => {
     if (!stillNeeded()) return;
-    window.location.reload();
+    reloadThePage();
   });
 }
 
-export function reloadUnlessUnsaved(beforeReload: () => void = () => {}): Promise<boolean> {
+export function reloadUnlessUnsaved(): Promise<boolean> {
   return afterSave(() => {
     if (anyUnsavedInput()) return false;
-    beforeReload();
-    window.location.reload();
+    reloadThePage();
     return true;
   });
 }
@@ -38,19 +44,16 @@ export function reloadUnlessUnsaved(beforeReload: () => void = () => {}): Promis
 export const UNSAVED_HOLD_WORDS =
   "Some edits are not saved in this browser - copy them, then Reload";
 
-export function usePersonReload(beforeReload?: () => void): { held: boolean; press: () => void } {
+export function usePersonReload(): { held: boolean; press: () => void } {
   const [held, setHeld] = useState(false);
   return {
     held,
     press: () => {
       if (held) {
-        void reloadAfterSave(() => {
-          beforeReload?.();
-          return true;
-        });
+        void reloadAfterSave();
         return;
       }
-      void reloadUnlessUnsaved(beforeReload).then((reloaded) => {
+      void reloadUnlessUnsaved().then((reloaded) => {
         if (!reloaded) setHeld(true);
       });
     },

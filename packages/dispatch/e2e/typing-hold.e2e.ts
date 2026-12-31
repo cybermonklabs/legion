@@ -286,6 +286,23 @@ async function admitReadOnly(page: Page, transport: DocumentTransport): Promise<
   await expect(page.getByText("Reload to edit.")).toBeVisible();
 }
 
+async function fallBehind(page: Page, transport: DocumentTransport): Promise<void> {
+  await page.route("**/api/v1/dashboard/builds", (route) =>
+    route.fulfill({
+      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
+    })
+  );
+  await admitReadOnly(page, transport);
+}
+
+async function reloadByTheLine(page: Page): Promise<void> {
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await page.unroute("**/api/v1/dashboard/builds");
+  const loaded = page.waitForEvent("load");
+  await heldLine(page).getByRole("button", { name: "Reload" }).click();
+  await loaded;
+}
+
 const CAUSES: readonly {
   readonly after?: (page: Page, opened: Opened) => Promise<void>;
   readonly line: string;
@@ -321,19 +338,10 @@ const CAUSES: readonly {
   },
   {
     after: async (page, { artifactId }) => {
-      await sql(`delete from server_processes where instance = '${olderProcess}'`);
-      await page.unroute("**/api/v1/dashboard/builds");
-      await heldLine(page).getByRole("button", { name: "Reload" }).click();
+      await reloadByTheLine(page);
       await typesOnInTheText(page, artifactId, "Last line. Typed.");
     },
-    come: async (page, { transport }) => {
-      await page.route("**/api/v1/dashboard/builds", (route) =>
-        route.fulfill({
-          json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-        })
-      );
-      await admitReadOnly(page, transport);
-    },
+    come: (page, { transport }) => fallBehind(page, transport),
     line: lineWords.retired,
     name: "it was admitted read-only to a build that is behind",
   },
@@ -414,7 +422,11 @@ test("a reload that the page does by itself keeps the hold until the cursor is b
   page,
 }) => {
   const { artifactId, key, transport } = await openWithCaret(page);
-  const other = await createIssue({ project: "CORE", spec: SPEC, title: "The other issue" });
+  const other = await createIssue({
+    project: "CORE",
+    spec: "Where the person goes.\n",
+    title: "Another place",
+  });
   transport.hold();
   await reloadByItself(page);
   await expect(page.getByTestId("issue-header")).toBeVisible();
@@ -427,15 +439,19 @@ test("a reload that the page does by itself keeps the hold until the cursor is b
   await reloadByItself(page);
   await page.goto(`/issues/${other.key}/spec`);
   await expect(page.getByTestId("issue-header")).toBeVisible();
+  await nextFrames(page);
   await page.keyboard.press("2");
   await expect.poll(() => issueValues(other.key)).toMatchObject({ priority: 2 });
 
   await transport.release();
-  await placeCaret(page, "after", "Last line.");
+  await expect(documentEditor(page)).toContainText("Where the person goes.");
+  await expect(connectedDot(page)).toHaveText("connected");
+  await placeCaret(page, "after", "Where the person goes.");
   transport.hold();
   await reloadByItself(page);
   await page.reload();
   await expect(page.getByTestId("issue-header")).toBeVisible();
+  await nextFrames(page);
   await page.keyboard.press("1");
   await expect.poll(() => issueValues(other.key)).toMatchObject({ priority: 1 });
 });
@@ -584,6 +600,30 @@ test("a sentence typed on after somebody else deleted the block of the row chang
   });
 });
 
+// SLOW(>=2s): the outline page loads twice, the first time with a row's editor.
+test("a person who reloads by the line in a row of an issue's page reads why the keys do nothing, and a click lets them act", async ({
+  browser,
+}) => {
+  await phase(browser, openRowSpec, async (page, seeded) => {
+    const transport = await typeInTheRow(page, seeded);
+    await fallBehind(page, transport);
+    await page.keyboard.press("c");
+    await expectLine(page, lineWords.retired);
+    await reloadByTheLine(page);
+    const row = nodeRow(page, blockNode(seeded.slug, "note")).first();
+    await expect(row).toBeVisible();
+    await expect(documentEditor(page)).toHaveCount(0);
+    await page.keyboard.press("c");
+    await expectLine(page, lineWords.closed);
+    const create = page.getByRole("dialog", { name: "Create issue" });
+    await expect(create).toHaveCount(0);
+    await row.click();
+    await expect(heldLine(page)).toHaveCount(0);
+    await page.keyboard.press("c");
+    await expect(create).toBeVisible();
+  });
+});
+
 // SLOW(>=2s): an open decision is drawn in the document, and the connection closes.
 test("a sentence typed on after the document with the answer box is gone changes nothing, and then the cursor is back in the box", async ({
   page,
@@ -658,7 +698,7 @@ for (const { key, leaves } of [
 }
 
 // SLOW(>=2s): the document's connection closes while the address box of a link is open.
-test("an address typed on after the document of its link is gone changes nothing", async ({
+test("an address typed on after the document of its link is gone changes nothing, and once it is back the line asks for a click", async ({
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
@@ -672,6 +712,10 @@ test("an address typed on after the document of its link is gone changes nothing
   await expect(box).toHaveCount(0);
   await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
   await expectLine(page, lineWords.coming);
+  await transport.release();
+  await expect(documentEditor(page)).toContainText("Last line. Typed.");
+  await expectLine(page, lineWords.there);
+  await expect(documentEditor(page)).not.toBeFocused();
 });
 
 // SLOW(>=2s): the document's connection closes while the mouse is down.
@@ -750,7 +794,9 @@ for (const { lose, name, words } of [
       return;
     }
     await expect(heldLine(page)).toHaveCount(0);
-    await expect.poll(async () => (await getArtifactText(artifactId)).markdown).toContain(WORDS);
+    await expect
+      .poll(async () => (await getArtifactText(artifactId)).markdown)
+      .toContain(WORDS.trimStart());
   });
 }
 
