@@ -30,6 +30,9 @@ type ModelFault struct {
 
 func (f ModelFault) Error() string { return "the model: " + string(f.Fault) + ": " + f.Detail }
 
+// RefusalLogFields names the fault, and leaves out the detail.
+func (f ModelFault) RefusalLogFields() []any { return []any{"model_fault", string(f.Fault)} }
+
 // Write answers the model's reply to input under system, and the tokens the call spent.
 func (w *Writer) Write(ctx context.Context, system, input string) (string, int, error) {
 	messages := []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}}

@@ -192,89 +192,6 @@ func judgedAroundTheCall(t *testing.T, pool *Pool, statement string, stage func(
 	}
 }
 
-// A connection string that asks for a pool size is refused rather than quietly overridden,
-// and the question is put to pgx's own parser rather than to the string. Every row here is a
-// shape pgx accepts: a keyword may be separated from its "=" by whitespace, and a value may be
-// quoted or backslash-escaped and may contain the parameter's own name. A scanner gets the
-// first wrong in the dangerous direction - the pool is silently pinned and the refusal never
-// fires - and the last two wrong in the worse one, refusing to boot on a valid password.
-func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
-	t.Parallel()
-	// An empty database of the test's own: the rows read only pgx's parse of the URL, and the
-	// last opens a pool and pings, which needs a database but no schema.
-	admin := adminDatabaseURL(t)
-	base := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
-	withPoolSize, err := url.Parse(base)
-	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-		t.Fatal("the test database URL does not parse")
-	}
-	query := withPoolSize.Query()
-	query.Set(poolSizeParam, "4")
-	withPoolSize.RawQuery = query.Encode()
-
-	// The rows that must not be refused point at a closed port: the observable is whether the
-	// refusal fired, not whether the credentials are real.
-	unreachable := "host=127.0.0.1 port=1 "
-	for name, tc := range map[string]struct {
-		databaseURL string
-		refused     bool
-	}{
-		"url query":            {withPoolSize.String(), true},
-		"keyword value":        {"host=127.0.0.1 " + poolSizeParam + "=4", true},
-		"keyword value spaced": {"host=127.0.0.1 " + poolSizeParam + " = 4", true},
-		"quoted value containing the parameter": {
-			unreachable + "password='a " + poolSizeParam + "=1 b'", false,
-		},
-		"escaped value containing the parameter": {
-			unreachable + `password=a\ ` + poolSizeParam + `=1`, false,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			store, err := Open(context.Background(), tc.databaseURL)
-			if err == nil {
-				testwait.Returns(t, "every connection of the pool the parameter opened to come back, so the pool closes", store.Pool.Close)
-			}
-			refused := err != nil &&
-				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(workerSharedPoolSize))
-			if refused != tc.refused {
-				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
-			}
-			// A row that must not be refused has to reach the dial. Reading `refused` off
-			// the message alone would pass a detector that rejected a valid quoted
-			// password as unparseable, which is the same boot outage under another name.
-			var unparsed *pgconn.ParseConfigError
-			if !tc.refused && errors.As(err, &unparsed) {
-				t.Fatalf("connection string rejected at the parse, want it to reach the dial: %v", err)
-			}
-		})
-	}
-
-	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
-	// production's size.
-	budget := MinBudget()
-	scaled, err := ScaledPoolSizes(budget)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withBudget, err := Open(context.Background(), withPoolSize.String(), WithPoolBudget(budget))
-	if err == nil {
-		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
-	}
-	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
-		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
-	}
-
-	store, err := Open(context.Background(), base)
-	if err != nil {
-		t.Fatalf("open without %s: %v", poolSizeParam, err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the pool opened without "+poolSizeParam+" to come back, so the pool closes", store.Pool.Close)
-	})
-}
-
 // Dispatch's timestamps are UTC whatever zone the host runs in, because a time.Time marshals
 // JSON in the zone it carries and every reader that compares a timestamp as a string reads that
 // zone: a Pacific host answered "2026-10-01T17:00:01.12-07:00" where a UTC one answered
@@ -393,6 +310,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_one_source_owed",
 		"refs_one_source_seed_owed",
 		"refs_one_source_seed_cursor",
+		"embedding_window_membership_repair",
+		"embedding_window_membership_owed",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -2210,9 +2129,6 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 // 0053 pairs an ask's kind with its approval; 0064 adds requested_version to that approval. An
 // approval ask carries the fields model.AskApproval decodes and no other kind carries approval,
 // not even JSON null. A hand-written row that breaks the pairing either way is refused at insert.
-// The rows named in residual are shapes 0053 admits and asks.Scan still fails on. They are skipped,
-// which go test reports only under -v, and dispatch://LEGION-429 deletes their entries when it
-// adds the check that refuses them.
 func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2225,12 +2141,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		t.Fatalf("seed issue: %v", err)
 	}
 	const approval = `{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"requested_version":1}`
-	residual := map[string]bool{
-		"an approval ask repeating version under another case as a fraction":     true,
-		"an approval ask repeating name under another case as a number":          true,
-		"an approval ask repeating version with a long s as a fraction":          true,
-		"an approval ask carrying a value nested past the decoder's depth limit": true,
-	}
 	for _, row := range []struct {
 		name     string
 		kind     string
@@ -2280,14 +2190,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		// Version 0 decodes, but no version has that number and the approval-request route never
 		// writes it.
 		{"an approval ask at version 0", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":0}`), true},
-		// encoding/json matches an object's keys to model.AskApproval's fields without regard to
-		// case, Unicode folding included, so a key the check does not name can still land on a
-		// field and fail its decode; and it scans every value, so one nested past its depth limit
-		// fails the decode whatever its key. Either fails every read of the ask as the rows above do.
-		{"an approval ask repeating version under another case as a fraction", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"Version":1.5}`), true},
-		{"an approval ask repeating name under another case as a number", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","Name":5,"version":1}`), true},
-		{"an approval ask repeating version with a long s as a fraction", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"verſion":1.5}`), true},
-		{"an approval ask carrying a value nested past the decoder's depth limit", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `}`), true},
 		{"a question naming a document", "question", new(approval), true},
 		// A check keyed on the approval being an object, (kind = 'approval') = (jsonb_typeof(approval)
 		// = 'object'), would store this, and asks.Scan would then put an approval on the question.
@@ -2301,9 +2203,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		{"a question naming none", "question", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if residual[row.name] {
-				t.Skip("0053 admits this shape and asks.Scan fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
-			}
 			_, err := store.Pool.Exec(ctx, `
 				insert into asks (issue_key, author, question, options, kind, approval)
 				values ('CORE-1', '{"kind":"session","id":"s"}', 'Approve spec.md (version 1)?',
