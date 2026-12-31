@@ -3317,7 +3317,12 @@ for (const press of [
         <main>
           <MemoryRouter initialEntries={["/issues/CORE-1/threads?threads=1"]}>
             <QueryClientProvider client={client}>
-              <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+              <ThreadsTab
+                priorities={ISSUE}
+                issueKey={ISSUE.key}
+                record={undefined}
+                title={ISSUE.title}
+              />
             </QueryClientProvider>
           </MemoryRouter>
         </main>
