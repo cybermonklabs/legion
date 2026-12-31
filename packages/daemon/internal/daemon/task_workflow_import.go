@@ -82,7 +82,7 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		return err
 	}
 	processes := source.processes(issue, input)
-	if err := w.withTaskImportArchitect(ctx, issue, processes, nil); err != nil {
+	if err := w.checkTaskImportArchitect(ctx, issue, processes); err != nil {
 		return err
 	}
 	var receiptBody json.RawMessage
@@ -110,72 +110,88 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 			return err
 		}
 	}
-	if err := w.withTaskImportArchitect(ctx, issue, processes, func() ([]store.CapturedProcessCustody, error) {
-		return store.CompleteTaskWorkflowImportCustody(ctx, w.pool, issue, stage.ID, receiptBody, processes, source.openedUncountedRuns(issue, input)...)
+	if err := w.completeTaskImportArchitect(ctx, issue, processes, func(classified []store.ImportedTaskProcess) ([]store.CapturedProcessCustody, error) {
+		return store.CompleteTaskWorkflowImportCustody(ctx, w.pool, issue, stage.ID, receiptBody, classified, source.openedUncountedRuns(issue, input)...)
 	}); err != nil {
 		return err
 	}
 	return w.forwardTaskWorkflowReports(ctx, issue, stage.Payload)
 }
 
-func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue string, processes []store.ImportedTaskProcess,
-	complete func() ([]store.CapturedProcessCustody, error)) error {
-	finish := func() error {
-		if complete == nil {
-			return nil
-		}
-		_, err := complete()
-		return err
-	}
+func (w *workflowRuntime) taskImportArchitect(ctx context.Context, issue string, processes []store.ImportedTaskProcess) (*supervise.Machine, func(), bool, error) {
 	sup := w.overSupervisor.Load()
 	if sup == nil || len(processes) == 0 {
-		return finish()
+		return nil, nil, false, nil
 	}
 	architect, err := claim.NewToken(sup.project, issue, claim.RoleArchitect)
 	if err != nil {
-		return err
+		return nil, nil, false, err
 	}
 	if !slices.ContainsFunc(processes, func(p store.ImportedTaskProcess) bool { return p.Claim == string(architect) }) {
-		return finish()
+		return nil, nil, false, nil
 	}
-	machine, unpin, found, err := sup.MachineOf(ctx, architect)
+	return sup.MachineOf(ctx, architect)
+}
+
+func (w *workflowRuntime) classifyTaskImport(ctx context.Context, c supervise.Claim, processes []store.ImportedTaskProcess) ([]store.ImportedTaskProcess, error) {
+	classified := slices.Clone(processes)
+	held := store.CapturedClaimOf(c)
+	for i := range classified {
+		p := &classified[i]
+		if p.Claim != string(c.Token) || p.Issue != c.Issue || !held.TreeArchitect {
+			continue
+		}
+		p.ReleaseEnd = store.ReleaseEnd{}
+		if held.Answers(*p) && held.ReadsReleaseEnd() {
+			end, err := w.releaseEnd(ctx, c, p.Generation)
+			if err != nil {
+				return nil, err
+			}
+			p.ReleaseEnd = end
+		}
+		if held.Custody(*p, p.ReleaseEnd) == store.CapturedProcessWaits {
+			return nil, fmt.Errorf("task import of %s waits for the end of released claim %s generation %d: %w", c.Issue, c.Token,
+				p.Generation, errReleasedImportWaits)
+		}
+	}
+	return classified, nil
+}
+
+func (w *workflowRuntime) checkTaskImportArchitect(ctx context.Context, issue string, processes []store.ImportedTaskProcess) error {
+	machine, unpin, found, err := w.taskImportArchitect(ctx, issue, processes)
+	if err != nil || !found {
+		return err
+	}
+	defer unpin()
+	return machine.ImportTaskClaim(func(c supervise.Claim) ([]supervise.ImportedDelivery, error) {
+		_, err := w.classifyTaskImport(ctx, c, processes)
+		return nil, err
+	})
+}
+
+func (w *workflowRuntime) completeTaskImportArchitect(ctx context.Context, issue string, processes []store.ImportedTaskProcess,
+	complete func([]store.ImportedTaskProcess) ([]store.CapturedProcessCustody, error)) error {
+	machine, unpin, found, err := w.taskImportArchitect(ctx, issue, processes)
 	if err != nil {
 		return err
 	}
 	if !found {
-		return finish()
+		_, err := complete(processes)
+		return err
 	}
 	defer unpin()
 	return machine.ImportTaskClaim(func(c supervise.Claim) ([]supervise.ImportedDelivery, error) {
-		held := store.CapturedClaimOf(c)
-		for i := range processes {
-			p := &processes[i]
-			if p.Claim != string(c.Token) || p.Issue != c.Issue || !held.TreeArchitect {
-				continue
-			}
-			p.ReleaseEnd = store.ReleaseEnd{}
-			if held.Answers(*p) && held.ReadsReleaseEnd() {
-				end, err := w.releaseEnd(ctx, c, p.Generation)
-				if err != nil {
-					return nil, err
-				}
-				p.ReleaseEnd = end
-			}
-			if held.Custody(*p, p.ReleaseEnd) == store.CapturedProcessWaits {
-				return nil, fmt.Errorf("task import of %s waits for the end of released claim %s generation %d: %w", c.Issue, c.Token,
-					p.Generation, errReleasedImportWaits)
-			}
+		classified, err := w.classifyTaskImport(ctx, c, processes)
+		if err != nil {
+			return nil, err
 		}
-		if complete == nil {
-			return nil, nil
-		}
-		written, err := complete()
+		written, err := complete(classified)
 		if err != nil {
 			return nil, err
 		}
 		var bound []supervise.ImportedDelivery
 		for i, custody := range written {
-			if p := processes[i]; custody == store.CapturedProcessEnded && p.DeliveryID != "" && p.Claim == string(c.Token) && p.Issue == c.Issue {
+			if p := classified[i]; custody == store.CapturedProcessEnded && p.DeliveryID != "" && p.Claim == string(c.Token) && p.Issue == c.Issue {
 				bound = append(bound, supervise.ImportedDelivery{ID: p.DeliveryID, Launch: p.TaskLaunch, Proof: p.TaskLaunchProof})
 			}
 		}
@@ -1132,7 +1148,7 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 	if err != nil {
 		return err
 	}
-	if err := w.withTaskImportArchitect(ctx, issue, processes, nil); err != nil {
+	if err := w.checkTaskImportArchitect(ctx, issue, processes); err != nil {
 		return err
 	}
 	receipt, err := client.ContinueTaskWorkflow(ctx, issue, stage.PendingRequest)
@@ -1146,12 +1162,12 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 	if err != nil {
 		return err
 	}
-	return w.withTaskImportArchitect(ctx, issue, processes, func() ([]store.CapturedProcessCustody, error) {
-		if len(processes) == 0 {
+	return w.completeTaskImportArchitect(ctx, issue, processes, func(classified []store.ImportedTaskProcess) ([]store.CapturedProcessCustody, error) {
+		if len(classified) == 0 {
 			_, err := store.CompleteTaskContinuation(ctx, w.pool, issue, stage, nil, body)
 			return nil, err
 		}
-		custody, err := store.CompleteTaskContinuation(ctx, w.pool, issue, stage, &processes[0], body)
+		custody, err := store.CompleteTaskContinuation(ctx, w.pool, issue, stage, &classified[0], body)
 		if err != nil {
 			return nil, err
 		}
