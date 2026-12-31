@@ -524,6 +524,8 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 	}
 }
 
+var outboxDialFailedLine = logLine(outboxDialFailedMessage)
+
 // A starting Dispatch whose inbox the server refuses never answers ready, even while the refusal's
 // callback has not been delivered: with every refusal callback held, the reply path's first probe
 // reads the server's refusal from its own subscription before dialOutbox returns, so /readyz and
@@ -550,7 +552,7 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 		})
 		process.WaitExit(t, "its boot under a machine id holding a quote")
 		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: resolve boot config").holding("error", machineIDSetting)) ||
-			process.loggedLine(logLine("dispatch: connect the outbox's reply path")) || process.loggedLine(process.listeningWant()) {
+			process.loggedLine(outboxDialFailedLine) || process.loggedLine(process.listeningWant()) {
 			t.Fatalf("Dispatch under the machine id %q exited %d; want 1 at its boot config, naming %s, before it dials the outbox or listens:\n%s",
 				quoted, code, machineIDSetting, process.Output.String())
 		}

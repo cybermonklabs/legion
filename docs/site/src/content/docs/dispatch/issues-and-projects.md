@@ -249,7 +249,7 @@ lane sets the issue's own priority. A card that inherits its priority does not m
 
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
-Inbox row. Choose it and pick a value. Closed issues cannot change priority.
+Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
 
 The list opens on the issue's own priority, and each row shows its key: `0` to `3` pick P0 to P3 at
 once. [Priority and status lists](/legion/dispatch/keyboard/#priority-and-status-lists) has the
