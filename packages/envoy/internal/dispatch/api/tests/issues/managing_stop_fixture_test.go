@@ -100,7 +100,11 @@ func (s *managingStopProject) next(t *testing.T, writer, row int) (*testserver.L
 		if !ok {
 			t.Fatalf("managing-stop manifest has no prefix %s", template)
 		}
-		serving.Store = storetest.OpenSnapshotTemplate(t, template)
+		archivePrefix := template
+		if s.project == 0 && row == 1 {
+			archivePrefix = "managing_stop_0_02"
+		}
+		serving.Store = storetest.OpenSnapshotTemplate(t, archivePrefix)
 		if expected.IndexFree {
 			t.Logf("verified no owable indexes on %s", template)
 		}
