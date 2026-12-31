@@ -117,7 +117,7 @@ const (
 )
 
 func listenerFamilyBuilders() []string {
-	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
 }
 
 // FamilyDeny is apart from ProtectedConsumers.Deny because it needs no inventory: a hub given none
