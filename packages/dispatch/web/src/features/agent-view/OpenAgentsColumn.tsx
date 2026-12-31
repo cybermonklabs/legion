@@ -181,7 +181,7 @@ function OpenAgentRow({
           </span>
           {unread > 0 ? (
             <span
-              className={`min-w-5 shrink-0 rounded-full px-1 text-center text-xs ${railBadgeBg} ${railBadgeText}`}
+              className={`inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-xs ${railBadgeBg} ${railBadgeText}`}
               title={unreadRepliesLabel(unread)}
             >
               {unread}

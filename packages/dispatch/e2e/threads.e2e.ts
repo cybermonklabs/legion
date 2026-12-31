@@ -15,7 +15,7 @@ import {
   resolveComment,
 } from "./api";
 import { askBack } from "./ask-card";
-import { conversationFilter, marginCard, openSpec, threadCard } from "./editor";
+import { conversationFilter, marginCard, openMarginCard, openSpec, threadCard } from "./editor";
 import { inboxRow } from "./inbox-pane";
 import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expandedState } from "./settled";
@@ -424,6 +424,63 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
         resolved.getByRole("button", { exact: true, name: "Edit" })
       )
     ).toContain(plannerSession.title);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a folded thread in the Conversation, then the same thread in the document's margin
+test("on a touch screen 1440 px wide, a tap on the line under a folded thread takes the agent or Reply, and a tap on the thread's text opens the thread", async ({
+  browser,
+}) => {
+  await setLiveSessions([plannerSession]);
+  await createProject({ key: "TAP", name: "Taps on a card" });
+  const issue = await createIssue({
+    project: "TAP",
+    spec: "The quick brown fox",
+    title: "Tap under a folded thread",
+  });
+  const root = await createComment(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "brown" },
+      body: `${plannerMention} take a look`,
+      delivery: "btw" as const,
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
+    },
+    {
+      actor: {
+        id: plannerSession.session_id,
+        kind: "session",
+        origin: { session_title: plannerSession.title },
+      },
+      as: "agent",
+    }
+  );
+  const alice = await asUser(browser, "alice", TOUCH_1440);
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const text = (card: Locator) => card.getByRole("button", { name: /take a look/ });
+    const folded = threadCard(page, root.id);
+    const recipient = folded
+      .getByRole("list", { name: "Mention deliveries" })
+      .getByRole("link", { name: plannerSession.title });
+    await expect(recipient).toBeVisible();
+    expect(await tappedBeside(page, recipient, text(folded))).toBe(plannerSession.title);
+
+    await openSpec(page, issue.key, "The quick brown fox");
+    const card = await openMarginCard(page, root.id);
+    await card.getByRole("textbox", { name: "Reply" }).fill("On it.");
+    await card.getByRole("button", { name: "Cancel reply" }).click();
+    const kept = card.getByRole("status");
+    await expect(kept).toHaveText(/ is kept\. Press Reply /);
+    const author = kept.getByRole("link", { name: plannerSession.title });
+    const reply = card.getByRole("button", { exact: true, name: "Reply" });
+    expect(await tappedBeside(page, author, text(card))).toBe(plannerSession.title);
+    expect(await tappedBeside(page, reply, text(card))).toBe("Reply");
+    expect(await tappedBeside(page, text(card), reply)).toContain("take a look");
   } finally {
     await alice.close();
   }

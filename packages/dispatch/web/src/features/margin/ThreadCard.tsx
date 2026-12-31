@@ -548,6 +548,8 @@ export function ThreadCard({
         mutationKey={replyMutationKey}
       />
     );
+  const roomBelow =
+    keptReply === null ? "xl:any-pointer-coarse:not-last:pb-1" : "xl:any-pointer-coarse:pb-3";
   const articleRef = useRef<HTMLElement>(null);
   const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
   useQuoteTarget(
@@ -793,7 +795,7 @@ export function ThreadCard({
             )}
           </>
         ) : (
-          <div className={`flex ${textPrimaryOnSurface}`}>
+          <div className={`flex ${textPrimaryOnSurface} ${roomBelow}`}>
             <TextButton
               aria-expanded={false}
               onClick={(event) => {
@@ -812,7 +814,7 @@ export function ThreadCard({
               wrap
             >
               {}
-              <span className="block w-screen max-w-full">
+              <span className="block">
                 {showSuggestionDiff ? (
                   <>
                     {root.anchor?.orphaned ? (

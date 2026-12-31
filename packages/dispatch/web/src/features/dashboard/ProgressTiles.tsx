@@ -17,6 +17,7 @@ import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
+import { PartHeading } from "./PartHeading";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
@@ -194,7 +195,7 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
           tone="inherit"
           wrap
         >
-          <span className="flex w-screen max-w-full flex-col items-start gap-2">
+          <span className="flex flex-col items-start gap-2">
             <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
               {name}
             </span>
@@ -224,9 +225,7 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
-      <h2 className={`text-xs font-semibold ${pageQuietText}`} {...pageChrome}>
-        {DASHBOARD_WORDS.parts.progress}
-      </h2>
+      <PartHeading>{DASHBOARD_WORDS.parts.progress}</PartHeading>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {tiles.map((tile) => (
           <Tile key={tile.key} tile={tile} />

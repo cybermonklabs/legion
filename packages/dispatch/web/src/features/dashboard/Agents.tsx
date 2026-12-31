@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 
 import type { LegionIssueResponse } from "../../api/types";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
+import { PartHeading } from "./PartHeading";
 import { legionRuns } from "./phase-track";
 import { agentsAtWork } from "./role-words";
 
@@ -12,9 +13,7 @@ export function Agents({ legion }: { legion: LegionIssueResponse | undefined }):
   const lines = agentsAtWork(legion.state.roles);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.agents} className="space-y-2">
-      <h2 className={`text-xs font-semibold ${pageQuietText}`} {...pageChrome}>
-        {DASHBOARD_WORDS.parts.agents}
-      </h2>
+      <PartHeading>{DASHBOARD_WORDS.parts.agents}</PartHeading>
       <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
         {lines.map((line, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: nothing holds a state to one line per role

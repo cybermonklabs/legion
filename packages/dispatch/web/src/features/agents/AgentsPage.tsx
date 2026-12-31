@@ -803,6 +803,7 @@ function AgentRow({
             <span className="flex">
               <TextButton
                 aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
+                corner="full"
                 onClick={(event) => {
                   armHeldClick(event);
                   onExpand(true);

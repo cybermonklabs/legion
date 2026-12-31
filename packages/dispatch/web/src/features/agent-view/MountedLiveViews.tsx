@@ -137,7 +137,7 @@ function LivePane({
       aria-label={pane === undefined ? undefined : PANE_LABELS[pane]}
       className={
         visible
-          ? `flex min-h-0 min-w-0 flex-col rounded-md focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
+          ? `isolate flex min-h-0 min-w-0 flex-col rounded-md focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
           : "invisible fixed inset-0"
       }
       data-active-pane={visible && workspace.active === pane ? "true" : undefined}

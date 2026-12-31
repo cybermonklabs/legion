@@ -347,6 +347,7 @@ export function InPlaceField({
         <span className="flex max-w-full">
           <TextButton
             aria-describedby={describedBy}
+            corner="full"
             onClick={() => setOpened(true)}
             ref={focusClosed}
             tone="inherit"
