@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -266,7 +267,7 @@ func checkAnswerAccessReads(t *testing.T, session, cursor string, read func(*tes
 					t.Errorf("removed=%+v, want []", changes.Removed)
 				}
 			case "v2 full":
-				full := apitest.DecodeBody[api.SessionAnswersV2ForTest](t, response)
+				full := apitest.DecodeBody[conversations.SessionAnswersV2ForTest](t, response)
 				items = full.Items
 				if full.Total != want {
 					t.Errorf("total=%d, want %d", full.Total, want)
