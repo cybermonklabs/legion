@@ -35,6 +35,8 @@ type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AdviceBoundForTest = adviceBound
 
+const SessionUseBeginForTest = sessionUseBegin
+
 type AmbiguousIDErrorForTest = ambiguousIDError
 
 const AnyAdvancesFilterForTest = AnyAdvancesFilter

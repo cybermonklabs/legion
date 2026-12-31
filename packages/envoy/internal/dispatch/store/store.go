@@ -39,6 +39,8 @@ type Store struct {
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
 	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
 	system                     *Store
 	owable                     struct {
 		once    sync.Once
