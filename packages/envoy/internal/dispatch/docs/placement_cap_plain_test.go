@@ -170,7 +170,7 @@ func seedPlacementHistory(t *testing.T, database *store.Store, versioned *PgVers
 	t.Helper()
 	ctx := context.Background()
 	doc := loadDocument(t, versioned, document).Doc
-	fill := items - doc.StructCount()
+	fill := items - doc.StructCount() - 1
 	doc.Transact(func(transaction *crdt.Transaction) {
 		FillItemsForTest(transaction, "stored", fill)
 	})
