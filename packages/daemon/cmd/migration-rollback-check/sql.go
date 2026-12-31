@@ -289,7 +289,8 @@ func unrecordableChange(stmt *pgquery.Node) string {
 		case schema == "pg_catalog":
 			change = "writes the system catalog pg_catalog." + name
 		case schema == "" && strings.HasPrefix(name, "pg_"):
-			// PostgreSQL finds the name in pg_catalog unless a temporary table has it.
+			// Where a catalog has the name, PostgreSQL finds it in pg_catalog unless a temporary table
+			// has it too; where none has, an ordinary table can.
 			change = "writes " + name + ", a name without a schema that can be a system catalog's (write the schema of a table that is not one)"
 		}
 	}
