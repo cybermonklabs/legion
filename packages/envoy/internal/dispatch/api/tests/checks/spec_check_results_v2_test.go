@@ -180,10 +180,7 @@ func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 		},
 		{name: "a run of another repository", setUp: func(t *testing.T, rig *testserver.SpecResultsRig) {
 			t.Helper()
-			if set := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.SpecResultsProject+"/default-repository",
-				map[string]any{"repo": "example-org/another-repo"}); set.Code != http.StatusOK {
-				t.Fatalf("set another default repository: status=%d body=%s", set.Code, set.Body.String())
-			}
+			testserver.SetDefaultRepository(t, rig.Handler, apitest.SpecResultsProject, "example-org/another-repo")
 		}, status: http.StatusForbidden, code: apicode.RepositoryNotTheProjects},
 		{name: "a check run of another commit", setUp: func(_ *testing.T, rig *testserver.SpecResultsRig) {
 			rig.Github.CheckRuns[apitest.SpecResultsCheckRun] = apitest.SpecCheckRunAnswer{Name: "go-checks", HeadSHA: specResultsOtherCommit}
