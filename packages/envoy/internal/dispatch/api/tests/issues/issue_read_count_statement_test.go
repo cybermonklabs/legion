@@ -36,7 +36,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	create := func(fields map[string]any) string {
 		t.Helper()
 		fields["project"] = "SEED"
-		return apitest.CreateAdvancingIssue(t, handler, fields, "alice").Key
+		return apitest.CreateIssue(t, handler, fields, "alice").Key
 	}
 	issue := create(map[string]any{"title": "Counted by every arm of its backlinks"})
 	create(map[string]any{"title": "Child of the counted issue", "parent": issue})
@@ -124,7 +124,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 	apitest.SeedPeople(t, database, "carol")
 	create := func(title string) string {
 		t.Helper()
-		return apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PARITY", "title": title}, "alice").Key
+		return apitest.CreateIssue(t, handler, map[string]any{"project": "PARITY", "title": title}, "alice").Key
 	}
 	type viewer struct {
 		name, login string
@@ -194,6 +194,10 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 				t.Fatalf("%s issue's default count is null for %s", name, who.name)
 			}
 			before[who.name] = *n
+		}
+		if before["author"] != before["person"]+2 {
+			t.Errorf("%s issue's count is %d for its author and %d for another person, want 2 more for the author: a private block and a private comment link to the issue",
+				name, before["author"], before["person"])
 		}
 		var comment string
 		if err := database.Pool.QueryRow(ctx, `

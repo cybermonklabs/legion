@@ -146,7 +146,8 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
 	}
 	var leader StreamLeader
-	if answeredByLeader(response.Cluster, response.Config.Replicas) == nil {
+	fromLeader := answeredByLeader(response.Cluster, response.Config.Replicas) == nil
+	if fromLeader {
 		leader.Name = response.Cluster.Leader
 		if response.Cluster.LeaderSince != nil {
 			leader.Since = *response.Cluster.LeaderSince
@@ -156,7 +157,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
-		Replicas: response.Config.Replicas, FromLeader: leader.Name != "", Leader: leader,
+		Replicas: response.Config.Replicas, FromLeader: fromLeader, Leader: leader,
 	}, nil
 }
 

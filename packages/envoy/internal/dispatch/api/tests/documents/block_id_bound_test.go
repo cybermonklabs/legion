@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -68,7 +69,7 @@ func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 			}},
 		{name: "an uploaded version", nodes: []string{"Context paragraph.", "A note."},
 			write: func(t *testing.T, handler http.Handler, issueKey, artifactID string) string {
-				uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+				uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", map[string]any{
 					"name": "spec.md", "content": testserver.DocumentMarkdown(t, handler, artifactID) + "\n" + boundCallout(long),
 					"precondition": apitest.UploadBase(t, handler, artifactID),
 				}, "alice")
@@ -79,7 +80,7 @@ func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 			}},
 		{name: "an inserted callout", nodes: []string{"Context paragraph.", "A note."},
 			write: func(t *testing.T, handler http.Handler, _, artifactID string) string {
-				edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+				edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": boundCallout(long)}},
 				}, "alice")
 				if edited.Code != http.StatusOK {
@@ -102,7 +103,7 @@ func TestAWriteNamingABlockIDPastTheBoundIsWritten(t *testing.T) {
 		_, handler, _ := testserver.BrowserDocumentService(t)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Block id at the bound", "Context paragraph.\n")
 		atBound := apitest.RandomBlockID(t, text.MaxBlockIDBytes)
-		if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": boundCallout(atBound)}},
 		}, "alice"); edited.Code != http.StatusOK {
 			t.Fatalf("insert a callout under an id of %d bytes: status=%d body=%s", text.MaxBlockIDBytes, edited.Code, edited.Body.String())
@@ -129,12 +130,12 @@ func TestADocumentHoldingABlockIDPastTheBoundTakesUnrelatedWrites(t *testing.T) 
 	}
 	before := versions()
 
-	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "An agent's line."}},
 	}, "alice"); edited.Code != http.StatusOK {
 		t.Fatalf("insert into the document holding a long block id: status=%d body=%.400s", edited.Code, edited.Body.String())
 	}
-	if uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	if uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "spec.md", "content": testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID) + "\nAn uploaded line.\n",
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice"); uploaded.Code != http.StatusCreated {
@@ -163,7 +164,7 @@ func TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten(t *testing.T) 
 	t.Parallel()
 	handler, database, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "repair.md", "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -175,7 +176,7 @@ func TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten(t *testing.T) 
 	long := apitest.RandomBlockID(t, 3200)
 	broken.FailNextLoad(artifact.ID)
 
-	rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", map[string]any{
+	rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/rebuilds", map[string]any{
 		"markdown": boundCallout(long) + "\nAfter the note.\n",
 	}, "alice")
 	if rebuilt.Code != http.StatusOK || !strings.Contains(rebuilt.Body.String(), `"source_version":2`) {
@@ -250,8 +251,9 @@ func TestADocumentWhoseReferenceKeyLeavesNoRoomForABlockIDIsStillWritten(t *test
 	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Long document name", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, 2680) + ".md"
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
 
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": "A paragraph of the long-named document.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -260,7 +262,7 @@ func TestADocumentWhoseReferenceKeyLeavesNoRoomForABlockIDIsStillWritten(t *test
 	artifact := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact
-	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/edits", map[string]any{
+	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "An agent's line."}},
 	}, "alice"); edited.Code != http.StatusOK {
 		t.Fatalf("edit the long-named document: status=%d body=%.400s", edited.Code, edited.Body.String())
@@ -277,10 +279,11 @@ func TestADocumentWhoseReferenceKeyLeavesNoRoomForABlockIDIsStillWritten(t *test
 
 func TestTextCitingABlockOfALongNamedDocumentIsStillWritten(t *testing.T) {
 	t.Parallel()
-	_, handler, _ := testserver.BrowserDocumentService(t)
+	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cites a long-named document", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, 2680) + ".md"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": boundCallout("x"),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -296,7 +299,7 @@ func TestTextCitingABlockOfALongNamedDocumentIsStillWritten(t *testing.T) {
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("post a comment citing a block of the long-named document: status=%d body=%.400s, want 201 as main answers", created.Code, created.Body.String())
 	}
-	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "citer.md", "content": "This document cites " + block + ".\n",
 	}, "alice"); citer.Code != http.StatusCreated {
 		t.Fatalf("upload a document citing a block of the long-named document: status=%d body=%.400s, want 201 as main answers", citer.Code, citer.Body.String())
@@ -334,10 +337,12 @@ func TestACommentCitingATargetPastTheBoundPosts(t *testing.T) {
 
 func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	t.Parallel()
-	_, handler, _ := testserver.BrowserDocumentService(t)
+	_, handler, database := testserver.BrowserDocumentService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reads long targets", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, 2600-len(issue.Key+"/-md")) + ".md"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": boundCallout("x"),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
