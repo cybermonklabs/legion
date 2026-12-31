@@ -273,8 +273,9 @@ type Config struct {
 	// The broker's edge (BROKER_EDGE_LISTEN_ADDR) refuses a machine login naming an address on any
 	// of them or on a subdomain of one, as it refuses one on BROKER_SIGNIN_DOMAIN, and serves no
 	// token of a machine login whose person is on one, so nobody on the internet can name or use a
-	// person of the Workspace there; nothing else reads it. Unset, the Workspace is
-	// BROKER_SIGNIN_DOMAIN alone. An empty entry, or one that is no lowercase domain name, refuses
+	// person of the Workspace there. projectaccess.Members takes a person for a colleague by an address
+	// on one of these domains, as on BROKER_SIGNIN_DOMAIN, where Dispatch names no kind for them. Unset, the
+	// Workspace is BROKER_SIGNIN_DOMAIN alone. An empty entry, or one that is no lowercase domain name, refuses
 	// the start naming its position, and BROKER_SIGNIN=off refuses it, since that broker names no
 	// Workspace.
 	SignInWorkspaceDomains []string
