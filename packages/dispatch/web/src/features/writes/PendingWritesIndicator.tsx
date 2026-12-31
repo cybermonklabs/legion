@@ -218,6 +218,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
         forget();
         return;
       }
+      clickedOn.current = null;
       if (held.current === null) {
         from.current = relatedTarget instanceof HTMLElement ? relatedTarget : null;
       }

@@ -641,6 +641,50 @@ for (const beside of [true, false]) {
   });
 }
 
+test("a Discard pressed by keyboard hands the focus on though a change clicked before it went by itself meanwhile", async () => {
+  const user = userEvent.setup();
+  const stopBlurring = emulateChromiumFocusFixup();
+  const { unmount, writes } = mountOnPage();
+  try {
+    act(() => {
+      void writes
+        .run({
+          detail: { text: "My title" },
+          kind: draftedWrite,
+          label: ONE,
+          method: "PATCH",
+          presentation: "indicator",
+          write: () =>
+            Promise.reject(
+              new ApiError(409, { code: "PRIORITY_CHANGED", error: "the title was written" })
+            ),
+        })
+        .catch(() => undefined);
+    });
+    indicatorWrite(writes, TWO, "PATCH", () => Promise.reject(verdict));
+    await settle();
+    const indicator = screen.getByTestId("pending-writes");
+    const line = within(indicator).getByText(new RegExp(`^Not saved: ${TWO}`));
+    const discard = within(line.closest("li") as HTMLElement).getByRole("button", {
+      name: "Discard",
+    });
+    await user.click(within(indicator).getByRole("button", { name: "Copy your text" }));
+    for (let tabs = 0; tabs < 3; tabs += 1) await user.tab();
+    expect(discard).toHaveFocus();
+    act(() => writes.discard(writes.rows().find(({ label }) => label === ONE)?.id ?? 0));
+    await settle();
+    expect(discard).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(discard).not.toBeInTheDocument();
+    expect(document.getElementById("main-content")).toHaveFocus();
+  } finally {
+    unmount();
+    stopBlurring();
+  }
+});
+
 async function onPageOnFakeClock(
   body: (user: UserEvent, writes: Writes) => Promise<void>
 ): Promise<void> {
