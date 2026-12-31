@@ -179,7 +179,7 @@ person() {
   )
 }
 mint_person_token() {
-  (umask 077 && dispatch_human POST me/agent-tokens '{"name":"workflow-production-person","scopes":["person"]}' |
+  (umask 077 && dispatch_human POST /api/v2/me/agent-tokens '{"name":"workflow-production-person","scopes":["person"]}' |
     jq -er .token >"$work/person-token") || fail "Dispatch minted the person no token"
 }
 file_issue() {
