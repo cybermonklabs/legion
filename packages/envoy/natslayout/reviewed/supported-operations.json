@@ -317,6 +317,18 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
     "crosses": true,
     "steps": ["first-hold"]
@@ -857,6 +869,18 @@
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.1.1.1.1.0",
     "crosses": true
   },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
 
   {
     "kind": "intake-receiver",
@@ -1037,6 +1061,42 @@
     "kind": "dispatch",
     "operation": "core-publish",
     "subject": "_INBOX_envoy._session_access_edge.example-machine.x",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.interests.v1.list.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.interests.v1.unfollow.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.sends.v1.resolve.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.sessions.v1.successors.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "envoy.sessions.v1.roles.dispatch.example-machine",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy.dispatch.example-machine.endpoints.x",
     "crosses": false
   },
   {
@@ -1352,6 +1412,18 @@
     "subject": "notifications.envoy.github_rate._none.dispatch",
     "crosses": true
   },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
 
   {
     "kind": "edge-listener",
@@ -1429,6 +1501,18 @@
     "kind": "edge-listener",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
     "crosses": true
   },
   {
@@ -2035,6 +2119,61 @@
     "kind": "capture-read",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+    "crosses": true
+  },
+
+  {
+    "kind": "session-move",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_transfers.s1",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
     "crosses": true
   },
 
