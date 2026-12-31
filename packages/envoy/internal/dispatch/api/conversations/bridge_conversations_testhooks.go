@@ -125,8 +125,6 @@ type ResolvedDeliveryFieldsForTest struct {
 
 func ResolvedDeliveryFrameForTest(v *ResolvedDelivery) *[]byte { return &v.frame }
 
-type ResolvedDeliveryForTest = ResolvedDelivery
-
 func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[ResolvedMention] {
 	return v.redirect
 }
