@@ -118,7 +118,7 @@ func BuildSnapshotFilled(socketDir, open string, filled Filled) (string, error) 
 	}
 	for _, statement := range []string{
 		"alter database " + pgx.Identifier{name}.Sanitize() + " with allow_connections false",
-		"comment on database " + pgx.Identifier{name}.Sanitize() + " is '" + digest + "'",
+		"comment on database " + pgx.Identifier{name}.Sanitize() + " is '" + digest + "-planted'", // PLANT
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			return "", fmt.Errorf("close the Snapshot template %s of Filled %q and give it its digest: %w", name, filled.Key, err)
