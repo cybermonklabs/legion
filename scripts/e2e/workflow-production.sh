@@ -497,9 +497,9 @@ take_in_release_refusal() {
     [ -n "$session" ] || continue
     response=$(bun -e '
       const [parser, log, issue, session] = process.argv.slice(-4);
-      const { dispatchRequestLine, requestNumber } = await import(parser);
+      const { requestNumber, wholeRequestLine } = await import(parser);
       for (const line of (await Bun.file(log).text()).split("\n")) {
-        const request = dispatchRequestLine(line);
+        const request = wholeRequestLine(line);
         if (request?.method === "PATCH" && request.route === "/api/v1/issues/{key}" &&
             request.path === `/api/v1/issues/${issue}` && request.caller === session &&
             requestNumber(request.status) === 403 && request.credential === "shared-token") {
