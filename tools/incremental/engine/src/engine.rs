@@ -3752,11 +3752,16 @@ impl<'a> Engine<'a> {
         doubted: &Writes,
     ) -> std::result::Result<usize, Box<Why>> {
         let records = &candidate.records;
+        // Why one is not used that would be but for a file that another result left.
+        let left_behind = RefCell::new(None);
         let entry = |(record, excluded): &(Rc<Record>, Option<Excluded>)| {
             // Whether it lacks something takes longer to find than whether something changed, and says less.
             let changed = if excluded.is_none() { self.change(candidate, looks, record) } else { None };
             let is_open = excluded.is_none() && changed.is_none();
             let lacks = if is_open { self.lacks_or_rests(candidate, doubted, record) } else { None };
+            if let Some(why) = lacks.as_ref().filter(|why| matches!(why.kind, NotUsed::LeftBehind { .. })) {
+                left_behind.borrow_mut().get_or_insert_with(|| why.clone());
+            }
             Entry { excluded: excluded.clone().or(lacks), changed: move || changed }
         };
         let failure = match decide(records.iter().map(&entry)) {
@@ -3765,11 +3770,10 @@ impl<'a> Engine<'a> {
         };
         // A unit that went back to an older result runs for what changed since that one, as its outputs are that result's.
         // What the newest record differs in can be what a person set back. A file that another result left says it itself: the
-        // unit runs until somebody deletes that one, whichever result it stands on.
-        let is_left_behind =
-            matches!(&failure, Some(Failure::Excluded(why)) if matches!(why.kind, NotUsed::LeftBehind { .. }));
-        let failure = match self.stands_on(candidate) {
-            Some(place) if place > 0 && !is_left_behind => match decide([entry(&records[place])]) {
+        // unit runs until somebody deletes that one, whichever result it stands on, and whatever changed since another one of them.
+        let failure = match (left_behind.take(), self.stands_on(candidate)) {
+            (Some(why), _) => Some(Failure::Excluded(why)),
+            (None, Some(place)) if place > 0 => match decide([entry(&records[place])]) {
                 Decision::Run(Some(failure)) => Some(failure),
                 _ => failure,
             },

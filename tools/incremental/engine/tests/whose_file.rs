@@ -1610,6 +1610,29 @@ fn nothing_is_kept_that_rests_on_what_a_unit_left_that_was_not_put_back() {
     }
 }
 
+/// `read` has two results with the same output. By the older one it would be kept, but for the file that `make` left. The newer one saw
+/// another file there. The run says the file that was left, which ends that it runs, and not what changed since the newer one.
+#[test]
+fn the_file_that_was_left_is_the_reason_also_where_something_changed_since_a_newer_result() {
+    let scratch = Scratch::new();
+    let says = Says { needs: [("read", "make")].into(), ..Says::new(&scratch) };
+    let units = |make: &'static str| [("make", make), ("read", "read 1 reads out/b")];
+    says.drive(&units("far/1, out/b"), &[]);
+    says.drive(&units("far/1"), &[]);
+    scratch.write("out/b", "by hand");
+    assert_eq!(words(&says.drive(&units("far/1"), &[])), "make kept, read ran");
+    assert_eq!(words(&says.drive(&units("far/1, out/b"), &[])), "make restored, read kept");
+    let line = "it looked where out/b is, which a result of make left";
+    for _ in 0..2 {
+        let status = says.status(&units("far/1"));
+        let ends = says.drive(&units("far/1"), &[]);
+        assert_eq!(words(&ends), "make kept, read ran");
+        for why in [format!("{:?}", ends["read"]), format!("{:?}", status["read"])] {
+            assert!(why.contains(line), "{why}");
+        }
+    }
+}
+
 /// `one` left a directory that was its output as a whole. What was in it is not there from nothing, nor is the directory itself. But
 /// whoever looks for something that is not in it finds nothing either way: he is kept, and the words say which of them is a directory.
 #[test]
