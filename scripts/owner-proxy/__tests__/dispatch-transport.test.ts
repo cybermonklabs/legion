@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkProcessCommand } from "../../../skills/owner-proxy/scripts/lib/dispatch-visible-write.ts";
 
 const transport = new URL(
   "../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts",
@@ -100,3 +101,43 @@ test(
   () => verifyOwnerRead(true),
   25_000
 );
+
+test("the daily learning worker uses the existing lock and its exact event-store query shape", () => {
+  const worker = new URL(
+    "../../../skills/owner-proxy/scripts/lib/learning-daily-command.ts",
+    import.meta.url
+  ).pathname;
+  const command = [
+    "flock",
+    "-n",
+    "-E",
+    "73",
+    "-F",
+    "/fixture/learning.lock",
+    process.execPath,
+    worker,
+    "/fixture/config.yaml",
+  ];
+  const query = [
+    "tq",
+    "sql",
+    "--format",
+    "JSONEachRow",
+    "--param",
+    "owner=owner@example.test",
+    "--param",
+    "from=2026-01-01 00:00:00.000",
+    "--param",
+    "to=2026-01-02 00:00:00.000",
+    "--param",
+    "after=0",
+    "--param",
+    "head=42",
+    "-",
+  ];
+  expect(() => checkProcessCommand(command.with(7, `${worker}.other`))).toThrow();
+  expect(() => checkProcessCommand(query.with(1, "run"))).toThrow();
+  expect(() => checkProcessCommand(query.with(14, "/fixture/query.sql"))).toThrow();
+  expect(() => checkProcessCommand(command)).not.toThrow();
+  expect(() => checkProcessCommand(query)).not.toThrow();
+});

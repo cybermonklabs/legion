@@ -60,6 +60,8 @@ export function captureKeyedDispatchCreate(
   });
 }
 
+export { captureKeyedDispatchCreate as captureNonReportDispatchCreate };
+
 async function captureProcess(
   command: string[],
   options: CaptureOptions,
