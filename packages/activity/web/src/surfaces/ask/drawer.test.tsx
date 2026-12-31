@@ -6,6 +6,8 @@ import {
   accessUnverified,
   type Receipt,
   type Selection,
+  transcriptWithheldCode,
+  withheldWords,
 } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import { activityQueryClient } from "../../query-client";
@@ -867,6 +869,27 @@ test("a transcript refused for access leaves no entries of an earlier transcript
       refusals: page.queryAllByText(accessMessage).length,
     }).toEqual({ entries: 0, refusals: 2 })
   );
+});
+
+// Fails if a transcript refused because its session is withheld shows a load error with a retry in
+// place of the withheld note: a read again would be refused too.
+test("a transcript refused as withheld says that it is withheld and offers no retry", async () => {
+  const note = `This session's title and transcript are withheld because ${withheldWords}.`;
+  const sent = replaceFetch(() =>
+    json({ error: { code: transcriptWithheldCode, message: note } }, 403)
+  );
+  const page = renderAnswer({
+    ...answer,
+    links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
+  });
+  fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
+  await waitFor(() => expect(page.queryAllByText(note).length).toBeGreaterThan(0));
+  expect({
+    reads: sent.length,
+    notes: page.queryAllByText(note).length,
+    alerts: page.queryAllByRole("alert").length,
+    retry: page.queryAllByRole("button", { name: "Retry" }).length,
+  }).toEqual({ reads: 1, notes: 1, alerts: 0, retry: 0 });
 });
 
 // Fails if a transcript response is shown without the contract check.

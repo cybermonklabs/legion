@@ -2,7 +2,8 @@ import { Badge } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import type { AskFocus, AskResult, AskTranscript } from "../../../../shared/ask";
-import type { Selection } from "../../../../shared/contract";
+import { type Selection, withheldWords } from "../../../../shared/contract";
+import { isTranscriptWithheld } from "../../api";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { readTranscript } from "./api";
 
@@ -169,8 +170,16 @@ function TranscriptLink({ link }: { link: Link }) {
               Loading the transcript…
             </p>
           )}
-          {transcript.error && (
-            <LoadError error={transcript.error} reload={() => void transcript.refetch()} />
+          {isTranscriptWithheld(transcript.error) ? (
+            // A hold recorded after the answer refuses this session's transcript, not the answer:
+            // a read again would be refused too, so the note offers no retry.
+            <p className="text-xs text-text-muted" data-withheld-transcript>
+              This session's title and transcript are withheld because {withheldWords}.
+            </p>
+          ) : (
+            transcript.error && (
+              <LoadError error={transcript.error} reload={() => void transcript.refetch()} />
+            )
           )}
           {transcript.data && <TranscriptEntries transcript={transcript.data} />}
           <a className={`text-xs ${linkLook}`} href={link.href} target="_blank" rel="noreferrer">
