@@ -16,24 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) refuseOwnerlessComment(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.IDs == nil || route.IDs.Kind != "comment" {
-		return handler
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		r, _, _, err := s.RequestViewerOf(r)
-		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
-		}
-		if refusal := s.OwnerlessRefusal(r.Context(), s.Database(), r.PathValue("id")); refusal != nil {
-			s.WriteHandlerError(w, r, refusal)
-			return
-		}
-		handler(w, r)
-	}
-}
-
 func (s *server) refuseOwnerlessCommentAfterDecoder(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if !writesAComment(route) {
 		return handler
@@ -61,21 +43,6 @@ func writesAComment(route core.ApiRoute) bool {
 	return route.IDs != nil && route.IDs.Kind == "comment" && route.Method != http.MethodGet
 }
 
-const laterPostDescription = "A session that takes or answers a direct post which a later server wrote gets 503 RECOVERY_UNREADABLE and the connection closes: send the request again."
-
-func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
-	caller, human, ok := core.AdmittedCallerOf(r)
-	if !ok || human {
-		return false
-	}
-	_, noted, err := s.ResolveBearerSession(r, caller, supplied)
-	if err != nil {
-		return false
-	}
-	core.NoteActorSession(r, noted, supplied)
-	return true
-}
-
 func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.IDs == nil || route.IDs.Kind != "comment" {
 		return handler
@@ -100,7 +67,7 @@ func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.Hand
 		}
 		switch {
 		case ownerless != nil && *ownerless:
-			dropKeyedAnswer(r.Context())
+			core.DropKeyedAnswer(r.Context())
 			s.WriteHandlerError(w, r, core.OwnerlessCommentRefusal(id))
 		case ownerless == nil && message:
 			answerAsUnheldID(w, r, requested, handler)
