@@ -606,23 +606,38 @@ func TestImportKeepsTheFailedImplementationReturnedToItsOwnStep(t *testing.T) {
 	}
 }
 
+func writeCarriedCompletionHandoff(t *testing.T, base string, transport http.RoundTripper, issue, session, key, body string) string {
+	t.Helper()
+	status, reply := dispatchAnswerWithClient(t, &http.Client{Transport: transport}, base, http.MethodPost,
+		"/api/v2/issues/"+issue+"/handoffs",
+		map[string]string{"phase": "implement", "step_session": session, "body": body},
+		func(req *http.Request) { req.Header.Set("Idempotency-Key", key) })
+	if status != http.StatusCreated {
+		t.Fatalf("record the handoff of %s for %s: HTTP %d %s", issue, session, status, reply)
+	}
+	var handoff struct {
+		ID          string `json:"id"`
+		StepSession string `json:"step_session"`
+	}
+	if err := json.Unmarshal(reply, &handoff); err != nil || handoff.ID == "" || handoff.StepSession != session {
+		t.Fatalf("read the handoff of %s for %s: %s, %v", issue, session, reply, err)
+	}
+	return handoff.ID
+}
+
 func TestImportKeepsCarriedCompletionAndTheEarlierFailedReport(t *testing.T) {
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	issue := createScratchDispatchIssue(t, board.base, "legion")
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", http.DefaultTransport))
+	transport := signedScratchDaemonTransport(t, "LEGION", http.DefaultTransport)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), transport)
 	const session = "earlier-implementation"
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	handoff, err := client.WriteHandoff(ctx, dispatch.HandoffWrite{
-		Issue: issue, Phase: "implement", Session: session, Key: "carried-completion-earlier-failure",
-		Body: `{"summary":"The implementation failed before the next change."}`,
-	})
-	if err != nil || handoff.ID == "" || handoff.StepSession != session {
-		t.Fatalf("record the original handoff: %+v, %v", handoff, err)
-	}
+	handoff := writeCarriedCompletionHandoff(t, board.base, transport, issue, session, "carried-completion-earlier-failure",
+		`{"summary":"The implementation failed before the next change."}`)
 	stage, source, bindings := captureReason802WriterRuns(t, issue, []reason802WriterRun{
 		{generation: 3, role: "implementer", result: "failed", head: head,
-			session: session, handoff: handoff.ID, pull: 42, returnTo: new(1)},
+			session: session, handoff: handoff, pull: 42, returnTo: new(1)},
 	}, "default")
 	converted, err := convertTaskWorkflow(issue, stage, uuid.NewString(), source, bindings)
 	if err != nil {
@@ -631,7 +646,7 @@ func TestImportKeepsCarriedCompletionAndTheEarlierFailedReport(t *testing.T) {
 	kept := findImportAttempt(converted.Attempts, bindings[0].Run)
 	if !slices.Equal(converted.CompletedWithoutCommit, []string{"default"}) ||
 		kept == nil || kept.Current || kept.Result || kept.Decision != "fail" || len(kept.Inputs) != 0 ||
-		kept.Report == nil || kept.Report.HandoffID != handoff.ID || kept.Report.Session != session ||
+		kept.Report == nil || kept.Report.HandoffID != handoff || kept.Report.Session != session ||
 		len(kept.Launches) != 1 || !kept.Launches[0].Retired || kept.Launches[0].BindingID != bindings[0].ID {
 		t.Fatalf("the writer's current completion and previous report need separate authority: %+v, attempt %+v", converted.CompletedWithoutCommit, kept)
 	}
@@ -659,7 +674,8 @@ func TestImportKeepsCarriedCompletionAndTheEarlierFailedReport(t *testing.T) {
 func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"}, nil)
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", http.DefaultTransport))
+	transport := signedScratchDaemonTransport(t, "LEGION", http.DefaultTransport)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), transport)
 	failed := reason802WriterRun{generation: 3, role: "implementer", result: "failed", head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		session: "earlier-implementation-failed", pull: 42, returnTo: new(1)}
 	passed := reason802WriterRun{generation: 2, role: "implementer", result: "passed", head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -678,14 +694,8 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		}
 		for i := range writes {
 			run := &writes[i]
-			handoff, err := client.WriteHandoff(t.Context(), dispatch.HandoffWrite{
-				Issue: issue, Phase: "implement", Session: run.session, Key: "carried-completion-" + issue + "-" + run.result,
-				Body: `{"summary":"The implementation reported before the next change."}`,
-			})
-			if err != nil || handoff.ID == "" || handoff.StepSession != run.session {
-				t.Fatalf("record the %s handoff: %+v, %v", run.result, handoff, err)
-			}
-			run.handoff = handoff.ID
+			run.handoff = writeCarriedCompletionHandoff(t, board.base, transport, issue, run.session,
+				"carried-completion-"+issue+"-"+run.result, `{"summary":"The implementation reported before the next change."}`)
 		}
 		stage, source, bindings := captureReason802WriterRuns(t, issue, writes, "default")
 		input, err := convertTaskWorkflow(issue, stage, uuid.NewString(), source, bindings)
@@ -801,6 +811,21 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 			}
 		}
 		checkBinding(false)
+		var reportSaved, importSaved, planSaved, slotSaved, attemptSaved bool
+		if err := conn.QueryRow(t.Context(), `select
+			exists (select 1 from workflow_run_reports where issue_key = $1 and run_id = $2::uuid and id = $3::uuid),
+			exists (select 1 from workflow_task_imports where issue_key = $1),
+			exists (select 1 from workflow_nodes where kind = 'plan' and id = $4),
+			exists (select 1 from workflow_task_slots where issue_key = $1),
+			exists (select 1 from workflow_task_attempts where issue_key = $1 and id = $2::uuid)`,
+			issue, attempt.ID, attempt.Report.ID, input.Plan.ID).
+			Scan(&reportSaved, &importSaved, &planSaved, &slotSaved, &attemptSaved); err != nil {
+			t.Fatalf("read the attempted import after refusal: %v", err)
+		}
+		if reportSaved || importSaved || planSaved || slotSaved || attemptSaved {
+			t.Fatalf("the refused import left persisted state: report=%t import=%t plan=%t slot=%t attempt=%t",
+				reportSaved, importSaved, planSaved, slotSaved, attemptSaved)
+		}
 		attempt.Launches = []dispatch.TaskImportLaunch{launch}
 		snapshot := accept(t, issue, input)
 		if !completed(snapshot, "default") || !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
