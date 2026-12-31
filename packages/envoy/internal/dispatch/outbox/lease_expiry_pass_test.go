@@ -136,14 +136,14 @@ type gatedKeepWindow struct {
 	keeps gatedKeeps
 }
 
-func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) <-chan error {
+func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if subject != w.keeps.subject || !w.keeps.gate.takes() {
-		return w.Sender.PublishStoredAsync(subject, item, msgID, keep)
+		return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 	}
 	answer := make(chan error, 1)
 	go func() {
 		<-w.keeps.gate.open
-		answer <- <-w.Sender.PublishStoredAsync(subject, item, msgID, keep)
+		answer <- <-w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 	}()
 	return answer
 }

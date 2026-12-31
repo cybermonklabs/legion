@@ -1,6 +1,5 @@
 import * as service from "../src/envoy-native-role-service";
 import {
-  ROLE_ATTEMPT_MIN,
   ROLE_AUTHORITY_MAX_BYTES,
   ROLE_CALLER_KINDS,
   ROLE_DELIVERY_MODES,
@@ -31,7 +30,6 @@ const scalars = [
   ["RoleServiceTextMaxBytes", "ROLE_SERVICE_TEXT_MAX_BYTES", ROLE_SERVICE_TEXT_MAX_BYTES],
   ["RoleAuthorityMaxBytes", "ROLE_AUTHORITY_MAX_BYTES", ROLE_AUTHORITY_MAX_BYTES],
   ["RoleUnavailableRetryMS", "ROLE_UNAVAILABLE_RETRY_MS", ROLE_UNAVAILABLE_RETRY_MS],
-  ["RoleAttemptMin", "ROLE_ATTEMPT_MIN", ROLE_ATTEMPT_MIN],
   ["RoleUnnamedIdentity", "ROLE_UNNAMED_IDENTITY", ROLE_UNNAMED_IDENTITY],
   ["RoleUnverified", "ROLE_UNVERIFIED", ROLE_UNVERIFIED],
 ] as const;

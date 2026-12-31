@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -24,14 +23,16 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For      time.Duration
-	Key      string
-	Since    time.Time
-	Receipts bool
-	Keyed    bool
-	Attempt  int
-	Receipt  KeptReceipt
-	Origin   string
+	For         time.Duration
+	Key         string
+	Since       time.Time
+	Receipts    bool
+	Keyed       bool
+	Receipt     KeptReceipt
+	Origin      string
+	Copy        *KeptCopyIdentity
+	CopyInvalid bool
+	WriterCopy  *KeptCopyIdentity
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -41,7 +42,6 @@ const (
 	KeptSinceHeader          = "Envoy-Keep-Since"
 	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
 	KeptKeyedHeader          = "Envoy-Keep-Keyed"
-	KeptAttemptHeader        = "Envoy-Keep-Attempt"
 	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
@@ -68,10 +68,12 @@ func ForwardKeep(origin string, keep Keep) Keep {
 }
 
 func KeepOf(subject string, header nats.Header) Keep {
+	if !keepHeadersTrusted(subject) {
+		return Keep{Origin: subject}
+	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
 		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
-		keep.Attempt = laterAttempt(header.Get(KeptAttemptHeader))
 	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
@@ -86,7 +88,13 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
+	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
+}
+
+func keepHeadersTrusted(subject string) bool {
+	form, ok := contracts.PerSessionFormOf(subject)
+	return ok && form.Kind == contracts.PerSessionFormDispatch || OriginHeaderTrusted(subject)
 }
 
 // OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
@@ -106,9 +114,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Keyed || k.Attempt > 1 || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
-			header = make(nats.Header, 8)
+			header = make(nats.Header, 7)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -118,9 +126,6 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Keyed {
 			header.Set(KeptKeyedHeader, "true")
-		}
-		if k.Attempt > 1 {
-			header.Set(KeptAttemptHeader, strconv.Itoa(k.Attempt))
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
@@ -234,41 +239,6 @@ func KeptExpiryMsgID(role string, seq uint64) string {
 	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10)
 }
 
-// RolePublicationID is the publication id that a role send states for its attempt at keeping a
-// message for role: dedupeKey itself for the first, and for each later one a clear text that names it.
-// Only another publication id is compared with it: KeptAttemptMsgID makes a stored copy's message id,
-// whose form may differ.
-func RolePublicationID(dedupeKey, role string, attempt int) string {
-	if attempt <= 1 {
-		return dedupeKey
-	}
-	return laterPublicationPrefix(dedupeKey, role) + strconv.Itoa(attempt)
-}
-
-// RolePublicationAttempt is the attempt, 1 for the first, that publicationID names at keeping the
-// message of dedupeKey for role, where stated is the attempt that the request states beside it, or 0
-// for none. A later attempt's id counts without a stated one, since a sender can leave it out. It is
-// 0 where the id is not the exact text of RolePublicationID, or names another attempt than stated.
-// Only Dispatch may make a later attempt, which the caller checks.
-func RolePublicationAttempt(publicationID, dedupeKey, role string, stated int) int {
-	if publicationID == dedupeKey {
-		if stated != 0 {
-			return 0
-		}
-		return 1
-	}
-	digits, later := strings.CutPrefix(publicationID, laterPublicationPrefix(dedupeKey, role))
-	attempt := laterAttempt(digits)
-	if !later || digits != strconv.Itoa(attempt) || stated != 0 && stated != attempt {
-		return 0
-	}
-	return attempt
-}
-
-func laterPublicationPrefix(dedupeKey, role string) string {
-	return dedupeKey + ":" + KeptRoleSubject(role) + ":attempt:"
-}
-
 const keptAttemptSeparator = ":attempt:"
 
 func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
@@ -297,37 +267,19 @@ func CutKeptMsgID(msgID, role string) (dedupeKey, rest string, ok bool) {
 	return msgID[:at], rest, true
 }
 
-// KeptCopyAttempt is the attempt that a stored copy was kept for, as its KeptAttemptHeader names it.
-// A first attempt, an older release or size fitting can leave that header absent;
-// the clear stored id then names the attempt. NATS strips outer ASCII white space and changes CR
-// and LF to spaces in Nats-Msg-Id, which holds that id, and changes neither KeptAttemptHeader nor
-// the envelope's key.
-func KeptCopyAttempt(stored StoredMessage, dedupeKey, role string) int {
-	if stored.Keep.Attempt > 1 {
-		return stored.Keep.Attempt
+func KeptCopyAttempt(msgID, dedupeKey, role string) int {
+	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
+	if !ok {
+		return 1
 	}
-	return max(attemptInKeptMsgID(stored.MsgID, dedupeKey, role), 1)
-}
-
-func attemptInKeptMsgID(msgID, dedupeKey, role string) int {
-	digits, named := strings.CutPrefix(storedHeaderValue(msgID), storedHeaderValue(KeptMsgID(dedupeKey, role)+keptAttemptSeparator))
-	if !named {
-		return 0
+	digits, ok := strings.CutPrefix(rest, keptAttemptSeparator)
+	if !ok {
+		return 1
 	}
 	digits, _, _ = strings.Cut(digits, ":")
-	return laterAttempt(digits)
-}
-
-var headerLineBreaks = strings.NewReplacer("\r", " ", "\n", " ")
-
-func storedHeaderValue(value string) string {
-	return headerLineBreaks.Replace(textproto.TrimString(value))
-}
-
-func laterAttempt(digits string) int {
 	attempt, err := strconv.Atoi(digits)
-	if err != nil || attempt < native.RoleAttemptMin {
-		return 0
+	if err != nil || attempt < 2 {
+		return 1
 	}
 	return attempt
 }
@@ -359,6 +311,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
+	subject := KeptExpiredSubject(notice.Role)
+	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
 	return err
 }

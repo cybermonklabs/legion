@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func internalBatchItems() []contracts.Envelope {
@@ -153,49 +152,6 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "a request to a session under the pinned limit", fourth.Request(copied.Topic, copied, RequestOptions{MsgID: "pinned-request"})); err != nil {
 		t.Fatalf("a request to a session was held to a limit reread once pinned: %v", err)
-	}
-}
-
-func TestAFitToOneLimitLeavesTheMessageWholeForTheNext(t *testing.T) {
-	t.Parallel()
-	const key, role = "dispatch-fit", "fit-again"
-	for _, row := range []struct {
-		name    string
-		grows   bool
-		attempt int
-	}{{"the limit stands", false, 0}, {"the pinned connection takes one byte more", true, 2}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, url := testnats.Start(t)
-			client, err := ConnectOwningStream([]string{url})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.Close)
-			subject, msgID := KeptRoleSubject(role), KeptAttemptMsgID(key, role, 2)
-			item, again := internalBatchItems()[0], Keep{Attempt: 2}
-			item.Topic, item.DedupeKey = contracts.RoleTopicPrefix+role, key
-			w := client.WindowUntil(nil).(*window)
-			msg, err := w.sendMessage(subject, item, msgID, again)
-			if err != nil {
-				t.Fatal(err)
-			}
-			whole := int64(MessageBytes(msg)) + native.OriginHeaderRoomBytes
-			client.maxPayloadCap = whole - 1
-			pin := func() {
-				if row.grows {
-					client.maxPayloadCap = whole
-				}
-			}
-			w.connectionWaitEntered.Store(&pin)
-			if err := testwait.Receive(t, "the copy to be stored", w.PublishStoredAsync(subject, item, msgID, again)); err != nil {
-				t.Fatalf("send the copy: %v", err)
-			}
-			stored, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
-			if err != nil || stored.Keep.Attempt != row.attempt {
-				t.Fatalf("the stored copy names the attempt %d (%v), want %d", stored.Keep.Attempt, err, row.attempt)
-			}
-		})
 	}
 }
 
@@ -410,7 +366,7 @@ func TestAFastBatchRefusesItsActualMessageIDBeforePinning(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	items := internalBatchItems()
-	sizeEnvelopeJSON(t, &items[4], 2048-MessageBytes(&nats.Msg{Header: windowHeader("")}))
+	sizeEnvelopeJSON(t, &items[4], 2048-MessageBytes(&nats.Msg{Header: windowHeader()}))
 	if refused, whole := client.WindowUntil(nil).BatchRefusals(items); whole != nil || !errors.Is(refused[4], ErrTooLarge) {
 		t.Fatalf("actual-id preflight = %v (the window's %v), want too large", refused, whole)
 	}
@@ -419,6 +375,91 @@ func TestAFastBatchRefusesItsActualMessageIDBeforePinning(t *testing.T) {
 	var stopped *BatchStopError
 	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || errors.Is(outcome.Err, ErrTooLarge) || errors.Is(outcome.Err, ErrRefused) || outcome.Sent != 0 || w.lifeEnded() != nil {
 		t.Fatalf("actual-id batch = %+v, pinned %t", outcome, w.lifeEnded() != nil)
+	}
+}
+
+func TestAKeyedFastBatchIsMeasuredUnderTheMessageIDItStores(t *testing.T) {
+	t.Parallel()
+	const limit = 4096
+	client := fenceClient(t, WithMaxPayloadCap(limit), WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	items := internalBatchItems()[:2]
+	items[1].DedupeKey = strings.Repeat("k", 1000)
+	header := nats.Header{nats.ExpectedStreamHdr: {Stream}, nats.MsgIdHdr: {storageIDPrefix + strings.Repeat("a", 64)}}
+	sizeEnvelopeJSON(t, &items[1], limit-MessageBytes(&nats.Msg{Header: header}))
+	w := client.WindowUntil(nil)
+	if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || refused[1] != nil {
+		t.Fatalf("the refusals of a batch at the limit under its stored ids = %v (the window's %v), want none", refused, whole)
+	}
+	if outcome := testwait.Receive(t, "the batch at the limit", w.PublishBatchAsync(t.Context(), items).Outcome); outcome.Err != nil || outcome.Stored != 2 {
+		t.Fatalf("the batch at the limit under its stored ids = %+v, want both stored", outcome)
+	}
+	stored, err := client.NextStoredMessage(testwait.Context(t), items[1].Topic, 2)
+	if err != nil || !canonicalStorageID(stored.MsgID) {
+		t.Fatalf("the batch stored its second item under %q, %v, want a keyed storage id", stored.MsgID, err)
+	}
+	items[1].Payload += "p"
+	if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[1], ErrTooLarge) {
+		t.Fatalf("the refusals one byte past the limit = %v (the window's %v), want the second item alone too large", refused, whole)
+	}
+	outcome := testwait.Receive(t, "the batch past the limit", w.PublishBatchAsync(t.Context(), items).Outcome)
+	var stopped *BatchStopError
+	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 {
+		t.Fatalf("the batch one byte past the limit = %+v, want an unsent stop for too large", outcome)
+	}
+}
+
+func TestAFastBatchTakesAKeptCopyWithoutCoordinatesOnlyWithoutAKey(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		keyed   bool
+		refused error
+		stored  uint64
+	}{
+		{"clear", false, nil, 2},
+		{"keyed", true, ErrInvalidKeptIdentity, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			env := lookupOf(nil)
+			if row.keyed {
+				env = messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))
+			}
+			client := fenceClient(t, WithEnvironment(env))
+			items := internalBatchItems()[:2]
+			items[1].Topic = KeptRoleSubject("batched-keep")
+			w := client.WindowUntil(nil)
+			if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[1], row.refused) {
+				t.Fatalf("the refusals of a batch with a kept copy = %v (the window's %v), want %v for the kept copy alone", refused, whole, row.refused)
+			}
+			outcome := testwait.Receive(t, "the batch with a kept copy", w.PublishBatchAsync(t.Context(), items).Outcome)
+			var stopped *BatchStopError
+			if row.refused == nil {
+				if outcome.Err != nil {
+					t.Fatalf("the clear batch with a kept copy = %+v, want it stored", outcome)
+				}
+			} else if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, row.refused) || outcome.Sent != 0 {
+				t.Fatalf("the keyed batch with a kept copy = %+v, want an unsent stop for %v", outcome, row.refused)
+			}
+			if held := storedMessages(t, client); held != row.stored {
+				t.Fatalf("the stream holds %d messages, want %d", held, row.stored)
+			}
+		})
+	}
+}
+
+func TestEveryWindowSendRefusesAHeaderBlockJetStreamCannotStore(t *testing.T) {
+	t.Parallel()
+	client := fenceClient(t)
+	items := internalBatchItems()
+	items[5].DedupeKey = strings.Repeat("k", 65_535)
+	for _, row := range sizedSends([]sizedBatch{{"a message", items}}) {
+		if err := row.start(t, client.WindowUntil(nil).(*window))(); !errors.Is(err, row.refused) {
+			t.Errorf("%s under a message id of over 65,535 bytes = %v, want %v", row.kind, err, row.refused)
+		}
+	}
+	if held := storedMessages(t, client); held != 0 {
+		t.Errorf("the stream holds %d messages of the refused sends, want none", held)
 	}
 }
 

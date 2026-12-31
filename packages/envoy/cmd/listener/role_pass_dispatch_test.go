@@ -194,14 +194,23 @@ func registrationAfter(t *testing.T, rig *passRig, sessionID string, sequence ui
 
 func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 	t.Parallel()
-	for name, item := range map[string]contracts.Envelope{"a comment": passPost(passRole), "an event": passEvent(passRole)} {
+	for name, sent := range map[string]struct {
+		item    contracts.Envelope
+		mention string
+		ago     time.Duration
+	}{
+		"a comment": {passPost(passRole), "4709", 0},
+		"an event":  {passEvent(passRole), "4709", 0},
+		"a comment whose mention was stored late": {passPost(passRole), bus.DispatchPostEventID(deliveredPost), 2 * lateFrameAge},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPassRig(t)
 			rig.claimed(t, passHolder, passRole, "INFRA")
-			subject := contracts.LegacyAgentSubject(passHolder)
+			subject, item := contracts.LegacyAgentSubject(passHolder), sent.item
 			mention := item
-			mention.EventID, mention.SourceEventID, mention.Topic = id.New(), "4709", subject
+			mention.EventID, mention.SourceEventID, mention.Topic = id.New(), sent.mention, subject
+			mention.IssuedAt = time.Now().Add(-sent.ago).UnixMilli()
 			mention.DedupeKey = contracts.AgentSendDedupeKey(passHolder, id.New())
 			item.MentionDedupeKeys = map[string]string{passHolder: mention.DedupeKey}
 			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), subject, mention, bus.ForwardMsgID(mention.DedupeKey, subject)); err != nil {
@@ -209,6 +218,9 @@ func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 			}
 			rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, name+" for the role", mention.EventID)
 			rig.one(t, subject)
+			if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
+				t.Fatalf("the role's kept lane holds %+v, want nothing: its holder has the comment", kept)
+			}
 		})
 	}
 	const mentionedRole = "legion-infra-infra-10-reviewer"
@@ -408,7 +420,11 @@ func TestAConnectedOnlySendOfDispatchsKeepsNothing(t *testing.T) {
 
 func TestALaterAttemptIsKeptUnderItsOwnID(t *testing.T) {
 	t.Parallel()
-	hours := newHourRig(t)
+	withAndWithoutAMessageIDKey(t, testALaterAttemptIsKeptUnderItsOwnID)
+}
+
+func testALaterAttemptIsKeptUnderItsOwnID(t *testing.T, options ...bus.ConnectOption) {
+	hours := newHourRigOn(t, testnats.URL(t), options...)
 	l := hours.listeners[0]
 	const role = "pass-attempts"
 	met := metrics.New()
@@ -423,7 +439,7 @@ func TestALaterAttemptIsKeptUnderItsOwnID(t *testing.T) {
 	attempt := func(n int) native.RolePassRequest {
 		request := passOf(t, passDispatch(), item)
 		if n > 1 {
-			request.PublicationID, request.Attempt = bus.RolePublicationID(item.DedupeKey, role, n), n
+			request.PublicationID = bus.KeptAttemptMsgID(item.DedupeKey, role, n)
 		}
 		return request
 	}
@@ -435,24 +451,16 @@ func TestALaterAttemptIsKeptUnderItsOwnID(t *testing.T) {
 		hours.waitReported(role, expiryNoticeLine, n)
 		hours.moveClock(0)
 	}
-	unstated := attempt(2)
-	unstated.Attempt = 0
-	for i, request := range []native.RolePassRequest{attempt(1), unstated, attempt(3)} {
-		rig.send(t, request).require(t, fmt.Sprintf("attempt %d", i+1), http.StatusAccepted)
+	for n := range 3 {
+		rig.send(t, attempt(n+1)).require(t, fmt.Sprintf("attempt %d", n+1), http.StatusAccepted)
 		hours.settle(role)
-		expire(i + 1)
+		expire(n + 1)
 	}
 	copies := hours.laneCopies(role)
 	if len(copies) != 3 || !reflect.DeepEqual(copies[0].item, copies[1].item) || !reflect.DeepEqual(copies[0].item, copies[2].item) {
 		t.Fatalf("the lane holds %+v, want the event three times", copies)
 	}
-	var headers, attempts []int
-	for _, stored := range hours.stored(bus.KeptRoleSubject(role)) {
-		headers = append(headers, stored.Keep.Attempt)
-	}
-	if !slices.Equal(headers, []int{0, 2, 3}) {
-		t.Fatalf("the copies' headers name the attempts %v, want none on the first, then 2 and 3", headers)
-	}
+	var attempts []int
 	for _, notice := range hours.expiryNotices(role) {
 		attempts = append(attempts, notice.notice.Attempt)
 	}
@@ -468,28 +476,18 @@ func TestALaterAttemptIsKeptUnderItsOwnID(t *testing.T) {
 		t.Fatalf("the holder was sent %+v, want the event once, under the forward's usual key", forwards)
 	}
 
-	second := bus.RolePublicationID(item.DedupeKey, role, 2)
-	for name, stated := range map[string]struct {
-		publicationID string
-		attempt       int
-	}{
-		"another role's attempt":                  {bus.RolePublicationID(item.DedupeKey, "another-role", 2), 2},
-		"another key's attempt":                   {bus.RolePublicationID("another-key", role, 2), 2},
-		"another role's attempt, not stated":      {bus.RolePublicationID(item.DedupeKey, "another-role", 2), 0},
-		"a second attempt stated as the third":    {second, 3},
-		"the envelope's key stated as an attempt": {item.DedupeKey, 2},
-		"an id that names no message":             {"another-id", 0},
+	for name, publicationID := range map[string]string{
+		"a first attempt's message id": bus.KeptAttemptMsgID(item.DedupeKey, role, 1), "another role's attempt": bus.KeptAttemptMsgID(item.DedupeKey, "another-role", 2),
+		"another key's attempt": bus.KeptAttemptMsgID("another-key", role, 2), "any other id": "another-id",
 	} {
 		request := attempt(1)
-		request.PublicationID, request.Attempt = stated.publicationID, stated.attempt
+		request.PublicationID = publicationID
 		rig.send(t, request).require(t, name, http.StatusBadRequest)
 	}
 	sessions := passEnvelope(role, "agent", passSender, "own-"+id.New(), "a session's second attempt")
 	request := passOf(t, passSession(passSender, "INFRA"), sessions)
-	for _, stated := range []int{0, 2} {
-		request.PublicationID, request.Attempt = bus.RolePublicationID(sessions.DedupeKey, role, 2), stated
-		rig.send(t, request).require(t, fmt.Sprintf("a session's second attempt with attempt %d stated", stated), http.StatusBadRequest)
-	}
+	request.PublicationID = bus.KeptAttemptMsgID(sessions.DedupeKey, role, 2)
+	rig.send(t, request).require(t, "a session's attempt", http.StatusBadRequest)
 }
 
 func (r *passRig) claimedBeforeTheKeep(t *testing.T, then ...func()) (claim func()) {
@@ -1157,10 +1155,7 @@ func TestAPostKeptWithItsAnswerLostReachesTheNextHolderOnce(t *testing.T) {
 	for name, again := range map[string]func(request *native.RolePassRequest){
 		"sent again under its own id": func(*native.RolePassRequest) {},
 		"sent again as a second attempt": func(request *native.RolePassRequest) {
-			request.PublicationID, request.Attempt = bus.RolePublicationID(request.PublicationID, passRole, 2), 2
-		},
-		"sent again as a second attempt that states none": func(request *native.RolePassRequest) {
-			request.PublicationID = bus.RolePublicationID(request.PublicationID, passRole, 2)
+			request.PublicationID = bus.KeptAttemptMsgID(request.PublicationID, passRole, 2)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

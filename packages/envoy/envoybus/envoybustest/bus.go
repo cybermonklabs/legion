@@ -25,6 +25,7 @@ type (
 	RequestOptions          = bus.RequestOptions
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
+	KeptCopyIdentity        = bus.KeptCopyIdentity
 	KeptRoleCursor          = bus.KeptRoleCursor
 	KeptSearch              = bus.KeptSearch
 	StoredKeptRoleCursor    = bus.StoredKeptRoleCursor
@@ -237,8 +238,8 @@ func KeptAttemptMsgID(dedupeKey string, role string, attempt int) string {
 	return bus.KeptAttemptMsgID(dedupeKey, role, attempt)
 }
 
-func KeptCopyAttempt(stored StoredMessage, dedupeKey string, role string) int {
-	return bus.KeptCopyAttempt(stored, dedupeKey, role)
+func KeptCopyAttempt(msgID string, dedupeKey string, role string) int {
+	return bus.KeptCopyAttempt(msgID, dedupeKey, role)
 }
 
 func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.JetStream) KeyValue {

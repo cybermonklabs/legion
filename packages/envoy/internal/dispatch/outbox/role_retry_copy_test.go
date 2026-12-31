@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -36,7 +35,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 		item := request.Envelope
 		item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
 		forwarded = append(forwarded, item)
-		stored := rig.client.WindowUntil(nil).PublishStoredAsync(contracts.LegacyAgentSubject(holder), item, item.DedupeKey, envoybustest.Keep{})
+		stored := rig.client.WindowUntil(nil).PublishStoredAsync(contracts.LegacyAgentSubject(holder), item, item.DedupeKey, nil)
 		if err := awaitAnswer(t.Context(), stored); err != nil {
 			t.Errorf("store the role's forward: %v", err)
 			return rolesend.Answer{Outcome: rolesend.Unavailable}

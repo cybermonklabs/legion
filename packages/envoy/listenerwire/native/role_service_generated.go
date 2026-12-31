@@ -14,7 +14,6 @@ const (
 	RoleServiceTextMaxBytes    = 4096
 	RoleAuthorityMaxBytes      = 16384
 	RoleUnavailableRetryMS     = 1000
-	RoleAttemptMin             = 2
 	RoleUnnamedIdentity        = "-"
 	RoleUnverified             = "unverified"
 )

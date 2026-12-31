@@ -636,9 +636,9 @@ func (s freezeFirstSender) Request(subject string, item contracts.Envelope, opts
 	return s.Sender.Request(subject, item, opts)
 }
 
-func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) <-chan error {
+func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	s.publisher.once.Do(s.publisher.freeze)
-	return s.Sender.PublishStoredAsync(subject, item, msgID, keep)
+	return s.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
