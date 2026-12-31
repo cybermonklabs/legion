@@ -3834,7 +3834,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 			if leaderHoldsAdmissionWithinBound(d, r, body.SessionID, admission, final) {
-				told := d.tellExpiry(r.Context(), final, body, registered.delivery, &answer, logger)
+				told := d.tellExpiry(r, final, body, registered.delivery, &answer, logger)
 				d.presence.registered(r.Context(), present, budgetEnds)
 				logRegistration(logger, body, true)
 				logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
@@ -4107,7 +4107,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	var told func()
 	if owed {
-		told = d.tellExpiry(r.Context(), final, *body, outcome, &answer, logger)
+		told = d.tellExpiry(r, final, *body, outcome, &answer, logger)
 	}
 	d.presence.registered(r.Context(), present, budgetEnds)
 	notice.answeredOK()

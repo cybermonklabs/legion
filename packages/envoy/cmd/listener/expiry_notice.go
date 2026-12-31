@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -296,7 +297,7 @@ func (d *listenerDeps) expiryOwed(body listenerwire.SubscribeRequest, outcome se
 	return known && held.Expiry.PendingBeside(relays.frontsReportedAfter(body.SessionID, outcome.heard))
 }
 
-func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome, answer *listenerwire.SubscribeResponse, logger *logging.Logger) (told func()) {
+func (d *listenerDeps) tellExpiry(r *http.Request, final time.Time, body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome, answer *listenerwire.SubscribeResponse, logger *logging.Logger) (told func()) {
 	relays := d.consumers.expiryRelays()
 	if relays == nil || answer.Delivery == nil || answer.Delivery.StreamID == "" {
 		return nil
@@ -306,7 +307,7 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 	var notice *expiryNotice
 	var err error
 	if !creating {
-		noticeCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, min(ends.Sub(d.clk().Now()), knownRecordWriteBound()))
+		noticeCtx, cancel := boundedUntil(d, r, knownRecordWriteBound(), final)
 		defer cancel()
 		notice, err = relays.expiryNotice(noticeCtx, body.SessionID, answer.Delivery.StreamID, confirmedGap(body), gone, outcome.heard)
 	}
@@ -328,5 +329,5 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 		delivery.GapKey = &listenerwire.GapKey{StreamID: notice.key.StreamID, Sequence: notice.key.Sequence}
 		return nil
 	}
-	return func() { relays.expiryTold(context.WithoutCancel(ctx), body.SessionID, notice.key) }
+	return func() { relays.expiryTold(context.WithoutCancel(r.Context()), body.SessionID, notice.key) }
 }
