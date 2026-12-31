@@ -326,7 +326,14 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		parked     = 93
 		launches   = roles + 1
 	)
+	phaseStarted := time.Now()
+	pausePhase := func(name string) {
+		now := time.Now()
+		t.Logf("pause phase: %s duration=%s", name, now.Sub(phaseStarted))
+		phaseStarted = now
+	}
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
+	pausePhase("rig setup")
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
@@ -352,8 +359,10 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 			work.give(r.issue(n), claim.RoleImplementer)
 		}
 	}
+	pausePhase("seed roles and tasks")
 	trace := r.traced()
 	r.boot()
+	pausePhase("daemon boot")
 
 	testwait.WithinPolling(t, 3*time.Minute, 500*time.Millisecond, "the boot to give each role but the parked one its task's launch", func() bool {
 		for n := 1; n <= roles; n++ {
@@ -370,12 +379,14 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		return true
 	})
 	r.parkRelaunch(worker(parked))
+	pausePhase("boot task binding and parking")
 
 	r.pauseProject()
 	testwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop all 101 roles", func() bool {
 		return r.count(`select count(*) from claims where project = $1 and role = $2 and state = 'queued' and locator is null`,
 			r.project, string(claim.RoleImplementer)) == roles
 	})
+	pausePhase("pause all roles")
 	for n := 1; n <= woken; n++ {
 		r.applyFact("listener", fmt.Sprintf("wake-%d", n), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(n)),
 			At: r.clock.Now(), Report: fmt.Sprintf("report-%d", n)})
@@ -396,6 +407,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		t.Fatalf("the pause holds %d rows, want %d: %+v", len(held), want, held)
 	}
 
+	pausePhase("apply held wakes and notices")
 	before, resumedAt, mark := len(r.rt.launches()), r.clock.Now(), r.mark()
 	resumed := r.resumeProject()
 	if resumed.Released != len(held) {
@@ -405,6 +417,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", r.d.stateMeets(func(s api.State) bool {
 		return len(r.rt.launches())-before+len(s.WakesWaiting) == launches
 	}))
+	pausePhase("resume and queue all launches")
 	r.runPacing(before, launches, func(launch waveLaunch) {
 		for _, n := range noticed {
 			if launch.claim == worker(n) {
@@ -413,6 +426,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 			}
 		}
 	}, nil)
+	pausePhase("pace all launches")
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
 		t.Fatalf("%d launches after the resume, want %d", len(made), launches)
@@ -482,10 +496,12 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
+	pausePhase("check launches and released rows")
 	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
 		r.clock.advance(30 * time.Second)
 		r.awaitPodPass(trace, r.clock.Now())
 	}
+	pausePhase("remaining sweep passes")
 
 	keys := []string{}
 	for _, n := range noticed {
@@ -506,6 +522,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		delivered++
 	}
 
+	pausePhase("held notices delivered")
 	t.Logf("k2: launches=%d (the %d roles and the admitted issue's first), released rows=%d, first minute=%d, busiest later minute=%d, last launch %s after the resume, notices delivered after their launch=%d",
 		len(made), roles, len(released), minutes[0], busiest, last.Truncate(time.Second), delivered)
 	if len(made) == 0 || len(released) == 0 {

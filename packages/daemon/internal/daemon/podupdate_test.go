@@ -121,7 +121,9 @@ type podUpdateRigOptions struct {
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	ctx := context.Background()
+	started := time.Now()
 	pool := isolatedOutboxPool(t)
+	cloned := time.Now()
 	dsn := pool.Config().ConnString()
 	tokens := map[claim.Role]claim.Token{}
 	claims := make([]supervise.Claim, 0, len(roles))
@@ -160,17 +162,20 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		}
 		claims = append(claims, c)
 	}
+	seedStarted := time.Now()
 	seedWorkflowTree(t, dsn, podUpdateProject, record.Issue{
 		Key: podUpdateIssue, Repo: podUpdateRepo, DefaultBranch: "main", GitHubRepo: podUpdateRepo,
 		Project: "LEGION", Tree: podUpdateIssue, Title: "The update round", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, claims...)
+	seeded := time.Now()
 
 	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
+	opened := time.Now()
 	clock := &heldClock{at: podUpdateStart}
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now
@@ -251,6 +256,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		rt.ScriptPodDrift(tokens[role.role], seeded...)
 		rt.ScriptIssuePodDrift(podUpdateIssue, seeded...)
 	}
+	t.Logf("pod phases: clone=%s seed=%s open=%s restore-and-wire=%s",
+		cloned.Sub(started), seeded.Sub(seedStarted), opened.Sub(seeded), time.Since(opened))
 	return rig
 }
 

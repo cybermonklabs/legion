@@ -137,7 +137,14 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 
 func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.T) {
 	t.Parallel()
+	phaseStarted := time.Now()
+	wakePhase := func(name string) {
+		now := time.Now()
+		t.Logf("wake phase: %s duration=%s", name, now.Sub(phaseStarted))
+		phaseStarted = now
+	}
 	r := newKeptWakePacingLive(t)
+	wakePhase("rig setup")
 	ordinary := liveDispatchPriority{own: new(2), resolved: new(2)}
 	own := liveDispatchPriority{own: new(0), resolved: new(0)}
 	inherited := liveDispatchPriority{resolved: new(0), from: "LEGION-900"}
@@ -184,10 +191,12 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		live[n] = c
 	}
 	catchChild := r.catchUpFamily(601, 602, ordinary)
+	wakePhase("seed claims and history")
 	r.boot()
 	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
 	bootEstimates := r.checkpoint("the full line before controller actions")
+	wakePhase("boot and read waiting wakes")
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
 	fresh := refreshes[0]
@@ -219,6 +228,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		w.waiting, w.kept, w.entry = true, true, r.turn
 	}
 	withOlder := r.checkpoint("all three older First places restored ahead of the target")
+	wakePhase("stop and retry the older places")
 	charged := r.deathWake("charged-death stop/retry", live[402], false)
 	h1 := r.deathWake("First join after charged relaunch H1", live[403], false)
 	h2 := r.deathWake("First join after charged relaunch H2", live[404], false)
@@ -278,6 +288,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	oldTurn := r.checkpoint("before stopping the charged-death relaunch")[charged.key]
 	r.stoppedByController(controller, charged)
 	r.checkpoint("charged-death relaunch stopped, its old turn now belongs to a later wake")
+	wakePhase("join and reorder wakes")
 	for r.clock.Now().Before(oldTurn) {
 		r.turnOut()
 		if r.turn == 1 {
@@ -327,9 +338,11 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	afterFresh = append(afterFresh, lastSecond)
 	afterOperator = append(afterOperator, lastSecond)
 	r.checkpoint("all later wakes joined, exact estimates refreshed")
+	wakePhase("charge the old turn and return its wake")
 	for len(r.waitingKeys()) > 0 {
 		r.turnOut()
 	}
+	wakePhase("pace remaining wakes")
 	for _, w := range older {
 		r.before(w, target, charged, h1, h2, h3, markedRefresh, marked, laterFirst)
 		for _, other := range older {
@@ -372,6 +385,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		marked.out.line["turnsWaited"] != float64(marked.out.index) {
 		t.Fatalf("the message mark reset the launch's original join diagnostics: %+v", marked)
 	}
+	wakePhase("judge turns and launches")
 }
 
 func (r *pacingLive) controllerAction(controller *p0StartLive, path string, w *pacingWake) {

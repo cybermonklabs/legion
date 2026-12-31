@@ -285,6 +285,7 @@ func (r *pacingLive) differs(waiting map[pacingKey]api.WakeWaiting) string {
 
 func (r *pacingLive) checkpoint(what string) map[pacingKey]time.Time {
 	r.t.Helper()
+	started := time.Now()
 	type reading struct {
 		Due        map[pacingKey]time.Time
 		Difference string
@@ -305,6 +306,7 @@ func (r *pacingLive) checkpoint(what string) map[pacingKey]time.Time {
 		return reading{Due: due}, stable
 	})
 	r.estimates = observed.Due
+	r.t.Logf("wake checkpoint: %s duration=%s", what, time.Since(started))
 	return observed.Due
 }
 
@@ -345,6 +347,7 @@ func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
 func (r *pacingLive) turnOut() *pacingTurn {
 	t := r.t
 	t.Helper()
+	started := time.Now()
 	before := r.waitingNow()
 	if diff := r.differs(before); diff != "" {
 		t.Fatalf("before turn %d, %s", r.turn+1, diff)
@@ -382,6 +385,7 @@ func (r *pacingLive) turnOut() *pacingTurn {
 		first: first, second: second, run: r.run, released: released}
 	r.letOut(turn)
 	r.lineOf(turn)
+	t.Logf("wake turn: %d duration=%s", r.turn, time.Since(started))
 	return turn
 }
 
