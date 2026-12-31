@@ -218,6 +218,69 @@ func TestAnEditIsComparedWithTheDocumentAfterItsMarksArePlaced(t *testing.T) {
 	}
 }
 
+func retype(at int, words, typed string) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		block := onePlaceTextblocks(tree)[at]
+		for _, run := range block.Children {
+			if strings.Contains(run.Text, words) {
+				run.Text = strings.Replace(run.Text, words, typed, 1)
+				return
+			}
+		}
+		t.Fatalf("no run of block %d holds %q", at, words)
+	}
+}
+
+func editOffline(t *testing.T, document *crdt.Doc, edits ...onePlaceEdit) {
+	t.Helper()
+	fragment := document.GetXmlFragment(fragmentName)
+	for _, edit := range edits {
+		var edited error
+		document.Transact(func(txn *crdt.Transaction) {
+			tree, err := pmdoc.ReadInTransaction(txn, fragment)
+			if err != nil {
+				edited = err
+				return
+			}
+			edit(t, tree)
+			edited = pmdoc.Update(txn, fragment, tree)
+		})
+		if edited != nil {
+			t.Fatalf("edit the page's document: %v", edited)
+		}
+	}
+}
+
+func TestACopyThatIsTypedInAndItsOriginalDeletedInOnePackageReadsAsACutAndAPaste(t *testing.T) {
+	t.Parallel()
+	for name, edits := range map[string]func(held **pmdoc.Node) []onePlaceEdit{
+		"copied, typed in, the original deleted": func(held **pmdoc.Node) []onePlaceEdit {
+			return []onePlaceEdit{copyBlock(1, 0, sameBlockID), retype(0, "blue", "bluish"), cutBlock(2, held)}
+		},
+		"cut, pasted, typed in": func(held **pmdoc.Node) []onePlaceEdit {
+			return []onePlaceEdit{cutBlock(1, held), putBlock(0, held), retype(0, "blue", "bluish")}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceDocument(t, newOnePlaceService(t), onePlaceText, "blue", onePlaceComments...)
+			room := d.service.srv.GetDoc(d.artifactID)
+			page := crdt.New()
+			if err := crdt.ApplyUpdateV1(page, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+				t.Fatalf("open the page: %v", err)
+			}
+			before := page.StateVector()
+			var held *pmdoc.Node
+			editOffline(t, page, edits(&held)...)
+			if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(page, before), "peer"); err != nil {
+				t.Fatalf("send the page's edits: %v", err)
+			}
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: "A [bluish] sky. | Intro. | Other. | Tail.", quote: "bluish"})
+		})
+	}
+}
+
 func storeCopyBehind(t *testing.T, first *Service, text, after string) *onePlaceDocument {
 	t.Helper()
 	d := newOnePlaceDocument(t, first, text, "blue", onePlaceComments...)
