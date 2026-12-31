@@ -1569,27 +1569,37 @@ impl Store {
     /// through it and puts its times and its rights back leaves a stamp that differs only in its time of a change, which
     /// each name made moves too, and within a tick of the clock not even in that. Where the file at the path is then other
     /// than the one read, or it changed in more than that time, the name goes again and the object is copied.
-    fn link_object(&self, object: &Path, digest: &str, kind: Kind, path: &Path) -> io::Result<Option<bool>> {
-        let there = fs::metadata(object)?;
+    fn link_object(
+        &self,
+        object: &Path,
+        digest: &str,
+        kind: Kind,
+        path: &Path,
+    ) -> std::result::Result<Option<bool>, Refused> {
+        // A read of the store's object that the system refuses names that object, as the copy of `build` names it; what
+        // is done at the place names the place
+        let of_object = |error| Refused { path: object.to_owned(), error };
+        let at = |error| Refused::of(path, error);
+        let there = fs::metadata(object).map_err(of_object)?;
         let runs = there.mode() & 0o100 != 0;
         if there.mode() & 0o222 != 0 || runs != (kind == Kind::Program) {
             return Ok(None);
         }
-        let Some((read, links)) = world::check(object, digest)? else {
+        let Some((read, links)) = world::check(object, digest).map_err(of_object)? else {
             *self.object_damaged.borrow_mut() = Some(object.to_owned());
             return Ok(Some(false));
         };
         if let Err(error) = fs::hard_link(object, path) {
             return match error.raw_os_error() {
                 Some(libc::EXDEV | libc::EMLINK | libc::EPERM) => Ok(None),
-                _ => Err(error),
+                _ => Err(at(error)),
             };
         }
-        let now = fs::symlink_metadata(path)?;
+        let now = fs::symlink_metadata(path).map_err(at)?;
         if read.holds(&world::Stamp::of(&now), links.max(now.nlink())) {
             return Ok(Some(true));
         }
-        fs::remove_file(path)?;
+        fs::remove_file(path).map_err(at)?;
         Ok(None)
     }
 
@@ -1605,7 +1615,7 @@ impl Store {
         }
         let at = |error| Refused::of(path, error);
         if kind != Kind::Tree {
-            if by_link && let Some(linked) = self.link_object(&object, digest, kind, path).map_err(at)? {
+            if by_link && let Some(linked) = self.link_object(&object, digest, kind, path)? {
                 return Ok(linked);
             }
             // A read of the store's object that the system refuses names that object, not the output's place: nothing at
