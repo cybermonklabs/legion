@@ -791,6 +791,7 @@ func productionLayout() *layout {
 	projects := groupedProjects(productionSizes)
 	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-", productionSwapEvery)
 	l.corpus.Profile = Production.String()
+	l.derivedInBatches = true
 	for _, p := range projects {
 		switch {
 		case p.issues == 2243 && l.corpus.ProjectOf2243 == "":

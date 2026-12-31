@@ -442,6 +442,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "on_request_test": _part(
         ["on_request"],
@@ -546,6 +547,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
+    seeds_no_scale = name == "norace_test" and "issue_list_scale" not in groups
     data = part.data
     if own_build and data:
         # A part with its own build replaces the go_test's data.
@@ -563,12 +565,12 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
+        env = _ENV if seeds_no_scale else part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,
         shared_inner = own_build,
-        tags = part.tags,
+        tags = _MEMORY if seeds_no_scale else part.tags,
         tools = part.tools,
     )
 

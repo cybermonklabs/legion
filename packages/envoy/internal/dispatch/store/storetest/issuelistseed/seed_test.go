@@ -771,6 +771,23 @@ func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, 939)
 }
 
+// Sized's seed fills them the same way in Production's 25 projects and priority lists, at a size
+// that CI seeds twice.
+func TestASizedSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	const issues = 2*derivedBatch + derivedBatch/2
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Sized(issues), issues)
+}
+
+// Production's seed fills them the same way at its own size. It is a scale test, which CI skips
+// (requireScaleTests); TestASizedSeedInBatchesLeavesWhatItsTriggersWrite compares the same shape
+// there.
+func TestAProductionSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	requireScaleTests(t)
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Production, productionIssues)
+}
+
 func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issues int) {
 	t.Helper()
 	type written struct {

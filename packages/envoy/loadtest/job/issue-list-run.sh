@@ -335,8 +335,9 @@
 #                 PostgreSQL 18 (start_test_pg, as check-stream's) with
 #                 DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which they skip: the api binary runs
 #                 the tests named under its package's test_membership/issue_list_scale/, the seed binary
-#                 TestTheProductionProfileHoldsProductionsShape and
-#                 TestTheScaleProfileHoldsOneProjectOfItsSize, and the loadtest binary
+#                 TestTheProductionProfileHoldsProductionsShape,
+#                 TestTheScaleProfileHoldsOneProjectOfItsSize and
+#                 TestAProductionSeedInBatchesLeavesWhatItsTriggersWrite, and the loadtest binary
 #                 TestTheIssueListSeedWritesProductionsShape and
 #                 TestTheV2TenfoldCountsCountWhatTheFormsKeep. Each must pass; scale-tests.md
 #                 gives each verdict. It takes no base.
@@ -523,7 +524,8 @@ harness_tests=(
   TestNoListingRequestReadsMoreOnTheGenericPlan
   TestNoListingShapeReadsMoreThanMainsText
 )
-seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProfileHoldsOneProjectOfItsSize)
+seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProfileHoldsOneProjectOfItsSize
+  TestAProductionSeedInBatchesLeavesWhatItsTriggersWrite)
 loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
 api_rel=packages/envoy/internal/dispatch/api
