@@ -17,6 +17,49 @@ type SightCall struct {
 	Sent   []string
 	Short  bool
 	File   bool
+	Held   string
+}
+
+type SightLeak struct{ Field, Marker string }
+
+func SightLeaks(body string, markers []string, call SightCall) []SightLeak {
+	if len(HeldMarkers(markers, call, body)) == 0 {
+		return nil
+	}
+	var leaks []SightLeak
+	add := func(field, text string) {
+		for _, marker := range HeldMarkers(markers, call, text) {
+			if leak := (SightLeak{Field: field, Marker: marker}); !slices.Contains(leaks, leak) {
+				leaks = append(leaks, leak)
+			}
+		}
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		add("(body)", body)
+		return leaks
+	}
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, inner := range value {
+				add(path+"{}", key)
+				walk(strings.TrimPrefix(path+"."+key, "."), inner)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(path+"[]", inner)
+			}
+		case string:
+			add(path, value)
+		}
+	}
+	walk("", decoded)
+	slices.SortFunc(leaks, func(a, b SightLeak) int {
+		return strings.Compare(a.Field+" "+a.Marker, b.Field+" "+b.Marker)
+	})
+	return leaks
 }
 
 func SightSameHeaders(a http.Header, callA SightCall, b http.Header, callB SightCall) bool {

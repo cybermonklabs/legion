@@ -348,7 +348,8 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	recipients := `[{"session_id":"` + apitest.TourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
-		`"roles":[],"capabilities":["aside","btw","steer"]}]`
+		`"roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + apitest.SightHiddenSession + `","title":"` + SightHiddenSessionTitle +
+		`","dir":"/w/hidden","machine_id":"m2","roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
@@ -361,7 +362,14 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient})
+			var sent struct {
+				TargetSession string `json:"target_session"`
+			}
+			reached := apitest.TourRecipient
+			if err := json.NewDecoder(r.Body).Decode(&sent); err == nil && sent.TargetSession == apitest.SightHiddenSession {
+				reached = sent.TargetSession
+			}
+			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": reached})
 		default:
 			forward.ServeHTTP(w, r)
 		}

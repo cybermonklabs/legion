@@ -337,6 +337,7 @@ go_library(
         "session_use.go",
         "sight.go",
         "sight_calls.go",
+        "sight_calls_round2.go",
         "sight_fixture.go",
         "sight_seeds.go",
         "sight_walk.go",

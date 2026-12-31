@@ -106,13 +106,16 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		}
 		calls = append(calls, apitest.SightCall{Target: file, Sent: values, File: true})
 	}
-	return calls
+	return append(calls, f.roundTwoCalls(route, of, calls)...)
 }
 
 func (f *SightFixture) MissingCall(route core.ApiRouteForTest, call apitest.SightCall) apitest.SightCall {
 	held := f.Value(route, core.SightRowValueOfForTest(core.SightRowsForTest[route.ProjectOf]), f.Hidden)
 	if call.File {
 		held = f.HiddenFile
+	}
+	if call.Held != "" {
+		held = call.Held
 	}
 	absent := "00000000-0000-4000-8000-0000000000ff"
 	switch route.ProjectOf {

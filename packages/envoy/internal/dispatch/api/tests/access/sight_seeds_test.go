@@ -30,26 +30,38 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	issue := apitest.TourIssue{Key: f.Hidden.Issue,
 		Document: f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.Hidden.Issue)}
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: "acme/hidden", Number: 17, State: "open", Issue: issue.Key})
-	if second := testserver.CreateProjectDocument(t, tour.Handler, apitest.SightHidden, "notes.md", "# Notes\n\nHIDDEN's second version.\n"); second.ID != f.Hidden.Document {
+	if second := testserver.CreateProjectDocument(t, tour.Handler, apitest.SightHidden, "notes.md", "# Notes\n\nHIDDEN's second version."+
+		f.Plant("planted23documentv2", "the text of a project document's second version", "HIDDEN's notes.md, version 2")+"\n"); second.ID != f.Hidden.Document {
 		t.Fatalf("a second notes.md of HIDDEN is the document %s, want a second version of %s", second.ID, f.Hidden.Document)
 	}
 	apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key,
-		"dispatch://"+apitest.SightHidden+"/artifact/"+f.Lookup(`select slug from artifacts where id::text = $1`, f.Hidden.Document))
+		"dispatch://"+apitest.SightHidden+"/artifact/"+f.Lookup(`select slug from artifacts where id::text = $1`, f.Hidden.Document)+
+			f.Plant("planted32ownreference", "a comment that cites a hidden document", issue.Key))
 	seenDocument := "dispatch://" + apitest.SightSeen + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, f.Seen.Document)
-	apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+f.Seen.Issue)
-	apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, seenDocument)
+	apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+f.Seen.Issue+
+		f.Plant("planted14commentonissue", "a hidden comment that cites the visible issue "+f.Seen.Issue, issue.Key))
+	apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, seenDocument+
+		f.Plant("planted14commentondocument", "a hidden comment that cites SEEN's notes.md", issue.Key))
 	if reviewed := tour.Send(t, tour.StepRoute(t, testserver.TourStep{Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews"}), testserver.TourRequest{
 		Path: map[string]string{"id": issue.Document}, Body: map[string]any{"state": "approved"}, As: testserver.TourPerson("alice"),
 	}, ""); reviewed.Code != http.StatusCreated {
 		t.Fatalf("review HIDDEN's spec: %d %s", reviewed.Code, reviewed.Body.String())
 	}
-	f.HiddenHandoff = tour.Handoff(t, issue)
+	if f.HiddenHandoff == "" {
+		f.HiddenHandoff = tour.Handoff(t, issue)
+	}
 	tour.SubscribeToIssue(t, issue.Key)
 	tour.SubscribeToDocument(t, f.Hidden.Document)
-	tour.DocumentAsk(t, f.Hidden.Document)
-	tour.DocumentComment(t, f.Hidden.Document)
-	tour.Ask(t, issue)
-	tour.Decision(t, issue)
+	apitest.RequireTaken(t, "ask on HIDDEN's document", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+f.Hidden.Document+"/asks",
+		map[string]any{"question": "Which way does the document go?" + f.Plant("planted33documentquestion", "a question on a project document", "HIDDEN's notes.md")}, "alice"), http.StatusCreated)
+	apitest.RequireTaken(t, "comment on HIDDEN's document", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+f.Hidden.Document+"/comments",
+		map[string]any{"body": "A comment on the document." + f.Plant("planted34documentcomment", "a comment on a project document", "HIDDEN's notes.md")}, "alice"), http.StatusCreated)
+	apitest.RequireTaken(t, "a session's question in HIDDEN", apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which way does the tour go?" + f.Plant("planted35agentquestion", "a question by another agent", issue.Key),
+		"actor":    map[string]any{"kind": "session", "id": apitest.TourSession},
+	}), http.StatusCreated)
+	tour.IssueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision."+
+		f.Plant("planted36decision", "the text of a decision", issue.Key+", choices.md")+"\n:::\n")
 	tour.WriteTwoTasks(t, issue)
 	seedHiddenReportReads(t, tour, f)
 	tour.PublishRoleHolders(t, issue, testserver.TourHolders)
@@ -106,9 +118,10 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	apitest.SeedExec(t, tour.Database, "record HIDDEN's spec check", `insert into spec_check_results
 		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{}', $3)`, apitest.SightHidden, apitest.HeadCommit, apitest.SightHiddenSession)
+	standard, reference := f.Plant("planted29constraint", "the standard of a constraint", issue.Key), f.Plant("planted29reference", "the reference of a constraint", issue.Key)
 	for _, proposed := range []bool{false, true} {
 		written := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
-			map[string]any{"standard": "HIDDEN's rule", "reference": "HIDDEN's notes"}, "alice")
+			map[string]any{"standard": "HIDDEN's rule" + standard, "reference": "HIDDEN's notes" + reference}, "alice")
 		if written.Code != http.StatusCreated {
 			t.Fatalf("write HIDDEN's constraint: %d %s", written.Code, written.Body.String())
 		}
@@ -122,8 +135,8 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		}
 	}
 	for path, body := range map[string]string{
-		"/api/v1/comments/" + f.Hidden.Comment: "A remark on HIDDEN, corrected.",
-		"/api/v1/messages/" + f.Hidden.Message: "A note on HIDDEN, corrected.",
+		"/api/v1/comments/" + f.Hidden.Comment: "A remark on HIDDEN, corrected." + f.Plant("planted26commentcorrected", "a comment's corrected text", issue.Key),
+		"/api/v1/messages/" + f.Hidden.Message: "A note on HIDDEN, corrected." + f.Plant("planted28messagecorrected", "a message's corrected text", issue.Key),
 	} {
 		if edited := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, path, map[string]any{"body": body}, apitest.BrokerTestPerson); edited.Code != http.StatusOK {
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
