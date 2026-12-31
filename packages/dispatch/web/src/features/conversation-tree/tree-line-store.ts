@@ -662,7 +662,9 @@ function createStore(login: string, issueKey: string): HeldStore {
         return;
       }
       if (!landedBefore(answer.error)) {
-        if (!isPutBack) failed(key, frozen, creating, answer.error, askedAgain);
+        const unanswered = isPutBack && !refusedOutright(answer.error);
+        if (unanswered) patch(key, { edit: frozen as FrozenEdit, putBack: undefined });
+        if (!isPutBack || unanswered) failed(key, frozen, creating, answer.error, askedAgain);
         else if (askedAgain) save(key);
         return;
       }
