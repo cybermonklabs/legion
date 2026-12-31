@@ -11,7 +11,8 @@ import { relativeTimeLabel } from "../../components/list/relative-time";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { AskCompletionCard } from "./AskCompletionCard";
-import { AskHeader, askStateLabel } from "./AskHeader";
+import { askStateLabel } from "./AskHeader";
+import { CardAskHeader } from "./CardAskHeader";
 
 const listAgents = spyOn(api, "listAgents");
 const getAsk = spyOn(api, "getAsk");
@@ -115,7 +116,9 @@ test("the card says when it was asked in one time, short under 32rem of body and
   const at = new Date(ask.created_at);
   const now = at.getTime() + 23 * 60 * 60_000;
   const nowSpy = spyOn(Date, "now").mockReturnValue(now);
-  const card = renderCard(<AskHeader ask={ask} place="card" />);
+  const card = renderCard(
+    <CardAskHeader agentNames="live" ask={ask} owner={undefined} thread={undefined} />
+  );
   const record = renderCard(
     <AskCompletionCard artifactSlug={undefined} ask={answeredAsk} edits={[]} />
   );

@@ -21,11 +21,10 @@ import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
-import { Dot, KindBullet } from "../../components/RowMarks";
+import { KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -34,7 +33,6 @@ import {
   inlineWarningText,
   lineBoxFlush,
   pageKindBullet,
-  pageKindTag,
   pageStateText,
   primaryButtonDisabled,
   textPrimaryOnSurface,
@@ -81,10 +79,8 @@ import { LateStatus } from "../writes/LateStatus";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
-import { AskAsker } from "./AskAsker";
 import { AskBlockLink } from "./AskBlockLink";
 import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
-import { AskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
 import { AskAgent, AskAvatar, BYLINE_NAME } from "./ask-agent";
@@ -95,13 +91,14 @@ import {
   ASK_LINE_WORDS,
   ASK_MENU_WORDS,
 } from "./ask-body-words";
-import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
+import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
+import { CardAskHeader } from "./CardAskHeader";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
-import { useAskCardMenu } from "./useAskCardMenu";
+import { AskMenuButton, AskMenuOverlays, useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
 import { useGrowingBox } from "./useGrowingBox";
@@ -451,7 +448,6 @@ export function AskBody({
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const [askerOpen, setAskerOpen] = useState(false);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
@@ -669,7 +665,7 @@ export function AskBody({
               >
                 {ASK_APPROVAL_WORDS.send_changes}
               </RefusableButton>
-              {menu.splitButton({ look: "card", menuOnly: true })}
+              <AskMenuButton look="card" menu={menu} menuOnly />
             </>
           ) : approvalFoot !== undefined ? (
             <>
@@ -691,7 +687,7 @@ export function AskBody({
               >
                 {ASK_APPROVAL_WORDS.reply}
               </RefusableButton>
-              {menu.splitButton({ look: "card", menuOnly: true })}
+              <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
                 held: questionBackOut || uploading,
                 note: words.read,
@@ -717,21 +713,23 @@ export function AskBody({
               )}
             </>
           ) : (
-            menu.splitButton({
-              look: "card",
-              onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
-              reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
-            })
+            <AskMenuButton
+              look="card"
+              menu={menu}
+              onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
+              reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
+            />
           )}
         </div>
       </div>
     ) : (
       <div className="flex gap-2">
-        {menu.splitButton({
-          onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
-          reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
-          size: outline ? "small" : "regular",
-        })}
+        <AskMenuButton
+          menu={menu}
+          onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
+          reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
+          size={outline ? "small" : "regular"}
+        />
       </div>
     );
   };
@@ -848,7 +846,6 @@ export function AskBody({
             artifactSlug={artifactSlug}
             ask={completed}
             documentLink={documentLink}
-            documentPanel={documentPanel}
             edits={edits}
             frame={frame}
             framed={framed}
@@ -858,7 +855,9 @@ export function AskBody({
             palette={palette}
             quoteRef={quote?.record}
             renderText={renderText}
-          />
+          >
+            {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
+          </AskCompletionCard>
         )}
         {unsentAnswer === "" ? null : (
           <UnsentBox
@@ -909,29 +908,6 @@ export function AskBody({
     );
   }
 
-  const dot = ownPart(marks, <Dot />);
-  const lead = inBlock ? null : (
-    <>
-      {isApproval && kindWords ? (
-        <>
-          <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-            {ASK_APPROVAL_WORDS.requested}
-          </span>
-          {dot}
-        </>
-      ) : null}
-      {!drawsUrgencyWord ? null : (
-        <>
-          <UrgencyWord urgency={urgency} {...marks?.pageChrome} />
-          {dot}
-        </>
-      )}
-      <span className={`shrink-0 font-semibold ${pageKindTag.question}`} {...marks?.pageChrome}>
-        {ASK_LINE_WORDS.kind}
-      </span>
-    </>
-  );
-  const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   const options =
     (displayedAsk.options ?? []).length === 0 ? null : (
       <fieldset
@@ -1169,28 +1145,26 @@ export function AskBody({
           {question}
         </>
       ) : (
-        <AskHeader
+        <CardAskHeader
           agentNames={agentNames}
           ask={displayedAsk}
-          badge={badge}
-          control={(name) => (
-            <AskAsker
-              ask={displayedAsk}
-              label={name}
-              onOpenChange={setAskerOpen}
-              open={askerOpen}
-              thread={threadQuery.data}
-            />
-          )}
-          leading={lead}
+          lead={
+            inBlock
+              ? undefined
+              : {
+                  approval: isApproval && kindWords,
+                  urgency: drawsUrgencyWord ? urgency : undefined,
+                }
+          }
           marks={marks}
           owner={askOwner}
-          place="card"
+          rewrite={isApproval ? undefined : rewriting.badge}
+          thread={threadQuery.data}
         >
           {ruleLine}
           {boxSlot === null ? instructionsBox : null}
           {question}
-        </AskHeader>
+        </CardAskHeader>
       )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
@@ -1244,7 +1218,7 @@ export function AskBody({
         : answerFirst && !inFoot
           ? [heldForm, threadBlock]
           : [threadBlock, inFoot ? turnRegion : null, heldForm]}
-      {menu.overlays}
+      <AskMenuOverlays {...menu.overlays} />
     </>
   );
 

@@ -2,6 +2,7 @@ export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { Chip, type ChipProps, type ChipTone } from "./Chip";
+export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {

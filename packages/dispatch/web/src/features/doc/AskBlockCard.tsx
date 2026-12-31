@@ -7,7 +7,7 @@ import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
-import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
+import { BlockAskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import { blockFragment } from "../refs/block-reference";
@@ -65,39 +65,34 @@ export const AskBlockCard = memo(function AskBlockCard({
     <>
       {createPortal(
         <>
-          <AskHeader
+          <BlockAskHeader
             ask={ask}
             block={{ malformed, state: facts.state, urgency: facts.urgency }}
             carded={carded}
-            leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
             owner={owner}
-            place="block"
-            trailing={
-              <>
-                {!carded && answered ? (
-                  <span
-                    className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
-                    data-dispatch-ask-answered=""
-                  >
-                    Answered by {facts.answeredBy}
-                    {facts.answeredAt === undefined ? null : (
-                      <>
-                        <span aria-hidden="true">{RECORD_DOT}</span>
-                        <Timestamp at={facts.answeredAt} />
-                      </>
-                    )}
-                  </span>
-                ) : null}
-                {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
-                  <CopiedFromLink
-                    blockId={facts.blockId}
-                    copied={facts.copiedFrom}
-                    state={facts.state}
-                  />
-                ) : null}
-              </>
-            }
-          />
+          >
+            {!carded && answered ? (
+              <span
+                className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
+                data-dispatch-ask-answered=""
+              >
+                Answered by {facts.answeredBy}
+                {facts.answeredAt === undefined ? null : (
+                  <>
+                    <span aria-hidden="true">{RECORD_DOT}</span>
+                    <Timestamp at={facts.answeredAt} />
+                  </>
+                )}
+              </span>
+            ) : null}
+            {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
+              <CopiedFromLink
+                blockId={facts.blockId}
+                copied={facts.copiedFrom}
+                state={facts.state}
+              />
+            ) : null}
+          </BlockAskHeader>
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}

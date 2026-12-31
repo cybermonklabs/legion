@@ -17,6 +17,7 @@ This package has no `AGENTS.md`.
   The two take their look from `src/ui/dialog-look.ts`.
   A pending or refused `Button` stays focusable and suppresses activation.
   A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
+  A `ChoiceMark` is the browser's own radio or checkbox in the look of `Radio` and `Checkbox`, for a choice whose label its caller draws.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
