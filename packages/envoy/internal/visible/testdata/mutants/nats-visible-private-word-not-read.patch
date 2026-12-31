@@ -1,0 +1,16 @@
+# nats-visible-private-word-not-read: a copy whose text was too large to keep is withheld, because the word in its place is not the event of its private name.
+# package: ./internal/visible/
+# must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/a-text-too-large/listed/full/with-the-project
+# must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/a-text-too-large/listed/limited/with-the-project
+--- a/packages/envoy/internal/visible/private.go
++++ b/packages/envoy/internal/visible/private.go
+@@ -79,9 +79,6 @@
+ 	if !valid {
+ 		return "", ErrPrivateName
+ 	}
+-	if c.TooLarge {
+-		return owner.Project, nil
+-	}
+ 	text := c.Text
+ 	for _, err := range [...]error{text.TopicErr, text.SourceErr, text.RoleErr} {
+ 		if err != nil {

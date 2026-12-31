@@ -3,7 +3,7 @@
 # must fail: TestJudge/closed-topic
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -152,7 +152,7 @@
+@@ -162,7 +162,7 @@
  	if copied.isInputTo(reader.Replaced) {
  		return Verdict{Answer: AnotherSession}
  	}
@@ -11,4 +11,4 @@
 +	if false {
  		return Verdict{Answer: Withheld}
  	}
- 	text := copied.TextFor(reader)
+ 	if name == nil {

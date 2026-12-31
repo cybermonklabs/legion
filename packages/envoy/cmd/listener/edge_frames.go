@@ -47,6 +47,8 @@ func frameUnread(err error) frameVerdict {
 		return frameDrops(withheldAmbiguousKey)
 	case errors.Is(err, frameprojects.ErrDispatchProjectUnread):
 		return frameDrops(withheldDispatchProjectUnread)
+	case errors.Is(err, visible.ErrPrivateName):
+		return frameDrops(withheldProjectNotHeld)
 	}
 	return frameDrops(withheldFrameUnread)
 }
@@ -110,14 +112,14 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	if verdict, record := privateRecordVerdict(scope, projects); record {
+	if name, _ := scope.copied().PrivateName(); name != nil {
 		switch {
-		case verdict.action == framePass:
-			return cutForProjects(scope, projects)
-		case verdict.reason == withheldPrivateProject:
-			verdict.reason = withheldProjectNotHeld
+		case name.Err != nil:
+			return frameUnread(name.Err)
+		case !slices.Contains(projects, name.Project):
+			return frameDrops(withheldProjectNotHeld)
 		}
-		return verdict
+		return cutForProjects(scope, projects)
 	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {
@@ -167,14 +169,6 @@ func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules [
 
 func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
-}
-
-func (s copyScope) readableText() frameprojects.Text {
-	text := s.text
-	if project, verdict, record := privateRecordFrame(s); record && verdict.action == framePass {
-		text.Owner, text.EventErr = project, nil
-	}
-	return text
 }
 
 func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {

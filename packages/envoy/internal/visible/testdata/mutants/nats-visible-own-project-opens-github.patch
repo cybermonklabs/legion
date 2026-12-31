@@ -7,10 +7,10 @@
 # must fail: TestJudge/limited-merge-state-of-an-own-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -159,7 +159,7 @@
- 	named, err := copied.projectsOf(text)
- 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
- 	worst := reader.seesProjectsOf(copied, private)
+@@ -174,7 +174,7 @@
+ 	if name != nil {
+ 		worst = max(worst, reader.seesPrivate(name.Project, private))
+ 	}
 -	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
 +	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) && !slices.ContainsFunc(copied.Projects, reader.names) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
  		worst = max(worst, reader.seesBeyondRights())

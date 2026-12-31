@@ -3,12 +3,12 @@
 # must fail: TestJudge/limited-channel-of-an-own-project-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -361,7 +361,7 @@
+@@ -386,7 +386,7 @@
  }
  
  func (r Reader) names(project string) bool {
--	return r.RightsKnown && slices.Contains(r.Projects, project)
-+	return slices.Contains(r.Projects, project)
+-	return project != "" && r.RightsKnown && slices.Contains(r.Projects, project)
++	return project != "" && slices.Contains(r.Projects, project)
  }
  
  func (r Reader) seesBeyondRights() sight {
