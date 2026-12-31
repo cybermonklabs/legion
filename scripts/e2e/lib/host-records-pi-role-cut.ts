@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PiHttpGate } from "./host-records-pi-doors";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
+import { holdPieceWith, type RecordHold } from "./host-records-pi-sql-row-freeze";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { type Json, jsonl, Refusal, record, sideBySide } from "./host-records-runtime";
 
@@ -15,11 +16,12 @@ const ROW_MS = 15_000;
 const CLAIM = "/v1/roles/set";
 const HELD_BEFORE = [undefined, "another role"] as const;
 
-type AnsweredCut = "append" | "after-append" | "the-answer";
+type AnsweredCut = "append" | "after-append" | "the-answer" | "the-claims-line";
 const FOLDERS: Readonly<Record<AnsweredCut, string>> = {
   append: "topics-not-saved",
   "after-append": "topics-saved",
   "the-answer": "answer-on-its-way",
+  "the-claims-line": "claim-not-stored",
 };
 
 async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
@@ -133,7 +135,7 @@ function judgeShownOnce({ to, rows, isDone, cameAgain }: Fate, seen: Json): void
 
 /**
  * The listener has given the role to the session, and the process dies: while the save after it is held, right after that
- * save, or before the listener's answer comes. Each post that the listener takes for the session shows once at the next
+ * save, before the listener's answer comes, or while the database does not have the line of the claim yet. Each post that the listener takes for the session shows once at the next
  * start, and the session holds the role again.
  */
 async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: AnsweredCut): Promise<void> {
@@ -141,18 +143,18 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
   const { host, gate } = session;
   await host.start();
   let saves = 0;
+  let line: RecordHold | undefined;
   await session.ask(async () => {
     saves = (await session.events()).length;
     if (cut === "the-answer") gate.holdAnswer(CLAIM);
+    else if (cut === "the-claims-line") line = await holdPieceWith(host, ["envoy-role-claim", session.role]);
     else await host.control(cut);
   });
-  const isAtTheCut = await soon(
-    async () =>
-      cut === "the-answer"
-        ? session.claims().some(({ answerHeld }) => answerHeld === true)
-        : (await session.events()).slice(saves).some(({ operation }) => operation === cut),
-    CLAIMED_MS
-  );
+  const isAtTheCut = await soon(async () => {
+    if (line !== undefined) return line.isHeld();
+    if (cut === "the-answer") return session.claims().some(({ answerHeld }) => answerHeld === true);
+    return (await session.events()).slice(saves).some(({ operation }) => operation === cut);
+  }, CLAIMED_MS);
   const isHolder = await soon(() => session.isHolder(), ROUTED_MS);
   const hasTopic = await soon(() => session.hasTopic(), ROUTED_MS);
   const posts: { to: "role" | "topic"; words: string; isOnItsWay: boolean }[] = [];
@@ -168,6 +170,8 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
   await scenarios.restart(host, async () => {
     deadAt = Date.now();
     gate.release();
+    await line?.endConnections();
+    await line?.release();
   });
   const from = scenarios.relay.deliveries.findIndex(({ at }) => Number(at) >= deadAt);
   const owed: Fate[] = [];
@@ -253,6 +257,9 @@ export async function piRoleClaimCut(scenarios: PiScenarios, dir: string): Promi
         (cut) => () => killedAfterTheClaim(scenarios, dir, cut)
       ),
       ...HELD_BEFORE.map((heldBefore) => () => killedBeforeTheClaim(scenarios, dir, heldBefore)),
+      ...(process.env.HOST_RECORDS_PI_STORAGE === "sql"
+        ? [() => killedAfterTheClaim(scenarios, dir, "the-claims-line")]
+        : []),
     ],
     1
   );
