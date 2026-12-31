@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func (s *Server) resumeStoppedDefinitions(ctx context.Context) {
@@ -33,7 +34,7 @@ func (s *Server) resumeStoppedDefinitions(ctx context.Context) {
 			return
 		}
 		if err := s.ResumeDefinition(ctx, row.ID, row.Person); err != nil {
-			slog.Warn("dispatch: resume a stopped Define", "definition", row.ID, "error", err)
+			slog.Warn("dispatch: resume a stopped Define", append([]any{"definition", row.ID}, apirefusal.LogFields(err)...)...)
 		}
 	}
 }

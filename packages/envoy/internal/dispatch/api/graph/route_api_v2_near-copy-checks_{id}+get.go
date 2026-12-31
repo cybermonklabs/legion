@@ -19,8 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"uuid among them.",
 		Handler:  (&Server{Server: s}).getNearCopyCheckV2,
 		Resource: "near-copy-checks", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.NearCopyCheck{}},
-		IDs:      &core.IdRoute{Reason: "a near-copy check id: one answer of the near-copy gate"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, nearCopyCheckMissingRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.NearCopyCheck{}},
+		IDs:         &core.IdRoute{Reason: "a near-copy check id: one answer of the near-copy gate"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, nearCopyCheckMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

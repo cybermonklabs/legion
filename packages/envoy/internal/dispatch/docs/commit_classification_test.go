@@ -1382,7 +1382,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "ygo's format cleanup commit", run: func(t *testing.T) classifiedRow {
+		{name: "a browser's deletion under a mark it never saw", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "# Format\n\nFormat me now.\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1415,10 +1415,10 @@ func liveCommitRows() []liveCommitRow {
 				return browser, browser >= 2
 			})
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
-				touches: []touchExpect{{blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[0]}}},
-				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}},
+				touches: []touchExpect{{blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[0]}}},
+				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}},
 				both: func(t *testing.T) {
-					room.stream.requireOrigins(t, from, originApply, originPeer, "<nil>", originPeer)
+					room.stream.requireOrigins(t, from, originApply, originPeer, originPeer)
 				}}
 		}},
 		{name: "a commit that only guards a browser's update", run: func(t *testing.T) classifiedRow {

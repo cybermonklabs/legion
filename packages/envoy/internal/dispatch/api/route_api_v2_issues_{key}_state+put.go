@@ -40,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay: core.ReplayRecovered(s, (&server{Server: s}).replayIssueState),
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, apiissues.ParentLoopRefusal,
-			core.IssueStatusInvalidRefusal, apiissues.ParentStatusConflictRefusal, core.GraphMovedRefusal,
+			core.IssueStatusInvalidRefusal, core.ParentStatusConflictRefusal, core.GraphMovedRefusal,
 			core.MessageInvalidRefusal, core.MessageInputRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -136,7 +137,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	}
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
-		slog.Error("dispatch: filter session delivery audience", "error", err)
+		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
@@ -288,36 +289,38 @@ func keptRoleAttempt(target, sessionID, state string) bool {
 	return sessionID == "" && state == model.DeliveryStateQueued && strings.HasPrefix(target, "role:")
 }
 
-type keptRoleReplier struct{ target, holder string }
+type KeptRoleReplier struct{ target, holder string }
 
-func (k keptRoleReplier) Takes(target, sessionID, state, session string) bool {
+func (k KeptRoleReplier) Takes(target, sessionID, state, session string) bool {
 	return k.holder != "" && k.holder == session && k.target == target && keptRoleAttempt(target, sessionID, state)
 }
 
-func (s *Server) keptRoleHolder(ctx context.Context, target string) (keptRoleReplier, error) {
+func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleReplier, error) {
 	role := routeRole(target)
 	if role == "" {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
 	if s.Deps.Envoy == nil {
-		return keptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "%s", listenerNotConfiguredText)
+		return KeptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "%s", listenerNotConfiguredText)
 	}
 	holder, err := s.Deps.Envoy.Role(ctx, role)
 	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
 	if err != nil {
-		return keptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+		slog.Warn("dispatch: the Envoy listener did not say who holds a role",
+			append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
+		return KeptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
 	}
 	if holder.State != dispatchenvoy.StateLive {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
-	return keptRoleReplier{target: target, holder: holder.SessionID}, nil
+	return KeptRoleReplier{target: target, holder: holder.SessionID}, nil
 }
 
-func (s *Server) keptMentionReplier(ctx context.Context, commentID string, attempt int, target *string) (keptRoleReplier, error) {
+func (s *Server) keptMentionReplier(ctx context.Context, commentID string, attempt int, target *string) (KeptRoleReplier, error) {
 	if _, err := uuid.Parse(commentID); err != nil || !core.FitsIntegerColumn(attempt) {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select target, coalesce(session_id, ''), state
@@ -325,7 +328,7 @@ func (s *Server) keptMentionReplier(ctx context.Context, commentID string, attem
 		where comment_id = $1 and attempt = $2 and ($3::text is null or target = $3)
 	`, commentID, attempt, target)
 	if err != nil {
-		return keptRoleReplier{}, err
+		return KeptRoleReplier{}, err
 	}
 	type row struct{ target, sessionID, state string }
 	found, err := pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (row, error) {
@@ -333,12 +336,12 @@ func (s *Server) keptMentionReplier(ctx context.Context, commentID string, attem
 		return r, scanned.Scan(&r.target, &r.sessionID, &r.state)
 	})
 	if err != nil {
-		return keptRoleReplier{}, err
+		return KeptRoleReplier{}, err
 	}
 	if len(found) != 1 || !keptRoleAttempt(found[0].target, found[0].sessionID, found[0].state) {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
-	return s.keptRoleHolder(ctx, found[0].target)
+	return s.KeptRoleHolder(ctx, found[0].target)
 }
 
 func commentExpectsReply(comment model.Comment) contracts.ExpectsReply {

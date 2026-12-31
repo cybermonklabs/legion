@@ -1040,9 +1040,9 @@ func CommandOutcomeFollowUpRefusal(outcome bool, answer model.Message, actor mod
 	return nil
 }
 
-func (s *Server) KeptMessageReplier(ctx context.Context, messageID string, attempt int) (keptRoleReplier, error) {
+func (s *Server) KeptMessageReplier(ctx context.Context, messageID string, attempt int) (KeptRoleReplier, error) {
 	if _, err := uuid.Parse(messageID); err != nil || !core.FitsIntegerColumn(attempt) {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
 	var target *string
 	var sessionID, state string
@@ -1052,15 +1052,15 @@ func (s *Server) KeptMessageReplier(ctx context.Context, messageID string, attem
 		where m.id = $1 and d.attempt = $2
 	`, messageID, attempt).Scan(&target, &sessionID, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
 	if err != nil {
-		return keptRoleReplier{}, err
+		return KeptRoleReplier{}, err
 	}
 	if !keptRoleAttempt(core.MessageTarget(target), sessionID, state) {
-		return keptRoleReplier{}, nil
+		return KeptRoleReplier{}, nil
 	}
-	return s.keptRoleHolder(ctx, core.MessageTarget(target))
+	return s.KeptRoleHolder(ctx, core.MessageTarget(target))
 }
 
 func (s *Server) replyAfterAnswer(

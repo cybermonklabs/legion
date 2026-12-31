@@ -1426,3 +1426,7 @@ func (write *runReportWrite) disposition(state, reason string) (report.Receipt, 
 	receipt.Status, receipt.Reason = state, reason
 	return receipt, nil
 }
+
+var (
+	runReportNoSessionRefusal = apicode.Refusal{Condition: apicode.RunReportCallerProvesNoSession, Code: apicode.ActorKind}
+)

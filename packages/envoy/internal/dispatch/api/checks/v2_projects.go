@@ -19,8 +19,8 @@ import (
 var (
 	architectureSourceMissingRefusal = apicode.Refusal{Condition: apicode.ArchitectureSourceMissing, Code: apicode.SourceNotFound}
 	projectHasNoSourceRefusal        = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
-	sourceInputRefusal               = apicode.Refusal{Condition: apicode.SourceInputInvalid, Code: apicode.SourceInput}
-	sourceUnreadableRefusal          = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
+
+	sourceUnreadableRefusal = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 )
 
 const architectureSourceText = "components how many components the project holds from it"

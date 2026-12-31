@@ -231,6 +231,7 @@ go_library(
         "issue_trees.go",
         "issue_visibility.go",
         "item_blocks.go",
+        "json_body_refusals.go",
         "json_fault.go",
         "json_members.go",
         "kept_refusal_replay.go",

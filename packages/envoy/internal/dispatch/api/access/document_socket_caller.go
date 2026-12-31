@@ -18,9 +18,9 @@ func (s *Server) PageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case err != nil && core.PresentsAuthorization(r):
 		s.WriteAuthenticationError(w, r, err)
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
-		identity.WriteErrorWithFields(w, err, &identity.ErrorFields{Former: true, Origins: formerHostOrigins})
+		identity.WriteErrorWithFields(w, r, core.RequestRefusalForm(r), err, &identity.ErrorFields{Former: true, Origins: formerHostOrigins})
 	case err != nil:
-		identity.WriteError(w, err)
+		identity.WriteError(w, r, core.RequestRefusalForm(r), err)
 	case page.Caller.Credential.ApproveOnly:
 		core.WriteError(w, r, apicode.ApproveOnlyToken, s.ApproveRefusal)
 	case !page.Caller.Credential.Cut.IsZero():

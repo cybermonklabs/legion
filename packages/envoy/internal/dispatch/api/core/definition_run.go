@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -93,18 +94,18 @@ func (s *Server) RunDefinition(run DefinitionRun, record *reviewer.Record, calle
 		var err error
 		record, err = s.recoverDefinitionRecord(ctx, run)
 		if err != nil {
-			s.Log().Warn("dispatch: read the words of a stopped Define", "definition", run.Id, "error", err)
+			s.Log().Warn("dispatch: read the words of a stopped Define", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 			failure = "Dispatch could not read the words of this definition"
 		}
 	} else if err := s.CheckDefinitionAccess(ctx, run.Id, run.Person, caller); err != nil {
-		s.Log().Warn("dispatch: check access before a Define's model call", "definition", run.Id, "error", err)
+		s.Log().Warn("dispatch: check access before a Define's model call", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 		failure = "Dispatch could not read the words of this definition"
 	}
 
 	var defined reviewer.Defined
 	if failure == "" {
 		if err := s.ResumeSideQuestion(ctx, run.Id); err != nil {
-			s.Log().Warn("dispatch: send a definition's side question", "definition", run.Id, "error", err)
+			s.Log().Warn("dispatch: send a definition's side question", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 		}
 		drafts := modelrun.NewDrafts(RewriteDraftPeriod, s.Clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
 			_, err := s.Deps.Store.Pool.Exec(ctx, `
@@ -131,21 +132,21 @@ func (s *Server) RunDefinition(run DefinitionRun, record *reviewer.Record, calle
 			}
 		})
 		if err := drafts.Flush(ctx); err != nil {
-			s.Log().Warn("dispatch: write a definition's draft", "definition", run.Id, "error", err)
+			s.Log().Warn("dispatch: write a definition's draft", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 		}
 		var failed *reviewer.ModelError
 		switch {
 		case errors.As(err, &failed):
 			failure = defineFailure(failed)
 		case err != nil:
-			s.Log().Warn("dispatch: make a definition", "definition", run.Id, "error", err)
+			s.Log().Warn("dispatch: make a definition", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 			failure = "Dispatch could not define these words"
 		}
 	}
 	finish, cancelFinish := context.WithTimeout(lifetime, 5*time.Second)
 	defer cancelFinish()
 	if err := s.finishDefinition(finish, run, defined, failure); err != nil {
-		s.Log().Warn("dispatch: finish a definition", "definition", run.Id, "error", err)
+		s.Log().Warn("dispatch: finish a definition", append([]any{"definition", run.Id}, apirefusal.LogFields(err)...)...)
 	}
 }
 

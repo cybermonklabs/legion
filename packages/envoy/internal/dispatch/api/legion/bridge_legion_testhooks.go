@@ -13,4 +13,6 @@ type LegionObservationItemForTest = legionObservationItem
 
 const LegionObservationsBatchForTest = legionObservationsBatch
 
+const PodSeriesUnavailableForTest = podSeriesUnavailable
+
 type PreparedPullCheckResultForTest = preparedPullCheckResult

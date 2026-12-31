@@ -167,8 +167,6 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.Rout
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
-var ServerSettleRequestKeyForTest = (*server).settleRequestKey
-
 var ServerThroughLayersForTest = (*server).throughLayers
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
@@ -198,8 +196,6 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
-
-var WithMountForTest = withMount
 
 var WithinHandlerScopeForTest = withinHandlerScope
 

@@ -20,12 +20,6 @@ type CheckResultRecordedForTest = checkResultRecorded
 
 var ClosureBoundHitForTest = closureBoundHit
 
-const CodeNodeGoneForTest = codeNodeGone
-
-const CodeStateNotPermittedForTest = codeStateNotPermitted
-
-const CodeVisibilityWiderThanParentForTest = codeVisibilityWiderThanParent
-
 type ConstraintReadForTest = constraintRead
 
 var DecisionEntriesReadForTest = decisionEntriesRead
