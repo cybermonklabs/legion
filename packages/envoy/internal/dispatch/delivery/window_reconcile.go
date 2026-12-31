@@ -700,10 +700,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
-	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
-		r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and the read tries again once those reads succeed",
-			"repo", full, "error", err)
-	}
 	stage = "queue"
 	queue, err := r.readQueue(ctx, repo, cost)
 	if err != nil {
