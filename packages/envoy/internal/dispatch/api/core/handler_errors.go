@@ -151,13 +151,8 @@ func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
-// indexedBytes is how many bytes of a value each index holds however little they compress. An index
-// row takes 2,704 bytes of a value once it has compressed it, so only the write of a longer value
-// finds out whether its index holds it.
 const indexedBytes = 2500
 
-// recipientBytes is indexedBytes for the session id of a direct message. Its index holds the
-// author's login in the same row, an email address of at most 254 bytes.
 const recipientBytes = 2000
 
 func tooLongToIndex(err error) bool {
@@ -170,8 +165,6 @@ type longValue struct {
 	Code apicode.Code `json:"-" dispatch:"private"`
 }
 
-// The check and the call both read longValueOf: PostgreSQL names the index only for a row of less
-// than 8,192 bytes. human says the caller is a person, whose write stores no actor of the body.
 func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{"actor.id", apicode.ActorKind}
@@ -199,9 +192,6 @@ func longValueOf(pattern string, path PathValues, body any, human bool) *longVal
 	return nil
 }
 
-// longInLowerCase says that value may take more than indexedBytes in an index of lower(value).
-// PostgreSQL's lower() makes three bytes of a few letters of two, and five under Lithuanian rules.
-// Which letters depends on the database's collation, so strings.ToLower does not give the length.
 func longInLowerCase(value string) bool {
 	size := len(value)
 	if strings.ContainsFunc(value, func(letter rune) bool { return letter > unicode.MaxASCII }) {
@@ -242,7 +232,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
@@ -310,7 +299,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
-	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
 		WriteBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {
