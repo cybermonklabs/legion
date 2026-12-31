@@ -389,6 +389,7 @@ go_test(
         "window_events_test.go",
         "window_facts_test.go",
         "window_file_choose_test.go",
+        "window_file_recovery_publication_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
         "window_github_readiness_scale_test.go",
