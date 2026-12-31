@@ -111,6 +111,23 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 			return w
 		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test"}},
+		// A label at the end of a sentence, before its full stop, is named.
+		{"a-comment-that-ends-with-the-test", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].Body = "Planted break for the rehearsal: #104 breaks //c:c_test."
+			return w
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		// Main's run at the base is read from the day of the base commit, here 15 days before the
+		// read, outside the 14 days whose stagings the check scans for --group and --planted.
+		{"a-base-run-whose-landing-staging-is-15-days-before-the-read", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			land := w.staging(shadowLandStaging)
+			land.StartedAt = shadowTime("2026-12-12T09:00:00Z")
+			ended := shadowTime("2026-12-12T10:00:00Z")
+			land.EndedAt = &ended
+			w.baseDates[shadowBaseCommit] = shadowTime("2026-12-12T09:30:00Z")
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test"}},
 		{"a-group-that-holds-every-ready-pull-request", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.groupSizes[shadowGroupID] = 3
@@ -184,7 +201,15 @@ func TestBuildShadowLiveReadsItsDays(t *testing.T) {
 			t.Errorf("no read of %s: %q", read, served.reads)
 		}
 	}
-	for _, read := range []string{day("/api/v2/merge-bot/staging", "2026-12-12"), day("/api/v2/merge-bot/journal", "2026-12-22")} {
+	ended := func(date string) string {
+		return "/api/v2/merge-bot/staging?by=ended&day=" + date + "&repo=acme%2Fwidgets"
+	}
+	for _, read := range []string{"/repos/acme/widgets/commits/" + shadowBaseCommit + "?", ended("2026-12-23"), ended("2026-12-26")} {
+		if !slices.Contains(served.reads, read) {
+			t.Errorf("no read of %s, the base commit's date and the stagings that ended from it through the read: %q", read, served.reads)
+		}
+	}
+	for _, read := range []string{day("/api/v2/merge-bot/staging", "2026-12-12"), day("/api/v2/merge-bot/journal", "2026-12-22"), ended("2026-12-22")} {
 		if slices.Contains(served.reads, read) {
 			t.Errorf("a read of %s, outside the days the check reads", read)
 		}

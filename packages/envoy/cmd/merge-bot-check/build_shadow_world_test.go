@@ -123,10 +123,12 @@ type shadowWorld struct {
 	train      []shadowWorldTrain
 	comments   []shadowComment
 	queries    map[string][]queryTarget
-	failOn     string
-	answer     func(w http.ResponseWriter, r *http.Request) bool
-	group      string
-	planted    string
+	// baseDates are the committer dates GitHub gives each commit; a commit with none is not found.
+	baseDates map[string]time.Time
+	failOn    string
+	answer    func(w http.ResponseWriter, r *http.Request) bool
+	group     string
+	planted   string
 }
 
 // newShadowWorld is passing control (a): the first group's first run passes and it has no second
@@ -144,6 +146,7 @@ func newShadowWorld(t *testing.T) *shadowWorld {
 		reports:    map[string][]targetReportBatch{},
 		principals: map[string]string{},
 		queries:    map[string][]queryTarget{shadowGroupCommit: shadowQuery, shadowPlantedCommit: shadowQuery},
+		baseDates:  map[string]time.Time{shadowBaseCommit: shadowTime("2026-12-23T09:30:00Z")},
 		group:      shadowGroupCommit,
 		planted:    shadowPlantedCommit,
 	}
@@ -310,8 +313,8 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 			status := cmp.Or(results[label], "PASSED")
 			read.BEP.Built = append(read.BEP.Built, label)
 			read.BEP.Tests[label] = bepTest{Status: status, Ran: true}
-			// A FLAKY test passed on a later attempt: its test.xml case passed.
-			cases := []testCase{{Name: shadowCaseName(label), Status: strings.Replace(status, "FLAKY", "PASSED", 1)}}
+			// A FLAKY test passed on a later attempt, and a TIMEOUT failed: so read their cases.
+			cases := []testCase{{Name: shadowCaseName(label), Status: strings.NewReplacer("FLAKY", "PASSED", "TIMEOUT", "FAILED").Replace(status)}}
 			read.TestXML[label] = cases
 			reports = append(reports, targetReport{Target: label, Result: status, Cases: cases})
 			if status != "PASSED" {
@@ -622,7 +625,11 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 		case path == "/api/v2/merge-bot/staging":
 			listed := []map[string]json.RawMessage{}
 			for i, staging := range w.stagings {
-				if staging.StartedAt.Format(time.DateOnly) == day {
+				at := &staging.StartedAt
+				if q.Get("by") == "ended" {
+					at = staging.EndedAt
+				}
+				if at != nil && at.UTC().Format(time.DateOnly) == day {
 					listed = append(listed, served[i])
 				}
 			}
@@ -672,6 +679,14 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 				runs = []shadowCheckRun{}
 			}
 			encode(map[string]any{"total_count": len(runs), "check_runs": runs})
+		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && !strings.Contains(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/"):
+			commit := strings.TrimPrefix(path, "/repos/acme/widgets/commits/")
+			date, ok := w.baseDates[commit]
+			if !ok {
+				http.Error(rw, `{"message":"Not Found"}`, http.StatusNotFound)
+				return
+			}
+			encode(map[string]any{"sha": commit, "commit": map[string]any{"committer": map[string]any{"date": date}}})
 		case path == "/api/v2/issues/INFRA-7964/comments" && q.Get("limit") == "200":
 			offset, err := strconv.Atoi(q.Get("offset"))
 			if err != nil || offset < 0 {
