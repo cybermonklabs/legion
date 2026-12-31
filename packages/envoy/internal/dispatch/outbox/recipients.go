@@ -164,25 +164,26 @@ func reachedAddressee(subjects []string, dest destination) bool {
 	})
 }
 
-// unrecordedRole is a role's subject that a batch reached and its record leaves out of
-// published_destinations, with why the event goes to the role.
-type unrecordedRole struct {
-	subject, reason string
+type unrecordedCopy struct {
+	kind, subject, reason string
 }
 
-// unrecordedRoles is each role subject this batch reached that model.MaxRoleSubjectBytes keeps out
-// of the event's published_destinations, as that constant's doc says.
-func unrecordedRoles(event *batchEvent) []unrecordedRole {
+func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
 		return nil
 	}
-	var roles []unrecordedRole
+	var copies []unrecordedCopy
 	for _, dest := range event.destinationsOf {
-		if dest.role != "" && len(dest.subject) > model.MaxRoleSubjectBytes && slices.Contains(event.outcome.reached, dest.subject) {
-			roles = append(roles, unrecordedRole{subject: dest.subject, reason: dest.reason})
+		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
+			continue
 		}
+		kind := model.RecipientKindSession
+		if dest.role != "" {
+			kind = model.RecipientKindRole
+		}
+		copies = append(copies, unrecordedCopy{kind: kind, subject: dest.subject, reason: dest.reason})
 	}
-	return roles
+	return copies
 }
 
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
