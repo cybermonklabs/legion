@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -252,14 +253,38 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 	}, nil
 }
 
+func replyReader(ctx context.Context) ([]byte, error) {
+	caller, _, admitted := AdmittedCallerIn(ctx)
+	if !admitted {
+		return nil, ErrNoAdmittedCaller
+	}
+	return access.CredentialArgument(caller)
+}
+
+// HydrateMessageReplyBlocks gives each message the block that it answers, where the admitted caller may read that block's
+// message.
 func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, messages ...*model.Message) error {
+	credential, err := replyReader(ctx)
+	if err != nil {
+		return err
+	}
+	return hydrateMessageReplyBlocks(ctx, q, who, credential, messages)
+}
+
+// HydrateMessageReplyBlocksForServer gives each message the block that it answers, whoever calls: an event or a frame goes to
+// more readers than the caller. The answer to an edit or a delete shows the block too, and only an issue's message takes one.
+func HydrateMessageReplyBlocksForServer(ctx context.Context, q Queryer, messages ...*model.Message) error {
+	return hydrateMessageReplyBlocks(ctx, q, EveryReader, nil, messages)
+}
+
+func hydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, credential []byte, messages []*model.Message) error {
 	ids := make([]string, 0, len(messages))
 	for _, message := range messages {
 		if message.RepliesToBlock != nil {
 			ids = append(ids, message.ID)
 		}
 	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
+	blocks, err := refs.MessageReplyBlocks(ctx, q, who, credential, ids)
 	if err != nil {
 		return err
 	}

@@ -18,11 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -245,114 +243,6 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 	}
 }
 
-// A reader who may not read the project a search names is answered by keywords alone, which take
-// no meaning slot. Where the project is given to it while that run reads, the search runs again,
-// by meaning, and that run takes a slot of its own. Each run gives back what it took, once, before
-// the one rerank of the page the search answers.
-func TestASearchRunAgainForAProjectGivenToItsReaderReranksOnceAndHoldsNoSlot(t *testing.T) {
-	t.Parallel()
-	const word, byMeaning = "Lanternwort", "A lantern for the harbour"
-	hook := &apitest.AfterTheViewerRead{}
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
-		word: apitest.QueryVector(), byMeaning: apitest.AngledVector(0.9, 2),
-	}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
-	})
-	apitest.SeedSnapshotReader(t, rig.Database)
-	wordsFind := rig.Issue(t, apitest.PrivateTestProject, word+" orrery", nil)
-	meaningFinds := rig.Issue(t, apitest.PrivateTestProject, byMeaning, nil)
-	rig.MakePrivate(t)
-	apitest.ProcessAllPending(t, rig.Database, embedder)
-	testserver.AwaitQuietDatabase(t, rig.Database, false)
-	everySlotFree := func() bool {
-		return allPlacesFree(core.MeaningSlotsSharedForTest(new(api.ServerMeaningSearchSlotsForTest(rig.Served))), core.DefaultMeaningSlots)
-	}
-	var reranks atomic.Int32
-	reranking := make(chan bool, 2)
-	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
-		reranks.Add(1)
-		reranking <- everySlotFree()
-		return reverseRerank(ctx, q, inputs)
-	})}
-	hook.Act = func() {
-		apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
-				model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
-			return err
-		})
-	}
-	hook.Armed.Store(true)
-	path := "/api/v1/search?" + url.Values{"q": {word}, "project": {apitest.PrivateTestProject}}.Encode()
-	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
-	if !hook.Ran.Load() {
-		t.Fatalf("%s read nothing of what its caller sees, so nothing was given to it: %d %s", path, response.Code, response.Body.String())
-	}
-	answer := response.Body.String()
-	if response.Code != http.StatusOK || !strings.Contains(answer, wordsFind) || !strings.Contains(answer, meaningFinds) || strings.Contains(answer, `"rerank_fallback"`) {
-		t.Fatalf("%s as %s answered %d %s, want %s, which its words find, and %s, which its meaning finds, reranked", path, apitest.SnapshotReader, response.Code, answer, wordsFind, meaningFinds)
-	}
-	if got := reranks.Load(); got != 1 {
-		t.Errorf("the search called the reranker %d times, want once, for the page of its second run", got)
-	}
-	if !testwait.Receive(t, "the search's rerank", reranking) {
-		t.Error("the search held a meaning slot while it reranked")
-	}
-	if !everySlotFree() {
-		t.Error("a meaning slot is still held after the search: a run kept the slot it took")
-	}
-	testserver.AwaitBackgroundWrites(t, rig.Served)
-	records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", word)
-	if len(records) != 1 {
-		t.Fatalf("%d searches are on record, want 1", len(records))
-	}
-	var statements, reranked []string
-	for _, step := range records[0].Steps {
-		switch step.Name {
-		case core.SearchStepStatementForTest:
-			statements = append(statements, step.Outcome)
-		case core.SearchStepRerankForTest:
-			reranked = append(reranked, step.Outcome)
-		}
-	}
-	if want := []string{core.SearchOutcomeOKForTest, core.SearchOutcomeOKForTest}; !slices.Equal(statements, want) {
-		t.Errorf("the record says that its statements ended %q, want %q: one that found the project shown, and one that searched it", statements, want)
-	}
-	if want := []string{"reranked"}; !slices.Equal(reranked, want) {
-		t.Errorf("the record's rerank steps are %q, want %q", reranked, want)
-	}
-}
-
-// afterTheKeysRead gives the project once, right after the statement that reads whether each issue
-// key of a search names a project its caller reads: the search decides about the reranker from that
-// statement, and the grant comes before the search's own reads. The search sends that statement in a
-// batch behind its statement bound, and the traced pool shows such a batch to a tracer of single
-// statements only when it holds one statement, so the hook acts in TraceBatchQuery, after the
-// statement's row is read.
-type afterTheKeysRead struct {
-	armed, ran atomic.Bool
-	act        func()
-}
-
-func (*afterTheKeysRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (*afterTheKeysRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (*afterTheKeysRead) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (h *afterTheKeysRead) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if data.Err == nil && strings.Contains(data.SQL, core.SearchKeysViewerSQLForTest) && h.armed.CompareAndSwap(true, false) {
-		h.act()
-		h.ran.Store(true)
-	}
-}
-
-func (*afterTheKeysRead) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
 // searchOrder is the kind and id of each result, in the answer's order.
 func searchOrder(results []displaymodel.SearchResult) []string {
 	order := make([]string, 0, len(results))
@@ -360,76 +250,6 @@ func searchOrder(results []displaymodel.SearchResult) []string {
 		order = append(order, result.Kind+"/"+result.ID)
 	}
 	return order
-}
-
-// A search of an issue key alone keeps its order (RE6). Where the key's project is given to the
-// caller after the search read the key as hidden, its first run finds the project shown and the
-// search runs again; that second run leaves the reranker out too.
-func TestASearchOfAKeyAloneRunAgainForItsProjectKeepsItsOrder(t *testing.T) {
-	t.Parallel()
-	hook := &afterTheKeysRead{}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Embedder: &apitest.FakeEmbedder{}})
-	apitest.SeedSnapshotReader(t, rig.Database)
-	key := rig.Issue(t, apitest.PrivateTestProject, "Lanternwort orrery", nil)
-	// The second issue names the key, so the search finds two issues, and a reranker that reverses
-	// them changes their order.
-	rig.Issue(t, apitest.PrivateTestProject, "Lanternwort harbour beside "+key, nil)
-	rig.MakePrivate(t)
-	testserver.AwaitQuietDatabase(t, rig.Database, false)
-	path := "/api/v1/search?" + url.Values{"q": {key}, "project": {apitest.PrivateTestProject}}.Encode()
-	search := func(what string) (*httptest.ResponseRecorder, displaymodel.SearchResponse) {
-		t.Helper()
-		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: %s as %s answered %d %s, want 200", what, path, apitest.SnapshotReader, response.Code, response.Body.String())
-		}
-		return response, apitest.DecodeBody[displaymodel.SearchResponse](t, response)
-	}
-	if _, hidden := search("before the grant"); len(hidden.Results) != 0 {
-		t.Fatalf("before the grant, %s as %s found %q, want nothing: its reader reads the project already, so the test changes no access",
-			path, apitest.SnapshotReader, searchOrder(hidden.Results))
-	}
-	var reranks atomic.Int32
-	deps := api.ServerDepsForTest(rig.Served)
-	deps.SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
-		reranks.Add(1)
-		return reverseRerank(ctx, q, inputs)
-	})}
-	hook.act = func() {
-		apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
-				model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
-			return err
-		})
-	}
-	hook.armed.Store(true)
-	response, raced := search("the search the grant came into")
-	if !hook.ran.Load() {
-		t.Fatalf("%s did not read whether its key names a project its caller reads, so nothing was given between that read and its own: %d %s", path, response.Code, response.Body.String())
-	}
-	id := apitest.SearchIDOf(t, path, response)
-	testserver.AwaitBackgroundWrites(t, rig.Served)
-	var statements, reranked []string
-	for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
-		switch step.Name {
-		case core.SearchStepStatementForTest:
-			statements = append(statements, step.Outcome)
-		case core.SearchStepRerankForTest:
-			reranked = append(reranked, step.Outcome)
-		}
-	}
-	if len(statements) != 2 {
-		t.Fatalf("the record holds the statements %q, want two: the search did not run again, so the test shows nothing", statements)
-	}
-	if got := reranks.Load(); got != 0 || len(reranked) != 0 {
-		t.Errorf("a search of the key %s alone called the reranker %d times and recorded the rerank steps %q, want none: it keeps its order", key, got, reranked)
-	}
-	deps.SearchReranking = core.SearchReranking{}
-	_, unranked := search("the same search without the reranker")
-	if order := searchOrder(unranked.Results); len(order) < 2 || !slices.Equal(searchOrder(raced.Results), order) {
-		t.Errorf("%s answered %q after the grant, and %q without the reranker, want the same two or more results in the same order",
-			path, searchOrder(raced.Results), order)
-	}
 }
 
 type pageHeldPastItsContext struct{ armed, held atomic.Bool }

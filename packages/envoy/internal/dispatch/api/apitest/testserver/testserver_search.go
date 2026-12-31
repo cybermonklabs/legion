@@ -66,12 +66,12 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 				t.Fatal("the fixture registered no server on its database")
 			}
 			for _, registered := range servers {
-				AwaitBackgroundWrites(t, registered.served)
+				AwaitBackgroundWrites(t, registered.Served)
 				want := core.FillNotDoneForTest
 				if arms {
 					want = core.FillDoneForTest
 				}
-				if got := core.ServerMeaningVectorArmsFillForTest(registered.served.Server, t.Context(), options.Store.Pool, false); got != want {
+				if got := core.ServerMeaningVectorArmsFillForTest(registered.Served.Server, t.Context(), options.Store.Pool, false); got != want {
 					t.Errorf("the server selects meaning vector fill state %d, want %d with arms on: %t", got, want, arms)
 				}
 			}
