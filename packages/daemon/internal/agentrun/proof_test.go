@@ -575,36 +575,38 @@ func TestAMessageIsLetGoOnlyAfterALookThatCouldRead(t *testing.T) {
 }
 
 func TestAStoppedPromptWithoutARowIsDropped(t *testing.T) {
-	for name, silent := range map[string]bool{"of a program that names its prompts": false, "of one that does not": true} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r, s := scripted(t)
-				s.silent = silent
-				r.agent.Steering, r.agent.Unshown = true, true
-				r.launch()
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if turn.Text() == "Do it." {
-						return turn.Hold()
+	for _, text := range []string{"Do it.", "/srv/app is broken. Repair it."} {
+		for name, silent := range map[string]bool{"a program that names its prompts": false, "one that does not": true} {
+			t.Run(fmt.Sprintf("%q, %s", text, name), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r, s := scripted(t)
+					s.silent = silent
+					r.agent.Steering, r.agent.Unshown = true, true
+					r.launch()
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+						if turn.Text() == text {
+							return turn.Hold()
+						}
+						return turn.Reply("Done.")
 					}
-					return turn.Reply("Done.")
-				}
-				v := r.viewAs(ana, "write")
-				asked := v.prompt("m-81", "Do it.")
-				pass(50 * time.Millisecond)
-				v.stop(r.running())
-				v.ended(asked, `{"stopReason":"cancelled"}`)
-				pass(time.Minute)
-				v.wantStates("m-81", "dropped")
-				v.steer("m-81", "Do it.", held)
-				r.turn("m-1", "Go on.").next()
-				pass(time.Minute)
-				v.steer("m-81", "Do it.", free)
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
-				v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"end_turn"}`)
-				v.wantStates("m-81", "dropped", "dropped", "saved")
-				wantShown(t, r, "Do it.", 1)
+					v := r.viewAs(ana, "write")
+					asked := v.prompt("m-81", text)
+					pass(50 * time.Millisecond)
+					v.stop(r.running())
+					v.ended(asked, `{"stopReason":"cancelled"}`)
+					pass(time.Minute)
+					v.wantStates("m-81", "dropped")
+					v.steer("m-81", text, held)
+					r.turn("m-1", "Go on.").next()
+					pass(time.Minute)
+					v.steer("m-81", text, free)
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+					v.ended(v.prompt("m-81", text), `{"stopReason":"end_turn"}`)
+					v.wantStates("m-81", "dropped", "dropped", "saved")
+					wantShown(t, r, text, 1)
+				})
 			})
-		})
+		}
 	}
 }
 
