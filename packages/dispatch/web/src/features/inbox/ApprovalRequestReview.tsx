@@ -268,7 +268,8 @@ export function ApprovalRequestReview({
   refusalShownBy?: string | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useAskSubmitGuard(ask.id);
+  const reading = documents.some(({ state }) => state === "pending");
+  const submitGuard = useAskSubmitGuard(ask.id, reading);
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
@@ -348,7 +349,7 @@ export function ApprovalRequestReview({
       {requestAwaitsDecision(documents) ? (
         <RefusableButton
           busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
-          held={held || documents.some(({ state }) => state === "pending")}
+          held={held || reading}
           look="card"
           onPress={() =>
             submitGuard.guard(() => {

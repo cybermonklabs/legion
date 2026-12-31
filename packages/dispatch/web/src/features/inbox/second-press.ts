@@ -16,6 +16,11 @@ interface Run {
   acts: readonly [Act, ...Act[]];
 }
 
+interface Seen {
+  readonly at: number;
+  readonly by: Run | undefined;
+}
+
 interface Presses {
   run?: Run;
   sent?:
@@ -81,12 +86,10 @@ export function useNotedPresses(): void {
   }, [queryClient]);
 }
 
-function useItemPresses(item: string) {
+function useItemPresses(item: string, held = false) {
   const queryClient = useQueryClient();
-  const came = useRef<{ readonly at: number; readonly by: Run | undefined }>({
-    at: 0,
-    by: undefined,
-  });
+  const came = useRef<Seen>({ at: 0, by: undefined });
+  const freed = useRef<Seen>({ at: 0, by: undefined });
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
     const start = (repeats: boolean): void => {
@@ -98,7 +101,10 @@ function useItemPresses(item: string) {
       const { run, sent } = presses;
       if (repeats && sent?.repeats === true && sent.item === item) return false;
       const now = performance.now();
-      if (run !== undefined && run === came.current.by && now - came.current.at < SECOND_PRESS_MS) {
+      const since = [came.current, freed.current];
+      if (
+        since.some(({ at, by }) => run !== undefined && run === by && now - at < SECOND_PRESS_MS)
+      ) {
         return true;
       }
       return sent !== undefined && now - sent.at < SECOND_PRESS_MS;
@@ -124,6 +130,9 @@ function useItemPresses(item: string) {
         fn();
       },
       cancelled: () => start(false),
+      freed: () => {
+        freed.current = { at: performance.now(), by: presses.run };
+      },
       isSecond: () => isSecond(true),
       leave: () => {
         const { run, sent } = presses;
@@ -149,6 +158,11 @@ function useItemPresses(item: string) {
     press.came();
     return press.leave;
   }, [press]);
+  const heldBefore = useRef(held);
+  useLayoutEffect(() => {
+    if (heldBefore.current && !held) press.freed();
+    heldBefore.current = held;
+  }, [held, press]);
   return press;
 }
 
@@ -166,9 +180,9 @@ export interface AskSubmitGuard extends SubmitGuard {
   press: (fn: () => void) => void;
 }
 
-export function useAskSubmitGuard(askId: string): AskSubmitGuard {
+export function useAskSubmitGuard(askId: string, held = false): AskSubmitGuard {
   const submitGuard = useSubmitGuard();
-  const press = useItemPresses(askId);
+  const press = useItemPresses(askId, held);
   return useMemo(() => {
     const guard = (fn: () => void) => !press.isSecond() && submitGuard.guard(() => press.send(fn));
     return {

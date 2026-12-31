@@ -16,8 +16,13 @@ interface Outbox {
 
 const outbox = (): Outbox => ({ landing: new Map(), sent: [] });
 
-function Card({ askId, landing, sent }: Outbox & { askId: string }): ReactNode {
-  const submitGuard = useAskSubmitGuard(askId);
+function Card({
+  askId,
+  held = false,
+  landing,
+  sent,
+}: Outbox & { askId: string; held?: boolean }): ReactNode {
+  const submitGuard = useAskSubmitGuard(askId, held);
   const send = () => {
     sent.push(askId);
     landing.set(askId, submitGuard.release);
@@ -86,15 +91,23 @@ afterEach(() => {
 function onePlace() {
   const { landing, sent } = outbox();
   let show: (askId: string | undefined) => void = () => {};
+  let hold: (held: boolean) => void = () => {};
   function Place(): ReactNode {
     const [askId, setAskId] = useState<string | undefined>("first");
+    const [held, setHeld] = useState(false);
     show = setAskId;
+    hold = setHeld;
     return askId === undefined ? null : (
-      <Card askId={askId} key={askId} landing={landing} sent={sent} />
+      <Card askId={askId} held={held} key={askId} landing={landing} sent={sent} />
     );
   }
   renderIn(<Place />);
-  return { landing, sent, show: (askId: string | undefined) => act(() => show(askId)) };
+  return {
+    hold: (held: boolean) => act(() => hold(held)),
+    landing,
+    sent,
+    show: (askId: string | undefined) => act(() => show(askId)),
+  };
 }
 
 test("the second press of a double click never sends the question that took the place of the first", async () => {
@@ -113,6 +126,34 @@ test("the second press of a double click never sends the question that took the 
   await tick(60);
   await press("Answer second");
   expect(sent).toEqual(["first", "second"]);
+});
+
+test("a question held when it comes takes no press like the one that sent until a second after its hold ends", async () => {
+  const { hold, sent, show } = onePlace();
+  await press("Answer first");
+  await pressBeside(320);
+  hold(true);
+  await tick(300);
+  show("second");
+  await tick(3_400);
+  hold(false);
+  await press("Answer second", { ...SPOT, clientX: 288 });
+  expect(sent).toEqual(["first"]);
+
+  await tick(1_050);
+  await press("Answer second", { ...SPOT, clientX: 288 });
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("a Retry of the question just sent works at once at the same spot when its hold ends after the send", async () => {
+  const { hold, landing, sent } = onePlace();
+  await press("Answer first");
+  act(() => landing.get("first")?.());
+  hold(true);
+  await tick(300);
+  hold(false);
+  await press("Retry first");
+  expect(sent).toEqual(["first", "first"]);
 });
 
 test("a Retry of the question just sent works at once, and no second press reaches one of the next", async () => {
