@@ -209,19 +209,68 @@ func howEnded(lines []string) []string {
 	return short
 }
 
-// go test says of a package that it does not build, and goes on with the others.
+// go test says of a package that it does not build, and goes on with the others. So does the engine, whether it records or not. What it
+// recorded before that edit holds again once the edit is taken back.
 func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
 	engine := program(t)
-	h := packages(t, "a", "b", "c")
-	h.write("b/p.go", "package b\n\nimport \"example.com/project/step\"\n\nvar text string = step.Size()\n")
-	h.blind = true
-	lines, said, err := h.try("run", engine, t.TempDir())
-	want := []string{"failed example.com/project/b TestStep", "ran example.com/project/a TestStep", "ran example.com/project/c TestStep"}
-	if err == nil || !slices.Equal(howEnded(lines), want) {
-		t.Errorf("the engine says %q and ends with %v, want %q and a failure\n%s", lines, err, want, said)
-	}
-	if got := strings.Count(said, "cannot use step.Size()"); got != 1 {
-		t.Errorf("the compiler's words are there %d times, want once\n%s", got, said)
+	const a, b, other, none = " example.com/project/a TestStep", " example.com/project/b TestStep", " example.com/project/c TestStep", " example.com/project/d [setup"
+	for _, c := range []struct{ what, file, text, says, fails string }{
+		{"a value of another type", "b/p.go", "package b\n\nimport \"example.com/project/step\"\n\nvar text string = step.Size()\n", "cannot use step.Size()", b},
+		{"a file that is no Go", "b/p.go", "package b\n\nfunc {\n", "p.go:3", b},
+		{"a test file that is no Go", "b/x_test.go", "package b\n\nfunc {\n", "x_test.go:3", b},
+		{"a test file without its first line", "b/x_test.go", "This is no Go.\n", "x_test.go:1", b},
+		{"two packages in one directory", "b/p.go", "package other\n", "found packages", b},
+		{"a package that is not there", "b/p.go", "package b\n\nimport _ \"example.com/project/nowhere\"\n", "package example.com/project/nowhere", b},
+		{"a file to embed that is not there", "b/p.go", "package b\n\nimport _ \"embed\"\n\n//go:embed nothing.txt\nvar text string\n", "nothing.txt", b},
+		{"a package of which nobody can say the tests", "d/x_test.go", "package d\n\nfunc {\n", "x_test.go:3", none},
+	} {
+		for _, recorded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/recorded=%t", c.what, recorded), func(t *testing.T) {
+				h, store := packages(t, "a", "b", "c"), t.TempDir()
+				h.blind = !recorded
+				run := func(what string, is map[string]string) string {
+					t.Helper()
+					lines, said, err := h.try("run", engine, store)
+					want, fails := []string{}, false
+					for unit, how := range is {
+						want, fails = append(want, how+unit), fails || how == "failed"
+					}
+					slices.Sort(want)
+					if fails != (err != nil) || !slices.Equal(howEnded(lines), want) {
+						t.Errorf("%s: the engine says %q and ends with %v, want %q and a failure %t\n%s", what, lines, err, want, fails, said)
+					}
+					return said
+				}
+				mends := func() {
+					if err := os.Remove(filepath.Join(h.root, c.file)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				h.write(c.file, c.text)
+				is := map[string]string{a: "ran", b: "ran", other: "ran"}
+				is[c.fails] = "failed"
+				said := run("it does not build", is)
+				if got := strings.Count(said, c.says); got < 1 || got > 1 && !recorded {
+					t.Errorf("the go command's words are there %d times\n%s", got, said)
+				}
+				mends()
+				if !recorded {
+					run("it builds", map[string]string{a: "ran", b: "ran", other: "ran"})
+					return
+				}
+				now := map[string]string{a: "kept", b: "kept", other: "kept"}
+				if c.fails == b {
+					now[b] = "ran"
+				}
+				run("it builds", now)
+				h.write(c.file, c.text)
+				is = map[string]string{a: "kept", b: "kept", other: "kept"}
+				is[c.fails] = "failed"
+				run("it does not build again", is)
+				mends()
+				run("it is as it was", map[string]string{a: "kept", b: "kept", other: "kept"})
+			})
+		}
 	}
 }
 

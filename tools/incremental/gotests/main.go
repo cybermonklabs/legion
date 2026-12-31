@@ -100,6 +100,8 @@ type plugin struct {
 	turns map[string]*turn
 	// built are the directories in which each test binary was built.
 	built map[string][]*built
+	// unbuilt has each test binary whose build failed.
+	unbuilt map[string]unbuilt
 
 	// ending is held while a line says that nothing more comes for a run request, so ended has them in the order of these lines:
 	// for each the binary that its tests ran from. The first taken of them are out of it again (leaveTaken).
@@ -195,6 +197,7 @@ func run() error {
 	}
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
 	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	p.settings = sync.OnceValues(func() (map[string]string, error) {
 		set, err := settingsOf(ctx, p.root)
 		return set, errors.Join(err, givesToTests(set["GOFLAGS"]))
@@ -214,7 +217,7 @@ func run() error {
 	var running sync.WaitGroup
 	defer p.leaveBuilt()
 	defer running.Wait()
-	defer stop()
+	defer stop() // first of these, so that what still runs ends
 	runs := 0
 	return requests(os.Stdin, func(r request) error {
 		switch {
@@ -371,12 +374,21 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	for i, u := range units {
 		names[i] = strings.TrimPrefix(u, of+" ")
 	}
+	if names[0] == setupFailed {
+		one, err := p.find(ctx, of)
+		if err != nil {
+			return nil, err
+		}
+		return nil, p.notBuilt(ctx, of, names, nil, errors.New(one.broken))
+	}
 	if p.plains != nil {
 		return nil, p.runPlain(ctx, of, names)
 	}
 	b, err := p.binary(ctx, of)
 	if err != nil {
 		return nil, err
+	} else if why := p.whyNot(of, b); why != nil {
+		return nil, p.notBuilt(ctx, of, names, b, why)
 	}
 	p.mu.Lock()
 	p.runs++
@@ -401,12 +413,16 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 		began = time.Now()
 		if err := at.build(b, func(work string) (binary string, err error) {
 			err = p.inPlace(func() (err error) {
+				// It can have failed while this one waited for its place.
+				if err := p.whyNot(of, b); err != nil {
+					return err
+				}
 				binary, err = build(ctx, b, p.rewriter, p.root, work, p.flags)
 				return err
 			})
 			return binary, err
 		}); err != nil {
-			return nil, err
+			return nil, p.notBuilt(ctx, of, names, b, err)
 		}
 	}
 	// Where there is a newer analysis of the same binary, the build noted only here what the rewriter left without a mark.
@@ -426,6 +442,47 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 		at.asked = true
 	}
 	return at, p.each(ctx, from, at.binary, at.made, from.place, run, changed, names)
+}
+
+// whyNot is why nobody can build what this analysis is of, where that is known. The tests of a package come in many requests, and one
+// attempt is enough for all of them.
+func (p *plugin) whyNot(of string, b *analysed) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if last := p.unbuilt[of]; last.of == b && last.why != nil {
+		return last.why
+	}
+	return b.refused
+}
+
+// unbuilt is an analysis, or nil where there is none, and why its binary can't be built.
+type unbuilt struct {
+	of  *analysed
+	why error
+}
+
+// notBuilt says of each of these tests that it failed, because nobody could build their package. The run goes on with the others, as
+// under go test. What the go command said is on the standard error, once. Where the run is over, or where it is about one binary that
+// somebody prepared, there are no others, and it gives the error back.
+func (p *plugin) notBuilt(ctx context.Context, of string, tests []string, b *analysed, why error) error {
+	if p.ready != nil || ctx.Err() != nil {
+		return why
+	}
+	p.mu.Lock()
+	last, is := p.unbuilt[of]
+	if p.unbuilt == nil {
+		p.unbuilt = map[string]unbuilt{}
+	}
+	p.unbuilt[of] = unbuilt{of: b, why: why}
+	p.mu.Unlock()
+	if !is || last.of != b {
+		fmt.Fprintln(os.Stderr, "gotests:", why)
+	}
+	ends := map[string]ran{}
+	for _, test := range tests {
+		ends[test] = ran{Ended: "failed", Word: errNotBuilt.Error(), Complete: errNotBuilt.Error()}
+	}
+	return sayEnds(p.say, tests, ends, func(test string) string { return unitName(of, test) })
 }
 
 // end says that nothing more comes for a run request, whose tests ran from this binary.

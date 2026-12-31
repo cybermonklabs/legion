@@ -169,6 +169,40 @@ func Example() {
 	}
 }
 
+// Each package that go test refuses has to fail here too, and none of them may end the list. Where no test of it is known, one name
+// stands for the package.
+func TestTheListHasEachPackageThatTheGoCommandRefuses(t *testing.T) {
+	root := tree(t, map[string]string{
+		"go.mod":           "module example.com/project\n\ngo 1.24\n",
+		"embeds/p.go":      "package embeds\n\nimport _ \"embed\"\n\n//go:embed nothing.txt\nvar text string\n",
+		"embeds/p_test.go": "package embeds\n\n" + passes,
+		"fine/p_test.go":   "package fine\n\n" + passes,
+		"half/p_test.go":   "package half\n\n" + passes + "\nfunc {\n",
+		"never/p.go":       "//go:build never\n\npackage never\n",
+		"no/p_test.go":     "package no\n\nfunc {\n",
+		"none/p.go":        "This is no Go.\n",
+		"two/p.go":         "package other\n",
+		"two/p_test.go":    "package two\n\n" + passes,
+		"untested/p.go":    "package untested\n",
+	})
+	p := &plugin{root: root, patterns: []string{"./...", "./nowhere"}}
+	all, err := p.list(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, one := range all {
+		got[one.Name] = strings.Join(one.Tests, " ")
+	}
+	want := map[string]string{"./nowhere": setupFailed}
+	for name, tests := range map[string]string{"embeds": "TestPasses", "fine": "TestPasses", "half": "TestPasses", "no": setupFailed, "none": setupFailed, "two": "TestPasses"} {
+		want["example.com/project/"+name] = tests
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the list has %q, want %q", got, want)
+	}
+}
+
 // A look at a package is mostly go commands that wait for files, so the looks that one request needs go beside each other. Here the
 // looks at two packages each wait until the other one has begun. The first look of all goes alone, since it finds out what the others
 // share, so it is over before.

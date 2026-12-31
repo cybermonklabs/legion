@@ -449,11 +449,14 @@ func (p *plugin) runPlain(ctx context.Context, name string, tests []string) erro
 	})
 }
 
-// sayEnds reports tests that nobody recorded.
+// sayEnds reports tests that ran without a record, and those that did not run.
 func sayEnds(to *speaker, tests []string, ends map[string]ran, unitOf func(test string) string) error {
 	for _, test := range tests {
 		r := ends[test]
-		r.Unit, r.Complete = unitOf(test), notRecorded
+		r.Unit = unitOf(test)
+		if r.Complete == nil {
+			r.Complete = notRecorded
+		}
 		if err := to.tell("ran", r); err != nil {
 			return err
 		}

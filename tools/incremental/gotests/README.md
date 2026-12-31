@@ -113,6 +113,14 @@ It also has the blind spot of `go test` there: it does not see that a C compiler
 Only the tests whose record names something that changed since start before the rest of their package, in a process of their own.
 So a test can pass there because of what another one left in the process, and fail once it is recorded, where it has a process of its own. The recorded result counts.
 
+## A package that does not build
+
+Its tests fail and all others run, as under `go test`, whether somebody records or not.
+What the go command says of it is on the standard error, once.
+Where nobody can say which tests such a package has, `[setup failed]` stands for all of them.
+What was recorded of its tests before holds again once the edit is taken back.
+`go test` also builds the packages that have no tests, and fails where one of them does not build. This plug-in does not look at those.
+
 ## A test that skips itself
 
 It is kept as long as nothing changes that it used until it skipped, and the engine then says `skip` beside it.

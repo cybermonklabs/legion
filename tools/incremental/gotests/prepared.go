@@ -131,6 +131,9 @@ func prepare(args []string) error {
 func settled(ctx context.Context, root, name, keep string, f flags) (*analysed, error) {
 	for range 5 {
 		b, err := analyse(ctx, root, name, keep, f, nil)
+		if err == nil {
+			err = b.refused
+		}
 		if err != nil || b.complete != true || b.stamps != nil {
 			return b, err
 		}

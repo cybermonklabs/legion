@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,13 @@ type listed struct {
 	// Path is the import path, and Dir the directory in which the tests run.
 	Path string `json:"-"`
 	Dir  string `json:"-"`
+	// broken is what the go command says of a package that it can't take in, or empty.
+	broken string
 }
+
+// setupFailed stands for the tests of a package that the go command can't take in, where nobody can say which it has. It always fails. These
+// are the words of go test for such a package, and no test can have this name.
+const setupFailed = "[setup failed]"
 
 // list gives the packages of this run. The engine asks for them in each run, since nothing says when there is another one.
 func (p *plugin) list(ctx context.Context) ([]listed, error) {
@@ -65,7 +72,8 @@ func (p *plugin) find(ctx context.Context, name string) (listed, error) {
 func listAll(ctx context.Context, root string, f flags, patterns []string) ([]listed, error) {
 	// Without -buildvcs=false the go command asks git for the state of the whole repository, to stamp each program with it. No name
 	// needs that, and in a large repository it takes seconds, in each run.
-	args := append([]string{"list", "-buildvcs=false", "-json=ImportPath,Dir,TestGoFiles,XTestGoFiles"}, f.args()...)
+	// With -e a package that it can't take in, such as one with a file that is no Go, doesn't end the list.
+	args := append([]string{"list", "-e", "-buildvcs=false", "-json=ImportPath,Dir,TestGoFiles,XTestGoFiles,Error"}, f.args()...)
 	out, err := command(ctx, root, "go", append(args, patterns...)...)
 	if err != nil {
 		return nil, err
@@ -76,6 +84,7 @@ func listAll(ctx context.Context, root string, f flags, patterns []string) ([]li
 		var one struct {
 			ImportPath, Dir           string
 			TestGoFiles, XTestGoFiles []string
+			Error                     *struct{ Err string }
 		}
 		if err := in.Decode(&one); errors.Is(err, io.EOF) {
 			break
@@ -83,37 +92,48 @@ func listAll(ctx context.Context, root string, f flags, patterns []string) ([]li
 			return nil, fmt.Errorf("go list: %w", err)
 		}
 		names := slices.Concat(one.TestGoFiles, one.XTestGoFiles)
-		if len(names) == 0 {
+		broken := ""
+		if one.Error != nil {
+			broken = cmp.Or(one.Error.Err, "the go command does not say why")
+		} else if len(names) == 0 {
 			continue
 		}
 		for i, name := range names {
 			names[i] = filepath.Join(one.Dir, name)
 		}
-		all = append(all, listed{Name: f.options("").Name(one.ImportPath), Path: one.ImportPath, Dir: one.Dir})
+		all = append(all, listed{Name: f.options("").Name(one.ImportPath), Path: one.ImportPath, Dir: one.Dir, broken: broken})
 		files = append(files, names)
 	}
-	failed := make([]error, len(all))
 	places := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var wg sync.WaitGroup
 	for i := range all {
 		wg.Go(func() {
 			places <- struct{}{}
 			defer func() { <-places }()
-			all[i].Tests, failed[i] = testsIn(files[i])
+			var refused error
+			all[i].Tests, refused = testsIn(files[i])
+			if refused != nil {
+				all[i].broken = cmp.Or(all[i].broken, refused.Error())
+			}
+			if all[i].broken != "" && len(all[i].Tests) == 0 {
+				all[i].Tests = []string{setupFailed}
+			}
 		})
 	}
 	wg.Wait()
-	return all, errors.Join(failed...)
+	return all, nil
 }
 
 // testsIn gives the tests, fuzz targets and examples in these test files, each name once. Of a function with the name of a test and
-// other parameters go test says that it refuses the package, so none is listed here.
-func testsIn(files []string) ([]string, error) {
-	tests := []string{}
+// other parameters go test says that it refuses the package, so none is listed here. Of a file that is no Go it gives those before the
+// first place that isn't, and says so.
+func testsIn(files []string) (tests []string, refused error) {
+	tests = []string{}
 	for _, file := range files {
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ParseComments|parser.SkipObjectResolution)
-		if err != nil {
-			return nil, err
+		refused = cmp.Or(refused, err)
+		if parsed == nil {
+			continue
 		}
 		for _, d := range parsed.Decls {
 			f, is := d.(*ast.FuncDecl)
@@ -129,7 +149,7 @@ func testsIn(files []string) ([]string, error) {
 		}
 	}
 	slices.Sort(tests)
-	return slices.Compact(tests), nil
+	return slices.Compact(tests), refused
 }
 
 // isTest says whether this is a function that go test calls: with this word first in its name, and with a pointer to this type of the

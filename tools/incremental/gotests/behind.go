@@ -37,6 +37,9 @@ type analysed struct {
 	compiler *compiler
 	// whole and bytes are the digests of all that an answer can say, and of what the bytes of the binary depend on.
 	whole, bytes func() string
+	// refused is why the go command can't say of what the binary is made, such as a file that is no Go. Then nothing else is known here, and
+	// it stays so until this program ends, as under go test.
+	refused error
 }
 
 func newAnalysed(b *analysis.Binary) *analysed {
@@ -74,7 +77,12 @@ func analyse(ctx context.Context, root, name, keep string, f flags, early *plain
 	o.Env = []string{"GOTOOLCHAIN=" + chosen}
 	began := time.Now()
 	b, err := analysis.Load(ctx, root, analysis.PathOf(name), o)
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
+		// This is about one package. The others have their tests, and each test of this one has to run, where it fails.
+		a := newAnalysed(&analysis.Binary{Name: name, Path: analysis.PathOf(name), Unknown: err.Error()})
+		a.settings, a.complete, a.refused = set, "the go command refused it, which can have a reason outside the sources", err
+		return a, nil
+	} else if err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
@@ -204,6 +212,9 @@ func within(root, name string) string {
 
 // holds says whether nothing that the analysis looked at has changed since.
 func (a *analysed) holds(ctx context.Context, root string) bool {
+	if a.refused != nil {
+		return true
+	}
 	if a.stamps == nil {
 		return false
 	}
