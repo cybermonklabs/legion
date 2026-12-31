@@ -300,6 +300,66 @@ test("a running session ages receipts by elapsed time across wall-clock changes"
   }
 })
 
+test("a start that the record path writes is let go 72 hours after it, across a restart", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const at = Date.UTC(2026, 11, 30, 12)
+  setSystemTime(new Date(at))
+  try {
+    await markCommandStarted(file, "m1#1")
+    setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS - 1))
+    expect(userTurnState(file, await readUserTurnState(file)).command("m1#1")).toBe("started")
+    setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS + 1))
+    expect(userTurnState(file, await readUserTurnState(file)).command("m1#1")).toBeUndefined()
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("a start that the record path writes keeps the age of each command it already held", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const now = Date.UTC(2026, 11, 30, 12)
+  setSystemTime(new Date(now))
+  try {
+    await Bun.write(
+      file,
+      JSON.stringify({
+        handled: ["old#1"],
+        commands: [["old#1", "answered"]],
+        handled_at: { "old#1": now - DELIVERY_DUPLICATE_WINDOW_MS + 60_000 },
+      }),
+    )
+    await markCommandStarted(file, "m1#1")
+    setSystemTime(new Date(now + 60_000))
+    const restored = userTurnState(file, await readUserTurnState(file))
+    expect(restored.command("old#1")).toBeUndefined()
+    expect(restored.command("m1#1")).toBe("started")
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("a start that the record path writes at the finished receipt backstop keeps a queued command", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  await mkdir(dirname(file), { recursive: true })
+  await Bun.write(
+    file,
+    JSON.stringify({
+      commands: [
+        ["waiting#1", "queued"],
+        ...Array.from({ length: DELIVERY_DEDUPE_KEY_LIMIT }, (_, index) => [
+          `answered-${index}#1`,
+          "answered",
+        ]),
+      ],
+    }),
+  )
+  await markCommandStarted(file, "m1#1")
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(state.command("waiting#1")).toBe("queued")
+  expect(state.command("m1#1")).toBe("started")
+  expect(state.command("answered-0#1")).toBeUndefined()
+})
+
 test("a record nothing has touched for a month is swept, and a current one is kept", async () => {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-turn-state-"))
   try {

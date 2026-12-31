@@ -104,13 +104,16 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
 }
 
 export async function markCommandStarted(file: string, key: string): Promise<void> {
-  const { host_records: own = [], ...state } = await readUserTurnState(file)
-  const commands = new Map(state.commands)
-  rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_BACKSTOP)
+  const restored = await readUserTurnState(file)
+  const { host_records: own = [], commands_at: _stamps, ...state } = restored
+  const receipts = commandReceipts(restored)
+  receipts.remember(key, "started")
+  const kept = receipts.snapshot(performance.now(), Date.now())
+  const listed = new Set(kept.commands.map(([command]) => command))
   const marked: UserTurnStateFile = {
     ...state,
-    commands: [...commands],
-    host_records: [...own, key].filter((mark) => commands.has(mark)),
+    ...kept,
+    host_records: [...own, key].filter((mark) => listed.has(mark)),
   }
   await writeAtomicStateFile(file, `${JSON.stringify(marked)}\n`)
 }
@@ -200,16 +203,14 @@ function receiptWindow<Value>(
   }
 }
 
-export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
+function stampAge(restoredAt: number, key: string, stamps?: Record<string, number>): number {
+  const at = stamps !== undefined && Object.hasOwn(stamps, key) ? stamps[key] : undefined
+  return Math.max(0, restoredAt - (at ?? restoredAt))
+}
+
+function commandReceipts(restored: Pick<UserTurnStateFile, "commands" | "commands_at" | "handled_at">) {
   const restoredAt = Date.now()
-  const age = (key: string, stamps: Record<string, number> | undefined): number => {
-    const at = stamps !== undefined && Object.hasOwn(stamps, key) ? stamps[key] : undefined
-    return Math.max(0, restoredAt - (at ?? restoredAt))
-  }
-  const handled = receiptWindow(
-    Array.from(new Set(restored.handled), (key) => [key, true] as const),
-    (key) => age(key, restored.handled_at),
-  )
+  const stamps = restored.commands_at ?? restored.handled_at
   const queued = new Set<string>()
   const restoredCommands = new Map<string, FinishedCommand>()
   for (const [key, receipt] of restored.commands) {
@@ -221,9 +222,39 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       restoredCommands.set(key, receipt)
     }
   }
-  const finished = receiptWindow(restoredCommands, (key) =>
-    age(key, restored.commands_at ?? restored.handled_at),
+  const finished = receiptWindow(restoredCommands, (key) => stampAge(restoredAt, key, stamps))
+  return {
+    command: (key: string): CommandReceipt | undefined =>
+      queued.has(key) ? "queued" : finished.get(key),
+    remember(key: string, receipt: CommandReceipt): void {
+      if (receipt === "queued") {
+        finished.delete(key)
+        queued.add(key)
+      } else {
+        queued.delete(key)
+        finished.set(key, receipt)
+      }
+    },
+    snapshot(
+      now: number,
+      wall: number,
+    ): Pick<UserTurnStateFile, "commands" | "commands_at"> {
+      const done = finished.snapshot(now, wall)
+      return {
+        commands: [...Array.from(queued, (key): [string, "queued"] => [key, "queued"]), ...done.values],
+        ...(done.values.length > 0 && { commands_at: done.timestamps }),
+      }
+    },
+  }
+}
+
+export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
+  const restoredAt = Date.now()
+  const handled = receiptWindow(
+    Array.from(new Set(restored.handled), (key) => [key, true] as const),
+    (key) => stampAge(restoredAt, key, restored.handled_at),
   )
+  const receipts = commandReceipts(restored)
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   const waiting = new Map(
@@ -235,31 +266,17 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
 
-  const command = (key: string): CommandReceipt | undefined =>
-    queued.has(key) ? "queued" : finished.get(key)
-  const rememberCommand = (key: string, receipt: CommandReceipt): void => {
-    if (receipt === "queued") {
-      finished.delete(key)
-      queued.add(key)
-    } else {
-      queued.delete(key)
-      finished.set(key, receipt)
-    }
-  }
+  const command = receipts.command
+  const rememberCommand = receipts.remember
 
   const snapshot = (): string => {
     const now = performance.now()
     const wall = Date.now()
     const attempts = handled.snapshot(now, wall)
-    const commands = finished.snapshot(now, wall)
     const state: UserTurnStateFile = {
       handled: attempts.values.map(([key]) => key),
-      commands: [
-        ...Array.from(queued, (key): [string, "queued"] => [key, "queued"]),
-        ...commands.values,
-      ],
+      ...receipts.snapshot(now, wall),
       ...(attempts.values.length > 0 && { handled_at: attempts.timestamps }),
-      ...(commands.values.length > 0 && { commands_at: commands.timestamps }),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
       ...(waiting.size > 0 && {
         waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
