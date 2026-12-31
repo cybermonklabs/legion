@@ -55,7 +55,7 @@ The fake matches the pinned fork in three areas:
    The fixture follows the fork's store checks for the resources it models.
    An actor update takes the name's lease, then checks its UID and version guards before looking up its target.
    `CreateActor` resolves the actor template before it looks for a duplicate name.
-   For a tagged request with a valid template, an existing name returns `AlreadyExists` and a new name returns `Unimplemented`.
+   For a tagged request with a valid template that has no external volume, an existing name returns `AlreadyExists` and a new name returns `Unimplemented`.
    The fork resolves and validates the tag before attempting to insert the actor.
    A missing actor template or egress policy parent is a failed precondition.
    A template can have an external volume (`"external_volume": true`).
@@ -86,7 +86,7 @@ Inside them, five differences remain:
 
 - Lists sort names by byte order, while the fork's SQL `ORDER BY name` uses its database's collation, which can put a name that contains `-` in another place.
 
-- A tagged `CreateActor` for a new name answers `Unimplemented`, where the fork creates the actor from the tag.
+- A tagged `CreateActor` for a new name, from a template with no external volume, answers `Unimplemented`, where the fork creates the actor from the tag.
 
 - A template has at most one external volume, named `volume`, and the fake keeps no ExternalVolume resource for it: the actor's `ExternalVolume` reference names its own UID.
 
