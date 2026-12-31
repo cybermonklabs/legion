@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -192,6 +193,80 @@ func TestAPausesEndThatIsNotMadeOwesThatPauseNoLaunchAtALaterEnd(t *testing.T) {
 		h.wantState(StateQueued)
 		owed.want(t, pause, false)
 	})
+	t.Run("the dead turn's task cannot be taken back before the pause ends", func(t *testing.T) {
+		t.Parallel()
+		owed := &owedLaunches{}
+		h, flag := pauseHarness(t, queuedClaim(), owed.deps)
+		h.reach(StateWorking)
+		h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+			t.Fatalf("premise: the read of the working claim's process returned %v, want it gone", got)
+		}
+		flag.set(pause)
+		failed := brokenConnection()
+		h.store.fail("PutDelivery", failed)
+		if err := h.handle(pauseEnd(h.token, pause)); !errors.Is(err, failed) {
+			t.Fatalf("the pause's end returned %v, want the take-back write's error %v", err, failed)
+		}
+		h.wantState(StateWorking)
+		owed.want(t, pause, false)
+		flag.set(0)
+		h.store.fail("PutDelivery", nil)
+
+		h.must(RequestEnd{Claim: h.token, Reason: later})
+
+		h.wantState(StateQueued)
+		owed.want(t, pause, false)
+	})
+}
+
+// A launch that the gate lets out after a failed pause read leaves an earlier stop's owed write intact.
+func TestThePauseGateKeepsAnEarlierStopsOwedWriteWhenItsPauseReadFails(t *testing.T) {
+	t.Parallel()
+	const pause = int64(7)
+	owed := &owedLaunches{}
+	failed := brokenConnection()
+	var writeBlocked atomic.Bool
+	h, flag := pauseHarness(t, queuedClaim(), func(d *Deps) {
+		owed.deps(d)
+		d.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, stopped bool, write func(context.Context) error) error {
+			if writeBlocked.Load() {
+				return failed
+			}
+			return owed.record(ctx, c, p, stopped, write)
+		}
+	})
+	owed.onAsk = func(asked int) {
+		if asked == 2 {
+			flag.set(0)
+		}
+	}
+	h.launch()
+	flag.set(pause)
+	writeBlocked.Store(true)
+	if err := h.handle(pauseEnd(h.token, pause)); !errors.Is(err, failed) {
+		t.Fatalf("the pause's end returned %v, want the stopped claim's write error %v", err, failed)
+	}
+	h.wantState(StateQueued)
+	h.wantCalls("Stop", 1)
+	owed.want(t, pause, false)
+
+	owed.refuseWith(ErrPauseEnded)
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+	h.advance(0)
+	if got := owed.askedTimes(); got != 2 {
+		t.Fatalf("the gate and the earlier end read the pause %d times, want one read each", got)
+	}
+	h.wantStarts(h.token, 2)
+	owed.refuseWith(nil)
+	writeBlocked.Store(false)
+	h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
+
+	owed.want(t, pause, true)
+	if got := owed.stoppedProcesses(); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("the writes for the pause report stopped processes %v, want one for the earlier stop", got)
+	}
 }
 
 // The pause's end records whether it stopped a running process, and the daemon logs the pause's stop line only for
