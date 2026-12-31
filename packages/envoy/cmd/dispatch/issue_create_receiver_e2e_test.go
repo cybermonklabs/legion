@@ -607,6 +607,7 @@ func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header = r.Header.Clone()
+	req.Header.Del("Accept-Encoding")
 	response, err := receiverProxyClient.Do(req)
 	if err != nil {
 		http.Error(w, "proxy upstream failed", 502)
