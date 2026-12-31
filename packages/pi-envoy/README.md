@@ -65,8 +65,8 @@ Every test file that no other target
 names runs in `bun_test`. `bun_test_lifecycle`, `bun_test_registration` and `bun_test_answers` name
 their files, because one 60 s target does not hold them all on a busy machine. `extensions/envoy.test.ts` runs in four
 targets, each a part of its rows by name: `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows`,
-`bun_test_envoy_a_rows_rest` and `bun_test_envoy`. `bun_test_envoy_a_rows_rest` sets no `--timeout`,
-so its rows have Bun's 5 s.
+`bun_test_envoy_a_rows_rest` and `bun_test_envoy`. `bun_test_envoy_a_rows_rest` and `bun_test_answers`
+set no `--timeout`, so their rows have Bun's 5 s.
 
 ## Published package
 

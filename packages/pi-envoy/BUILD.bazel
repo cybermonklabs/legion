@@ -141,7 +141,10 @@ _REGISTRATION_TESTS = [
     "extensions/registration-retry.test.ts",
 ]
 
-_ANSWER_TESTS = ["extensions/lost-answer.test.ts"]
+_ANSWER_TESTS = [
+    "extensions/lost-answer.test.ts",
+    "src/unwritten-frames.test.ts",
+]
 
 bun_test(
     name = "bun_test_lifecycle",
@@ -169,7 +172,6 @@ bun_test(
     name = "bun_test_answers",
     size = "small",
     srcs = _ANSWER_TESTS,
-    bun_args = _TIMEOUT,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
