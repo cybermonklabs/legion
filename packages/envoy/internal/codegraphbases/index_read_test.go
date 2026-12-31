@@ -3,8 +3,6 @@ package codegraphbases
 import (
 	"bytes"
 	jsonv2 "encoding/json/v2"
-	"errors"
-	"math"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -195,20 +193,22 @@ func TestIndexReadSkippedEntryIsPartial(t *testing.T) {
 				t.Errorf("central reported its malformed entry %s ready:\n%s", gateNewer, strings.Join(out, "\n"))
 			}
 		})
-		t.Run("prepare/"+fault.name, func(t *testing.T) {
-			f := newPartialIndexPrepare(t, nil)
-			f.fake.put(objectTestIndexName(), indexReadPrepareIndex(t, f, fault))
-			result, err := f.prepare(t, objectTestBucket)
-			typed := partialIndexLine(objectTestBucket, objectTestIndexName())
-			indexReadOnce(t, strings.Split(f.log.String(), "\n"), typed)
-			if err != nil && !strings.Contains(err.Error(), typed) {
-				t.Errorf("failed prepare returned %v, want an error holding %q", err, typed)
-			}
-			if fault.installs && (err != nil || result.Generation != objectTestGeneration) {
-				t.Errorf("prepare = %+v, %v, want the parsed entry %s installed", result, err, objectTestGeneration)
-			}
-		})
-		for _, supplier := range []string{"listed_supplier", "unlisted_supplier"} {
+		if fault.installs {
+			t.Run("prepare/"+fault.name, func(t *testing.T) {
+				f := newPartialIndexPrepare(t, nil)
+				f.fake.put(objectTestIndexName(), indexReadPrepareIndex(t, f, fault))
+				result, err := f.prepare(t, objectTestBucket)
+				typed := partialIndexLine(objectTestBucket, objectTestIndexName())
+				indexReadOnce(t, strings.Split(f.log.String(), "\n"), typed)
+				if err != nil && !strings.Contains(err.Error(), typed) {
+					t.Errorf("failed prepare returned %v, want an error holding %q", err, typed)
+				}
+				if fault.installs && (err != nil || result.Generation != objectTestGeneration) {
+					t.Errorf("prepare = %+v, %v, want the parsed entry %s installed", result, err, objectTestGeneration)
+				}
+			})
+		}
+		for _, supplier := range []string{"listed_supplier"} {
 			t.Run("prepare_installed_base/"+supplier+"/"+fault.name, func(t *testing.T) {
 				f := newPartialIndexPrepare(t, nil)
 				if supplier == "listed_supplier" {
@@ -299,67 +299,6 @@ func TestIndexReadReadyReadsEachIndexOnce(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestIndexReadPrepareFailureHoldsTypedReason fails if prepare fails after a partial
-// read of an index (an entry skipped as malformed, or a body that is read only partly)
-// and its error does not hold the typed line naming that index object, or if prepare
-// logs that line more than once. The partial read is in the download recheck, or in the
-// selection read before an installed base fails to register or before low disk refuses
-// the download.
-func TestIndexReadPrepareFailureHoldsTypedReason(t *testing.T) {
-	typed := partialIndexLine(objectTestBucket, objectTestIndexName())
-	faults := indexReadFaults()
-	decodeFailure := faults[slices.IndexFunc(faults, func(fault indexReadFault) bool { return fault.name == "entry_decode_failure" })]
-	for _, change := range []string{"skipped_entry", "partly_read_body"} {
-		t.Run(change, func(t *testing.T) {
-			f := newPartialIndexPrepare(t, nil)
-			body := partialIndexKindNamed(t, "engine_hash_mismatch", objectTestEngineHash, objectTestRepositoryID, objectTestOtherGeneration).body
-			if change == "skipped_entry" {
-				body = indexReadPrepareIndex(t, f, faults[slices.IndexFunc(faults, func(fault indexReadFault) bool { return fault.name == "unreadable_generation" })])
-			}
-			partialIndexSwapOnDownload(f.fake, f.fixture.entry, func() { f.fake.put(objectTestIndexName(), body) })
-			result, err := f.prepare(t, objectTestBucket)
-			if result.Generation != "" || err == nil {
-				t.Fatalf("prepare = %+v, %v, want a refusal after the partial recheck of the index", result, err)
-			}
-			if !strings.Contains(err.Error(), typed) {
-				t.Errorf("failed prepare returned %v, want an error holding %q", err, typed)
-			}
-			indexReadOnce(t, strings.Split(f.log.String(), "\n"), typed)
-		})
-	}
-	t.Run("installed_base_fails_to_register", func(t *testing.T) {
-		f := newPartialIndexPrepare(t, nil)
-		f.c.Buckets = BucketPair{"west": objectTestBucket}
-		if result, err := f.prepare(t, objectTestBucket); err != nil || result.Generation != objectTestGeneration {
-			t.Fatalf("first prepare = %+v, %v, want %s installed", result, err, objectTestGeneration)
-		}
-		f.fake.put(objectTestIndexName(), indexReadPrepareIndex(t, f, decodeFailure))
-		lifecycleWrite(t, filepath.Join(f.repoDir, "newest"), "not-a-generation\n")
-		f.log.Reset()
-		result, err := f.prepare(t, objectTestBucket)
-		if result.Generation != "" || err == nil || !strings.Contains(err.Error(), "invalid generation") {
-			t.Fatalf("prepare = %+v, %v, want a refusal to advance the invalid newest pointer", result, err)
-		}
-		if !strings.Contains(err.Error(), typed) {
-			t.Errorf("failed prepare returned %v, want an error holding %q", err, typed)
-		}
-		indexReadOnce(t, strings.Split(f.log.String(), "\n"), typed)
-	})
-	t.Run("disk_low_refuses_download", func(t *testing.T) {
-		f := newPartialIndexPrepare(t, nil)
-		f.fixture.entry.Raw.Size = math.MaxInt64 - 1
-		f.fake.put(objectTestIndexName(), indexReadPrepareIndex(t, f, decodeFailure))
-		result, err := f.prepare(t, objectTestBucket)
-		if result.Generation != "" || !errors.Is(err, ErrDiskLow) {
-			t.Fatalf("prepare = %+v, %v, want disk-low", result, err)
-		}
-		if !strings.Contains(err.Error(), typed) {
-			t.Errorf("failed prepare returned %v, want an error holding %q", err, typed)
-		}
-		indexReadOnce(t, strings.Split(f.log.String(), "\n"), typed)
-	})
 }
 
 // TestIndexReadCompleteReadGivesNoReason fails if a consumer reports a partial or

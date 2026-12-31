@@ -292,7 +292,7 @@ func (w Withdrawals) ListedBy(generation string) []string {
 // BucketIndexRead is one consumer read of a bucket's index. Index holds the entries
 // and withdrawals that parsed, Complete reports that no listed entry was skipped, and
 // Err is the read failure. ErrIndexPartial matches Err when the read failed after the
-// object answered; the withdrawals that parsed then still count.
+// object delivered body bytes; the withdrawals that parsed then still count.
 type BucketIndexRead struct {
 	Index    Index
 	Complete bool
