@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch keeps a database connection for 8 to 10 hours instead of one hour, so fewer saves are the first on a new connection. A change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET`, or a new password, reaches the open connections of a running server up to 10 hours later: restart its processes to apply it at once. `pool_max_conn_lifetime` in `DATABASE_URL` sets another lifetime.
+  Dispatch keeps a database connection for 8 to 10 hours instead of one hour, so fewer saves are the first on a new connection. A change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` reaches the pooled connections of a running server up to 10 hours later. Restart its processes to apply it at once. After a change of the password, open connections go on and Postgres refuses each new one until the processes restart with the new password in `DATABASE_URL`. `pool_max_conn_lifetime` in `DATABASE_URL` sets another lifetime.
 time: 2026-12-31T04:30:00Z
 custom:
   Issue: INFRA-7170

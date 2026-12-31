@@ -267,12 +267,9 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 	}
 }
 
-// The connection string of the second half names each lifetime a deployment can declare. One hour is
-// also what pgx fills in for a string that names none.
 func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
 	t.Parallel()
-	dsn := testDatabaseURL(t)
-	p := openRolePoolStore(t, dsn).Pool
+	p := openTestStore(t).Pool
 	request, err := OpenRequestPool(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)
@@ -307,7 +304,11 @@ func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
 			t.Errorf("the %s pool keeps a connection %v and up to %v more, want 8h and up to 2h", name, config.MaxConnLifetime, config.MaxConnLifetimeJitter)
 		}
 	}
+}
 
+func TestAConnectionLifetimeInTheDatabaseURLReplacesTheDefault(t *testing.T) {
+	t.Parallel()
+	dsn := testDatabaseURL(t)
 	for _, declared := range []struct {
 		params           map[string]string
 		lifetime, jitter time.Duration

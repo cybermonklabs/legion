@@ -66,9 +66,12 @@ The first saves on a new connection are slower, because its Postgres session has
 
 `pool_max_conn_lifetime` in `DATABASE_URL` replaces the 8 hours, and then the random part is only what `pool_max_conn_lifetime_jitter` gives.
 
-Postgres gives a session the settings of its role and its database when the session starts, and checks the password only then.
-So a change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET`, or a new password, reaches an open connection of a running server up to 10 hours later.
+Postgres gives a session the settings of its role and its database when the session starts.
+So a change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` reaches a pooled connection of a running server up to 10 hours later, and a connection that listens for notifications only when it ends.
 Restart the server's processes to apply it at once.
+
+A process reads the password in `DATABASE_URL` only at its start.
+After a change of the password, its open connections go on, and Postgres refuses each new one until the process restarts with the new password.
 
 ## Default statement timeout
 

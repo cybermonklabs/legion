@@ -121,9 +121,6 @@ const (
 
 const DSNSetting = "DATABASE_URL"
 
-// A new session has no plans and no catalog rows cached, so the first saves on it are slow. Past 8 hours little is left to
-// gain, and a changed role setting or password reaches an open connection only when it ends. The jitter spreads the ends of
-// the connections that one start opened together.
 const (
 	connLifetime       = 8 * time.Hour
 	connLifetimeJitter = 2 * time.Hour
@@ -259,12 +256,11 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = int32(sizes[sharedPool])
-	_, lifetimeDeclared := declared[connLifetimeParam]
-	if !lifetimeDeclared {
+	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
-	}
-	if _, jitterDeclared := declared[connLifetimeJitterParam]; !jitterDeclared && !lifetimeDeclared {
-		config.MaxConnLifetimeJitter = connLifetimeJitter
+		if _, own := declared[connLifetimeJitterParam]; !own {
+			config.MaxConnLifetimeJitter = connLifetimeJitter
+		}
 	}
 	if options.maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = options.maxConnIdleTime
@@ -371,8 +367,6 @@ func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// declaredParams is the parameters that databaseURL itself names. pgxpool.ParseConfig takes the pool's own out and fills in
-// its defaults, so its answer does not show which were declared.
 func declaredParams(databaseURL string) (map[string]string, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
