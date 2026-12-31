@@ -15,7 +15,7 @@ use incremental::plugin::{Event, Plugin, Program, ReadInRun};
 use incremental::store::{LOOKED_AT, Maker, Record, Store, Withdrawal};
 use incremental::world::{Known, Moment, ReadOnce, Since, Stamp, Stamps, World, digest};
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs;
@@ -593,6 +593,54 @@ fn a_look_taken_while_a_unit_ran_is_no_word_for_a_unit_decided_after_it_ended() 
     while engine.event(None).unwrap().is_some() {}
     let r = engine.hold(&[needs("r", &["w"])]).unwrap();
     assert!(matches!(r[..], [Verdict::Run(_)]), "r read 1, and shared is from w now: {r:?}");
+}
+
+/// One request asks for `a` and `b` while `w` runs, and `w` writes `shared` once both are answered. What is kept of an answer says
+/// what it rests on, by a look that serves both: it may not say what `w` wrote, since neither answer is of that. So the next run
+/// asks again and runs both. This run may keep them, on what `shared` was.
+#[test]
+fn what_a_unit_wrote_while_two_were_asked_about_is_in_the_kept_answer_of_neither() {
+    let scratch = Scratch::new();
+    scratch.write("shared", "1");
+    scratch.write("src", "1");
+    let (writes, given) = (Cell::new(false), RefCell::new(Vec::new()));
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(kind, of) if kind == "first letter" => {
+            let text = scratch.read("shared")[..1].to_owned();
+            given.borrow_mut().push((of.clone(), text.clone()));
+            if of == "b" && writes.replace(false) {
+                scratch.write("shared", "2");
+            }
+            layer(&text, &[file("shared")])
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let on = if name == "w" { file("src") } else { own("first letter", name) };
+        done(name, vec![Asked::Alone(on)])
+    };
+    let mut plugin = Closures::new(vec![unit("w"), unit("a"), unit("b")], answer, run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    scratch.write("src", "2");
+    scratch.write("shared", "1 once more");
+    later();
+    given.borrow_mut().clear();
+    writes.set(true);
+    {
+        let mut engine = scratch.engine(&mut plugin);
+        engine.share_looks();
+        assert!(matches!(engine.hold(&[unit("w")]).unwrap()[..], [Verdict::Run(_)]));
+        engine.start(vec![("w".to_owned(), Why::NoRecord)]).unwrap();
+        let both = engine.hold(&[unit("a"), unit("b")]).unwrap();
+        let of = |name: &str| (name.to_owned(), "1".to_owned());
+        assert_eq!(*given.borrow(), [of("a"), of("b")], "UNKNOWN: they were not asked about before `w` wrote");
+        assert!(matches!(both[..], [Verdict::Keep { .. }, Verdict::Keep { .. }]), "{both:?}");
+        while engine.event(None).unwrap().is_some() {}
+    }
+    assert_eq!(scratch.read("shared"), "2", "UNKNOWN: nothing changed while they were asked about");
+    let ends = scratch.drive(&mut plugin);
+    assert!(["a", "b"].iter().all(|name| matches!(ends[*name], End::Ran(..))), "`shared` begins with 2 now: {ends:?}");
 }
 
 /// Contract draft 29, condition 1: an output that the engine puts back ends what was looked at before. `p`'s output is
