@@ -9763,6 +9763,7 @@ replay_mix_run() {
   [ -n "${OPT[background-multiple]:-}" ] || replay_background "$name" start
   replay_listing "$name"
   replay_bus_stream "$name" "$dir"
+  outbox_batches_check "$name" "$dir"
   ci_lane_window "$name" "$dir"
 
   replay_logs_follow "$name" "$dir"

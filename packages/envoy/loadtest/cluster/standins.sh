@@ -359,6 +359,35 @@ every_event_commit_check() {
   note "$1: each of the $events events since the trigger's first has its commit time"
 }
 
+OUTBOX_NO_FAST_BATCH_LINE='dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time'
+
+# Without ENVOY_MACHINE_ID, or on a stream that takes no batch, Dispatch serves as well and sends one publish at a time.
+outbox_batches_check() {
+  local name=$1 dir=$2 window pod answer said records='[]' problems
+  window=$(state '.dispatch_env.DISPATCH_OUTBOX_LANE_WINDOW // empty') || die "replay-mix $name: reading the run's lane window from $STATE failed; no load was started"
+  [[ $window =~ ^[0-9]+$ ]] && ((window > 1)) || return 0
+  while IFS= read -r pod; do
+    answer=$(kube_read exec "$pod" -c envoy-dispatch -- curl -sS --max-time 5 http://127.0.0.1:8766/healthz 2>/dev/null) || answer=null
+    jq -e 'type == "object"' <<<"$answer" >/dev/null 2>&1 || answer=null
+    said=true
+    [ "$(kube_read logs "$pod" -c envoy-dispatch 2>/dev/null | grep -cF -- "$OUTBOX_NO_FAST_BATCH_LINE" || true)" != 0 ] || said=false
+    # shellcheck disable=SC2016 # $p, $h and $s are jq's variables
+    records=$(jq -c --arg p "$pod" --argjson h "$answer" --argjson s "$said" '. + [{pod: $p, healthz: $h, no_fast_batch_line: $s}]' <<<"$records")
+  done < <(replay_dispatch_pods)
+  # shellcheck disable=SC2016 # $w and $pods are jq's variables
+  jq -n --argjson w "$window" --argjson pods "$records" '{lane_window: $w, pods: $pods, problems: ([$pods[] | . as {$pod, $healthz} |
+      (if $healthz == null then "\($pod) gave no /healthz" else empty end),
+      (if ($healthz.outbox_inbox // "confirmed") != "confirmed" then "\($pod) has outbox_inbox \($healthz.outbox_inbox)" else empty end),
+      (if $healthz.outbox_one_at_a_time == true then "\($pod) sends one at a time" else empty end),
+      (if .no_fast_batch_line then "\($pod) logged that the stream takes no fast batch" else empty end)]
+    + (if any($pods[]; .healthz.outbox_inbox == "confirmed" and .healthz.outbox_one_at_a_time == false) then [] else ["no pod runs an outbox that sends batches"] end))}' >"$dir/outbox-healthz.json" ||
+    die "replay-mix $name: writing outbox-healthz.json failed; no load was started"
+  runner_put "$dir/outbox-healthz.json" "/work/steps/$name/outbox-healthz.json"
+  problems=$(jq -r '.problems | join("; ")' "$dir/outbox-healthz.json")
+  [ -z "$problems" ] || die "replay-mix $name: the run sets a lane window of $window, and Dispatch sends no batches: $problems; no load was started"
+  note "replay-mix $name: Dispatch's outbox sends batches, at a lane window of $window (outbox-healthz.json)"
+}
+
 attribution_issue_give() {
   local kind issue
   kind=$(runner_exec cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') || die "copy: reading the kind of the copy's source from $COPY_DIR/copy.json failed"

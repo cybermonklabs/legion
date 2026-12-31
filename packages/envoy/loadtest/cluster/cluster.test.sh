@@ -2337,7 +2337,9 @@ case $verb in
         elif [ -f "$FAKE_DIR/lock.json" ]; then
           hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
         fi
-        printf '{"ok":true,"nats":true,"schema_version":20261101182501,"outbox_publisher":%s,"commit":%s}\n' "$oh_pub" "${hz_commit:-null}"
+        # FAKE_HEALTHZ_OUTBOX, what the outbox says of itself, in place of one that sends batches.
+        hz_outbox=${FAKE_HEALTHZ_OUTBOX-'"outbox_inbox":"confirmed","outbox_one_at_a_time":false,'}
+        printf '{"ok":true,"nats":true,"schema_version":20261101182501,%s"outbox_publisher":%s,"commit":%s}\n' "$hz_outbox" "$oh_pub" "${hz_commit:-null}"
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$lockf" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
@@ -4187,7 +4189,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -10346,7 +10348,7 @@ pass "a seed's copy that holds no issue whose repository can be taken stops befo
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-hold LOADTEST_HOLD_ON_FAILURE=$tmp/hold-on-failure
 : >"$LOADTEST_HOLD_ON_FAILURE"
-FAKE_ATTRIBUTION_STAGED= bash "$cluster" tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}" >"$tmp/held-out" 2>&1 &
+FAKE_ATTRIBUTION_STAGED= bash "$cluster" tenfold "${incluster_args[@]}" --dispatch-env DISPATCH_OUTBOX_LANE_WINDOW=200 "${seed_fake_args[@]}" --seed "${mix_args[@]}" >"$tmp/held-out" 2>&1 &
 held_pid=$!
 until grep -qF "stays up while $LOADTEST_HOLD_ON_FAILURE is there" "$tmp/held-out"; do
   kill -0 "$held_pid" 2>/dev/null || fail "tenfold did not hold a copy whose step stopped before its load: $(tail -n 5 "$tmp/held-out")"
@@ -10358,7 +10360,9 @@ held_args=(--namespace "$ns" --mix "$replay_mix_file" --rate-multiple 1 --sessio
 for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull requests for LGA-7, not for LGA-1" \
   "row|FAKE_EVENT_COMMITS=40 39 39|of 40 events since the trigger's first, 39 have a row" \
   "time|FAKE_EVENT_COMMITS=40 40 0|and 0 a commit time" \
-  "unwritten|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first"; do
+  "unwritten|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first" \
+  "inbox|FAKE_HEALTHZ_OUTBOX=\"outbox_inbox\":\"_INBOX\",\"outbox_one_at_a_time\":true,|has outbox_inbox _INBOX; dispatch-5d9c sends one at a time" \
+  "silent|FAKE_HEALTHZ_OUTBOX=|no pod runs an outbox that sends batches"; do
   IFS='|' read -r held_name held_env held_words <<<"$held_case"
   export "${held_env?}"
   run_cluster replay-mix "$held_name" "${held_args[@]}"
@@ -10366,11 +10370,12 @@ for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull reque
   { ((RC != 0)) && grep -qF -- "$held_words" "$tmp/out" && ! grep -q '^replay-mix-[a-z0-9]* ' "$fake/runner-starts"; } ||
     fail "a step on the held copy in case $held_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
 done
-pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, or lacks an event's row or commit time, stops before the load"
+pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, lacks an event's row or commit time, or has an outbox that sends no batches, stops before the load"
 run_cluster replay-mix ts2 "${held_args[@]}"
 { ((RC == 0)) && grep -q '^replay-mix-ts2 ' "$fake/runner-starts" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
   fail "a second step did not run on the held copy (exit $RC): $(tail -n 5 "$tmp/out")"
 [ -f "$fake/lock.json" ] || fail "the second step took the held copy down"
+jq -e '.lane_window == 200 and .problems == [] and (.pods | length > 0)' "$(find "$LOADTEST_CLUSTER_ROOT" -path '*/steps/ts2/outbox-healthz.json')" >/dev/null || fail "the second step's outbox-healthz.json does not say that the outbox sends batches"
 rm -f -- "$LOADTEST_HOLD_ON_FAILURE"
 unset LOADTEST_HOLD_ON_FAILURE
 if wait "$held_pid"; then fail "a held tenfold whose step had stopped exited 0"; fi
