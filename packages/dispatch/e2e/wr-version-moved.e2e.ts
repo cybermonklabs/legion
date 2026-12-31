@@ -133,8 +133,11 @@ const TIMINGS: readonly Timing[] = [
   { kind: "meant-only", name: "meant-only", repeats: SLOW_REPEATS },
   ...[1300, 3000].map((ms) => ({ kind: "hold" as const, ms, name: `hold-up-v5all+${ms}ms`, repeats: RAPID_REPEATS })),
 ];
-const INPUTS = ["old-place", "new-place", "enter"] as const;
+const INPUTS = ["old-place", "new-place", "enter", "space", "enter-repeat"] as const;
 type Input = (typeof INPUTS)[number];
+/** The key a keyboard input presses; null for a pointer input. */
+const keyOf = (input: Input): "Enter" | "Space" | null =>
+  input === "enter" || input === "enter-repeat" ? "Enter" : input === "space" ? "Space" : null;
 
 /** Runs in the page before the app: capture listeners, a wrapped fetch and a frame loop, all on performance.now(). */
 function instrument({
@@ -469,6 +472,8 @@ for (const width of WIDTHS) {
       for (const input of INPUTS) {
         for (const timing of TIMINGS) {
           if (input === "enter" && timing.kind === "down-v4-up-v5") continue;
+          // Space held and Enter held with auto-repeat are hold rows only.
+          if ((input === "space" || input === "enter-repeat") && timing.kind !== "hold") continue;
           if (input === "new-place" && timing.kind === "meant-only") continue;
           for (let rep = 1; rep <= timing.repeats; rep += 1) {
             const nn = String(rep).padStart(2, "0");
@@ -493,10 +498,13 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   page.on("request", (request) => {
     if (request.method() === "POST" && writePaths.includes(new URL(request.url()).pathname)) nodeAnswerPosts += 1;
   });
+  const key = keyOf(input);
   const cdp =
-    width === 390 && (timing.kind === "down-v4-up-v5" || timing.kind === "hold")
+    (width === 390 && (timing.kind === "down-v4-up-v5" || timing.kind === "hold")) || input === "enter-repeat"
       ? await page.context().newCDPSession(page)
       : null;
+  let keyRepeats = 0;
+  let freshSpot: Spot | null = null;
   // For the hold case only: the ask and Inbox list reads wait from the first press until the pointer is down,
   // so the pointer goes down while head, question and picker still show version 4. Input is not changed.
   let readsHeld: Promise<void> | null = null;
@@ -530,8 +538,8 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   await page.evaluate((spot) => {
     if (window.__wr !== undefined) window.__wr.oldSpot = spot;
   }, firstSpot);
-  const tabs = input === "enter" ? await tabTo(page, name) : -1;
-  if (input === "enter" && tabs < 0) throw new Error(`Tab never reached ${name}`);
+  const tabs = key !== null ? await tabTo(page, name) : -1;
+  if (key !== null && tabs < 0) throw new Error(`Tab never reached ${name}`);
   const stamp5 = await versionFive(artifact, askId);
   const drawnFive = (what: string) => waitIn(page, drewHead, "5", 10_000, notes, what);
   if (timing.kind === "meant-only") {
@@ -540,14 +548,14 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   }
   // The meant press goes where the button stands once version 5 has been drawn for 1.5 s.
   const pressSpot =
-    timing.kind === "meant-only" && input !== "enter" ? ((await centreOf(button, 1_000)) ?? firstSpot) : firstSpot;
+    timing.kind === "meant-only" && key === null ? ((await centreOf(button, 1_000)) ?? firstSpot) : firstSpot;
   if (timing.kind === "hold") {
     readsHeld = new Promise<void>((resolve) => {
       releaseReads = () => resolve();
     });
   }
   await mark(page, "first press", { pressSpot, stamp5 });
-  if (input === "enter") await page.keyboard.press("Enter");
+  if (key !== null) await page.keyboard.press(key);
   else await pressAt(page, width, pressSpot);
   await waitIn(page, answeredAtLeast, 1, 10_000, notes, "the first press got no answer in 10 s");
 
@@ -562,11 +570,39 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
     // No second press.
   } else if (timing.kind === "hold") {
     await waitIn(page, refused, null, 5_000, notes, "no refusal drawn after the first press");
-    secondSpot = input === "enter" ? null : await placeNow();
+    secondSpot = key !== null ? null : await placeNow();
     let up: () => Promise<void>;
-    if (input === "enter") {
-      await page.keyboard.down("Enter");
-      up = () => page.keyboard.up("Enter");
+    const enterKey = (type: "keyDown" | "keyUp", autoRepeat: boolean) =>
+      cdp?.send("Input.dispatchKeyEvent", {
+        autoRepeat,
+        code: "Enter",
+        key: "Enter",
+        nativeVirtualKeyCode: 13,
+        type,
+        windowsVirtualKeyCode: 13,
+        ...(type === "keyDown" ? { text: "\r", unmodifiedText: "\r" } : {}),
+      });
+    if (input === "enter-repeat") {
+      // A real keyboard: one keydown, then auto-repeat keydowns about every 30 ms after 500 ms, then keyup.
+      await enterKey("keyDown", false);
+      up = async () => {
+        const began = Date.now();
+        await page.waitForTimeout(500);
+        for (;;) {
+          const done = await page.evaluate((after) => {
+            const at = window.__wr?.drawn.all["5"];
+            return at !== undefined && performance.now() >= at + after;
+          }, timing.ms);
+          if (done || Date.now() - began > 15_000) break;
+          await enterKey("keyDown", true);
+          keyRepeats += 1;
+          await page.waitForTimeout(30);
+        }
+        await enterKey("keyUp", false);
+      };
+    } else if (key !== null) {
+      await page.keyboard.down(key);
+      up = () => page.keyboard.up(key);
     } else if (secondSpot === null) {
       notes.push(`no ${name} button to press after the 409`);
       up = async () => undefined;
@@ -576,8 +612,23 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
     await mark(page, "held down");
     releaseReads();
     await waitIn(page, drewAll, "5", 10_000, notes, "v5 not wholly drawn in 10 s; lifted anyway");
-    await waitAllPlus(page, timing.ms, notes);
+    if (input !== "enter-repeat") await waitAllPlus(page, timing.ms, notes);
     await up();
+    // When the held press stored nothing: one fresh deliberate press, 1.5 s after the lift, where the button now is.
+    await page.waitForTimeout(1_500);
+    const heldStored = await page.evaluate(() => {
+      const events = window.__wr?.events ?? [];
+      const held = events.find((event) => event.k === "mark" && event.label === "held down")?.t ?? Infinity;
+      const ids = new Set(events.filter((event) => event.k === "write" && event.answer === true && event.t >= held).map((event) => event.id));
+      return events.some((event) => event.k === "answer" && ids.has(event.id) && event.status >= 200 && event.status < 300);
+    });
+    if (!heldStored) {
+      freshSpot = key !== null ? null : await centreOf(button, 1_000);
+      await mark(page, "fresh press", { freshSpot });
+      if (key !== null) await page.keyboard.press(key);
+      else if (freshSpot !== null) await pressAt(page, width, freshSpot);
+      else notes.push(`no ${name} button for the fresh press`);
+    }
   } else if (timing.kind === "down-v4-up-v5") {
     secondSpot = await placeNow();
     if (secondSpot === null) {
@@ -587,8 +638,8 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
       await drawnFive("v5 not drawn in 10 s; pointer lifted anyway");
       await up();
     }
-  } else if (input === "enter") {
-    await page.keyboard.press("Enter");
+  } else if (key !== null) {
+    await page.keyboard.press(key);
   } else {
     secondSpot = await placeNow();
     if (secondSpot === null) notes.push(`no ${name} button where it then stands; no second press`);
@@ -597,7 +648,7 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   const posted = await page.evaluate(
     () => window.__wr?.events.filter((event) => event.k === "write" && event.answer === true).length ?? 0
   );
-  if (posted >= 2) await waitIn(page, answeredAtLeast, 2, 10_000, notes, "the second write got no answer in 10 s");
+  if (posted >= 2) await waitIn(page, answeredAtLeast, posted, 10_000, notes, "a later write got no answer in 10 s");
   else await page.waitForTimeout(2_500);
   await page.waitForTimeout(1_200);
   const reviews = JSON.parse(
@@ -630,7 +681,9 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
       end: wr.end,
       events: wr.events,
       firstSpot,
+      freshSpot,
       input,
+      keyRepeats,
       nodeAnswerPosts,
       notes,
       probe: "version-moved",
