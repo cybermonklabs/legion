@@ -111,8 +111,8 @@ func canaryCredentialRequest(t *testing.T, target string, logger *slog.Logger, b
 	return response.StatusCode, nil
 }
 
-// Not parallel: serveChangingMetadata sets GCE_METADATA_HOST in the process environment.
 func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
+	t.Parallel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -196,10 +196,8 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 					"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(),
 				})
 				secrets["metadata identity token"] = account.assertion
-				var current atomic.Pointer[metadataAccount]
-				current.Store(&account)
-				serveChangingMetadata(t, &current, audience)
-				env["GCE_METADATA_HOST"], env["AGENT_SECRETS_MACHINE_AUDIENCE"] = os.Getenv("GCE_METADATA_HOST"), audience
+				env["GCE_METADATA_HOST"] = serveCanaryMetadata(t, account, audience)
+				env["AGENT_SECRETS_MACHINE_AUDIENCE"] = audience
 				env["AGENT_SECRETS_MACHINE_IDENTITY"] = "metadata"
 				subject, tokenType = account.assertion, oauthwire.SubjectTokenTypeGoogle
 				if route == "sign-in" {
@@ -283,6 +281,31 @@ func checkCredentialCanaryProcess(t *testing.T, executable string, env environme
 	} else if capture.Error != "" || capture.Status != http.StatusOK || !strings.Contains(run.stdout, "HTTP 200\n") || trades && capture.Logs == "" {
 		t.Error("the successful subprocess did not record its request result and exchange diagnostics")
 	}
+}
+
+func serveCanaryMetadata(t *testing.T, account metadataAccount, audience string) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Metadata-Flavor") != "Google" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Metadata-Flavor", "Google")
+		switch r.URL.Path {
+		case "/computeMetadata/v1/instance/service-accounts/default/email":
+			_, _ = io.WriteString(w, account.email+"\n")
+		case "/computeMetadata/v1/instance/service-accounts/default/identity":
+			if r.URL.Query().Get("audience") != audience || r.URL.Query().Get("format") != "full" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, account.assertion)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return strings.TrimPrefix(server.URL, "http://")
 }
 
 func writeCanaryDeviceLogin(t *testing.T, broker, marker string, key *ecdsa.PrivateKey) string {
