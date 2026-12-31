@@ -11,6 +11,7 @@ import { dispatch_artifact_delete } from "./dispatch_artifact_delete";
 import { dispatch_artifact_rename } from "./dispatch_artifact_rename";
 import { dispatch_artifact_restore } from "./dispatch_artifact_restore";
 import { dispatch_ask } from "./dispatch_ask";
+import { dispatch_check } from "./dispatch_check";
 import { dispatch_comment } from "./dispatch_comment";
 import { dispatch_config } from "./dispatch_config";
 import { dispatch_constraint } from "./dispatch_constraint";
@@ -53,6 +54,7 @@ import { dispatch_reject_suggestion } from "./dispatch_reject_suggestion";
 import { dispatch_related } from "./dispatch_related";
 import { dispatch_reopen_comment } from "./dispatch_reopen_comment";
 import { dispatch_request_approval } from "./dispatch_request_approval";
+import { dispatch_requirement } from "./dispatch_requirement";
 import { dispatch_resolve_ask } from "./dispatch_resolve_ask";
 import { dispatch_resolve_comment } from "./dispatch_resolve_comment";
 import { dispatch_result } from "./dispatch_result";
@@ -165,6 +167,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_lens(),
       dispatch_finding(),
       dispatch_risk(),
+      dispatch_requirement(),
+      dispatch_check(),
       dispatch_constraint(),
       dispatch_constraints(),
       dispatch_pointer(),
