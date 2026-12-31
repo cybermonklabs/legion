@@ -32,6 +32,7 @@ type memberRow struct {
 	name       string
 	kind       string
 	noDispatch bool
+	noDomain   bool
 	trade      func(t *testing.T, adjust func(*oauth.Config)) memberTrade
 	rights     authorityRow
 	member     string
@@ -96,6 +97,10 @@ var memberRows = []memberRow{
 			form: exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key: key, session: pilotSession}}
 	}, rights: authorityRow{scope: "named", projects: oneProject, owner: pilotOwner, binding: "1", connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}},
 	{name: "no-dispatch", noDispatch: true, trade: podOfPerson(person),
+		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}, member: "full"},
+	{name: "no-dispatch-elsewhere", noDispatch: true, trade: podOfPerson(outsider),
+		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: "person:" + outsider, principal: "named:" + project + ":" + outsider}, member: "limited"},
+	{name: "no-dispatch-and-no-domain", noDispatch: true, noDomain: true, trade: podOfPerson(person),
 		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}},
 }
 
@@ -114,8 +119,13 @@ func (r memberRow) made(t *testing.T) (memberTrade, *fakeAccess) {
 	paths.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
 	made := r.trade(t, func(c *oauth.Config) {
 		paths.configure(c)
-		if !r.noDispatch {
+		switch {
+		case !r.noDispatch:
 			asks(access)(c)
+		case !r.noDomain:
+			c.Exchange.Member = projectaccess.Members(nil, []string{signInDomain})
+		default:
+			c.Exchange.Member = projectaccess.Members(nil, nil)
 		}
 	})
 	made.form.Set(oauthwire.FormPaths, "legacy native")

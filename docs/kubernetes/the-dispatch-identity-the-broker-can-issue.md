@@ -317,7 +317,10 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
 
   - `limited` is a restricted member, and a person without an entry at Dispatch whose address is on another domain.
 
-  - A request that asks gets no word for an actor's token, for a person's token on a broker without `BROKER_PROJECT_ACCESS_URL`, and for a machine that writes with the key that a person, or a person's machine, enrolled for the session.
+  - A broker without `BROKER_PROJECT_ACCESS_URL` asks nobody, so the person's address decides alone: `full` on one of the Workspace's domains (`BROKER_SIGNIN_DOMAIN` and `BROKER_SIGNIN_WORKSPACE_DOMAINS`), and `limited` on another domain.
+    Such a broker does not know whom Dispatch calls a restricted member.
+
+  - A request that asks gets no word for an actor's token, for a person's token on a broker that has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain, and for a machine that writes with the key that a person, or a person's machine, enrolled for the session.
 
   While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
   A trade that does not ask for the word is not refused for this.
@@ -327,6 +330,11 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   A sign-in lasts at most ten minutes, and the answer that it compares with can be 30 seconds old.
   While Dispatch cannot be asked, the sign-in takes a kept `full` that is up to an hour old.
   So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
+
+  An auth service without `BROKER_PROJECT_ACCESS_URL` compares a `full` with the person's address in the same way.
+  So `cipherd` and `envoy-broker` need the same domains, since one writes the word and the other compares it.
+  Where the one that compares does not name the person's domain, it refuses each sign-in with a `full`, and the next token says `full` again: as `path_try_again` where it names no domain, and as `member_limited` where it names others.
+  Where the one that writes the word does not name it, a colleague's session counts as limited.
 
 The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
 Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.

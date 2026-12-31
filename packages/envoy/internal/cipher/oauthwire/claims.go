@@ -199,12 +199,12 @@ type Claims struct {
 	// Member is the word member of the token's rights (native.TokenAnswer), "" where the token's
 	// request did not ask for it or nobody can tell.
 	//
-	// The word grants nothing by itself: the sign-in at the hub compares a full with Dispatch's answer
-	// about the person, and compares nothing for a token without a person. So a token has no word where
-	// the sign-in could not compare it: a machine that writes with the key that a person, or a person's
-	// machine, enrolled for the session gets none, since the introspection does not name that person. An
-	// actor gets none either, because its renewal has no form to ask in, and its context id would change
-	// there.
+	// The word grants nothing by itself: the sign-in at the hub compares a full with what it finds about
+	// the person then (projectaccess.Members), and compares nothing for a token without a person. So a
+	// token has no word where the sign-in could not compare it: a machine that writes with the key that
+	// a person, or a person's machine, enrolled for the session gets none, since the introspection does
+	// not name that person. An actor gets none either, because its renewal has no form to ask in, and
+	// its context id would change there.
 	//
 	// A person about whom Dispatch gives no answer gets a refusal in place of a token without the word:
 	// such a token counts as a limited person's, so each outage of Dispatch would take the public
