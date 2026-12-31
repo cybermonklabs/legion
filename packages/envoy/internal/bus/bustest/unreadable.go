@@ -128,6 +128,14 @@ func (u *UnreadableReads) FailWhere(where func(StoredRead) bool) {
 	u.where = where
 }
 
+// FailAt damages the messages of subject at sequences until Heal: a read of the next message from one
+// of them on answers "no message found", on subject and on each pattern that takes it.
+func (u *UnreadableReads) FailAt(subject string, sequences ...uint64) {
+	u.FailWhere(func(read StoredRead) bool {
+		return read.Kind == NextRead && slices.Contains(sequences, read.Seq) && bus.SubjectContains(read.Subject, subject)
+	})
+}
+
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()

@@ -10,6 +10,6 @@
  	case session.Instance != "":
 -		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
 +		decided.Registration = registrationRecord("pod", session.Instance, "")
+ 		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
  	case pane:
  		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
- 	}

@@ -243,7 +243,7 @@ func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 		case next >= 0:
 			owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
 			stored, stands, err := cfg.client.KeptMessageAt(owned, copies[next].KeptPosition)
-			if err != nil {
+			if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 				return bus.StoredMessage{}, searched, err
 			}
 			if stands && (stored.Sequence == walk.end.Sequence || walk.endStands(ctx, cfg.client)) && walk.leads(ctx, cfg.client) {
@@ -440,7 +440,7 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return nil
 	}
 	guard.letGo()
-	reportKeptRoleDrain(cfg, role, err)
+	endKeptRoleDrain(cfg, role, err)
 	return waiting
 }
 
