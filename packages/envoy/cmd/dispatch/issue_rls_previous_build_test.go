@@ -20,8 +20,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -124,9 +125,9 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
 	const token = "issue-rls-listed-rank"
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: ciphertoken.ProjectScopeNamed,
+		Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 	path := "/api/v2/projects/" + project + "/delivery-rank"
 	body := jsonBody(t, map[string]any{"returned": []string{}, "starting": []string{root, child.Key}, "holding": []string{root}, "waiting": []string{child.Key}})

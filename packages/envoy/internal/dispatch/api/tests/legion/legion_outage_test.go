@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -55,7 +55,7 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	})
 	t.Run("daemon session on a person-scoped token", func(t *testing.T) {
 		token := testserver.LiveDaemonToken(caller.Jkt)
-		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, nil
+		token.ProjectScope, token.Projects = cipheroauth.ProjectScopePerson, nil
 		rig.Broker.Says("person", token)
 		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, "person", body))
 		apitest.RequireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
