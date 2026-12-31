@@ -687,7 +687,7 @@ func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 				"required_approving_review_count": 1, "require_last_push_approval": row.lastPush}}}
 			fake.readinessClassic, fake.readinessClassicGone = row.classic, row.branchGone
 			fake.mu.Unlock()
-			if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+			if err := r.SweepGitHubReadiness(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness; got.State != row.want || got.Head != head {
@@ -730,7 +730,7 @@ func TestAPassReadsClassicProtectionOncePerRepositoryAndBase(t *testing.T) {
 			fake.mu.Lock()
 			fake.classicBranchReads = 0
 			fake.mu.Unlock()
-			if err := r.sweepGitHubReadiness(ctx); err != nil {
+			if err := r.SweepGitHubReadiness(ctx); err != nil {
 				t.Fatal(err)
 			}
 			fake.mu.Lock()

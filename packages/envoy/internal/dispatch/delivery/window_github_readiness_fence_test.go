@@ -148,7 +148,7 @@ func TestADismissalWhoseEventNamesAnotherHeadIsHeld(t *testing.T) {
 			if held := readinessFenceDismissals(t, r); !slices.Contains(held, windowReadinessReviewRef{Node: "review-701", Commit: "approved-7"}) {
 				t.Fatalf("the fence holds dismissals %v, want Alice's", held)
 			}
-			if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+			if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
 				t.Fatalf("the held dismissal did not hold the aggregate: %v", err)
 			}
 		})

@@ -419,7 +419,7 @@ func TestPrivateVersionCopyParsesDirectivesAcrossArbitraryDeltaCuts(t *testing.T
 			ctx := context.Background()
 			artifact := writeContextDeltaFixture(t, database, "DCUT", source, source,
 				[]any{[]int{0, tc.cut}, source[tc.cut:]})
-			_, beforeBlocks, err := docs.VersionBlocks(mustReadContextVersion(t, database, artifact, 1))
+			_, beforeBlocks, err := docs.VersionBlocks(artifact, mustReadContextVersion(t, database, artifact, 1))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -439,7 +439,7 @@ func TestPrivateVersionCopyParsesDirectivesAcrossArbitraryDeltaCuts(t *testing.T
 				}
 				for number := 1; number <= 2; number++ {
 					stored := mustReadContextVersion(t, database, id, number)
-					_, blocks, err := docs.VersionBlocks(stored)
+					_, blocks, err := docs.VersionBlocks(id, stored)
 					if err != nil {
 						t.Fatalf("parse copied full version %d after %s: %v", number, tc.name, err)
 					}
@@ -471,7 +471,7 @@ func TestPrivateVersionCopyUsesFullFencedCodeContext(t *testing.T) {
 	artifact := writeContextDeltaFixture(t, database, "DCODE", oldText, newText,
 		[]any{[]int{0, len(opener)}, example, []int{suffix, len(newText) - suffix}})
 	original := mustReadContextVersion(t, database, artifact, 1)
-	_, originalBlocks, err := docs.VersionBlocks(original)
+	_, originalBlocks, err := docs.VersionBlocks(artifact, original)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestPrivateVersionCopyUsesFullFencedCodeContext(t *testing.T) {
 	for _, id := range []string{artifact, replicaOf(t, ctx, database.Pool, artifact)} {
 		for number := 1; number <= 2; number++ {
 			stored := mustReadContextVersion(t, database, id, number)
-			_, blocks, err := docs.VersionBlocks(stored)
+			_, blocks, err := docs.VersionBlocks(id, stored)
 			if err != nil {
 				t.Fatalf("read copied full version %d: %v", number, err)
 			}
@@ -520,7 +520,7 @@ func TestPrivateVersionCopyKeepsDirectiveAfterCodeFenceDeltaInsert(t *testing.T)
 	tailAt := len(newText) - len(tail)
 	artifact := writeContextDeltaFixture(t, database, "DFENCE", oldText, newText,
 		[]any{[]int{0, len(prefix)}, inserted, []int{tailAt, len(tail)}})
-	_, originalBlocks, err := docs.VersionBlocks(mustReadContextVersion(t, database, artifact, 1))
+	_, originalBlocks, err := docs.VersionBlocks(artifact, mustReadContextVersion(t, database, artifact, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +532,7 @@ func TestPrivateVersionCopyKeepsDirectiveAfterCodeFenceDeltaInsert(t *testing.T)
 	}
 	for _, id := range []string{artifact, replicaOf(t, ctx, database.Pool, artifact)} {
 		historical := mustReadContextVersion(t, database, id, 1)
-		_, blocks, err := docs.VersionBlocks(historical)
+		_, blocks, err := docs.VersionBlocks(id, historical)
 		if err != nil {
 			t.Fatalf("parse the historical check after its inserted closing code fence: %v", err)
 		}
@@ -542,7 +542,7 @@ func TestPrivateVersionCopyKeepsDirectiveAfterCodeFenceDeltaInsert(t *testing.T)
 		if strings.Contains(historical.Text, marker) || strings.Contains(historical.Text, checkID) {
 			t.Errorf("the copied historical check keeps private content")
 		}
-		_, latestBlocks, err := docs.VersionBlocks(mustReadContextVersion(t, database, id, 2))
+		_, latestBlocks, err := docs.VersionBlocks(id, mustReadContextVersion(t, database, id, 2))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -614,7 +614,7 @@ func writeContextDeltaFixture(t *testing.T, database *store.Store, project, oldT
 		if stored.Text != want {
 			t.Fatalf("the original full version %d does not reconstruct the intended fixture", number)
 		}
-		if _, _, err := docs.VersionBlocks(stored); err != nil {
+		if _, _, err := docs.VersionBlocks(artifact, stored); err != nil {
 			t.Fatalf("the original full version %d is not valid stored Markdown: %v", number, err)
 		}
 	}
