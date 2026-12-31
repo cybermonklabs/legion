@@ -2428,8 +2428,7 @@ refuses. Take the first of these ways that applies:
    hub does not change.
 2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
-   service. Sign-ins fail until the second apply. On a hub that has ENVOY_NOTIFICATIONS, this
-   way can apply from level 2 to 1 alone: from the other levels only ways 1 and 3 remain.
+   service. Sign-ins fail until the second apply.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose

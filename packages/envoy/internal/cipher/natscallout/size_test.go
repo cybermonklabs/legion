@@ -240,18 +240,18 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 		}
 	}
 	r.deps.LoginDraw = func() float64 { panic("the size guard must not draw a login's length") }
-	var measured map[answerSubject]int
 	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
-		measured = r.measured(t, settings)
+		measured := r.measured(t, settings)
 		for subject, bytes := range measured {
 			require.Equal(t, sent[subject], bytes, "%s with the streams made by the operator %t", subject, r.deps.StreamsOperatorMade)
 		}
+		require.Equal(t, atAnyStep(sent), atAnyStep(measured), "the streams made by the operator %t", r.deps.StreamsOperatorMade)
 	}
 	r.deps.LoginDraw = func() float64 { return 0 }
+	r.deps.StreamsOperatorMade = false
 	for _, subject := range sizedSubjects(t) {
 		require.Equal(t, sent[subject], r.sent(t, settings, subject), "%s with the shortest login", subject)
 	}
-	require.Equal(t, atAnyStep(sent), atAnyStep(measured))
 	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), sent[largestSubject], "another answer is the largest")
 }
 
