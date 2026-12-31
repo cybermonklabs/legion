@@ -84,6 +84,10 @@ The four share one module, which pins their dependency versions, and one image; 
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
+  A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
+  Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
+  A listener fixture advances its selected lifecycle clock only between completed signed calls and socket checks, with instance-qualified observations; an abandoned check makes further advancement unsafe.
 
 - `envoy-admin` reports session mail and asks the read service to give handled mail again.
   It reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
@@ -407,6 +411,11 @@ The four share one module, which pins their dependency versions, and one image; 
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.
   PostgreSQL applies options before named startup settings; `ISO` preserves the DateOrder then in effect, not a database or role DateOrder applied later or a named DSN DateStyle that setup replaces.
 
+- `GET /api/v1/issues` without a page and `GET /api/v1/projects/{key}/artifacts` send their lists in blocks, except at a cut.
+  Each block leaves without the `origin` and the `project` of an agent that its reader does not see, so the layer that takes them out of every other answer lets these blocks pass (`StreamOriginsFor`, `internal/dispatch/api/core/stream_origins.go`).
+  The list asks which agents its reader sees in its own transaction, since many lists that each waited for a second pooled connection could wait for each other.
+  After a question that fails, the list asks no more, and it hides every agent that it has no answer about, except the reader itself.
+
 - Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
   The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
   Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
@@ -573,6 +582,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which says how to update an installed plugin, because a session keeps the `dispatch` command it started with long after a deploy.
+  A request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
@@ -600,6 +610,13 @@ The four share one module, which pins their dependency versions, and one image; 
   A session that its own token proves is recorded earlier, when the token is checked.
   A check that can still discard the session records nothing (`ResolveBearerSession`).
   A read at a past time records the use too, because the agent gets what its credential may see now.
+  A direct conversation that is read as a session records the use before the request answers anything, once the session is known to belong to it.
+  A personal token that reads an agent's answers, or a conversation with `?session=`, records the use unless the agent is known to act for another person (`ReadThroughSession`, `internal/dispatch/api/core/session_use.go`), whether or not the agent is in the conversation.
+  A person's look at a colleague's agent is no use of it, and the token's projects would hide the agent from everybody who does not see them.
+  A browser records nothing, because its person looks at agents and does not go on as one.
+  The empty list of answers that a hidden agent gives records nothing either, and neither does a read of the answers that is refused for its query.
+  The answers record the use before they read the list, so that the list is judged with the record and its cursor passes over nothing that waited for one.
+  Only the read itself finds out that a cursor is stale, so that refusal leaves the record.
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
@@ -758,6 +775,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
   For a late tester report, Dispatch uses the applicable results at its tested revision once.
   If they are inconclusive, it tells the architect and does not decide the report later.
+  A current tester report that names no tested commit, from a launch with no revision, stays in testing, and Dispatch tells the architect once.
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 
@@ -834,8 +852,16 @@ The four share one module, which pins their dependency versions, and one image; 
   A write of the caller's own things or of the deployment needs no entry there.
   Where its answer can name an item all the same, as the plan of a command run does, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
+  While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
+  Any other kept refusal of a write whose path names a row keeps its status and its code alone for a caller who does not see every project (`projectKeptRefusal`).
+  No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.
+  A refused result, carry or dry run answers such a caller `ANSWER_NOT_KEPT` with its status (`refuseRefusedResult`), because its code alone can tell that a check stands on a hidden parent.
+  A `404` keeps its words, because the answer for a missing row has them too.
+  A refused change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list (`ProjectKeptIssueKeys`).
+  A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
 
-- A repeat under an `Idempotency-Key` leaves out each related item and near copy its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
+- A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
+  A kept plan loses each reference to an issue that its caller no longer sees, and a kept approval request on v1 loses `spec_form`, which names the root of the document's tree (`keptAnswerFor`).
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   The related-item check's meaning stage is the exception: it takes the keyword matches of the stage before it, and matches again only where the caller's access has changed since.
@@ -919,11 +945,11 @@ The four share one module, which pins their dependency versions, and one image; 
   So do two access clauses, `access.MessageClause` for a message and `access.ItemClause` for a comment or an ask of a references read: each reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
   `GET /handoffs/{id}` reads a handoff's project from `handoffs.issue_key` in the same way.
   A references read decides in the same way whether its reader may be told an issue's parent: it reads the parent's project from `parent_key`, also a foreign key to `issues`.
-  So does `GET /api/v2/me/answers` for each parent on the way up to the `root` that an item names (`refs.TopIssueSeen`).
+  So do `GET /api/v2/me/answers` and `GET /api/v2/me/reviews` for each parent on the way up to the `root` that an item names (`refs.IssueWalks`).
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
 - The `/api/v2` issue list holds its reader's access rule: no row names or counts an issue its reader may not read, and a walk up or down a chain stops at the first such issue.
-  The walks of `GET /api/v2/me/answers` stop there too: up to the `root` of an item (`refs.TopIssueSeen`), and down from the issue that `root=` names (`refs.IssuesUnderSeen`).
+  The walks of `GET /api/v2/me/answers` and `GET /api/v2/me/reviews` stop there too: up to the `root` of an item, and down from the issue that `root=` names (`refs.IssueWalks`).
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.
   A continued list (`continuation=true`) holds the rule at its first page, which keeps the keys it read under it, and every project its reader saw, for 15 minutes; a later page reads only those keys, and is refused where its reader does not see one of those projects: with `410 PAGE_TOKEN_EXPIRED`, judged before the token's place and filters, so that no answer tells of the list, or with the `404 PROJECT_NOT_FOUND` of a project route whose own project it is.
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
@@ -1369,7 +1395,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   The listener writes two of these forms for others: Dispatch's, for a send that names its event's `project`, and the merge state's, where `ENVOY_GITHUB_MERGE_STATE_FORM` is on.
-  Both copies keep the message id that the three-token agent subject gives them, so the stream drops a copy that another release or another setting stores again on that subject.
+  Both copies keep the logical message id that the three-token agent subject gives them, so the stream drops a copy that another release or another setting stores again on that subject.
   The merge-state form has `_` where a GitHub subject has its owner and repository, and names them after the session, so that no follow of a repository covers a copy.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
   The relay withholds every session's list (`notifications.envoy.list.`) by its subject too, the session's own included, so no old filter brings a list to a session.
@@ -1523,14 +1549,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
+  What a person writes into it by hand counts as a switch to private, except an empty value or a JSON object: those, an entry with the NATS server's headers, and one whose header block has any other form than JetStream's own, are entries that Dispatch did not write (`bus.ForeignEntry`).
+  A listener reads such an entry, a deletion with those headers too, as a private project until Dispatch's next pass, which changes nothing in the database for it and puts what the database says in its place, with one WARN that names the key.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds requests and mail to the private projects their broker token names from a synced listing.
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists, claims and sends.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce; only Slack messages wait for the list, as the item on Slack below says.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
+  A completion marker that the NATS server wrote or that holds no time in RFC3339Nano is unknown at every read, until Dispatch's next pass writes it again (`bus.PrivateProjectsMarker`).
   An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again, and after a failed full read each refresh does until one succeeds.
-  The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch tells nobody that a project is private before its entry is stored.
+  The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch answers `200` to a switch to private only after the project's entry stands.
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
@@ -1596,6 +1625,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
   The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
 
+- Dispatch answers a switch to private once `envoy_private_projects` has held the key of that switch for 3 seconds.
+  Each listener reads the bucket every 2 seconds, so a change of the listeners' interval (`privateProjectsRefresh` in `cmd/listener/private_projects.go`) also changes that wait (`listenersRead` in `internal/dispatch/privateprojects`).
+  When the bucket does not hold the key in time, the answer is an error and the project stays private in Dispatch: a failed wait never makes it public again.
+
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.
   While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.
   The two differ after another replica's refusal, which narrows the entry alone, and after a registration or a role claim that this listener admitted and could not store.
@@ -1652,6 +1685,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 
+- The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist.
+  It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
+
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
@@ -1661,6 +1697,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The check keeps that limit, because a shorter one would never get an answer from a database that needs four seconds, and the view would stay open.
   Only the first restriction has no such bound: if its notice is lost while each check fails, no earlier answer says that anything is restricted, and the view waits for the next check that gets an answer.
   A view that has ended asks nothing more, so however it ends, it first keeps back its frames that still wait for the socket's writer, and the page's next view gives the new answer.
+
+- The merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`).
+  A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
+  What the merge bot records once for a whole batch, such as the tests that ran again or a run's failed tests, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
+  An entry with number 0 is a pull request that GitHub did not name: it counts as hidden for a reader who does not see every project.
+  The merge window's line on a pull request that was not ready can name any other one and its issue, so such a reader never gets it.
+  A withheld refusal is a fixed sentence and not empty: `merge-bot-check` reports a refusal without a kind by its words.
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
@@ -1672,6 +1715,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title or directory, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
   `dispatch` there says that the frame does not tell the agent; Dispatch's API tells it to a reader who may see it.
   An answer of that API names an agent by its id and its kind to every reader of what it wrote, and one layer of the route table takes the `origin` and the `project` of an agent that the reader does not see out of the encoded answer (`hideAgentOrigins`, `internal/dispatch/api/actor_origins.go`).
+  The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
   Such a frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
   Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old; an edge listener cuts such a quote and passes the reply at once.
   A frame that the listener cannot cut without the list of private projects waits while it cannot read that list.
@@ -1799,7 +1843,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   A service that signs in with a platform token starts to log in again before then (`natscred.Service`'s keeper): at the latest 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`).
   The keeper draws that moment for each login, so two copies whose tokens end together do not stay in step and lose their connections together.
-  It uses a token again only while the token has more than 10 minutes left, since each login on a token with less left would end sooner than the one before, and waits for a later token after that.
+  It probes the token it reads: an attempt that begins more than 10 minutes before the token it presented expires takes a token that expires no sooner, and a later attempt only a later token, since each login on a token with less left would end sooner than the one before; once the auth service admits a probe, it reconnects, and the reconnect reads the token again.
   A connection of Dispatch, the listener, the intake receiver, the broker on the connection of its wake lane or the daemon that the hub ends anyway, or that loses its link, redials as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
   The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
@@ -1855,7 +1899,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A test compares each record with the pull request's base (`natslevel/records_base_test.go`).
   A new deny or a new exemption is a new level, and an auth service offers a level only while its code still holds each deny of that level's record.
 
-- The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
+- The listener derives key-based message identities and delivery-record keys through `bus.MsgIDKey`.
   For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
   A program chooses its keys itself, so the base of a message under source `program` also holds its topic (`envoy.program.<topic> <key>`), and in the listener the program's message never counts as a repeat of a publisher's, a daemon's, a caller's or another program's.
   The listener refuses a message stored on a program's topic that names another topic or a role, as on every team subject (`copyrules.ReadStoredFrame`).
@@ -1864,8 +1908,56 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
   That refusal is a plain `APIError` naming `dedupe_key`, neither a capability refusal nor a publish-denied text, because the daemon's outbox finishes a row on those two and retries it under the same key on any other refusal.
   Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
-  A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
+  A takeover copy and its withdrawal mark instead share a logical identity containing the original frame's stream sequence; compatible readers retain those coordinates separately from the storage id.
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
+
+- A message's logical identity and its storage id are two values.
+  The logical identity (`bus.ForwardMsgID`, `bus.KeptMsgID`, `bus.KeptAttemptMsgID`) is a protocol value: envelope ids and keys, mention keys, receipts, the role service's `publication_id` and the listener's records stay clear.
+  The storage id is the `Nats-Msg-Id` header alone, and `internal/bus` gives it a distinct Go type and makes it where it builds the header.
+  With `ENVOY_MESSAGE_ID_KEY_FILE` set, Go's established HMAC-SHA256 implementation takes JSON `[kind,logical]` under the deployment's shared key; the actual subject is no additional input.
+  The physical id has a fixed version prefix and lowercase digest, with no clear suffix.
+  Without the key, the storage id is the existing clear logical id.
+  The stream drops a second message under one id on any subject, so a session that could work out an id could make another program's message vanish.
+  Nothing appends to a keyed storage id or extracts logical coordinates from it.
+  A keyed kept copy carries compact versioned ASCII metadata on the listener-owned role kept lanes; the lane supplies its role, its validated envelope supplies an ordinary keep's key, and a takeover copy or withdrawal mark retains the original key in unpadded base64url.
+  Writers supply the attempt, original frame sequence and after-mark lineage explicitly.
+  One builder makes the logical id from those coordinates, and a keyed kept publication without valid coordinates is refused before storage.
+  Metadata is validated against the trusted lane and envelope, and caller-supplied headers on ordinary lanes confer no authority.
+  Explicit original keys may be empty, and role validation uses the retained-frame reader's canonical claim interpretation.
+  Malformed or contradictory keyed metadata never turns a withdrawal mark into mail or a wake.
+  Clear copies keep their existing headers and legacy identity parser, except that a withdrawal mark carries no receipt headers.
+  `StoredMessage.MsgID` remains the stored header, and readers get validated logical metadata separately.
+  A compatible reader without the key still recognizes a keyed withdrawal mark and direct-send record.
+  Sessions and programs that run beside them hold no key; independent random lane ids, independently keyed CI writers and nonce-backed publication protocols keep their own storage ids.
+  On the broker's wake lane and the notice lane, `internal/bus` stores an id that `native.LaneMessageIDAllowed` accepts as it is, because their readers apply no other.
+  The listener stores its own notice through `PublishOwnNotice`, which keeps the notice's random id on a session's agent subject too, so a repeat of a recorded notice after the notice lane starts storing is stored once across the two subjects.
+  From any other writer, an id of that form on another subject is keyed.
+  Predictable replay, repair, backfill and lane-control ids use the normal storage codec.
+  Keep and receipt headers are authoritative only on listener-owned lanes, the listener's unqualified agent subjects and Dispatch's own form for a session.
+  Only the first two carry an origin header: a copy on Dispatch's form was first published there.
+  On other subjects, `KeepOf` returns only the stored subject as the origin.
+  The relay also requires an owed receipt's id to belong to the listener's `envoy.receipt.` namespace.
+
+- Only keyed listener admission reserves predictable future-copy room, while the original sender awaits acceptance, including when no session holds the role.
+  One listener-owned builder supplies the takeover copy for actual publication and admission; the bus checks that supplied copy's bytes.
+  Delivery of accepted mail checks the actual publication's bytes, not a hypothetical later copy.
+  Preflight and publication count complete headers and body against `max_payload` and headers against JetStream's 65,535-byte header-block limit.
+  Required metadata that alone exceeds either bound gets the typed metadata size refusal; a body already too large keeps its ordinary size refusal.
+  A definitive retained-copy identity refusal logs an invariant failure and completes the sender report or log-only terminal disposition before advancing.
+  A failed required terminal report retains the frame for retry.
+
+- Every reader supports keyed storage before the deployment mounts the shared message-id key, including machine listeners until their logins end.
+  A compatible reader reads both forms without a key, so removing the key permits clear writes but no downgrade below that reader-capable release.
+  The deployment owns the file and its mounts.
+  An empty path or a malformed key ends the start before anything is published, even when NATS is unavailable.
+  While the file cannot be read, the listener makes no connection to NATS and tries again, and Dispatch refuses to start.
+  Dispatch validates it at startup, `config check`, `migrate` and `migrate wait`, including with `DISPATCH_NATS_DISABLED=1`.
+  Each NATS client retains its loaded key and reports availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the contents or path.
+  During mixed modes and for 72 hours afterward, duplicate storage and duplicate HTTP delivery are possible.
+  A clear and keyed role keep can each use one of Dispatch's three tries, so exhaustion can take two hours rather than three, with a sender notice when those tries are used up.
+  While listeners with and without the key run together, a withdrawal mark and a takeover's copy of one late forward can get two storage ids, so both can stand: a role message stored 55 minutes or more after its holder was looked up, whose role changes hands at that moment, can be delivered although its sender was told that it was not.
+  The line `listener role send's forward was stored past its fence` names each such forward.
+  A copy with no sender produces no sender notice.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
   Outside tests, only the listener and `bus` import `internal/copyrules`.
@@ -2229,7 +2321,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It has no stream or consumer API right and subscribes to no notification.
 
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
-  Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store.
+  Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store and the listeners' and Dispatch's two of the records of moves.
   `topology`'s table adds only the stores that have no row of their own.
 
 - The grants of a listener, a webhook listener and Dispatch subscribe `_INBOX_envoy.listener.<machine id>.<word>.>` for the word of each store account that `natslayout` declares, and no grant holds that machine's prefix whole.
@@ -2248,6 +2340,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`, and its flow-control replies.
   No consumer call on it crosses there, since the create of a consumer under a free name could change fan-out's reader of the bucket, so `presence` lists the sessions with no consumer.
+
+- The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
+  From the containment cut on it alone writes the records of moves, `KV_envoy_transfers`, since a record says which path serves its session.
+  Their key writes cross into `MOVETOOL` and into no other account at each step, but at the first hold a client of `CLIENTS` that may configure a stream or create a consumer in `JETSTREAM` can aim its republish or its deliveries at a record's key.
+  So can the role service's storage login, with the deliveries of a consumer that it creates on the role leases, which share `JETSTREAM` with the records until the containment cut.
+
+- The records of moves sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of them only the listeners' and Dispatch's two leader reads (`natsgrant.TransferReads`).
+  `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener` or `Dispatch` and never from `listenerGrant`.
+  Those two ask on addresses under a reply prefix that `Host` cannot subscribe to, `bus.TransferReplyPrefix`, since a host hears each answer on the ordinary inbox; an edge listener asks on its own machine's inbox.
+  Catch-up may read them: the declaration refuses every other storage call of its input on them.
+  NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
 
 - The mark store `envoy_session_marks` sits in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
@@ -2341,7 +2444,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The bucket also reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which no server reads or writes.
   The grants let Dispatch's user alone write that key and subscribe to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of a request about it.
   Every listener's user, an edge listener's included, and every host's user can read the key, since the leader read that they hold for `answer` covers the whole bucket.
-  A stored answer that carries the server's own headers (`bus.LeaderServerWritten`) is no value.
+  A stored answer that carries the server's own headers, or whose header block has any other form than JetStream's own (`bus.LeaderServerWritten`), is no value.
   While the hub's clients share one account, a listener or a host user can name a key of this bucket as the reply address of a request, and the server then stores a value of that user's choice, which can look like Dispatch's own.
   Where the bucket's keys are imported from another account, the import's wildcard keeps such a value out.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
