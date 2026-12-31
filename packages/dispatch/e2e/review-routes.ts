@@ -10,6 +10,7 @@ export interface ReviewSeed {
   readonly broadcast: string;
   readonly projectDocumentSlug: string;
   readonly issueArtifactSlug: string;
+  readonly issueVideo?: { readonly issue: string; readonly slug: string };
   readonly priority: string;
   readonly readMarks: SeededReadMarks;
 }
@@ -67,6 +68,18 @@ function documentDrawn(page: Page): readonly Locator[] {
       .and(page.locator('[data-document-drawn="true"]')),
   ];
 }
+
+export const issueFileVideoRoute = {
+  kind: "reviewed",
+  layers: ["scan"],
+  name: "issue-file-video",
+  path: (seed) => {
+    if (seed.issueVideo === undefined) throw new Error("the review corpus has no video issue");
+    return `/issues/${seed.issueVideo.issue}/artifacts/${seed.issueVideo.slug}`;
+  },
+  pattern: "/issues/:key/*",
+  ready: (page) => [page.locator("video[data-file-view-drawn]")],
+} satisfies ReviewRoute;
 
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
@@ -199,6 +212,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/issues/:key/*",
     ready: (page) => [page.getByTestId("artifact-spec")],
   },
+  issueFileVideoRoute,
   {
     kind: "reviewed",
     layers: bothLayers,
@@ -313,6 +327,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/projects/${seed.project}/documents`,
     pattern: "/projects/:key/documents",
     ready: (page) => [page.locator("#project-documents-panel").getByRole("listitem").first()],
+  },
+  {
+    kind: "reviewed",
+    layers: ["scan"],
+    name: "project-finished",
+    path: (seed) => `/projects/${seed.project}/finished`,
+    pattern: "/projects/:key/finished",
+    ready: (page) => [page.getByRole("table", { exact: true, name: "Finished issues" })],
   },
   {
     kind: "reviewed",

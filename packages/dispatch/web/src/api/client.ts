@@ -1659,6 +1659,15 @@ export class DispatchApiClient {
     return this.read("/api/v2/projects/{key}/labels", { key });
   }
 
+  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
+    return this.read(
+      "/api/v2/projects/{key}/plans",
+      { key },
+      { offset },
+      { signal, cache: "no-store" }
+    );
+  }
+
   getSessionAskCounts() {
     return this.read("/api/v1/me/asks/by-session", {});
   }
@@ -2180,10 +2189,14 @@ export class DispatchApiClient {
     return this.send(documentReadRequest(id, version), bounds);
   }
 
-  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
+  async getArtifactVersion(
+    id: string,
+    version: number,
+    options: { cache?: "no-store" } = {}
+  ): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
+      options,
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";

@@ -76,6 +76,7 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
@@ -178,6 +179,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
   readonly treePost: string;
@@ -277,6 +279,11 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     contentType: "text/plain",
     name: "rollout.txt",
   });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
+  });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
     name: "handbook.md",
@@ -371,6 +378,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
   };
@@ -487,6 +495,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
@@ -748,6 +757,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
       addsNoAsset: true,
       route: "/issues/:key/*",
@@ -808,6 +829,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .or(heading(page, "Page not found")),
       ],
       url: "/projects/CORE/access",
+    },
+    {
+      addsNoAsset: true,
+      route: "/projects/:key/finished",
+      shows: (page) => {
+        const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
+        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+      },
+      url: "/projects/CORE/finished",
     },
     {
       addsNoAsset: true,
@@ -1256,6 +1286,53 @@ for (const [pageProcess, assetProcess] of [
     });
   }
 }
+
+test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+  await createProject({ key: "CLOSED", name: "Closed work" });
+  const issue = await createIssue({
+    project: "CLOSED",
+    title: "An issue from the shared database",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const attribution = responseAttributionHeader.toLowerCase();
+    for (const process of ["a", "b"] as const) {
+      await page.route(plans, (route) =>
+        route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
+      );
+      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const document = await page.goto("/projects/CLOSED/finished");
+      expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
+      const response = await answered;
+      expect(response.status()).toBe(200);
+      expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
+      const payload = (await response.json()) as { items: Record<string, unknown>[] };
+      expect(payload.items).toHaveLength(1);
+      const record = payload.items[0];
+      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
+      if (process === "a" || record?.attempts !== undefined) {
+        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
+        console.log(`Finished plans from ${process}: current fields`);
+      } else {
+        expect(record).not.toHaveProperty("attempts");
+        expect(record).not.toHaveProperty("failures");
+        expect(record).not.toHaveProperty("plans");
+        console.log(`Finished plans from ${process}: legacy fields`);
+      }
+      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
+      await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
+      await page.unroute(plans);
+    }
+  } finally {
+    await context.close();
+  }
+});
 
 async function focusedTab(
   browser: Browser,
