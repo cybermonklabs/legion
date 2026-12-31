@@ -1502,14 +1502,15 @@ func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 // TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts measures the terms step's reads in HOME, a project of 5,000
 // visible comments that each hold one of 4,000 made-up words, beside 0 and 1,000 status comments that each name an issue
 // of PRIV on a line of their own. PRIV and THE are private, and THE's key makes no word, so the other reader's read takes
-// each part of its subtraction. It reads the words of four texts: a short one with a word that each hidden status line
-// holds, a short one with none of their words, and the 4,000 made-up words with and without that word. It reads the
-// kept counts, and the live counts once HOME is listed. It reads as dispatch_app, as the routes do, for the other reader,
-// for the reader of every project and for the server's own viewer, and as the owner with the server's statement alone,
-// which holds no subtraction and switches no role. For each read it logs the fastest of five, the planning and execution
-// times of its statement from explain (analyze, summary) and the plan. It holds every read of search_items to an index,
-// and it holds the rows that the other reader's kept read takes into its subtraction of hidden status lines: each hidden
-// line for a text that holds their word, and none for a text that holds none.
+// each part of its subtraction. It reads the words of five texts: a short one with a word that each hidden status line
+// holds, a short one with every word of a hidden status line, a short one with none of their words, and the 4,000
+// made-up words with and without that word. It reads the kept counts, and the live counts once HOME is listed. It reads
+// as dispatch_app, as the routes do, for the other reader, for the reader of every project and for the server's own
+// viewer, and as the owner with the server's statement alone, which holds no subtraction and switches no role. For each
+// read it logs the fastest of five, the planning and execution times of its statement from explain (analyze, summary)
+// and the plan. It holds every read of search_items to an index, but for the live total, which counts each worded item of
+// the project, and it holds the rows that the other reader's kept read takes into its subtraction of hidden status
+// lines: each hidden line for a text that holds their word, and none for a text that holds none.
 func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1529,14 +1530,17 @@ func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 	if len(long) != len(made) {
 		t.Fatalf("the %d made-up words make %d words, want one each", len(made), len(long))
 	}
-	const held, none = "a word the hidden lines hold", "no word the hidden lines hold"
+	line := "- " + hidden + " moved from `vexmarrow` to `done` (`include_children`)"
+	const held, every, none = "a word the hidden lines hold", "every word of a hidden line", "no word the hidden lines hold"
 	const longHeld, longNone = "4,000 words, one the hidden lines hold", "4,000 words, none the hidden lines hold"
 	texts := map[string][]string{
 		held:     {"lantern", "beacon", "keeper", "rota", "logbook", "vexmarrow"},
+		every:    append(termsOwnerLexemes(t, rig, line), "lantern"),
 		none:     {"lantern", "beacon", "keeper", "rota", "logbook"},
 		longHeld: append(slices.Clone(long), "vexmarrow"),
 		longNone: long,
 	}
+	holdsHidden := map[string]bool{held: true, every: true, longHeld: true}
 	requests := storetest.Request(t, rig.Database)
 	routeCtx := store.WithOwnerRules(ctx, "POST /api/v1/issues", append(slices.Clone(termsOwnerEveryRouteRules), store.OwnerWeighsRelatedTerms))
 	const other = "the other reader as dispatch_app"
@@ -1548,8 +1552,7 @@ func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 	seeded := 0
 	for _, size := range []int{0, 1000} {
 		for ; seeded < size; seeded++ {
-			testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
-				"- "+hidden+" moved from `vexmarrow` to `done` (`include_children`)")
+			testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+line)
 		}
 		for _, listed := range []bool{false, true} {
 			termsOwnerSettle(t, rig, listed)
@@ -1560,15 +1563,18 @@ func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 			}
 			reads := map[string]func() error{}
 			statements := map[string]termsOwnerStatement{}
+			textOf := map[string]string{}
 			for text, lexemes := range texts {
 				for name, viewerOf := range readers {
 					viewer := viewerOf()
 					reads[text+", "+name] = func() error { return termsOwnerCountsOnRequests(routeCtx, requests, viewer, lexemes) }
 					statements[text+", "+name] = termsOwnerTracedStatement(t, rig, viewer, lexemes, marker)
+					textOf[text+", "+name] = text
 				}
 				base := text + ", the server's statement alone as the owner"
 				statement := termsOwnerTracedStatement(t, rig, apitest.EveryProjectViewer, lexemes, marker)
 				statements[base] = statement
+				textOf[base] = text
 				reads[base] = func() error {
 					return pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
 						rows, err := tx.Query(ctx, statement.sql, append(slices.Clone(mode), statement.arguments...)...)
@@ -1594,17 +1600,16 @@ func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 				explained := termsOwnerExplain(t, rig, statements[name].sql, statements[name].arguments)
 				t.Logf("%s, %d hidden status lines, %s: fastest of five reads %s; planning %.3f ms, execution %.3f ms\n%s",
 					path, size, name, fastest, explained.planning, explained.execution, explained.plan)
-				for _, line := range strings.Split(explained.plan, "\n") {
-					if strings.Contains(line, "Seq Scan on search_items") && !strings.Contains(line, "never executed") {
-						t.Errorf("beside %d hidden status lines the %s read of %s scans search_items whole:\n%s", size, path, name, explained.plan)
-						break
+				for within, scans := range explained.wholeScans {
+					if !listed || within != "total" {
+						t.Errorf("beside %d hidden status lines the %s read of %s scans search_items whole %d times in %q:\n%s", size, path, name, scans, within, explained.plan)
 					}
 				}
 				if listed || !strings.HasSuffix(name, other) {
 					continue
 				}
 				want := 0
-				if strings.HasPrefix(name, held) || strings.HasPrefix(name, longHeld) {
+				if holdsHidden[textOf[name]] {
 					want = size
 				}
 				if rows, ok := explained.cteRows["unread"]; !ok || rows != want {
@@ -1748,10 +1753,12 @@ func termsOwnerTracedStatement(t *testing.T, rig *testserver.PrivateProjectRig, 
 }
 
 type termsOwnerPlanNode struct {
-	Subplan string               `json:"Subplan Name"`
-	Rows    float64              `json:"Actual Rows"`
-	Loops   float64              `json:"Actual Loops"`
-	Plans   []termsOwnerPlanNode `json:"Plans"`
+	Type     string               `json:"Node Type"`
+	Relation string               `json:"Relation Name"`
+	Subplan  string               `json:"Subplan Name"`
+	Rows     float64              `json:"Actual Rows"`
+	Loops    float64              `json:"Actual Loops"`
+	Plans    []termsOwnerPlanNode `json:"Plans"`
 }
 
 func (node termsOwnerPlanNode) cteRows(rows map[string]int) {
@@ -1763,16 +1770,29 @@ func (node termsOwnerPlanNode) cteRows(rows map[string]int) {
 	}
 }
 
+func (node termsOwnerPlanNode) wholeScans(within string, scans map[string]int) {
+	if name, ok := strings.CutPrefix(node.Subplan, "CTE "); ok {
+		within = name
+	}
+	if node.Type == "Seq Scan" && node.Relation == "search_items" && node.Loops > 0 {
+		scans[within]++
+	}
+	for _, below := range node.Plans {
+		below.wholeScans(within, scans)
+	}
+}
+
 type termsOwnerExplained struct {
 	planning, execution float64
 	plan                string
 	cteRows             map[string]int
+	wholeScans          map[string]int
 }
 
 func termsOwnerExplain(t *testing.T, rig *testserver.PrivateProjectRig, statement string, arguments []any) termsOwnerExplained {
 	t.Helper()
 	ctx := t.Context()
-	explained := termsOwnerExplained{planning: -1, execution: -1, cteRows: map[string]int{}}
+	explained := termsOwnerExplained{planning: -1, execution: -1, cteRows: map[string]int{}, wholeScans: map[string]int{}}
 	for range 5 {
 		var raw []byte
 		if err := rig.Database.Pool.QueryRow(ctx, "explain (analyze, summary, format json) "+statement, arguments...).Scan(&raw); err != nil {
@@ -1793,6 +1813,8 @@ func termsOwnerExplain(t *testing.T, rig *testserver.PrivateProjectRig, statemen
 			explained.execution = answer[0].Execution
 		}
 		answer[0].Plan.cteRows(explained.cteRows)
+		explained.wholeScans = map[string]int{}
+		answer[0].Plan.wholeScans("the statement's own rows", explained.wholeScans)
 	}
 	rows, err := rig.Database.Pool.Query(ctx, "explain (analyze, summary, buffers) "+statement, arguments...)
 	if err != nil {
