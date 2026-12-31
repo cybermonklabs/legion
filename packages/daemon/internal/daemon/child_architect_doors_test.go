@@ -52,12 +52,15 @@ type childArchitectRig struct {
 	t         *testing.T
 	ctx       context.Context
 	pool      *store.Pool
+	st        *store.Store
 	records   record.Store
 	handlers  []intake.Handler
 	admission *admit.Admission
 	// views holds the Dispatch workflow of each issue the rig records, taken by admissionCtx just
 	// before the read it gives the pass, and served from there by workflowSnapshot.
-	views     map[string]dispatch.WorkflowSnapshot
+	views map[string]dispatch.WorkflowSnapshot
+	// people holds the person asks and waits Dispatch answers in an issue's workflow read.
+	people    map[string]*dispatch.WorkflowPeople
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
@@ -118,7 +121,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
 	rig := &childArchitectRig{
-		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, admission: admission,
+		t: t, ctx: ctx, pool: pool, st: st, records: records, handlers: handlers, admission: admission,
 		sup: sup, rt: rt, published: published, dispatch: client,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
@@ -655,6 +658,7 @@ func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dis
 		}
 	}
 	view.Open = view.Status != record.DoneStatus
+	view.People = r.people[key]
 	view.Admission.Eligible = view.Open && view.Labeled && len(view.Admission.BlockedBy) == 0 &&
 		(view.Status == "todo" || slices.Contains(dispatchStatusesInFlight, view.Status))
 	return view, nil
