@@ -27,7 +27,7 @@ const (
 
 // StoredRead is one stored-message read a client sent through UnreadableReads, as the client sent
 // it (NoHeader for a read that asked for no headers, as the read of a subject's end does), and
-// whether UnreadableReads made the server answer it "no message found".
+// whether UnreadableReads kept the message that it asked for from it.
 type StoredRead struct {
 	Kind     ReadKind
 	Subject  string
@@ -50,6 +50,8 @@ type UnreadableReads struct {
 	faults    map[unreadableRead]int
 	nextFrom  map[string]nextFromFault
 	where     func(StoredRead) bool
+	damaged   []uint64
+	damagedOn string
 	reads     []StoredRead
 	before    func(StoredRead)
 }
@@ -150,12 +152,23 @@ func (u *UnreadableReads) FailWhere(where func(StoredRead) bool) {
 	u.where = where
 }
 
+// Damage damages the messages of subject at sequences until Heal. A read by one of those sequences
+// answers "no message found". A read of the next message from one of them on, on subject or on a pattern
+// that takes it, passes over them to a later message, as the server passes over one that it cannot load.
+// Where the newest message of subject is one of them, the server finds no newest either: Fail(LastRead,
+// subject, -1) says so.
+func (u *UnreadableReads) Damage(subject string, sequences ...uint64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.damaged, u.damagedOn = sequences, subject
+}
+
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	clear(u.faults)
 	clear(u.nextFrom)
-	u.where = nil
+	u.where, u.damaged = nil, nil
 }
 
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
@@ -228,6 +241,11 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	if u.where != nil && u.where(read) {
 		read.Unread = true
 	}
+	next := request.Seq
+	for slices.Contains(u.damaged, next) && (read.Kind == SequenceRead || read.Kind == NextRead && bus.SubjectContains(read.Subject, u.damagedOn)) {
+		read.Unread, next = true, next+1
+	}
+	passes := read.Kind == NextRead && next != request.Seq
 	u.reads = append(u.reads, read)
 	before := u.before
 	u.mu.Unlock()
@@ -237,11 +255,13 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	if !read.Unread {
 		return data, nil
 	}
-	switch read.Kind {
-	case LastRead:
+	switch {
+	case read.Kind == LastRead:
 		request.LastFor = u.neverHeld
-	case SinceRead, StartRead:
+	case read.Kind == SinceRead || read.Kind == StartRead:
 		request.StartTime = &afterEveryTime
+	case passes:
+		request.Seq = next
 	default:
 		request.Seq = pastEverySequence
 	}

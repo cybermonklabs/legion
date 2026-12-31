@@ -86,6 +86,7 @@ type Deps struct {
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
+	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
@@ -126,15 +127,15 @@ type Deps struct {
 	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
 	// sets either.
 	RoleSender rolesend.Sender
-	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
+	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
 	// wherever KeptLanes or RoleSender is.
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	Undelivered rolesend.UndeliveredWriter
 	// PostSystemMessage posts message, written by actor, a system actor, under the id message.ID,
 	// on the issue message.IssueKey names or as a direct message to the session message.Target
 	// names, and answers the id of the message it stored: the message about the events that the
-	// build before QueueUndelivered noted as undelivered to a role (postUndeliveredNotes), and the
+	// build before Undelivered noted as undelivered to a role (postUndeliveredNotes), and the
 	// direct message that tells a role's holder which stretches of the role's kept lane Envoy gave
 	// up (postGivenUpNotes). A post made again under one id writes no second message. cmd/dispatch
 	// passes the API server's own writer of a system message (api.Background.PostSystemMessage). A
