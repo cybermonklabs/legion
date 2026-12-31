@@ -285,7 +285,7 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 		{
 			name: "another session holds the copy lock",
 			settle: func(t *testing.T, ctx context.Context, service *Service, document string, generation uint64) error {
-				statement, args := advisorystore.LockProjectCopies("DOC").SQL()
+				statement, args := advisorystore.LockProjectCopies("DOC").Fragment()
 				hold := lockstep.HoldRow(t, service.store, &lockstep.Hold{Name: "DOC's copy lock"}, statement, args...)
 				defer hold.Release()
 				settled := make(chan error, 1)

@@ -129,8 +129,7 @@ func isBeginSQL(sql string) bool {
 
 func opensATake(sql string) bool {
 	line := oneLine(sql)
-	return line == oneLine(store.SaveStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout+", clock_timestamp()") ||
-		line == "select clock_timestamp()"
+	return line == oneLine(store.SaveAndLiftStatementTimeout+", clock_timestamp()") || line == "select clock_timestamp()"
 }
 
 func isLockWaitSetting(sql string) bool {

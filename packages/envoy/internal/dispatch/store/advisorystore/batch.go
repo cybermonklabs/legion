@@ -80,11 +80,12 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // part's T0, against S, the client's clock at the start of the write carrying the part's T0
 // (sentPart). Each take that waits (Take.waits) goes out between the statements around its wait,
 // which Send adds before and after the take's own query (lockwait.go), whose lift answers the
-// server's clock as the take starts (liftWithClock), and whose save has pgx prepare all of them
-// under the lift before it sends the part (liftedPrepare); a take that does not wait goes out
-// behind the server's clock alone. The take's own statement answers the clock at its grant
-// (timedStatement). The takes of another part of the same write batch are another send's. A part
-// with no take goes out as it is. A sender may send the part's queued queries, in their order, as
+// server's clock as the take starts (liftWithClock) and has pgx prepare all of them under the lift
+// before it sends the part (liftedPrepare). A take whose statement always answers one row restores
+// the bound in that statement (restoringStatement), and any other has a restore after it; a take
+// that does not wait goes out behind the server's clock alone. The take's own statement answers the
+// clock at its grant (timedStatement). The takes of another part of the same write batch are another
+// send's. A part with no take goes out as it is. A sender may send the part's queued queries, in their order, as
 // several pgx batches on one transaction, each under the context that Send hands it: a take whose
 // statement a later one runs is timed and recorded there, and a take whose statement has not run
 // when its transaction ends, or when the returned results close, is not (TraceBatchEnd).
@@ -114,11 +115,12 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 		}
 		takes++
 		held = callbacks
+		added++
 		if a.take.waits() {
 			waits++
-			added += 3
-		} else {
-			added++
+			if !a.restores {
+				added++
+			}
 		}
 	}
 	if takes == 0 {
@@ -167,13 +169,17 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx
 			extra = extra[1:]
 			continue
 		case a.take.waits():
-			extra[0].SQL = SaveStatementTimeout
-			extra[1] = pgx.QueuedQuery{SQL: liftWithClock, Fn: a.readLift}
-			extra[2].SQL = RestoreStatementTimeout
-			sent = append(sent, &extra[0], &extra[1], q, &extra[2])
-			p.prepares[0].arm(sent[len(sent)-4:])
+			from := len(sent)
+			extra[0] = pgx.QueuedQuery{SQL: liftWithClock, Fn: a.readLift}
+			sent = append(sent, &extra[0], q)
+			extra = extra[1:]
+			if !a.restores {
+				extra[0].SQL = RestoreStatementTimeout
+				sent = append(sent, &extra[0])
+				extra = extra[1:]
+			}
+			p.prepares[0].arm(sent[from:])
 			p.prepares = p.prepares[1:]
-			extra = extra[3:]
 		default:
 			extra[0] = pgx.QueuedQuery{SQL: clockSQL, Fn: a.readStart}
 			sent = append(sent, &extra[0], q)
@@ -392,7 +398,7 @@ func scanRow(rows pgx.Rows, dest ...any) error {
 // QueuedTake reads a particular advisory lock's result. Call its method when that take is next
 // in results, rather than reading the result directly, so the take can read its clocks and a
 // try's answer. Next is the first statement Send added ahead of the take: for a take that waits,
-// the save and the lift ahead of it, and the restore after it (lockwait.go); for one that does
+// the lift ahead of it, and the restore after it where it has one (lockwait.go); for one that does
 // not, the server's clock ahead of it. Exec, Try, Query and the like read those answers too. A
 // take queued with Queue is read through its QueuedTake or by Close, never by a plain
 // results.Exec or results.Query, which would take an added statement's answer for the take's own.
@@ -403,7 +409,7 @@ func (t QueuedTake) Exec(results pgx.BatchResults) (pgconn.CommandTag, error) {
 		return pgconn.CommandTag{}, err
 	}
 	tag, err := t.exec(results)
-	if err == nil && t.a.take.waits() {
+	if err == nil && t.restoresAfter() {
 		_, err = results.Exec()
 	}
 	if err != nil {
@@ -456,7 +462,7 @@ func (t QueuedTake) query(results pgx.BatchResults, closes bool) (pgx.Rows, erro
 		return rows, err
 	}
 	if t.a.take.waits() {
-		rows = &waitedRows{Rows: rows, results: results, closes: closes}
+		rows = &waitedRows{Rows: rows, results: results, restores: t.restoresAfter(), closes: closes}
 	}
 	return rows, nil
 }
@@ -467,11 +473,13 @@ func (t QueuedTake) scan(results pgx.BatchResults, dest ...any) error {
 	}
 	rows, _ := t.ownRows(results)
 	err := scanRow(rows, dest...)
-	if err == nil && t.a.take.waits() {
+	if err == nil && t.restoresAfter() {
 		_, err = results.Exec()
 	}
 	return err
 }
+
+func (t QueuedTake) restoresAfter() bool { return t.a.take.waits() && !t.a.restores }
 
 func (t QueuedTake) ownRows(results pgx.BatchResults) (pgx.Rows, error) {
 	rows, err := results.Query()
@@ -484,9 +492,6 @@ func (t QueuedTake) ownRows(results pgx.BatchResults) (pgx.Rows, error) {
 func (t QueuedTake) readBefore(results pgx.BatchResults) error {
 	if !t.a.take.waits() {
 		return t.a.readStart(results)
-	}
-	if _, err := results.Exec(); err != nil {
-		return err
 	}
 	return t.a.readLift(results)
 }
@@ -501,10 +506,11 @@ func (a *attempt) readStart(results pgx.BatchResults) error {
 
 type waitedRows struct {
 	pgx.Rows
-	results pgx.BatchResults
-	closes  bool
-	ended   bool
-	err     error
+	results  pgx.BatchResults
+	restores bool
+	closes   bool
+	ended    bool
+	err      error
 }
 
 func (r *waitedRows) Next() bool {
@@ -560,7 +566,9 @@ func (r *waitedRows) end() {
 	}
 	r.ended = true
 	r.Rows.Close()
-	_, r.err = r.results.Exec()
+	if r.restores {
+		_, r.err = r.results.Exec()
+	}
 	if r.closes {
 		r.err = closeResults(r.results, r.err)
 	}

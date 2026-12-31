@@ -57,6 +57,7 @@ type attempt struct {
 	pollStarted              time.Time
 	sent                     *sentPart
 	serverStart, serverGrant time.Time
+	restores                 bool
 	traced                   bool
 	done                     bool
 	granted                  bool
@@ -68,7 +69,7 @@ type attempt struct {
 }
 
 func newAttempt(t Take) *attempt {
-	a := &attempt{take: t, metrics: activeMetrics.Load()}
+	a := &attempt{take: t, metrics: activeMetrics.Load(), restores: t.restoresItself()}
 	if recording() {
 		a.site = callSite()
 	}

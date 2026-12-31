@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A wait for a lock sends fewer statements for its time limit. The limit is kept and lifted in one statement, where it took two, and most advisory locks restore it in the lock's own statement. Row locks that follow each other in one batch share one lift and one restore. A lock wait still outlasts the default limit, a transaction's own limit still ends it, and every other statement keeps the limit that it had.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-7287

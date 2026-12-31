@@ -257,7 +257,7 @@ func TestTheHoldTable(t *testing.T) {
 		}},
 		{"only the granted row starts a hold in a multi-row try", func(r timerTest) {
 			holder, tx := r.tx(), r.tx()
-			sql, args := OwnerWrite("issue:ACME-1").SQL()
+			sql, args := OwnerWrite("issue:ACME-1").Fragment()
 			r.sql(holder, sql, args...)
 			r.ownerLocks(tx, Tried, "issue:ACME-1", "project:ACME")
 			r.counts(&OwnerIssue, 1, 0)
