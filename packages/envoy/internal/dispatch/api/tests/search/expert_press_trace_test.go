@@ -70,8 +70,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       48 + 5*timeoutBookkeepingStatements + closedAnchorRefreshStatement,
 		expertPressBlockAnswerChange: 54 + 5*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements,
 		expertPressAskReply:          38 + 3*timeoutBookkeepingStatements,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -86,8 +86,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       20,
 		expertPressBlockAnswerChange: 24 + coldLoadStatements,
 		expertPressAskReply:          14,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
