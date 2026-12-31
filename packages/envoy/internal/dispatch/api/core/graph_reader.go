@@ -124,7 +124,7 @@ func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (mod
 	}
 	next := &LazyViewer{Caller: lazy.Caller, Viewer: read}
 	if listed := lazy.listed.Load(); listed != nil {
-		HoldListed(next, read, *listed)
+		HoldListed(next, lazy.Caller.Credential, read, *listed)
 	}
 	return withReadViewer(ctx, next), read, nil
 }

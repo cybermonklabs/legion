@@ -559,7 +559,7 @@ func (s *Server) PrepareIssueWrite(
 	mutation := GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
 	waitsProvided, changesBlockers := read.waits.Provided, read.changesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	advances, status := read.advances, read.status
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
@@ -884,13 +884,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
+	blockersMoved, err := blockerChangeOf(ctx, tx, callerProject, before, read)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		needsChange = &change
+		needsChange = &blockersMoved
 	}
 	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
 	if err != nil {
@@ -1093,7 +1093,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets); err != nil {
+			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets, blockersMoved.Removed); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1530,10 +1530,6 @@ func (s *Server) PrepareIssueWrite(
 				reply, err := json.Marshal(displaymodel.WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
 				if err != nil {
 					return fmt.Errorf("encode the checked admission reply: %w", err)
-				}
-				reply, err = ProjectAdmissionLinks(ctx, tx, reply)
-				if err != nil {
-					return err
 				}
 				admissionReply = reply
 				point := IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}

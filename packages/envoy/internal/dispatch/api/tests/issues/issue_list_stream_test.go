@@ -3167,6 +3167,9 @@ func issueStreamSizesOver(issues int) []issueStreamSizes {
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make AccessTree's projects public, as main's text answers every issue: %v", err)
+	}
 	attachStreamCorpusComponents(t, database)
 	fillStreamedIssueFields(t, database)
 
