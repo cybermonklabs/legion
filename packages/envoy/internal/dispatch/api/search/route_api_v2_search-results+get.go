@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
+const requiredBySearchHit = "The web app's command bar and reference picker draw each hit from it, and every hit of an answer at the present has it."
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
@@ -31,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			searchAuthorInvalidRefusal, core.ValuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal,
 			core.FormNotServedAtACutRefusal, searchNotFilledRefusal,
 			apicode.Refusal{Condition: apicode.SearchResultsQueryInvalid, Code: apicode.InvalidQuery}),
-		AbsentFields: asof.SearchFields("/items/*"),
+		AbsentFields: asof.StillRequiring(requiredBySearchHit, asof.SearchFields("/items/*"), "/items/*/href", "/items/*/snippet"),
 		RefusalForm:  core.RefusalProblem,
 	}
 })
