@@ -1181,25 +1181,35 @@ func TestUnreadMessagesGetTheirTurnsInTheirOrder(t *testing.T) {
 }
 
 func TestEqualMessagesOfTheSameInstantAreBothSaved(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := steered(t)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			turn.ShowSteered(<-turn.Steers())
-			time.Sleep(time.Millisecond)
-			turn.ShowSteered(<-turn.Steers())
-			turn.Say("Done.")
-			return agentruntest.Outcome{}
-		}
-		a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-		r.turn("m-1", "Do it.").next()
-		pass(time.Second)
-		a.steer("m-81", "Yes.", legionacp.OutcomeInjected)
-		b.steer("m-82", "Yes.", legionacp.OutcomeInjected)
-		pass(time.Minute)
-		a.wantStates("m-81", "saved")
-		b.wantStates("m-82", "saved")
-		wantShown(t, r, "Yes.", 2)
-		wantPrompts(t, r, "Do it.")
-	})
+	for written, prompts := range map[int][]string{1: {"Do it.", "Yes."}, 2: {"Do it."}} {
+		t.Run(fmt.Sprintf("the turn writes %d of them", written), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						return turn.Reply("Done.")
+					}
+					turn.Show()
+					for went := range 2 {
+						if text := <-turn.Steers(); went < written {
+							turn.ShowSteered(text)
+						}
+						time.Sleep(time.Millisecond)
+					}
+					turn.Say("Done.")
+					return agentruntest.Outcome{}
+				}
+				a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				a.steer("m-81", "Yes.", legionacp.OutcomeInjected)
+				b.steer("m-82", "Yes.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				a.wantStates("m-81", "saved")
+				b.wantStates("m-82", "saved")
+				wantShown(t, r, "Yes.", 2)
+				wantPrompts(t, r, prompts...)
+			})
+		})
+	}
 }
