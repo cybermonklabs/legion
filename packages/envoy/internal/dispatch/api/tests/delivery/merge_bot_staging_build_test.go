@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,7 +78,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 			},
 		},
 	}
-	answer, err := api.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestMergeBotStagingShowsARefusedJobAsLost(t *testing.T) {
 		{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"},
 		{Kind: mergebot.BuildJobRefused, Job: "plan", Reason: reason},
 	}
-	if job := api.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != "lost" || job.LostReason != reason {
+	if job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != "lost" || job.LostReason != reason {
 		t.Fatalf("a refused Job projects as %+v; want it lost with the refusal's reason", job)
 	}
 }
@@ -141,7 +141,7 @@ func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T)
 		{Kind: mergebot.BuildPodSeen, Job: "plan", Worker: "other", Pod: &mergebot.BuildPod{UID: "other-pod", OwnerUID: ended.OwnerUID}},
 		{Kind: mergebot.BuildJobWorker, Job: "plan", Worker: "other", Name: "plan-created", UID: "other-job-uid"},
 	}
-	projected := api.MergeBotBuildRunOfForTest(events, nil).Jobs[0]
+	projected := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]
 	if projected.Worker != "admitted" || projected.WorkerUID != ended.OwnerUID || len(projected.Pods) != 1 {
 		t.Fatalf("projected Job %+v, want the admitted worker Job and its sole owned pod", projected)
 	}
@@ -167,7 +167,7 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 			{Kind: mergebot.BuildEvidence, Cause: &cause},
 		}},
 	}
-	answer, err := api.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestMergeBotStagingDoesNotAcceptAnUnboundMainResult(t *testing.T) {
 				events:      map[int][]mergebot.BuildEvent{2: tc.journal},
 				mainIntents: []mergebot.BuildEvent{subject},
 			}
-			answer, err := api.MergeBotStagingDayForTest(t.Context(), reads, model.Viewer{}, repo, at, false)
+			answer, err := delivery.MergeBotStagingDayForTest(t.Context(), reads, model.Viewer{}, repo, at, false)
 			if err != nil {
 				t.Fatal(err)
 			}

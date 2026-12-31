@@ -382,13 +382,13 @@ func TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount(t *testin
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 			if account != "" {
 				process.waitHealthy(t)
-				if !process.logged(`msg="dispatch: merge window on"`) || process.logged("DISPATCH_BROKER_SERVICE_ACCOUNT") {
+				if !process.loggedLine(logLine("dispatch: merge window on")) || strings.Contains(process.Output.String(), "DISPATCH_BROKER_SERVICE_ACCOUNT") {
 					t.Fatalf("control: the process with the service account did not open the merge window, or named the setting:\n%s", process.Output.String())
 				}
 				return
 			}
 			process.WaitExit(t, "its boot with a broker and no service account")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: open the session at the secrets broker"`, "DISPATCH_BROKER_SERVICE_ACCOUNT is unset") {
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: open the session at the secrets broker").holding("error", "DISPATCH_BROKER_SERVICE_ACCOUNT is unset")) {
 				t.Fatalf("the process with a broker and no service account exited %d; want 1, naming DISPATCH_BROKER_SERVICE_ACCOUNT:\n%s", code, process.Output.String())
 			}
 		})

@@ -8,20 +8,26 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
 // summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
-// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, a success the merger may merge on).
+// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, action_required as notJudgedPrefix is).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
-	gaveWayPrefix   = "Could not judge, holds nothing: "
+	gaveWayPrefix   = "Could not judge: "
 	queueCapPrefix  = "Waiting for the queue cap: "
 	layerWaitPrefix = "Waiting for #"
 	mergeGroupTitle = "Merge group: the queued pull requests land"
+)
+
+const (
+	unreadConclusion = string(cievidence.ConclusionActionRequired)
+	settlementNotice = "The GitHub REST API returns the latest run by default for `check_name=merge-window`. Add `filter=all` to see prior settlements.\n\n"
 )
 
 // MaxSummaryBytes bounds a check run's summary, below GitHub's 65,535 characters.
@@ -304,6 +310,7 @@ func layerWaitText(below int) string {
 // that fit whole, then how many were left out.
 func summary(verdicts []PullRequestVerdict) string {
 	var b strings.Builder
+	b.WriteString(settlementNotice)
 	for k, v := range verdicts {
 		line := v.Line
 		if k > 0 {
@@ -312,12 +319,12 @@ func summary(verdicts []PullRequestVerdict) string {
 		left := len(verdicts) - k
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
 		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
-			if b.Len() == 0 {
-				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-len(note))
-				return head + note
+			if b.Len() == len(settlementNotice) {
+				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-b.Len()-len(note))
+				b.WriteString(head)
 			}
 			b.WriteString(note)
-			return b.String()
+			break
 		}
 		b.WriteString(line)
 	}
@@ -333,7 +340,7 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
 		"This check keeps the result it was given at this commit until a read of the queue says whether %s is still queued. "+
 		"Judged without that queue place:", who, who)
-	result, _ := text.HeadBytes(head+"\n\n"+v.Summary, MaxSummaryBytes)
+	result, _ := text.HeadBytes(settlementNotice+head+"\n\n"+strings.TrimPrefix(v.Summary, settlementNotice), MaxSummaryBytes)
 	return result
 }
 
@@ -531,7 +538,7 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames)
 		return fmt.Sprintf("%s is not judged%s. %s%s", name, askedText(v), notJudgedUnreadText(v, "Not read: "), notes)
 	case GivesWay:
 		names.copied = true
-		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
+		return fmt.Sprintf("%s: the window could not judge it. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
 		names.add(v.Wait.Taken...)
 		names.add(v.Wait.counted...)
@@ -689,7 +696,7 @@ func (w *window) headOfNumber(n int) string {
 func mergeGroupVerdict(head string) HeadVerdict {
 	return HeadVerdict{
 		Head: head, Conclusion: "success", Title: mergeGroupTitle,
-		Summary:      "This commit is a merge group of the merge queue: the pull requests queued in it land.",
+		Summary:      settlementNotice + "This commit is a merge group of the merge queue: the pull requests queued in it land.",
 		PullRequests: []PullRequestVerdict{{Kind: MergeGroup}},
 	}
 }

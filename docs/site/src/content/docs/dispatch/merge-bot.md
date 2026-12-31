@@ -382,7 +382,8 @@ rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered f
 prefix for each tester: `automation/merge-bot/` for the GitHub tester and
 `automation/merge-bot-build/` for the build-service tester. The shadow's prefix is
 `automation/merge-bot-shadow/`. A restart or a retry pushes the same commit to the next number
-under the same prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
+under the same prefix, and the store refuses an intent whose ref has another number or another
+tester's prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
 numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its
 push starts a run of GitHub Actions. On a send, the
 worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
@@ -602,10 +603,28 @@ if the later attribution read cannot read its annotations. Without an observed t
 check-run ID or unreadable annotations leave the job cancelled and produce a fallback log.
 Ordinary queue reads keep their existing classification.
 
+A run that GitHub ends `cancelled`, `stale` or `startup_failure` is no result, even when a job of it
+failed or GitHub cannot list its jobs: no member is blamed, and the bot pushes the same commit again.
+Its lost work is each job that GitHub cancelled, or `workflow (<conclusion>)`, such as
+`workflow (startup_failure)`, where no job explains the end. The exception is a `cancelled` run with
+a job that GitHub stopped at its time limit: the bot stores the timed-out jobs with the run's end,
+and that stored timeout stays failed work, whatever a later jobs read shows. A push holds a stored
+timeout or stored lost work, never both. The first lost work stored for a push is its recovery, with
+the next push's reason and the pull requests that a third such end names: a stop before the next
+push is finished from it at the next step, and a pod that read the push earlier stores no second
+recovery, binds no run to the push and does not end the staging from the run it read.
+A run that runs again because its failed targets name a cancelled job, while the jobs read shows no
+job cancelled, is lost work under the name `cancelled job (failed targets)`.
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
 once for that push; counts survive new runs, attempts and process restarts. The **third**
-observation for any work ends `cancelled_three_times` and records the affected work names for all
+observation for any work, or the third of the staging's pushes to end with no result whatever
+work named each end, ends `cancelled_three_times` and records that end's work names for all
 members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
+A count by work name starts again where the work's name changed: different works, and also the
+same cancelled workflow across an image rollback between its ends, which the earlier build names
+`workflow` and this one `workflow (cancelled)`, so such a rollback can take up to two more pushes.
+The run's `private-names` job is no recovery evidence, so a cancelled one can go uncounted, and a
+staging can then take a fourth push.
 If no matching run appears more than **10 database-time minutes** after a sent push, the same
 counter is advanced for the work `start`. A selected run that disappears from a successfully
 read listing on its ref after that grace takes the same path, retaining its selected run id.
@@ -619,8 +638,9 @@ each later push's send budget from its own intent time, and a concluded-run verd
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time and completion time. Another process's progress prevents a
-stale stall result. Other transitions compare their expected phase. A lost conditional build
+SHA, push number, run, send time, completion time, and the number of the push's stored lost works
+and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored
+included, prevents a stale stall result. Other transitions compare their expected phase. A lost conditional build
 write requests a fresh state read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
@@ -671,7 +691,7 @@ staging-run cancellation writer; it ignores that run's eventual result.
 names an upper member that lacks its lower head. That member leaves as `stale_stack` and its
 unchanged head stays excluded.
 
-[MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/merge_bot_tell.go)
+[MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go)
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue has a marker with a null comment ID. An
