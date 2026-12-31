@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -184,6 +185,10 @@ func TestEngineFailureKeepsItsStderrOutOfPodOutputAndReceipts(t *testing.T) {
 	}
 	if builds != 1 {
 		t.Fatalf("the engine ran build %d times, want 1: the Job failed before the engine (%v)", builds, err)
+	}
+	var failure *EngineFailure
+	if !errors.As(err, &failure) || failure.Verb != "build" || !bytes.Equal(failure.Diagnostic, planted) {
+		t.Fatalf("the Job's error does not keep the engine's stderr in an EngineFailure: %#v", err)
 	}
 	if saveErr := p.job.saveReceipts(t.Context(), p.generation, p.store, nil, &pod); saveErr != nil {
 		t.Fatal(saveErr)

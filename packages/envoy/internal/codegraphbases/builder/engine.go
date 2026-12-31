@@ -83,6 +83,27 @@ type InvariantError struct {
 
 func (e *InvariantError) Error() string { return "codegraph base invariant failed: " + e.Invariant }
 
+// EngineFailure is a failed engine build or update. Diagnostic holds the first 4 KiB of the
+// engine's stderr, which can hold repository paths and source text. Ruling 145 keeps that text out
+// of logs, pod output and receipts, so Error() gives only its size and SHA-256, and Diagnostic
+// stays in memory for code that decides on it.
+type EngineFailure struct {
+	Verb       string
+	Err        error
+	Diagnostic []byte
+}
+
+func (e *EngineFailure) Error() string {
+	message := "codegraph base " + e.Verb + ": " + e.Err.Error()
+	if len(e.Diagnostic) == 0 {
+		return message
+	}
+	digest := sha256.Sum256(e.Diagnostic)
+	return fmt.Sprintf("%s; stderr withheld: %d bytes, sha256 %s", message, len(e.Diagnostic), hex.EncodeToString(digest[:]))
+}
+
+func (e *EngineFailure) Unwrap() error { return e.Err }
+
 func PrepareEngine(ctx context.Context, in EngineInputs) (*Codegraph, error) {
 	if !filepath.IsAbs(in.WorkDir) || !sha256ID.MatchString(in.ArchiveSHA256) || !sha256ID.MatchString(in.EngineHash) {
 		return nil, errors.New("engine requires an absolute work directory, an archive SHA-256 and an engine hash")
@@ -385,10 +406,7 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 			}
 		}
 		diagnostic, _ := io.ReadAll(io.NewSectionReader(stderr, 0, 4096))
-		if text := strings.TrimSpace(string(diagnostic)); text != "" {
-			return BuildOutput{}, fmt.Errorf("codegraph base %s: %w: %q", verb, runErr, text)
-		}
-		return BuildOutput{}, fmt.Errorf("codegraph base %s: %w", verb, runErr)
+		return BuildOutput{}, &EngineFailure{Verb: verb, Err: runErr, Diagnostic: diagnostic}
 	}
 	checkIdentity := func(reader io.Reader) error {
 		var reported struct {
