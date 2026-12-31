@@ -902,6 +902,7 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	l.say(programSession, turnStarted("t1"))
 	for i := range many {
 		l.say(programSession, child(fmt.Sprint("kid", i), fmt.Sprintf("Kid %d %s", i, strings.Repeat("y", 8000)), done),
+			fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":"to%d","senderSessionId":%q,"recipientSessionId":"kid%d","content":[{"type":"text","text":%q}]}`, i, programSession, i, strings.Repeat("w", 8000)),
 			fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":"r%d","state":"refused","reason":"plan_mode","prompt":[{"type":"text","text":%q}]}`, i, strings.Repeat("z", 8000)))
 		if i%100 == 99 {
 			viewer.waitFor("the refusals", shown, func() bool {
@@ -911,7 +912,7 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	}
 	view := source.view(dispatchSession)
 	view.mu.Lock()
-	kept := 0
+	kept, events := 0, len(view.fold.events)
 	for _, kid := range view.fold.kids {
 		kept += len(kid.title) + len(kid.agent) + len(kid.activity)
 	}
@@ -919,8 +920,8 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 		kept += r.size
 	}
 	view.mu.Unlock()
-	if kept > 1<<18 {
-		t.Errorf("the view keeps %d bytes of %d subagents and refusals", kept, many)
+	if kept > 1<<18 || events != many {
+		t.Errorf("the view keeps %d bytes of %d subagents and %d events, want %d events", kept, many, events, many)
 	}
 	l.say(programSession, `{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"kid0","recipientSessionId":"`+programSession+`","content":[{"type":"text","text":"I am back."}]}`,
 		child("kid0", "", `{"state":"running"}`), person("last", "Good."))

@@ -314,8 +314,10 @@ user (message d1) (user ana@example.com)
   text: Hello.
 assistant
   text: Hi.`)
-	l.say(programSession, said("m1", " Again."))
-	v.waitFor("words without a turn", shown, func() bool { return strings.Contains(shown.text(), "Hi. Again.") })
+	l.say(programSession, said("m1", " Again."), person("d2", "And now?"), said("m2", "A new reply."))
+	v.waitFor("words without a turn", shown, func() bool {
+		return strings.Contains(shown.text(), "Hi. Again.") && strings.Contains(shown.text(), "A new reply.")
+	})
 	if strings.Contains(shown.text(), "streaming") {
 		t.Errorf("without a turn the page shows a reply that is being written:\n%s", shown.text())
 	}
