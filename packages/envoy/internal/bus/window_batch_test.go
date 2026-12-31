@@ -84,50 +84,62 @@ func requireItemsInOrder(t *testing.T, client *bus.Client, items []contracts.Env
 
 func TestAFastBatchStoresEachItemOnItsSubjectUnderItsID(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	client := batchClient(t, url)
-	subject, topic, err := contracts.DispatchSessionCopyNames("TT", "ses-reader")
-	if err != nil {
-		t.Fatal(err)
-	}
-	items := make([]bus.BatchItem, 20)
-	for i := range items {
-		items[i] = bus.BatchItem{Subject: subject, Item: numberedEnvelope(topic, i)}
-		items[i].MsgID = bus.StoredMsgID(numberedEnvelope(contracts.LegacyAgentSubject("ses-reader"), i))
-	}
-	w := client.WindowUntil(nil)
-	requireBatchCovered(t, testwait.Receive(t, "the batch of copies", w.PublishBatchAsync(t.Context(), items).Outcome), len(items))
-	for i, item := range items {
-		if err := testwait.Receive(t, "a copy sent again alone", w.PublishStoredAsync(item.Subject, item.Item, item.MsgID)); err != nil {
-			t.Fatalf("copy %d sent again alone answered %v", i, err)
-		}
-	}
-	info, err := client.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.State.Msgs != uint64(len(items)) {
-		t.Fatalf("the stream holds %d messages once each copy was sent again alone, want the %d of the batch", info.State.Msgs, len(items))
-	}
-	for i, item := range items {
-		msg, err := client.JS().GetMsg(bus.Stream, info.State.FirstSeq+uint64(i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := sourceEventID(t, msg.Data); got != item.Item.SourceEventID || msg.Subject != item.Subject {
-			t.Errorf("message %d is %s on %s, want %s on %s", i, got, msg.Subject, item.Item.SourceEventID, item.Subject)
-		}
-		if got := msg.Header.Get(nats.MsgIdHdr); got != item.MsgID {
-			t.Errorf("message %d has the id %q, want %q", i, got, item.MsgID)
-		}
-	}
+	for _, keyed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("message-id key %t", keyed), func(t *testing.T) {
+			t.Parallel()
+			var options []bus.ConnectOption
+			if keyed {
+				options = append(options, bus.WithTestMessageIDKey(t))
+			}
+			_, url := testnats.Start(t)
+			client := batchClient(t, url, options...)
+			subject, topic, err := contracts.DispatchSessionCopyNames("TT", "ses-reader")
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := make([]bus.BatchItem, 20)
+			for i := range items {
+				items[i] = bus.BatchItem{Subject: subject, Item: numberedEnvelope(topic, i)}
+				items[i].MsgID = bus.StoredMsgID(numberedEnvelope(contracts.LegacyAgentSubject("ses-reader"), i))
+			}
+			w := client.WindowUntil(nil)
+			requireBatchCovered(t, testwait.Receive(t, "the batch of copies", w.PublishBatchAsync(t.Context(), items).Outcome), len(items))
+			for i, item := range items {
+				if err := testwait.Receive(t, "a copy sent again alone", w.PublishStoredAsync(item.Subject, item.Item, item.MsgID, nil)); err != nil {
+					t.Fatalf("copy %d sent again alone answered %v", i, err)
+				}
+				if err := testwait.Receive(t, "a copy sent again on the agent subject", w.PublishAsync(numberedEnvelope(contracts.LegacyAgentSubject("ses-reader"), i))); err != nil {
+					t.Fatalf("copy %d sent again on the session's agent subject answered %v", i, err)
+				}
+			}
+			info, err := client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.State.Msgs != uint64(len(items)) {
+				t.Fatalf("the stream holds %d messages once each copy was sent again alone, want the %d of the batch", info.State.Msgs, len(items))
+			}
+			for i, item := range items {
+				msg, err := client.JS().GetMsg(bus.Stream, info.State.FirstSeq+uint64(i))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := sourceEventID(t, msg.Data); got != item.Item.SourceEventID || msg.Subject != item.Subject {
+					t.Errorf("message %d is %s on %s, want %s on %s", i, got, msg.Subject, item.Item.SourceEventID, item.Subject)
+				}
+				if got := msg.Header.Get(nats.MsgIdHdr); keyed && !bus.KeyedMessageID(got) || !keyed && got != item.MsgID {
+					t.Errorf("message %d has the id %q, want %q or, under a key, one derived from it", i, got, item.MsgID)
+				}
+			}
 
-	uncaptured, long := items[0], items[1]
-	uncaptured.Subject = "elsewhere.dispatch.agent.TT.ses-reader"
-	long.Subject = subject + strings.Repeat("s", 4096)
-	refusals, window := w.BatchRefusals([]bus.BatchItem{uncaptured, long, items[2]})
-	if window != nil || !errors.Is(refusals[0], bus.ErrNotCaptured) || !errors.Is(refusals[1], bus.ErrTooLarge) || refusals[2] != nil {
-		t.Fatalf("the refusals of an item on a subject no stream captures, on one too long and on its own = %v (the window's %v), want %v, %v and none", refusals, window, bus.ErrNotCaptured, bus.ErrTooLarge)
+			uncaptured, long := items[0], items[1]
+			uncaptured.Subject = "elsewhere.dispatch.agent.TT.ses-reader"
+			long.Subject = subject + strings.Repeat("s", 4096)
+			refusals, window := w.BatchRefusals([]bus.BatchItem{uncaptured, long, items[2]})
+			if window != nil || !errors.Is(refusals[0], bus.ErrNotCaptured) || !errors.Is(refusals[1], bus.ErrTooLarge) || refusals[2] != nil {
+				t.Fatalf("the refusals of an item on a subject no stream captures, on one too long and on its own = %v (the window's %v), want %v, %v and none", refusals, window, bus.ErrNotCaptured, bus.ErrTooLarge)
+			}
+		})
 	}
 }
 

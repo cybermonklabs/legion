@@ -24,6 +24,10 @@ func AsPublished(items []contracts.Envelope) []BatchItem {
 	return batch
 }
 
+func WithTestMessageIDKey(t *testing.T) ConnectOption {
+	return WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex)))
+}
+
 const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
 
 const (

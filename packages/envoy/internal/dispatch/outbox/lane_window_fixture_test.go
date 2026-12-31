@@ -193,10 +193,10 @@ func (s laneRecordingSender) PublishAsync(item contracts.Envelope) <-chan error 
 	return s.plain(item, func() <-chan error { return s.Sender.PublishAsync(item) })
 }
 
-func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *bus.KeptCopyIdentity) <-chan error {
 	recorded := item
 	recorded.Topic = subject
-	return s.plain(recorded, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID) })
+	return s.plain(recorded, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID, identity) })
 }
 
 func (s laneRecordingSender) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
@@ -222,6 +222,23 @@ func newLaneScene(t *testing.T, options ...bus.ConnectOption) *laneScene {
 	t.Helper()
 	_, url := testnats.Start(t)
 	return newLaneSceneAt(t, url, options...)
+}
+
+func newLaneSceneKeyed(t *testing.T, keyed bool, options ...bus.ConnectOption) *laneScene {
+	t.Helper()
+	if keyed {
+		options = append(options, withMessageIDKey(t))
+	}
+	return newLaneScene(t, options...)
+}
+
+func (s *laneScene) requireStorageIDs(t *testing.T, keyed bool) {
+	t.Helper()
+	for _, message := range streamMessages(t, s.conn) {
+		if id := message.Header.Get(natsgo.MsgIdHdr); bus.KeyedMessageID(id) != keyed {
+			t.Fatalf("message %d on %s is stored under %q, want an id derived under the message-id key: %t", message.Sequence, message.Subject, id, keyed)
+		}
+	}
 }
 
 func newLaneSceneAt(t *testing.T, url string, options ...bus.ConnectOption) *laneScene {

@@ -790,7 +790,7 @@ func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-c
 		return sender.PublishAsync(item)
 	}
 	stored := storedCopy(subject, item)
-	return sender.PublishStoredAsync(stored.Subject, stored.Item, stored.MsgID)
+	return sender.PublishStoredAsync(stored.Subject, stored.Item, stored.MsgID, nil)
 }
 
 func storedCopy(subject string, item contracts.Envelope) bus.BatchItem {

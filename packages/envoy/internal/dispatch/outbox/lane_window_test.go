@@ -158,46 +158,49 @@ func TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips(t *testing.T
 
 func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	t.Parallel()
-	t.Run("lost answer", func(t *testing.T) {
-		t.Parallel()
-		acknowledgements := clocktest.New(time.Now())
-		scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
-		written := scene.append(t, 20, 0, 0, 0)
-		held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
-		defer held.Release()
-		run := scene.scan(t)
-		testwait.Receive(t, "the commit's answer withheld after the stream stored all 40", held.Held())
-		expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
-		written = append(written, scene.append(t, 5, 20, 0, 0)...)
-		first := scene.firstBatch(t, run)
-		if !errors.Is(first.outcome.Err, bus.ErrNotAcknowledged) || first.outcome.Sent != 40 {
-			t.Fatalf("the batch whose commit answer was lost = %+v, want 40 sent and not acknowledged", first.outcome)
-		}
-		run.await(t)
-		if row := readRefusedRow(t, scene.database, written[0].ID); row.attempts != 1 || row.publishedAt != nil || row.nextAttempt == nil {
-			t.Fatalf("the first uncovered event has %+v, want it backed off once", row)
-		}
-		scene.assertStored(t, written[:20], "")
-		held.Release()
-		scene.makeDue(t)
-		scene.scan(t).await(t)
-		scene.assertStored(t, written, "")
-		calls, singles := scene.publisher.snapshot()
-		if len(calls) != 2 || len(calls[1].items) != 10 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 10 || len(singles) != 40 || scene.publisher.plainPeak != 1 {
-			t.Fatalf("batches %+v and %d one-at-a-time sends, %d outstanding at once; want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch",
-				calls, len(singles), scene.publisher.plainPeak)
-		}
-		for index, single := range singles {
-			if single.SourceEventID != fmt.Sprint(written[index/2].ID) {
-				t.Fatalf("one-at-a-time send %d is of event %s, want event %d", index, single.SourceEventID, written[index/2].ID)
+	for _, keyed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost answer, message-id key %t", keyed), func(t *testing.T) {
+			t.Parallel()
+			acknowledgements := clocktest.New(time.Now())
+			scene := newLaneSceneKeyed(t, keyed, bus.WithPublishAcknowledgementClock(acknowledgements))
+			written := scene.append(t, 20, 0, 0, 0)
+			held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+			defer held.Release()
+			run := scene.scan(t)
+			testwait.Receive(t, "the commit's answer withheld after the stream stored all 40", held.Held())
+			expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
+			written = append(written, scene.append(t, 5, 20, 0, 0)...)
+			first := scene.firstBatch(t, run)
+			if !errors.Is(first.outcome.Err, bus.ErrNotAcknowledged) || first.outcome.Sent != 40 {
+				t.Fatalf("the batch whose commit answer was lost = %+v, want 40 sent and not acknowledged", first.outcome)
 			}
-		}
-		for index, item := range calls[1].items {
-			if item.SourceEventID != fmt.Sprint(written[20+index/2].ID) {
-				t.Fatalf("batch item %d is of event %s, want event %d", index, item.SourceEventID, written[20+index/2].ID)
+			run.await(t)
+			if row := readRefusedRow(t, scene.database, written[0].ID); row.attempts != 1 || row.publishedAt != nil || row.nextAttempt == nil {
+				t.Fatalf("the first uncovered event has %+v, want it backed off once", row)
 			}
-		}
-	})
+			scene.assertStored(t, written[:20], "")
+			held.Release()
+			scene.makeDue(t)
+			scene.scan(t).await(t)
+			scene.assertStored(t, written, "")
+			scene.requireStorageIDs(t, keyed)
+			calls, singles := scene.publisher.snapshot()
+			if len(calls) != 2 || len(calls[1].items) != 10 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 10 || len(singles) != 40 || scene.publisher.plainPeak != 1 {
+				t.Fatalf("batches %+v and %d one-at-a-time sends, %d outstanding at once; want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch",
+					calls, len(singles), scene.publisher.plainPeak)
+			}
+			for index, single := range singles {
+				if single.SourceEventID != fmt.Sprint(written[index/2].ID) {
+					t.Fatalf("one-at-a-time send %d is of event %s, want event %d", index, single.SourceEventID, written[index/2].ID)
+				}
+			}
+			for index, item := range calls[1].items {
+				if item.SourceEventID != fmt.Sprint(written[20+index/2].ID) {
+					t.Fatalf("batch item %d is of event %s, want event %d", index, item.SourceEventID, written[20+index/2].ID)
+				}
+			}
+		})
+	}
 	t.Run("first stored", func(t *testing.T) {
 		t.Parallel()
 		scene := newLaneScene(t)

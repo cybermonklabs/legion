@@ -405,16 +405,20 @@ func TestACopyWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 		name   string
 		copies laneCopies
 		form   subjectnames.SessionCopyForm
+		keyed  bool
 	}{
-		{"a wake", laneWakes(), false},
-		{"a session's copy", laneReads(), false},
-		{"a session's copy on Dispatch's form", laneReadsOn(true), true},
+		{"a wake", laneWakes(), false, false},
+		{"a session's copy", laneReads(), false, false},
+		{"a session's copy on Dispatch's form", laneReadsOn(true), true, false},
+		{"a wake under a message-id key", laneWakes(), false, true},
+		{"a session's copy under a message-id key", laneReads(), false, true},
+		{"a session's copy on Dispatch's form under a message-id key", laneReadsOn(true), true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			acknowledgements := clocktest.New(time.Now())
 			copies := tc.copies
-			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+			scene := newLaneSceneKeyed(t, tc.keyed, bus.WithPublishAcknowledgementClock(acknowledgements))
 			scene.outbox.deps.SessionCopyForm = tc.form
 			written := copies.append(scene, t, 20)
 			held := scene.proxy.WithholdPublishAck(bus.Stream, 60)
@@ -451,6 +455,7 @@ func TestACopyWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 				t.Fatalf("the copies %v went again alone, want %v first and in order", got, want)
 			}
 			scene.assertStoredOn(t, append(written, fresh...), append(copies.topics, copies.subject)...)
+			scene.requireStorageIDs(t, tc.keyed)
 		})
 	}
 }

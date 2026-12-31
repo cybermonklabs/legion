@@ -44,8 +44,8 @@ type BatchSends struct {
 	Outcome <-chan BatchOutcome
 }
 
-// BatchItem is one message of a fast batch: the stream stores Item on Subject under MsgID, as
-// PublishStoredAsync does for a single send.
+// BatchItem is one message of a fast batch: the stream stores Item on Subject under the storage id
+// of MsgID, as PublishStoredAsync does for a single send with no KeptCopyIdentity.
 type BatchItem struct {
 	Subject string
 	Item    contracts.Envelope
@@ -185,8 +185,9 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 // window's stop (ErrWindowStopped), its fence (ErrReplyPathShut) or, once an item is refused, the
 // loss of the pinned connection (window.pinLost). While the window is open, it
 // answers for each item the refusal a window send of it on its Subject would meet there before
-// anything is sent (that subject, whether the stream captures it, its protocol line with a send's
-// reply, its size with its headers under its MsgID); else ErrBatchSubjectTooLong where a batch message's
+// anything is sent (that subject, whether the stream captures it, the coordinates a keyed copy on a
+// kept lane needs and no batch item carries, its protocol line with a send's reply, its size with
+// its headers, the storage id derived from its MsgID among them); else ErrBatchSubjectTooLong where a batch message's
 // longer reply would take its protocol line past the server's limit, which is no refusal of the
 // item but of its place in a batch: it goes alone; else nil. It sends nothing.
 func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
@@ -211,7 +212,7 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 	refusals := make([]error, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := messageOn(item.Subject, item.Item, item.MsgID)
+		msg, err := w.client.messageOn(item.Subject, item.Item, item.MsgID, nil)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}
@@ -275,7 +276,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 	messages := make([]*nats.Msg, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := messageOn(item.Subject, item.Item, item.MsgID)
+		msg, err := w.client.messageOn(item.Subject, item.Item, item.MsgID, nil)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}

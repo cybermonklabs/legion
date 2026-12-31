@@ -111,6 +111,14 @@ func TestADaemonsHandOverOfAMessageThatIsKeptAlreadyIsAnsweredWithThatCopy(t *te
 		handOver(t, rig, item).require(t, "the task, handed over", http.StatusNotFound)
 	})
 
+	t.Run("a copy with a keyed id and no coordinates", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, privateRigOptions{})
+		item := daemonsTask()
+		rig.plants(t, bus.KeptRoleSubject(passRole), marshalListenerEnvelope(t, item), "envoy.storage.v1."+strings.Repeat("a", 64))
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusNotFound)
+	})
+
 	t.Run("a copy whose keep time has ended", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, privateRigOptions{})
