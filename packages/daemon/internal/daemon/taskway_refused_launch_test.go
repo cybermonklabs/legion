@@ -257,6 +257,48 @@ func TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused(t *tes
 	}
 }
 
+func TestARefusalLastsAcrossTheLongestWaitBetweenTwoReadings(t *testing.T) {
+	t.Parallel()
+	at, told := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC), 0
+	refusals := &taskCustodyRefusals{now: func() time.Time { return at }, tell: func(context.Context, string, string, string) error {
+		told++
+		return nil
+	}}
+	role := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
+	launch := startTaskLaunchRow(role, startTaskSession, startTaskGeneration)
+	wait := productionRepositoryReads().retry.Max
+	for since := time.Duration(0); since <= reportUnansweredAfter+wait; since += wait {
+		if err := refusals.refused(t.Context(), role, launch, staleLaunch); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(wait)
+	}
+	if told != 1 {
+		t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, reportUnansweredAfter, told)
+	}
+}
+
+func TestTheArchitectHearsOfALaunchThatDispatchForbidsAtTheStartOfItsProcess(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.tellsTheArchitect()
+	asked := 0
+	p.dispatch.change(func() {
+		p.dispatch.refuse = func(report.Binding) error {
+			if asked++; asked == 2 {
+				return forbiddenLaunch
+			}
+			return nil
+		}
+	})
+	if err := p.deliver(); !dispatchForbidden(err) {
+		t.Fatalf("the launch ended with %v, want Dispatch's refusal of the second confirmation", err)
+	}
+	if heard := p.noticesForTheArchitect(); len(heard) != 1 || !strings.Contains(heard[0], forbiddenLaunch.Message) {
+		t.Fatalf("the architect heard %q, want one notice with Dispatch's words", heard)
+	}
+}
+
 func TestTheArchitectHearsNothingOfAFirstRefusalThatEnds(t *testing.T) {
 	t.Parallel()
 	p := newProducingLaunchRig(t)
@@ -334,6 +376,14 @@ func TestWhoHearsOfARefusalOfALaunchThatHasItsAgent(t *testing.T) {
 		"the launch is over": {func(r *taskNoticeRig) {
 			r.passes(10 * time.Minute)
 			r.notices.refusals.settle(launch, true, false)
+			r.passes(2 * time.Hour)
+		}, 0},
+		"Dispatch takes no more requests for a while": {func(r *taskNoticeRig) {
+			r.authority.err = &dispatch.Error{Status: http.StatusTooManyRequests, Message: "too many requests"}
+			r.passes(2 * time.Hour)
+		}, 0},
+		"the daemon's login has ended": {func(r *taskNoticeRig) {
+			r.authority.err = &dispatch.Error{Status: http.StatusUnauthorized, Message: "the token has expired"}
 			r.passes(2 * time.Hour)
 		}, 0},
 		"Dispatch does not answer": {func(r *taskNoticeRig) {

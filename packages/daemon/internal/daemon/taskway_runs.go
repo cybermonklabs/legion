@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -74,11 +75,15 @@ type taskCustodyRefusals struct {
 
 type refusalSpan struct{ since, last time.Time }
 
-const refusalGap = 5 * time.Minute
+const refusalGap = 15 * time.Minute
 
 func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, launch store.SavedTaskLaunch, refusal error) error {
 	var answer *dispatch.Error
-	if !errors.As(refusal, &answer) || answer.Status/100 != 4 && answer.Code != launchPullIdentityUnavailable {
+	if !errors.As(refusal, &answer) {
+		return nil
+	}
+	outage := answer.Status/100 != 4 || answer.Status == http.StatusUnauthorized || httpoutage.Is(answer.Status)
+	if outage && answer.Code != launchPullIdentityUnavailable {
 		return nil
 	}
 	if answer.Status != http.StatusForbidden && !r.lasts(launch.TaskLaunch) {
