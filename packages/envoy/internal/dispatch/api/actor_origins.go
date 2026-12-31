@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -77,29 +78,37 @@ func (s *server) warnOriginsUnread(ctx context.Context, err error) {
 		append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 }
 
-// hiddenAgents tells which of agents viewer does not see: by the projects that an agent names
-// itself, and by one question for all the others. Where the question fails, it hides each of those
-// and answers the failure too.
+// hiddenAgents tells which of agents viewer does not see: each that names a project hidden from
+// viewer, and by one question for all the others each that the list of agents hides, since an agent
+// can work in more projects than the one it names. Where the question fails, it hides all that it
+// asked for and answers the failure too.
 func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
 	own := func(agent contracts.DispatchWorkflowActor) bool { return agent.ID != "" && agent.ID == viewer.Session }
+	namesHidden := func(agent contracts.DispatchWorkflowActor) bool {
+		return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
+	}
 	var asked []string
 	for _, agent := range agents {
-		if agent.ID != "" && !own(agent) && len(agent.Projects()) == 0 {
+		if agent.ID != "" && !own(agent) && !namesHidden(agent) {
 			asked = append(asked, agent.ID)
 		}
 	}
 	slices.Sort(asked)
-	seen, err := projectVisibleSessions(ctx, s.Database(), slices.Compact(asked), viewer)
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), slices.Compact(asked), viewer)
 	return func(agent contracts.DispatchWorkflowActor) bool {
-		projects := agent.Projects()
-		switch {
-		case own(agent):
-			return false
-		case len(projects) == 0:
-			return !seen[agent.ID]
-		}
-		return slices.ContainsFunc(projects, func(project string) bool { return !viewer.Reads(project) })
+		return !own(agent) && (namesHidden(agent) || !seen[agent.ID])
 	}, err
+}
+
+func (s *server) seenSessionTitles(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {
+	if viewer, held := core.ViewerFrom(ctx); held {
+		seen, err := s.ProjectVisibleSessions(ctx, q, ids, viewer)
+		if err != nil {
+			return nil, err
+		}
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !seen[id] })
+	}
+	return delivery.ResolveSessionTitles(ctx, q, ids)
 }
 
 // originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
