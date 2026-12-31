@@ -395,7 +395,7 @@ func KeyFillStepsToBeginAgain() []string {
 // KeyFillStepsEnded says whether every step of the key fill that this release knows has its done_at.
 func (s *Store) KeyFillStepsEnded(ctx context.Context) (ended bool, err error) {
 	if err := s.Pool.QueryRow(ctx, `select not exists (select `+fromKeyFillStepsLeft+`)`, keyFillSteps()).Scan(&ended); err != nil {
-		return false, fmt.Errorf("read whether the key fill's steps have ended: %w", progressRowGone(ErrKeyFillsGone, err))
+		return false, fmt.Errorf("read whether the key fill's steps have ended: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return ended, nil
 }
