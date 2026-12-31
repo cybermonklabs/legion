@@ -122,6 +122,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   let readAt = 1;
   let refused: string | undefined;
   let changedNoted = false;
+  const clashed = new Map<Field, string>();
 
   const addRow = (text: string, negative: string): Row => {
     const row = {
@@ -181,6 +182,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
         if (isNode && row[field] !== (drawn[field] ?? "")) row.unseen.add(field);
       }
     }
+    clashed.clear();
     refused = undefined;
   };
 
@@ -262,6 +264,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       }
       row.unseen.delete(field);
       row.told.delete(field);
+      clashed.delete(field);
       row[field] = words;
     }
     row.revision += 1;
@@ -277,6 +280,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       const line = lineNow();
       const held = outcome.error.code === "NODE_CHANGED" && line !== undefined;
       refused = held ? asSent(line) : flight.words;
+      if (held) {
+        for (const field of FIELDS) clashed.set(field, (line[field] ?? "").trim());
+      }
     }
     flight.settle(outcome);
   };
@@ -391,7 +397,13 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     const line = lineNow();
     const noted = line?.failed === TREE_WORDS.notes.textChanged;
     const standsRefused = (row: Row) =>
-      FIELDS.some((field) => row.told.get(field) === (line?.[field] ?? "").trim());
+      FIELDS.some((field) => {
+        const words = (line?.[field] ?? "").trim();
+        if (row.told.get(field) === words) return true;
+        return (
+          row === rowOf(line?.stored) && clashed.get(field) === words && row[field].trim() !== words
+        );
+      });
     if (noted && !changedNoted && !rows.some((row) => row.unseen.size > 0 || standsRefused(row))) {
       faults.push(
         "a note says that somebody changed the row, which holds no words the person has not seen"
@@ -789,6 +801,26 @@ const CASES: readonly {
     start: "opened",
     steps: ["type:T1", "wait", "type:T2", "wait", "leave", "wait", "answer"],
     what: "an edit of a saved post opened in its row goes out when the row is left, not at a pause in the typing",
+  },
+  {
+    kind: "check",
+    line: { failed: TREE_WORDS.notes.textChanged, negative: "N1", text: "T1" },
+    row: { negative: "N1", text: "T0" },
+    sent: [setText("T1"), setNegative("N1", "2")],
+    steps: [
+      "others",
+      "type:T1",
+      "leave",
+      "answer",
+      "reopen",
+      "negative:N1",
+      "leave",
+      "lose",
+      "read",
+      "wait",
+      "forget",
+    ],
+    what: "a check refused because somebody changed only its Fails when keeps the note that somebody changed the row while its refused row words stand unsaved, also after its new Fails when turns out stored",
   },
 ];
 
