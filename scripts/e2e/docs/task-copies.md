@@ -38,6 +38,7 @@ The second issue has A and C change the same line in `x.txt`.
 
 The controlled runtime creates the issue copy with the production path helpers and carries the actual daemon spawn and resume calls.
 The driver reads the working-copy command, its branch and the input revisions from the authorized task prompts, but it does not run the command.
+It also requires the daemon's own sentence that names each task's branch, apart from the plan's command.
 It points the task's branch at the start revision in the origin clone with `git update-ref`, and the simulated pod opens the working copy for that branch.
 The driver then uses real Git to merge, commit and push.
 Controlled workers register, start turns over the worker stream and report to Dispatch through the same routes as the running agents.

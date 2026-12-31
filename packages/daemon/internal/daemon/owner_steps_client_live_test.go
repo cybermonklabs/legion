@@ -552,7 +552,9 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 	}
 	// The daemon names each task that produces work its own branch, and sends the implementer,
 	// placed in the issue's working copy, to that branch's own copy (taskbranch.Choice.OwnCopy); the
-	// tester produces no work and keeps the issue's working copy.
+	// tester produces no work and keeps the issue's working copy. No launch here ran before the
+	// daemon named branches, so no attempt is one that taskbranch.Choose marks Earlier, which would
+	// keep its agent in the issue's working copy with no branch named.
 	want := ""
 	if role == claim.RoleImplementer {
 		want = claim.TaskBranch(l.key, id)
@@ -569,10 +571,11 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 // openTaskCopy does what the brief's working-copy command does for a task the daemon names its
 // own branch (taskbranch.Choice.Brief, workspace.WorkingCopyStart.Prepare): a branch missing on
 // origin starts at the command's --from, or at origin's default head without one, and a branch
-// origin has stays where it is. The branch's copy opens beside the issue's working copy, and a copy
-// an earlier launch opened is reused only where it still stands on the branch's head. Then it does
-// the agent's push: the issue's work, which must descend from that head, moves the branch on origin,
-// and the copy moves onto it, where the client reads the task's work.
+// origin has stays where it is. The branch's copy opens beside the issue's working copy; a copy an
+// earlier launch opened is reopened as it stands, with any work it holds (workspace.ProvisionTask),
+// where it is still a copy of origin rooted at its own directory. Then it does the agent's push:
+// the issue's work, which must descend from the branch's head, moves the branch on origin, and the
+// copy moves onto it, where the client reads the task's work.
 func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 	t := l.t
 	t.Helper()
@@ -608,8 +611,12 @@ func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 	case !info.IsDir():
 		t.Fatalf("the copy %s of %s is not a directory: %s", dir, branch, info.Mode())
 	default:
-		if at := l.fixture.Run(dir, "jj", "log", "--no-graph", "-r", "@-", "-T", "commit_id"); at != start {
-			t.Fatalf("the copy %s an earlier launch opened stands on %s, not on %s's head %s on origin", dir, at, branch, start)
+		root, rootErr := l.fixture.Try(dir, "jj", "root")
+		remote, remoteErr := l.fixture.Try(dir, "git", "remote", "get-url", "origin")
+		rooted, rootedErr := os.Stat(strings.TrimSpace(root))
+		cloned, clonedErr := os.Stat(strings.TrimSpace(remote))
+		if err := errors.Join(rootErr, remoteErr, rootedErr, clonedErr); err != nil || !os.SameFile(rooted, info) || !os.SameFile(cloned, l.originInfo(origin)) {
+			t.Fatalf("the copy %s an earlier launch opened is not a copy of %s rooted there: jj root %q, origin %q: %v", dir, origin, root, remote, err)
 		}
 	}
 	head := l.heads[l.key]
@@ -621,8 +628,17 @@ func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 		l.fixture.Run(dir, "jj", "git", "fetch")
 		l.fixture.Run(dir, "jj", "new", branch+"@origin")
 	}
-	l.note("the daemon names %s's own branch %s: the working-copy command %s it on origin at %s and %s its copy %s; the agent's push moves it to %s, where the copy stands",
+	l.note("the daemon names %s's own branch %s: the working-copy command %s it on origin at %s and %s its copy %s; the agent's work there is %s",
 		task.start.Run, branch, made, start, opened, dir, head)
+}
+
+func (l *ownerStepsClientLive) originInfo(origin string) os.FileInfo {
+	l.t.Helper()
+	info, err := os.Stat(origin)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return info
 }
 
 // receiptOf reads Dispatch's receipt from the client's answer and checks that Dispatch holds it on

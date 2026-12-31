@@ -322,6 +322,11 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 	if !offered || branch != wantBranch || (baseID != "" && from != "<revision>") {
 		l.t.Fatalf("task %s was not sent a working-copy command for %s: %q", id, wantBranch, worker.brief)
 	}
+	// The plan gives a worktree task its command, so the daemon's own sentence naming the branch
+	// (taskbranch.Choice.Brief) is checked apart from it.
+	if named := "Your task's branch is `" + wantBranch + "`."; !strings.Contains(worker.brief, named) {
+		l.t.Fatalf("the daemon's brief of task %s does not name its branch with %q: %q", id, named, worker.brief)
+	}
 	observed := map[string]string{}
 	for _, match := range taskCopiesInputLine.FindAllStringSubmatch(worker.brief, -1) {
 		observed[match[1]] = match[2]
