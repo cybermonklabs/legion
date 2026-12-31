@@ -171,7 +171,7 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 		if old.Sandbox.Name != guest.Name {
 			t.Fatalf("the tester runs in %s, want the warm pod %s", old.Sandbox.Name, guest.Name)
 		}
-		g.r.pool.session(guest.Name, old.Sandbox.PodUID).close()
+		g.r.pool.session(guest.Name, old.Sandbox.PodUID).Close()
 		return g, old, testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	}
 	otherTree := func(t *testing.T) (*rig, runtime.Locator, runtime.SpawnSpec) {

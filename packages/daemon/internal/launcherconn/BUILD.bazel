@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "launcherconn",
     srcs = [
+        "actorlink.go",
         "agentorders.go",
         "agentruns.go",
         "agents.go",

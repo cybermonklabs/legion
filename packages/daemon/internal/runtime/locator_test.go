@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -269,5 +270,90 @@ func TestKnownRefusesALocatorThatIsNotItsClaims(t *testing.T) {
 		if err := known.Validate(); err != nil {
 			t.Errorf("validate %+v: %v", known, err)
 		}
+	}
+}
+
+const actorLocatorJSON = `{"runtime":"actors","claim":"legion-infra-infra-208-tester",` +
+	`"incarnation":"0b7c2f3a-1d4e-4c5b-9a8f-6e7d5c4b3a21/4",` +
+	`"actor":{"atespace":"legion-infra","name":"infra-208-qwertyab","uid":"0b7c2f3a-1d4e-4c5b-9a8f-6e7d5c4b3a21","role":"tester","roleGeneration":4}}`
+
+func actorLocator() Locator {
+	return Locator{
+		Runtime: RuntimeActors, Claim: "legion-infra-infra-208-tester",
+		Incarnation: ActorIncarnation("0b7c2f3a-1d4e-4c5b-9a8f-6e7d5c4b3a21", 4),
+		Actor: &ActorLocator{Atespace: "legion-infra", Name: "infra-208-qwertyab", UID: "0b7c2f3a-1d4e-4c5b-9a8f-6e7d5c4b3a21",
+			Role: claim.RoleTester, RoleGeneration: 4},
+	}
+}
+
+func actorControllerLocator() Locator {
+	return Locator{
+		Runtime: RuntimeActors, Claim: claim.ControllerToken("infra"), Incarnation: ActorIncarnation("c0ffee00-uid", 2),
+		Actor: &ActorLocator{Atespace: "legion-infra", Name: "controller-zzzzzzzz", UID: "c0ffee00-uid", Role: claim.RoleController, RoleGeneration: 2},
+	}
+}
+
+// An actor locator round-trips byte for byte, validates for an issue's role and for the
+// controller, and names the actor in its label.
+func TestActorLocatorRoundTripsAndValidates(t *testing.T) {
+	var decoded Locator
+	if err := json.Unmarshal([]byte(actorLocatorJSON), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, actorLocator()) {
+		t.Fatalf("decoded %+v, want %+v", decoded, actorLocator())
+	}
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != actorLocatorJSON {
+		t.Fatalf("encoded %s, want %s", encoded, actorLocatorJSON)
+	}
+	for _, loc := range []Locator{actorLocator(), actorControllerLocator()} {
+		if err := loc.Validate(); err != nil {
+			t.Errorf("validate %s: %v", loc.Claim, err)
+		}
+	}
+	if got, want := actorLocator().Label(), "actor legion-infra/infra-208-qwertyab"; got != want {
+		t.Errorf("Label() = %q, want %q", got, want)
+	}
+	if got, want := ActorIncarnation("uid-1", 12), "uid-1/12"; got != want {
+		t.Errorf("ActorIncarnation = %q, want %q", got, want)
+	}
+}
+
+// An actor locator that names no whole actor, a stale incarnation, a role its claim does not
+// run, or a second backend member is refused.
+func TestActorLocatorRefusesWhatNoActorCouldRun(t *testing.T) {
+	edit := func(base func() Locator, change func(*Locator)) Locator {
+		l := base()
+		change(&l)
+		return l
+	}
+	for _, testCase := range []struct {
+		name         string
+		locator      Locator
+		wantFragment string
+	}{
+		{"no actor member", edit(actorLocator, func(l *Locator) { l.Actor = nil }), `runtime "actors" with no actor member`},
+		{"no atespace", edit(actorLocator, func(l *Locator) { l.Actor.Atespace = "" }), "no atespace"},
+		{"no actor name", edit(actorLocator, func(l *Locator) { l.Actor.Name = "" }), "no actor name"},
+		{"no actor UID", edit(actorLocator, func(l *Locator) { l.Actor.UID = "" }), "no actor UID"},
+		{"no role generation", edit(actorLocator, func(l *Locator) { l.Actor.RoleGeneration = 0 }), "no role generation"},
+		{"an incarnation of another generation", edit(actorLocator, func(l *Locator) { l.Actor.RoleGeneration = 5 }), "actor incarnation"},
+		{"an incarnation of another actor", edit(actorLocator, func(l *Locator) { l.Actor.UID = "another-uid" }), "actor incarnation"},
+		{"the controller's role under an issue's claim", edit(actorLocator, func(l *Locator) { l.Actor.Role = claim.RoleController }), "is not a role of an issue"},
+		{"an issue's role under the controller's claim", edit(actorControllerLocator, func(l *Locator) { l.Actor.Role = claim.RoleTester }), "the controller's claim runs the role"},
+		{"a claim of neither", edit(actorLocator, func(l *Locator) { l.Claim = "nobody" }), "neither the controller's nor an issue's"},
+		{"an actor and a sandbox member", edit(actorLocator, func(l *Locator) { l.Sandbox = &SandboxLocator{Namespace: "legion", Name: "pod"} }), "exactly one"},
+		{"an actor member under runtime sandbox", edit(actorLocator, func(l *Locator) { l.Runtime = RuntimeSandbox }), `runtime "sandbox"`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := testCase.locator.Validate()
+			if err == nil || !strings.Contains(err.Error(), testCase.wantFragment) {
+				t.Fatalf("validate: got %v, want a refusal naming %q", err, testCase.wantFragment)
+			}
+		})
 	}
 }
