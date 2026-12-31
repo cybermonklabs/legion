@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -527,4 +528,115 @@ func goldmarkTree(root ast.Node, source []byte) string {
 		return ast.WalkContinue, nil
 	})
 	return tree.String()
+}
+
+func assertPlainTableCellBytes(t *testing.T, label string, nodes []*Node, prefix string) {
+	t.Helper()
+	var got, want renderer
+	preceding := prefix + "| earlier cell | "
+	got.writeSyntax(preceding)
+	want.writeSyntax(preceding)
+	got.tableCellInline(nodes, prefix)
+	written, _ := codePipesOutOfCode(hardBreaksAsSpaces(nodes))
+	want.inlineWithEscapes(written, prefix, inlineContext{tableCell: true})
+	if !bytes.Equal(got.b.Bytes(), want.b.Bytes()) || fmt.Sprint(got.err) != fmt.Sprint(want.err) {
+		t.Fatalf("%s: cell rendered %q (%v), want the generic writer's %q (%v)", label, got.b.String(), got.err, want.b.String(), want.err)
+	}
+}
+
+func TestPlainTableCellsWriteTheSameBytes(t *testing.T) {
+	t.Parallel()
+	assertPlainTableCellBytes(t, "alphanumeric control", []*Node{{Type: "text", Text: "r1c2"}}, "")
+	cells, plainCells := 0, 0
+	for _, document := range corpusMarkdown(t) {
+		tree, err := Parse(document.markdown)
+		if err != nil {
+			t.Fatalf("parse %s: %v", document.name, err)
+		}
+		Walk(tree, func(node *Node) bool {
+			if node.Type != "table_cell" && node.Type != "table_header" {
+				return true
+			}
+			if len(node.Children) != 1 || node.Children[0].Type != "paragraph" {
+				t.Fatalf("%s contains %s without one paragraph", document.name, node.Type)
+			}
+			nodes := node.Children[0].Children
+			for _, prefix := range []string{"", "> ", "   "} {
+				assertPlainTableCellBytes(t, document.name, nodes, prefix)
+			}
+			cells++
+			if _, plain := plainTableCellText(nodes); plain {
+				plainCells++
+			}
+			return true
+		})
+	}
+	if plainCells == 0 || plainCells == cells {
+		t.Fatalf("corpus exercised %d plain cells out of %d cells, want both paths", plainCells, cells)
+	}
+
+	random := rand.New(rand.NewPCG(4345, 1))
+	parts := []string{"abc", "17", " ", "|", `\`, "*", "~", "<", "&", ".", ":", "_", "[", "]", "`", "\r\n", "é", "😀", "\x00"}
+	for index := range 2048 {
+		var text strings.Builder
+		for range 1 + random.IntN(8) {
+			text.WriteString(parts[random.IntN(len(parts))])
+		}
+		nodes := []*Node{{Type: "text", Text: text.String()}}
+		if index%3 == 0 {
+			nodes[0].Marks = []Mark{{Type: "strong"}}
+		}
+		if index%5 == 0 {
+			nodes = append(nodes, &Node{Type: "hardbreak"}, &Node{Type: "text", Text: "tail9"})
+		}
+		assertPlainTableCellBytes(t, fmt.Sprintf("generated cell %d", index), nodes, "> ")
+	}
+	t.Logf("compared %d corpus cells (%d plain), each under three prefixes, and 2048 generated cells", cells, plainCells)
+}
+
+//nolint:paralleltest // Both writers render on one worker with the scratch comparison switch.
+func TestPlainTableCellTimingOnRealSizeDocument(t *testing.T) {
+	doc := parseRealSize(t, 400_000, 2)
+	cells, plainCells := 0, 0
+	Walk(doc, func(node *Node) bool {
+		if node.Type == "table_cell" || node.Type == "table_header" {
+			cells++
+			if _, plain := plainTableCellText(node.Children[0].Children); plain {
+				plainCells++
+			}
+		}
+		return true
+	})
+	if plainCells == 0 || plainCells == cells {
+		t.Fatalf("real-size document exercised %d plain cells out of %d cells, want both paths", plainCells, cells)
+	}
+	t.Cleanup(func() { forceGeneralTableCells = false })
+	render := func(general bool) (string, time.Duration) {
+		t.Helper()
+		forceGeneralTableCells = general
+		started := time.Now()
+		markdown, err := Render(doc)
+		elapsed := time.Since(started)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return markdown, elapsed
+	}
+	want, _ := render(true)
+	if got, _ := render(false); got != want {
+		t.Fatal("the production-sized document renders differently")
+	}
+	t.Logf("production-sized render: %d Markdown bytes, %d cells, %d plain cells", len(want), cells, plainCells)
+	for pair := range 5 {
+		firstGeneral := pair%2 == 0
+		first, firstTime := render(firstGeneral)
+		second, secondTime := render(!firstGeneral)
+		if first != want || second != want {
+			t.Fatalf("pair %d rendered different bytes", pair+1)
+		}
+		if !firstGeneral {
+			firstTime, secondTime = secondTime, firstTime
+		}
+		t.Logf("table render pair %d: generic %v, direct %v", pair+1, firstTime, secondTime)
+	}
 }

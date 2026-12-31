@@ -33,8 +33,42 @@ func (r *renderer) headingInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true})
 }
 
+// forceGeneralTableCells exists in the scratch paired timing comparison.
+var forceGeneralTableCells bool
+
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true})
+	if !forceGeneralTableCells && r.err == nil && r.heldLineStart == nil && r.htmlLineAt == 0 &&
+		r.segments == nil && r.addresses == nil && len(r.escapedOpeners) == 0 {
+		if value, plain := plainTableCellText(nodes); plain {
+			r.textFrom = r.b.Len()
+			r.openers = r.openers[:0]
+			r.markRuns = r.markRuns[:0]
+			r.htmlLine = 0
+			r.writeText(value)
+			return
+		}
+	}
+	written, _ := codePipesOutOfCode(hardBreaksAsSpaces(nodes))
+	r.inlineWithEscapes(written, prefix, inlineContext{tableCell: true})
+}
+
+func plainTableCellText(nodes []*Node) (string, bool) {
+	if len(nodes) != 1 || nodes[0].Type != "text" || len(nodes[0].Marks) != 0 {
+		return "", false
+	}
+	value := nodes[0].Text
+	if value == "" {
+		return "", false
+	}
+	for index := range len(value) {
+		char := value[index]
+		switch {
+		case 'a' <= char && char <= 'z', 'A' <= char && char <= 'Z', '0' <= char && char <= '9':
+		default:
+			return "", false
+		}
+	}
+	return value, true
 }
 
 type inlinePosition struct {
