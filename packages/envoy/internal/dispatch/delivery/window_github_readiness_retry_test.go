@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
+// readinessReadsOfSeven is how many times the fake GitHub has answered a read of #7.
 func readinessReadsOfSeven(fake *windowTestGitHub) int {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -130,6 +131,7 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// #8's own read is not the subject: its facts are #7's, stored below.
 	_ = r.sweepGitHubReadiness(ctx)
 	if readGitHubReadinessTest(t, r) == nil {
 		t.Fatal("setup: the sweep stored no facts of #7")
@@ -194,6 +196,12 @@ func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) 
 	}
 }
 
+// releaseBeforeHoldsRulesCurrent is whether the release before this reader, legion-envoy-v67.4.1,
+// takes the rules of #7's stored facts as the rules in force, copied from its intake
+// (window_github_readiness_events.go there) and its workflow task readiness
+// (workflowstore/task_pull_evidence.go there): the rules are of the pull request's own base, and
+// their policy_at is the latest time of the repository's rows in
+// merge_window_readiness_policy_fences, both absent where the table holds no row.
 func releaseBeforeHoldsRulesCurrent(t *testing.T, r *WindowReconcile) bool {
 	t.Helper()
 	var current bool

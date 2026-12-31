@@ -40,7 +40,8 @@ type passState struct {
 	observe            bool
 	watched            time.Time
 	decided            string
-	judgement          int64
+	// judgement is the judgment recorded with decided (merge_window_decision_inputs), 0 where none.
+	judgement int64
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {

@@ -64,7 +64,13 @@ type GitHubReadinessRules struct {
 	Checks   BranchRules `json:"checks"`
 	Reviews  ReviewRules `json:"reviews"`
 	ReadAt   time.Time   `json:"read_at,omitzero"`
-	PolicyAt time.Time   `json:"policy_at,omitzero"`
+	// PolicyAt is the time of the repository's latest row in merge_window_readiness_policy_fences
+	// when the facts were stored, zero where it has none. Only the release before this reader,
+	// legion-envoy-v67.4.1, reads it: it takes stored rules as the ones in force only where policy_at
+	// is that latest time, and otherwise answers no workflow task YES and keeps an old check result
+	// over a newer status. This is a compatibility write: remove it one release after the cutover
+	// from that release is final.
+	PolicyAt time.Time `json:"policy_at,omitzero"`
 }
 
 // GitHubReadinessChecks keeps the commit and every observed producer of a required context.

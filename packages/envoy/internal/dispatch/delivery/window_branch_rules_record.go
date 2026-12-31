@@ -31,6 +31,8 @@ func RecordBranchRules(ctx context.Context, tx pgx.Tx, repo, branch string, rule
 		required = []string{}
 	}
 	reviews := rules.Reviews
+	// The lock takes the repository's row whatever its default branch: the update's own check of
+	// the branch then runs on a row this write holds.
 	if _, err := tx.Exec(ctx, `select from merge_window_repositories where repo = lower($1)
 		for no key update`, repo); err != nil {
 		return err

@@ -42,7 +42,8 @@ type TaskPullHead struct {
 	EventAt, FactsAt                        *time.Time
 	InRepository                            *bool
 	AttributionComplete, Ambiguous          bool
-	RepositoryID, PullRequestID             int64
+	// RepositoryID and PullRequestID are GitHub's ids of the pull request, 0 where none is stored.
+	RepositoryID, PullRequestID int64
 }
 
 // Identified reports whether the head holds GitHub's ids of its pull request (R34).
@@ -244,6 +245,10 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	return w.readOtherPullObservations(ctx, q)
 }
 
+// readOtherPullObservations reads the issue's attributed occurrences of its pulls that
+// readTaskPulls does not keep: a spelling of a pull's name without ids beside its latest one, or
+// another name with the immutable IDs of an accepted report. namedDeliveryPull, DeliveryPull and
+// PullRequestsForClose read them, so two spellings stay ambiguous and a renamed pull still delivers.
 func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Queryer) error {
 	var seenRepos, namedRepos []string
 	var seenNumbers, namedNumbers []int
@@ -285,6 +290,7 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
 			return err
 		}
+		// The query leaves out every current (repo, number), so this key names only this occurrence.
 		if w.pullState == nil {
 			w.pullState = make(map[taskPullID]taskPullState)
 		}
@@ -294,6 +300,8 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 	return rows.Err()
 }
 
+// readOpenPullsForClose includes open pulls attributed to the issue before any task names them.
+// It also keeps current open pulls from task evidence, including ones with pending attribution.
 func (w *TaskWorkflow) readOpenPullsForClose(ctx context.Context, q store.Queryer) error {
 	var repositories []string
 	var numbers []int
@@ -318,6 +326,8 @@ func (w *TaskWorkflow) readOpenPullsForClose(ctx context.Context, q store.Querye
 	return rows.Err()
 }
 
+// Choose the latest observation of each name before checking its owner or state. A current
+// attributed merge can retire an open observation under another name only for the same GitHub pull.
 const openPullsForCloseQuery = `
 	with projected as (
 		select * from unnest($2::text[], $3::integer[]) p(repo, number)
@@ -467,6 +477,11 @@ const taskPullUnownedJoin = `proof.own and exists (
 	      where observed.number = terminal.number and observed.pull_repository_id = terminal.pull_repository_id
 	        and observed.pull_request_id = terminal.pull_request_id and observed.issue_key is not null))`
 
+// taskPullEvidenceQuery reads every stored observation of the issue's pulls. A subject's name
+// reaches each spelling that carries GitHub's ids, and the latest spelling that carries none; GitHub's
+// ids then reach the issue's attributed observations under another name (a rename). Each stored row
+// is one observation; DeliveryPull and PullRequestsForClose decide which observations are one pull by
+// their ids (pull_repository_id, pull_request_id).
 const taskPullEvidenceQuery = `
 	with known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound
@@ -558,6 +573,10 @@ const taskPullEvidenceQuery = `
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number, (lower(h.repo) = s.repo and h.number = s.number) desc, s.bound desc`
 
+// taskPullOtherObservationsQuery reads the issue's attributed pull occurrences other than the
+// current ones ($2, $3) that share a lowercased name ($4, $5) or both immutable IDs ($6, $7). Only
+// an occurrence whose repository is proven carries a delivering merge, its own or a joined one;
+// its head and merge still count against a conflicting occurrence of the same pull.
 const taskPullOtherObservationsQuery = `
 	select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
 	       proof.own and coalesce(` + store.ProtectedPullRequestMerge + `, false),

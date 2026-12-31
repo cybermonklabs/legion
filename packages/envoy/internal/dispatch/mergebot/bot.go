@@ -117,28 +117,35 @@ const GitHubCaller = "merge_bot"
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
 // fact. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes            Modes
-	GroupSizes       GroupSizes
-	Stacks           Stacks
-	Store            BotStore
-	GitHub           GitHubReads
-	Stagings         StagingStore
-	StagingGitHub    StagingReads
-	Results          func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
-	OwnCI            OwnCIReader
-	GroupTargets     func(context.Context, Staging, int) (GroupTargetEvidence, error)
-	Log              *slog.Logger
-	Now              func() time.Time
-	Builder          StagingBuilder
-	Tokens           StagingTokens
-	Teller           Teller
-	Writes           LandWrites
-	WindowLease      func(context.Context, func(context.Context) error) (bool, error)
-	TimeoutClock     clock.Timeouts
-	Intervals        Intervals
+	Modes         Modes
+	GroupSizes    GroupSizes
+	Stacks        Stacks
+	Store         BotStore
+	GitHub        GitHubReads
+	Stagings      StagingStore
+	StagingGitHub StagingReads
+	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	OwnCI         OwnCIReader
+	GroupTargets  func(context.Context, Staging, int) (GroupTargetEvidence, error)
+	Log           *slog.Logger
+	Now           func() time.Time
+	Builder       StagingBuilder
+	Tokens        StagingTokens
+	Teller        Teller
+	Writes        LandWrites
+	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
+	TimeoutClock  clock.Timeouts
+	Intervals     Intervals
+	// BuildTester tests the stagings that the build-service tester started. NewStagingTester names
+	// the tester of each new staging: TesterBuild from the cutover, else the GitHub tester.
 	BuildTester      *BuildTester
 	NewStagingTester string
-	Rules            mergewindow.BranchRulesReader
+	// Rules reads the rules GitHub applies to a repository's default branch now. The bot reads them
+	// before it starts a staging, and again at each guard of a landing (before each post and each
+	// merge), and acts only where they are the rules the window judged under (Version). After a read
+	// fails, the bot asks again only at the retry time it stored (readRules). Where Rules is nil the
+	// rules are never current, so the bot starts and lands nothing.
+	Rules mergewindow.BranchRulesReader
 
 	rulesNoticed  map[string]string
 	rulesFailures map[string]rulesFailure
