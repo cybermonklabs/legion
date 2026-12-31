@@ -34,14 +34,31 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if err != nil {
 		return fmt.Errorf("read the rows of the issues the boot's listing moves: %w", err)
 	}
-	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true); err != nil {
+	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true, w.wakeIssueReconcile); err != nil {
 		return err
 	}
 	return w.readRankOrder(ctx)
 }
 
-func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool) error {
-	ctx = workflow.WithLinkReadConfirmation(ctx, w.readIssueLinks)
+func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool, owe func(string)) error {
+	reads = maps.Clone(reads)
+	listed = slices.Clone(listed)
+	owners := make(map[string]record.PullRequestLinkOwners, len(reads))
+	for _, key := range slices.Sorted(maps.Keys(reads)) {
+		confirmed, err := w.confirmIssueLinkRead(ctx, reads[key])
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			w.log.Warn("workflow: could not confirm a listing's link read; the issue reconcile reads it again", "issue", key, "error", err)
+			delete(reads, key)
+			listed = slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+			owe(key)
+			continue
+		}
+		owners[key] = confirmed
+	}
+	ctx = record.WithPullRequestLinkOwners(ctx, owners)
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -257,6 +274,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	// A read past a status no delivered event applied takes it from the current facts (R53), before
 	// admission decides on the listing.
 	for _, fact := range unseen {
+		fact.Links, fact.LinksKnown = nil, false
 		if err := w.applyUnseenListedStatus(ctx, fact); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -289,7 +307,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	if err := w.recordPriorities(ctx, changed); err != nil {
 		return err
 	}
-	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	apply := func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries
 		if boot {
 			refilled, err := w.takeDispatchRefill(ctx, tx, listed)
@@ -329,7 +347,25 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			}
 		}
 		return nil
-	})
+	}
+	for {
+		err := store.TransactAdmission(ctx, w.pool, apply)
+		var changed *record.PullRequestLinkOwnershipChanged
+		if !errors.As(err, &changed) {
+			return err
+		}
+		key := changed.Issue
+		if _, read := reads[key]; !read {
+			return err
+		}
+		owe(key)
+		delete(reads, key)
+		delete(keys, key)
+		listed = slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+		summaries = slices.DeleteFunc(summaries, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+		candidates = slices.DeleteFunc(candidates, func(fact intake.DispatchIssue) bool { return fact.Key == key })
+		retained = slices.DeleteFunc(retained, func(fact intake.DispatchIssue) bool { return fact.Key == key })
+	}
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no

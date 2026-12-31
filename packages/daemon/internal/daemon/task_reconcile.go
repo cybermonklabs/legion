@@ -281,7 +281,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 }
 
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) error {
-	ctx = workflow.WithLinkReadConfirmation(ctx, q.work.readIssueLinks)
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -1299,6 +1298,10 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 
 func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.IssueHint) error {
 	read, err := q.work.readIssueLinks(ctx, hint.Issue)
+	var owners record.PullRequestLinkOwners
+	if err == nil {
+		owners, err = q.work.confirmIssueLinkRead(ctx, read)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1308,10 +1311,12 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 		q.work.wakeIssueReconcile(hint.Issue)
 		return nil
 	}
+	ctx = record.WithPullRequestLinkOwners(ctx, map[string]record.PullRequestLinkOwners{hint.Issue: owners})
 	err = store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return q.work.engine.TakeReadLinks(ctx, tx, read)
 	})
-	if errors.Is(err, workflow.ErrLinkReadChanged) {
+	var changed *record.PullRequestLinkOwnershipChanged
+	if errors.As(err, &changed) {
 		q.work.wakeIssueReconcile(hint.Issue)
 		return nil
 	}
@@ -1326,6 +1331,33 @@ func (w *workflowRuntime) readIssueLinks(ctx context.Context, key string) (intak
 		return intake.DispatchIssue{}, err
 	}
 	return intake.ObservedIssue(row), nil
+}
+
+func (w *workflowRuntime) confirmIssueLinkRead(ctx context.Context, read intake.DispatchIssue) (record.PullRequestLinkOwners, error) {
+	if !read.LinksKnown || len(read.Links) == 0 {
+		return nil, nil
+	}
+	owners, err := store.ReadOnly(ctx, w.pool, "read owners before confirming Dispatch links", func(ctx context.Context, tx pgx.Tx) (record.PullRequestLinkOwners, error) {
+		return w.engine.ReadLinkOwners(ctx, tx, read)
+	})
+	if err != nil {
+		return nil, err
+	}
+	current, err := w.readIssueLinks(ctx, read.Key)
+	if err != nil {
+		return nil, err
+	}
+	if !current.LinksKnown || current.Key != read.Key || current.Seq < read.Seq || len(current.Links) != len(read.Links) {
+		return nil, &record.PullRequestLinkOwnershipChanged{Issue: read.Key}
+	}
+	for _, link := range read.Links {
+		if !slices.ContainsFunc(current.Links, func(other intake.PullRequestLink) bool {
+			return other.Number == link.Number && strings.EqualFold(other.Repo, link.Repo)
+		}) {
+			return nil, &record.PullRequestLinkOwnershipChanged{Issue: read.Key}
+		}
+	}
+	return owners, nil
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
@@ -1614,7 +1646,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
 	}
-	if !fact.Observed {
+	if hint.Event != 0 {
 		fact.Links, fact.LinksKnown = nil, false
 	}
 	if _, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...); err != nil {
@@ -1739,6 +1771,11 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
+	owners, err := q.work.confirmIssueLinkRead(ctx, fact)
+	if err != nil {
+		return false, err
+	}
+	ctx = record.WithPullRequestLinkOwners(ctx, map[string]record.PullRequestLinkOwners{fact.Key: owners})
 	var scan missedStopScan
 	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
 		return false, err

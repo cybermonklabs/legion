@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,27 +12,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+type pullRequestLinkKey struct {
+	repo   string
+	number int
+}
+
+// PullRequestLinkOwners records which link rows were visible before Dispatch confirmed a read.
+type PullRequestLinkOwners map[pullRequestLinkKey]string
+
+type pullRequestLinkOwnersKey struct{}
+
+// WithPullRequestLinkOwners guards assignments of the confirmed links against concurrent writes.
+func WithPullRequestLinkOwners(ctx context.Context, owners map[string]PullRequestLinkOwners) context.Context {
+	return context.WithValue(ctx, pullRequestLinkOwnersKey{}, owners)
+}
+
+// PullRequestLinkOwnershipChanged asks reconciliation to read the affected issue again.
+type PullRequestLinkOwnershipChanged struct{ Issue string }
+
+func (e *PullRequestLinkOwnershipChanged) Error() string {
+	return fmt.Sprintf("ownership of pull request links for %s changed during reconciliation", e.Issue)
+}
+
+type namedPullRequestLink struct {
+	Repo     string  `json:"repo"`
+	Number   int     `json:"number"`
+	Previous *string `json:"previous"`
+}
+
+// ReadPullRequestLinkOwners reads the rows that a confirmed link write could replace.
+func ReadPullRequestLinkOwners(ctx context.Context, tx pgx.Tx, links []PullRequestLink) (PullRequestLinkOwners, error) {
+	given := make([]namedPullRequestLink, len(links))
+	for i, link := range links {
+		given[i] = namedPullRequestLink{Repo: link.Repo, Number: link.Number}
+	}
+	data, err := json.Marshal(given)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select lower(wanted.repo), wanted.number, coalesce(link.issue || ':' || link.xmin::text, '')
+		from jsonb_to_recordset($1::jsonb) wanted(repo text, number integer)
+		left join pull_request_links link on lower(link.repo) = lower(wanted.repo) and link.number = wanted.number`, data)
+	if err != nil {
+		return nil, fmt.Errorf("read pull request link owners: %w", err)
+	}
+	defer rows.Close()
+	owners := make(PullRequestLinkOwners, len(links))
+	for rows.Next() {
+		var key pullRequestLinkKey
+		var owner string
+		if err := rows.Scan(&key.repo, &key.number, &owner); err != nil {
+			return nil, fmt.Errorf("read pull request link owner: %w", err)
+		}
+		owners[key] = owner
+	}
+	return owners, rows.Err()
+}
+
 func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
-	type named struct {
-		Repo   string `json:"repo"`
-		Number int    `json:"number"`
-	}
-	given := make([]named, len(links))
+	confirmed, _ := ctx.Value(pullRequestLinkOwnersKey{}).(map[string]PullRequestLinkOwners)
+	owners, guarded := confirmed[issue]
+	given := make([]namedPullRequestLink, len(links))
 	for at, link := range links {
 		if link.Repo == "" || link.Number < 1 {
 			return fmt.Errorf("%s: a link names a repository and a pull request; it names %q#%d", describe, link.Repo, link.Number)
 		}
-		given[at] = named{Repo: link.Repo, Number: link.Number}
+		given[at] = namedPullRequestLink{Repo: link.Repo, Number: link.Number}
+		if guarded {
+			owner, ok := owners[pullRequestLinkKey{repo: strings.ToLower(link.Repo), number: link.Number}]
+			if !ok {
+				return &PullRequestLinkOwnershipChanged{Issue: issue}
+			}
+			given[at].Previous = &owner
+		}
 	}
 	encoded, err := json.Marshal(given)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	var changed int
+	var matched bool
 	if err := tx.QueryRow(ctx, `with given as (
-			select distinct on (lower(repo), number) repo, number
-			from jsonb_to_recordset($2::jsonb) as link(repo text, number integer) order by lower(repo), number, repo),
+			select distinct on (lower(repo), number) repo, number, previous
+			from jsonb_to_recordset($2::jsonb) as link(repo text, number integer, previous text) order by lower(repo), number, repo),
 		gone as (
 			delete from pull_request_links stored where stored.issue = $1
 				and not exists (select 1 from given where lower(given.repo) = lower(stored.repo) and given.number = stored.number)
@@ -41,9 +105,14 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 			on conflict ((lower(repo)), number) do update set issue = excluded.issue, repo = excluded.repo, refused = '', told_at = null,
 				cleared_read = false
 			where pull_request_links.issue <> excluded.issue
-			returning 1)
-		select (select count(*) from gone) + (select count(*) from written)`, issue, encoded).Scan(&changed); err != nil {
+			returning lower(new.repo) as repo, new.number, coalesce(old.issue || ':' || old.xmin::text, '') as previous)
+		select (select count(*) from gone) + count(*),
+			coalesce(bool_and(given.previous is null or written.previous = given.previous), true)
+		from written join given on written.repo = lower(given.repo) and written.number = given.number`, issue, encoded).Scan(&changed, &matched); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if !matched {
+		return &PullRequestLinkOwnershipChanged{Issue: issue}
 	}
 	if changed > 0 {
 		noteRecordWrite(ctx)

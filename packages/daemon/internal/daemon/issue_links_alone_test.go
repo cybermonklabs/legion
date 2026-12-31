@@ -165,13 +165,15 @@ func TestAnOlderEventOfAnotherIssueLeavesTheLinkWithTheIssueDispatchShowsItOn(t 
 type pausedLinkRead struct {
 	*droppingTaskDispatch
 	event  intake.DispatchIssue
+	at     int32
+	calls  atomic.Int32
 	read   chan dispatch.Issue
 	resume chan struct{}
 }
 
 func (d *pausedLinkRead) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	row, err := d.droppingTaskDispatch.IssueRow(ctx, key)
-	if err != nil || key != d.event.Key || row.LastSeq != d.event.Seq {
+	if err != nil || key != d.event.Key || row.LastSeq != d.event.Seq || d.calls.Add(1) != d.at {
 		return row, err
 	}
 	select {
@@ -188,6 +190,12 @@ func (d *pausedLinkRead) IssueRow(ctx context.Context, key string) (dispatch.Iss
 }
 
 func TestAReadInFlightLeavesALinkWithItsNewOwner(t *testing.T) {
+	t.Run("the original read", func(t *testing.T) { checkDelayedLinkRead(t, 1) })
+	t.Run("the confirming read", func(t *testing.T) { checkDelayedLinkRead(t, 2) })
+}
+
+func checkDelayedLinkRead(t *testing.T, pauseAt int32) {
+	t.Helper()
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
 	a, b := reconcileRunning, reconcileWaiting
@@ -197,7 +205,7 @@ func TestAReadInFlightLeavesALinkWithItsNewOwner(t *testing.T) {
 	old := rig.client.linkPullRequest(t, a, aloneLinkURL)
 	wrapped := &pausedLinkRead{
 		droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch),
-		event:                old, read: make(chan dispatch.Issue, 1), resume: make(chan struct{}),
+		event:                old, at: pauseAt, read: make(chan dispatch.Issue, 1), resume: make(chan struct{}),
 	}
 	rig.w.dispatch = wrapped
 	rig.w.taskIssues.client = wrapped
