@@ -69,7 +69,7 @@ func writeOfEvent(t *testing.T, database *store.Store, event model.Event) (befor
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	broker := NewBroker().RecordRecipients()
+	broker := NewBroker()
 	if err := store.RunWrite(ctx, recorded, func(batch *store.WriteBatch) error {
 		return broker.QueueAppend(batch, event, func(model.Event) {})
 	}); err != nil {

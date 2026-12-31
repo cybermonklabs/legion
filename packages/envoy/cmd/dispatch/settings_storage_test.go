@@ -31,11 +31,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			want bool
 		}{
 			{nil, false},
-			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, false},
-			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, true},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, true},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, false},
 		} {
-			if got := resolveWith(t, row.env).RecipientsAtCommit; got != row.want {
-				t.Errorf("%v: RecipientsAtCommit = %t, want %t", row.env, got, row.want)
+			if got := resolveWith(t, row.env).RecipientsByLookup; got != row.want {
+				t.Errorf("%v: RecipientsByLookup = %t, want %t", row.env, got, row.want)
 			}
 		}
 		refusedWith(t, map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}, "DISPATCH_RECIPIENTS_AT_COMMIT")
