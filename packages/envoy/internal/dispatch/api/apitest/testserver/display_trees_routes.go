@@ -68,13 +68,18 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 		})
 	}
 	held := map[string]bool{}
+	namedPlain, logged := map[string]bool{}, map[string]bool{}
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
-			at := apitest.WithQuery(target, variant.Query)
+			asked := target
+			if strings.HasPrefix(variant.Query, "as_of=") && slices.Contains(route.Refusals, core.FormNotServedAtACutRefusal) {
+				asked = strings.Replace(target, "include=text,blocks", "include=blocks", 1)
+			}
+			at := apitest.WithQuery(asked, variant.Query)
 			bare := w.storedTextAnswer(t, route, at, body, false)
 			if bare.Code != http.StatusOK {
-				t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
+				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
 				continue
 			}
 			carried := w.storedTextAnswer(t, route, at, body, true)
@@ -84,6 +89,9 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				continue
 			}
 			readings++
+			if strings.HasSuffix(route.Pattern, "/reference-targets") {
+				readPlainTargetNames(t, name+" "+at, carried, namedPlain)
+			}
 			// Each answer is decoded once and read at every path: a decode per path cost the
 			// walk about a tenth of its CPU (INFRA-9347).
 			carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
@@ -108,6 +116,13 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			}
 		}
 	}
+	if strings.HasSuffix(route.Pattern, "/reference-targets") {
+		for kind, why := range apitest.TargetNamesWithoutATree {
+			if !namedPlain[kind] {
+				t.Errorf("%s was read for no target of kind %s, whose name carries no tree (%s)", name, kind, why)
+			}
+		}
+	}
 	for _, path := range paths {
 		why, exempt := apitest.NoTextAtPath[name][path.At()]
 		switch {
@@ -123,6 +138,20 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 		}
 	}
 	return readings
+}
+
+func readPlainTargetNames(t *testing.T, read string, response *httptest.ResponseRecorder, namedPlain map[string]bool) {
+	t.Helper()
+	for _, target := range apitest.ReferenceTargetMembers(t, response) {
+		why, plain := apitest.TargetNamesWithoutATree[target.Kind]
+		if !plain || target.Gone {
+			continue
+		}
+		namedPlain[target.Kind] = true
+		if target.NameTree != nil {
+			t.Errorf("%s gives the target %s a name_tree, and %s", read, target.Ref, why)
+		}
+	}
 }
 
 func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRecorder, paths []apitest.StoredTextPath) {

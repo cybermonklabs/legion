@@ -83,6 +83,8 @@ type IssueMapCardFieldsForTest struct {
 
 type IssueMapCardForTest = issueMapCard
 
+type IssueMapHeadForTest = issueMapHead
+
 type IssueMapLaneForTest = issueMapLane
 
 type IssueMapLinkForTest = issueMapLink

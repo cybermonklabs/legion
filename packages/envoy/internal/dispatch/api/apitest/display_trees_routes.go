@@ -147,10 +147,6 @@ var VariantKeys = []string{"include", "order", "thread", "blocks"}
 
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
-	"GET /api/v1/issues/{key}/references": {
-		{Name: "direction=out", Query: "direction=out"},
-		{Name: "direction=in", Query: "direction=in"},
-	},
 }
 
 type ReadVariant struct {
@@ -191,7 +187,7 @@ func (path StoredTextPath) NoReadFills(route string) bool {
 
 const (
 	noDocumentInAConversation = "an agent's conversation holds files and images alone " +
-		"(agent_artifacts.go's agentOwnsFilesOnly, and artifacts.go: \"it holds no document\"), " +
+		"(agent_artifacts.go's agentOwnsFilesOnly, refused by artifacts.go), " +
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
@@ -202,7 +198,7 @@ const (
 		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
-		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"(newArtifactV2 through loadReferenceRowsV2, refs.Outgoing and loadArtifactsByRefKey), " +
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
@@ -213,9 +209,6 @@ const (
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
-	noAfterInTheWalk = "the walk sends no after, whose value is a cursor only an earlier read answers " +
-		"(listSessionAnswerChanges), so no reading reaches the changes it answers; each changed item is shaped by " +
-		"shapeSessionAnswers, as each item of the full read this walk reads is"
 )
 
 var NoTextAtPath = map[string]map[string]string{
@@ -226,11 +219,6 @@ var NoTextAtPath = map[string]map[string]string{
 		"items.[].markdown":         noDocumentInAConversation,
 		"items.[].asks.[].answer":   noDocumentInAConversation,
 		"items.[].asks.[].selected": noDocumentInAConversation,
-	},
-	"GET /api/v1/agents/{session_id}/answers": {
-		"changed.[].ask.question": noAfterInTheWalk,
-		"changed.[].selected":     noAfterInTheWalk,
-		"changed.[].text":         noAfterInTheWalk,
 	},
 	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
@@ -259,13 +247,6 @@ var NoTextAtPath = map[string]map[string]string{
 		"items.[].ask.resolution.reason":          noAnswerOnAnOpenAsk,
 		"items.[].ask.thread.answers.[].selected": noAnswerOnAnOpenAsk,
 		"items.[].ask.thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/asks": {
-		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
 	},
 	"GET /api/v1/issues/{key}": {
 		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
@@ -552,4 +533,11 @@ func requireMemberInAnswerSchema(t *testing.T, document map[string]any, method, 
 		}
 		schema = child
 	}
+}
+
+var TargetNamesWithoutATree = map[string]string{
+	"issue":     "an issue's title is plain text",
+	"artifact":  "a document's name is plain text",
+	"component": "a component's title is plain text",
+	"block":     "text_tree draws the block the name is cut from",
 }

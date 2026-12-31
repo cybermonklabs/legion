@@ -160,7 +160,17 @@ const TREE_PAIRS = {
 };
 
 const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
-  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
+  "ReferenceTarget.name": [
+    "ask",
+    "comment",
+    "constraint",
+    "interaction",
+    "lens",
+    "lens_kind",
+    "message",
+    "result",
+    "risk",
+  ],
 };
 
 const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
