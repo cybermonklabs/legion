@@ -125,6 +125,11 @@ var bentFlaws = []flaw{
 			r.Whole, r.Add = false, []string{}
 		}
 	}}},
+	{name: "says in a whole list that the host saved what it did not", statement: "told", says: "and none stands that it has saved", script: "no list is left", bend: bend{list: func(_ *sample, r *native.SessionListRequest) {
+		if r.Whole {
+			r.Saved = append(r.Saved, topic1)
+		}
+	}}},
 	{name: "adds a topic to the remembered list", statement: "whole list", says: "and the list of its base has", script: "no list is left", bend: bend{list: func(_ *sample, r *native.SessionListRequest) {
 		if r.Whole {
 			r.Add = append(r.Add, topic3)

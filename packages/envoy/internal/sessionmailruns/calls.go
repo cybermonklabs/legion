@@ -126,7 +126,7 @@ func (w *world) serve(c call) []byte {
 		} else if c.heartbeat.Mail != nil {
 			a.Mail = w.stores.heartbeat()
 			if time.Now().Before(w.unknownUntil) {
-				a.Mail = &native.HeartbeatMail{State: native.HeartbeatMailStateUnknown, RetryAfterMs: ms(w.data.World.Unavailable.d())}
+				a.Mail = &native.HeartbeatMail{State: native.HeartbeatMailStateUnknown, RetryAfterMs: ms(w.unknownWait)}
 			}
 		}
 		return must(native.EncodeHeartbeatAnswer(a))
