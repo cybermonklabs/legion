@@ -206,6 +206,11 @@ case "$*" in
                 if [ -f script_tests ]; then printf '\n%s\n' "$(cat script_tests)"; fi
                 ;;
         esac
+        case "$*" in
+            *'//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'*)
+                printf '\n%s\n' '{"type":"RULE","rule":{"name":"//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test","ruleClass":"sh_test"}}'
+                ;;
+        esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
@@ -548,6 +553,39 @@ class RequiredTest(RequiredFixture):
                 with self.subTest(start=start):
                     self.git('checkout', '-q', '--detach', end)
                     self.assertEqual({'check_biome_design'}, inputs(start, end)[-1])
+
+    def test_architecture_notes_select_the_front_matter_check(self):
+        note = '.dispatch/architecture/dispatch-events.md'
+        label = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        root = 'source file //:BUILD.bazel\n'
+        self.write(note)
+        self.base = self.commit()
+        self.write(note, 'changed')
+        edited = self.commit()
+        (self.root / note).unlink()
+        deleted = self.commit()
+        self.write('.dispatch/architecture/new.md')
+        renamed = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write('.dispatch/architecture/nested/other.md')
+        self.write('.dispatch/architecture/other.txt')
+        self.write('.dispatch/architecture-old/other.md')
+        unrelated = self.commit()
+        self.write('.dispatch/architecture/new.md')
+        added = self.commit()
+        workspace = self.comparison(root)
+        for head in (edited, deleted, renamed, added):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual([label], self.select(head, root).stdout.splitlines())
+                for tree in (workspace, self.root):
+                    self.assertIn(label, (tree / 'query').read_text())
+        self.assertEqual('', self.select(added, root, mode=('larger',)).stdout)
+        self.assertNotIn(label, (self.root / 'query').read_text())
+        self.git('checkout', '-q', '--detach', unrelated)
+        self.assertEqual('', self.select(unrelated, root).stdout)
+        for tree in (workspace, self.root):
+            self.assertNotIn(label, (tree / 'query').read_text())
 
     def test_design_sources_select_only_the_design_check_in_required_ci(self):
         design = '//scripts:check_biome_design'

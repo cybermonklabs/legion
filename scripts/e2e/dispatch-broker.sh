@@ -74,7 +74,7 @@ if [ -n "$driver" ]; then
 else
   cd "$root/packages/daemon"
   GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-    go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log" || status=$?
+    go test $("$root/packages/envoy/scripts/nats-server-stamp.sh") -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log" || status=$?
 fi
 for name in "${tests[@]}"; do
   if go_tests_passed "$log" "$name" >/dev/null; then

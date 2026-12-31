@@ -13,6 +13,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   It also selects the write-fence model, `formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
+  A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
   `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names each test that the selector runs for changes in other packages: that model, the two broker checks, and the others it lists.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
