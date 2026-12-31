@@ -12,8 +12,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
-import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { ApiError, api } from "../../api/client";
 import type {
   Actor,
   Artifact,
@@ -644,6 +643,54 @@ for (const [read, key, refuse] of [
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
       expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3");
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+const REFUSED = new ApiError(403, { code: "FORBIDDEN", error: "Not a reader." });
+
+for (const [read, key, refuse, restore, words] of [
+  [
+    "the request's document",
+    ["artifact", "artifact-1"],
+    () => getArtifact.mockRejectedValue(REFUSED),
+    () => getArtifact.mockImplementation(async (id: string) => serveDocuments(id)),
+    "Could not open spec.md.",
+  ],
+  [
+    "the drawn version",
+    ["artifact", "artifact-1", "version", 4],
+    () => getArtifactVersion.mockRejectedValue(REFUSED),
+    () =>
+      getArtifactVersion.mockImplementation(async (id: string, number: number) =>
+        seededText(id, number)
+      ),
+    DOCUMENT_READ_FAILED,
+  ],
+] as const) {
+  test(`a later read of ${read} that Dispatch refuses says so with Retry over the drawn document, and Retry reads it`, async () => {
+    const user = userEvent.setup();
+    const { client, view } = renderApproval(twoDocumentApproval());
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      await waitFor(() =>
+        expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+      );
+
+      refuse();
+      await act(() => client.refetchQueries({ exact: true, queryKey: [...key] }));
+
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+
+      restore();
+      await user.click(within(readFailure(words)).getByRole("button", { name: "Retry" }));
+
+      await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+      expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
     } finally {
       view.unmount();
     }
