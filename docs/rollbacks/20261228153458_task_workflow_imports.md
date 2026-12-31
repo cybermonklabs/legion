@@ -26,8 +26,9 @@ The block names each project that holds any of the following.
   This includes issues recorded after the upgrade and imports that sent nothing.
   Only `done`, `triage` and `icebox` count as outside the workflow.
   While an issue's import is pending, `register_plan` refuses a plan for it with `TASK_IMPORT_PENDING`.
+  This covers a task-form plan and a text edit of an owner plan that Dispatch holds from an ordered-step document.
   While the import of a tree's root is pending, it also refuses a plan for each issue of that tree that the daemon has not recorded.
-  So `register_plan` puts no plan in Dispatch while an import that this sign waits for is pending.
+  So `register_plan` sends no plan write to Dispatch while an import that this sign waits for is pending.
 
 - A task take request or launch.
   A task that starts after the upgrade can leave these records without an import.
