@@ -277,6 +277,71 @@ func TestARestoreOfTheRecordsIsNotedWithTheirNameAlone(t *testing.T) {
 	}
 }
 
+func TestANotedNumberSpeaksForItsOwnFindingAlone(t *testing.T) {
+	kept := ListEntry{LogID: "l", Number: 40, WriteID: "P", Count: 5, Kind: "list"}
+	wanted := &WholeWanted{Above: LogPosition{"l", 90}, Since: 7}
+	rowNames := func(number uint64) func(*ReconcileFacts) {
+		return func(f *ReconcileFacts) { f.Row, f.RowID = LogPosition{"l", number}, "gone" }
+	}
+	ages := func(f *ReconcileFacts) {
+		f.Row, f.RowID, f.RowExpired, f.AtFinished = LogPosition{"l", 40}, "P", true, nil
+	}
+	standsAgainAt := func(number uint64) func(*ReconcileFacts) {
+		return func(f *ReconcileFacts) {
+			again := kept
+			again.Number = number
+			f.Newest, f.AtRow, f.Row, f.RowID, f.WholeWanted = &again, &again, LogPosition{"l", number}, "P", wanted
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		lost, again uint64
+		set         func(*ReconcileFacts)
+		status      string
+		gap         bool
+		since       int64
+		seen        [2]uint64
+	}{
+		{"the row names the noted number and the copy is older", 90, 0, rowNames(90), "take", false, 0, [2]uint64{}},
+		{"the row names a number that only the mark names", 0, 0, func(f *ReconcileFacts) {
+			f.Row, f.RowID, f.WholeWanted = LogPosition{"l", 90}, "gone", wanted
+		}, "take", true, 640800000, [2]uint64{90, 0}},
+		{"the row names a lost list and a program a higher one", 0, 0, func(f *ReconcileFacts) {
+			f.Row, f.RowID, f.Base, f.BaseWrite = LogPosition{"l", 90}, "gone", &LogPosition{"l", 95}, "R"
+		}, "no_list", true, 640800000, [2]uint64{90, 0}},
+		{"a program names the noted number", 90, 90, func(f *ReconcileFacts) {
+			f.Row, f.RowID, f.WholeWanted, f.Base, f.BaseWrite = LogPosition{"l", 90}, "gone", wanted, &LogPosition{"l", 90}, "R"
+		}, "no_list", true, 640800000, [2]uint64{}},
+		{"the row names a higher number", 90, 0, rowNames(91), "take", true, 640800000, [2]uint64{91, 0}},
+		{"the row names a number and only a list that stood again is noted", 0, 95, rowNames(90), "take", true, 640800000, [2]uint64{90, 0}},
+		{"the list of the noted number left the log by its age and the copy is older", 40, 0, ages, "no_list", false, 0, [2]uint64{}},
+		{"a later list left the log by its age", 30, 95, ages, "no_list", true, 640800000, [2]uint64{40, 0}},
+		{"the list stands again at the noted number and the copy is older", 90, 70, standsAgainAt(70), "take_over", false, 0, [2]uint64{}},
+		{"the list stands again higher than before", 90, 70, standsAgainAt(75), "take_over", true, 640800000, [2]uint64{0, 75}},
+		{"the list stands again below a number that the row showed", 90, 0, standsAgainAt(70), "take_over", true, 640800000, [2]uint64{0, 70}},
+		{"a program's list ends the mark of a noted number", 90, 90, func(f *ReconcileFacts) {
+			f.Newest, f.WholeWanted, f.ProgramList = &ListEntry{LogID: "l", Number: 96, WriteID: "S", Count: 8, Kind: "list"}, wanted, true
+		}, "take_over", true, 7, [2]uint64{}},
+		{"a program names a list that was lost below a noted number", 90, 90, func(f *ReconcileFacts) {
+			inForce := ListEntry{LogID: "l", Number: 95, WriteID: "Q", Count: 7, Kind: "list"}
+			f.Finished, f.Newest, f.AtFinished, f.AtRow, f.Row, f.RowID = &inForce, &inForce, &inForce, &inForce, LogPosition{"l", 95}, "Q"
+			f.Base, f.BaseWrite, f.AtBase = &LogPosition{"l", 80}, "R", &ListBaseRead{LogID: "l", Number: 80, First: 1, Leader: true, NothingForTenMinutes: true}
+		}, "take", true, 640800000, [2]uint64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 99, Finished: &kept, AtFinished: &kept, NewestRead: true, Fanout: LogPosition{"l", 99}, Copied: true, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000, NotedListLost: tc.lost, NotedListAgain: tc.again}
+			tc.set(&f)
+			got := ReconcileList(f)
+			if got.Status != tc.status || got.Gap != tc.gap || got.GapSince != tc.since || [2]uint64{got.NotedListLost, got.NotedListAgain} != tc.seen {
+				t.Fatalf("got %+v", got)
+			}
+			if f.RowID == "gone" && f.Base == nil && (got.WholeWanted == nil || got.WholeWanted.Above != f.Row) {
+				t.Fatalf("whoever finds a noted loss still asks for the whole list: %+v", got)
+			}
+		})
+	}
+}
+
 func TestARowLostWithBothStoresAsksForEachList(t *testing.T) {
 	got := ReconcileList(ReconcileFacts{LogID: "new", RecordLogID: "old", LogLast: 9, NewestRead: true, Row: LogPosition{"new", 7}, RowID: "gone", Fanout: LogPosition{"new", 8}, BackupReached: true, BothStoresChanged: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000})
 	if got.Status != "no_list" || got.Entry != nil || !got.Gap || got.GapSince != 640800000 || !got.OpenStart || got.WholeWanted == nil || !got.WholeWanted.Every || got.WholeWanted.Since != 900000000 {

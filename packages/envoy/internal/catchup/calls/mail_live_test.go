@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -444,49 +445,149 @@ func TestWhatOneCallFindsForOneMailboxIsOneGap(t *testing.T) {
 	findsOne(overtaken, got.page)
 }
 
-func TestARestoreThatAPageHasToldStaysToldWhenTheComparisonComesSecond(t *testing.T) {
+func (r *rig) readsALostList(session string, row native.FanoutRow) native.SessionListBase {
+	r.t.Helper()
+	r.fill(3)
+	lost := native.SessionListBase{LogID: logIdentity, ListSeq: r.lastNumber() - 1, Write: newID()}
+	row.LogID = logIdentity
+	row.List = &native.FanoutListEntry{LogSeq: lost.ListSeq, WriteID: lost.Write, FirstSeq: lost.ListSeq, StoredAt: 1, LogID: logIdentity, RecordsID: recordsID}
+	r.putRow(session, row)
+	r.fanoutPasses(r.lastNumber())
+	return lost
+}
+
+func (r *rig) listStandsAgain(session string, row native.FanoutRow) native.SessionListBase {
+	r.t.Helper()
+	was, entry := r.entry(session)
+	header, body, err := listentry.Encode(entry)
+	require.NoError(r.t, err)
+	r.fill(1)
+	require.NoError(r.t, r.js.DeleteMsg(bus.Stream, was))
+	again, err := r.js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
+	require.NoError(r.t, err)
+	r.fanoutReads(session, row)
+	return native.SessionListBase{LogID: logIdentity, ListSeq: again.Sequence, Write: ownWrite}
+}
+
+func (r *rig) listAges(session string, row native.FanoutRow) native.SessionListBase {
+	r.t.Helper()
+	r.fanoutReads(session, row)
+	aged, entry := r.entry(session)
+	r.fill(1)
+	require.NoError(r.t, r.js.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: r.lastNumber()}))
+	return native.SessionListBase{LogID: logIdentity, ListSeq: aged, Write: entry.Write}
+}
+
+func TestAListThatNobodyHasIsToldOnceHoweverOftenItIsCompared(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
 	const session = "ses_a"
 	s.signIn(session, ownTopic)
 	copied := s.holds(session, nil)
-	s.fanoutReads(session, s.rowOf(session))
-	s.changeRecord(session, func(record *stores.Session) { record.RecordsID = "records-before" })
-	s.changeCopy(session, func(copied *stores.ListCopy) { copied.RecordsID = "records-before" })
-
-	network, beside := testnats.StartProxy(t, s.cluster.URLs()[0]), testnats.StartProxy(t, s.cluster.URLs()[0])
-	asked, comparing := s.equips(s.startReplica(network.URL())), s.startReplica(beside.URL())
-	held := network.Withhold(recordsBucket+"list."+session, "")
-	type answer struct {
-		page native.SessionMailPage
-		err  error
+	seq, entry := s.entry(session)
+	s.changeCopy(session, func(copied *stores.ListCopy) { copied.Newest, copied.Before, copied.LastCount = nil, nil, 1 })
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, seq))
+	row := s.rowOf(session)
+	row.List = &native.FanoutListEntry{LogSeq: seq, WriteID: entry.Write, FirstSeq: seq, StoredAt: 1, LogID: "log-before." + lossValue, RecordsID: recordsID}
+	s.putRow(session, row)
+	s.fanoutPasses(s.lastNumber())
+	s.changeRecord(session, func(record *stores.Session) { record.LogID = "log-before." + lossValue })
+	compares := func() {
+		t.Helper()
+		require.NoError(t, s.calls.settings.Keeper.Compare(s.context(), s.store, session))
 	}
-	answered, compared := make(chan answer, 1), make(chan error, 1)
-	ctx := s.context()
-	go func() {
-		page, err := s.mailOf(ctx, asked, session, nil)
-		answered <- answer{page, err}
-	}()
-	testwait.Receive(t, "the copy that the call writes behind its gap", held.Held())
-	late := []*testnats.Withheld{beside.Withhold(recordsBucket+"session."+session, ""), beside.Withhold(recordsBucket+"list."+session, "")}
-	go func() { compared <- comparing.calls.settings.Keeper.Compare(ctx, comparing.store, session) }()
-	testwait.Eventually(t, "the comparison to write what it has found", func() bool { return late[0].Count()+late[1].Count() != 0 })
-	held.Release()
-	got := testwait.Receive(t, "the page of the session", answered)
-	require.NoError(t, got.err)
-	require.Len(t, got.page.Gaps, 1)
-	for _, write := range late {
-		write.Release()
-	}
-	require.NoError(t, testwait.Receive(t, "the comparison of the session", compared))
-	require.Equal(t, []string{got.page.Gaps[0].GapID}, s.gapIDs(session))
 
-	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Gaps: []native.SessionGapID{{Session: session, GapID: got.page.Gaps[0].GapID}}})
-	require.NoError(t, err)
+	compares()
+	told := s.gapIDs(session)
+	require.Len(t, told, 1)
+	compares()
+	require.Equal(t, told, s.gapIDs(session), "the comparison tells the loss once more")
+
+	none := s.ask(session, native.SessionListStatusNoList, startOn(nil))
+	s.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
+	told = s.gapIDs(session)
+	require.Len(t, told, 1, "the gap of a start without a list is joined with the open one")
 	page := s.mail(session, nil)
-	require.Empty(t, page.Gaps, "the page names the restore once more")
-	require.Len(t, page.Copies, 1)
-	require.Equal(t, copied.Seq, page.Copies[0].Seq)
+	require.Equal(t, told, toldIn(page))
+	require.Equal(t, map[string][]uint64{session: {copied.Seq}}, seqsOf(page))
+	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Gaps: []native.SessionGapID{{Session: session, GapID: told[0]}}})
+	require.NoError(t, err)
+	for range 2 {
+		compares()
+		require.Empty(t, s.mail(session, nil).Gaps, "the comparison tells the loss once more")
+	}
+}
+
+func TestALossThatACallHasToldStaysToldWhenTheComparisonComesSecond(t *testing.T) {
+	for _, loss := range []struct {
+		name   string
+		needs  func(s *stocked, session string)
+		noList bool
+	}{
+		{"the records came back", func(s *stocked, session string) {
+			s.fanoutReads(session, s.rowOf(session))
+			s.changeRecord(session, func(record *stores.Session) { record.RecordsID = "records-before" })
+			s.changeCopy(session, func(copied *stores.ListCopy) { copied.RecordsID = "records-before" })
+		}, false},
+		{"fan-out has read a list that both stores lost", func(s *stocked, session string) { s.readsALostList(session, s.rowOf(session)) }, false},
+		{"the list stands again in the log at a higher number", func(s *stocked, session string) { s.listStandsAgain(session, s.rowOf(session)) }, false},
+		{"the list left the log by its age", func(s *stocked, session string) { s.listAges(session, s.rowOf(session)) }, true},
+	} {
+		t.Run(loss.name, func(t *testing.T) {
+			r := startRig(t)
+			s := stock(r)
+			const session = "ses_a"
+			s.signIn(session, ownTopic)
+			copied := s.holds(session, nil)
+			loss.needs(s, session)
+
+			network, beside := testnats.StartProxy(t, s.cluster.URLs()[0]), testnats.StartProxy(t, s.cluster.URLs()[0])
+			asked, comparing := s.equips(s.startReplica(network.URL())), s.startReplica(beside.URL())
+			held := network.Withhold(recordsBucket+"list."+session, "")
+			type answer struct {
+				page native.SessionMailPage
+				err  error
+			}
+			answered, compared := make(chan answer, 1), make(chan error, 1)
+			ctx := s.context()
+			go func() {
+				page, err := s.mailOf(ctx, asked, session, nil)
+				answered <- answer{page, err}
+			}()
+			testwait.Receive(t, "the copy that the call writes behind its gap", held.Held())
+			late := []*testnats.Withheld{beside.Withhold(recordsBucket+"session."+session, ""), beside.Withhold(recordsBucket+"list."+session, "")}
+			go func() { compared <- comparing.calls.settings.Keeper.Compare(ctx, comparing.store, session) }()
+			testwait.Eventually(t, "the comparison to write what it has found", func() bool { return late[0].Count()+late[1].Count() != 0 })
+			held.Release()
+			got := testwait.Receive(t, "the answer to the session", answered)
+			told := s.gapIDs(session)
+			require.Len(t, told, 1)
+			if loss.noList {
+				var refused *Refused
+				require.ErrorAs(t, got.err, &refused)
+				require.Equal(t, native.SessionCallRefusalNoList, refused.Code)
+			} else {
+				require.NoError(t, got.err)
+				require.Len(t, got.page.Gaps, 1)
+				require.Equal(t, told[0], got.page.Gaps[0].GapID)
+			}
+			for _, write := range late {
+				write.Release()
+			}
+			require.NoError(t, testwait.Receive(t, "the comparison of the session", compared))
+			require.Equal(t, told, s.gapIDs(session))
+			if loss.noList {
+				return
+			}
+
+			_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Gaps: []native.SessionGapID{{Session: session, GapID: told[0]}}})
+			require.NoError(t, err)
+			page := s.mail(session, nil)
+			require.Empty(t, page.Gaps, "the page names the loss once more")
+			require.Len(t, page.Copies, 1)
+			require.Equal(t, copied.Seq, page.Copies[0].Seq)
+		})
+	}
 }
 
 func TestAFullRecordGivesItsGapsAlone(t *testing.T) {

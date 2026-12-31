@@ -35,13 +35,15 @@ type reading struct {
 	rowID    string
 	duty     *dutyFacts
 
-	atFinished *found
-	atRow      *found
-	newest     *mailrules.ListEntry
-	landing    *mailrules.ListEntry
-	met        bool
-	bodies     map[string]listentry.List
-	owes       *mailrules.Gap
+	atFinished     *found
+	atRow          *found
+	newest         *mailrules.ListEntry
+	landing        *mailrules.ListEntry
+	met            bool
+	bodies         map[string]listentry.List
+	owes           *mailrules.Gap
+	notedListLost  uint64
+	notedListAgain uint64
 }
 
 type found struct {
@@ -138,7 +140,17 @@ func (r *reading) names(entry *mailrules.ListEntry) bool {
 	return entry != nil && r.row == mailrules.LogPosition{LogID: entry.LogID, LogSeq: entry.Number} && r.rowID == entry.WriteID
 }
 
+func (r *reading) rowNumber() uint64 {
+	if r.row.LogID != r.Log.Name {
+		return 0
+	}
+	return r.row.LogSeq
+}
+
 func (r *reading) byRow() *mailrules.ListEntry {
+	if r.rowNumber() == 0 {
+		return nil
+	}
 	if r.names(r.finished) {
 		return r.finished
 	}

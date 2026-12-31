@@ -112,6 +112,7 @@ func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.G
 			return k.failed(r.Session, "the session's record was not changed", err)
 		}
 		noted = named(numbers.Gaps, next.ID, joined)
+		record.NotedListLost, record.NotedListAgain = max(record.NotedListLost, r.notedListLost), max(record.NotedListAgain, r.notedListAgain)
 	}
 	if err := k.record(ctx, c, r, record, anew); err != nil {
 		return err
@@ -206,6 +207,9 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 	}
 	next := old
 	next.LogID, next.RecordsID, next.FanoutID = r.Log.Name, r.RecordAt.StoreID, r.FanoutID
+	if log {
+		next.NotedListLost, next.NotedListAgain = 0, 0
+	}
 	if err := forms.PutNumbers(&next, numbers); err != nil {
 		return old, nil, k.failed(r.Session, "the session's record was not changed", err)
 	}

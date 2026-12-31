@@ -319,7 +319,7 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	previous, through, _ := r.Log.Previous()
 	d := mailrules.BeforeListRewrite(mailrules.LandingFacts{
 		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: finished, Recovered: recovered, Before: r.before, Landing: landing,
-		Fanout: r.fanout, Row: r.row, RowID: r.rowID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
+		Fanout: r.fanout, Row: r.row, RowID: r.rowID, RowLogID: r.Row.LogID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
 		PreviousRead: true, PreviousLogID: previous, Through: through,
 	})
 	if taken := d.Take; taken != nil {

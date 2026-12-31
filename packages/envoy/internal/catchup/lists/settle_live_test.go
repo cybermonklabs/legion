@@ -338,6 +338,32 @@ func (r *rig) recordsCameBack(session string) {
 	require.Equal(r.t, stores.Stored, got.Operation)
 }
 
+func (r *rig) bothLoseWhatTheRowNames() {
+	r.t.Helper()
+	r.others(5)
+	r.row("ses_a", r.last()-1, hex32("ff"))
+	r.places(r.last())
+}
+
+func (r *rig) listAges() {
+	r.t.Helper()
+	r.others(1)
+	require.NoError(r.t, r.js.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: r.last()}))
+}
+
+func (r *rig) listStandsAgain() {
+	r.t.Helper()
+	entries := r.entries("ses_a")
+	was := entries[len(entries)-1]
+	header, body, err := listentry.Encode(was.Entry)
+	require.NoError(r.t, err)
+	r.others(1)
+	require.NoError(r.t, r.js.DeleteMsg(bus.Stream, was.seq))
+	_, err = r.js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + "ses_a", Data: body, Header: header})
+	require.NoError(r.t, err)
+	r.reads("ses_a")
+}
+
 func TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, loss := range []struct {
@@ -354,6 +380,9 @@ func TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce(t *testing.T) {
 			r.compared()
 			r.places(r.last())
 		}},
+		{"fan-out has read a list that both stores lost", (*rig).bothLoseWhatTheRowNames},
+		{"the list stands again in the log at a higher number", (*rig).listStandsAgain},
+		{"the list left the log by its age", (*rig).listAges},
 	} {
 		t.Run(loss.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,16 +406,233 @@ func TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce(t *testing.T) {
 			late := []*testnats.Withheld{beside.Withhold(recordsSubject+"session.ses_a", ""), beside.Withhold(recordsSubject+"list.ses_a", "")}
 			settled := settles(second)
 			testwait.Eventually(t, "the second replica to write what it has found", func() bool { return late[0].Count()+late[1].Count() != 0 })
+			after := network.Withhold(recordsSubject+"session.ses_a", "")
+			was, _ := r.copyOf("ses_a")
 			copied.Release()
-			require.NoError(t, testwait.Receive(t, "the first replica to settle", answered))
-			_, _, told := r.recordOf("ses_a")
+			testwait.Eventually(t, "the copy of the first replica to stand", func() bool {
+				at, _ := r.copyOf("ses_a")
+				return at.Value.Seq != was.Value.Seq
+			})
+			got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+			told, err := stores.DecodeGaps(got.Record.Gaps)
+			require.NoError(t, err)
 			require.Len(t, told, 1)
 			for _, held := range late {
 				held.Release()
 			}
 			require.NoError(t, testwait.Receive(t, "the second replica to settle", settled))
+			after.Release()
+			require.NoError(t, testwait.Receive(t, "the first replica to settle", answered))
 			_, _, gaps := r.recordOf("ses_a")
 			require.Equal(t, told, gaps)
+		})
+	}
+}
+
+type listLoss struct {
+	name  string
+	needs func(r *rig)
+	taken func(at State, was uint64) bool
+	noted func(record stores.Session) uint64
+}
+
+func listLosses() []listLoss {
+	lost := func(record stores.Session) uint64 { return record.NotedListLost }
+	none := func(at State, _ uint64) bool { return at.Newest == nil }
+	return []listLoss{
+		{"fan-out has read a list that both stores lost", (*rig).bothLoseWhatTheRowNames, func(at State, _ uint64) bool {
+			return at.Mark != nil && at.Mark.Above.LogSeq == at.Row.List.LogSeq
+		}, lost},
+		{"the list stands again in the log at a higher number", (*rig).listStandsAgain, func(at State, was uint64) bool {
+			return at.Newest.Number > was
+		}, func(record stores.Session) uint64 { return record.NotedListAgain }},
+		{"the list left the log by its age", (*rig).listAges, none, lost},
+	}
+}
+
+func TestAStopBetweenTheGapAndTheCopyTellsTheLossOnce(t *testing.T) {
+	t.Parallel()
+	for _, loss := range listLosses() {
+		for name, confirmed := range map[string]bool{"unconfirmed": false, "confirmed": true} {
+			t.Run(loss.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				first := r.stores("ses_a", "one")
+				r.reads("ses_a")
+				loss.needs(r)
+				stopped := r.losing(recordsSubject+"list.ses_a", 0)
+				_, err := stopped.Settle(r.short(), stopped.store, "ses_a", Ask{AllSlices: true})
+				requireAgain(t, err)
+				_, record, told := r.recordOf("ses_a")
+				require.Len(t, told, 1)
+				require.NotZero(t, loss.noted(record))
+				if confirmed {
+					r.confirms("ses_a")
+				}
+
+				got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+				require.NoError(t, err)
+				require.True(t, loss.taken(got, first.Newest.Number), "whoever comes second still brings the copy up to date: %+v", got)
+				_, _, gaps := r.recordOf("ses_a")
+				if confirmed {
+					require.Empty(t, gaps)
+				} else {
+					require.Equal(t, told, gaps)
+				}
+			})
+		}
+	}
+}
+
+func TestALaterLossOfAListIsTold(t *testing.T) {
+	t.Parallel()
+	for _, loss := range listLosses() {
+		t.Run(loss.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.stores("ses_a", "one")
+			r.reads("ses_a")
+			before := uint64(0)
+			for range 2 {
+				loss.needs(r)
+				at, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+				require.NoError(t, err)
+				_, record, gaps := r.recordOf("ses_a")
+				require.Len(t, gaps, 1)
+				require.Greater(t, loss.noted(record), before)
+				before = loss.noted(record)
+				r.confirms("ses_a")
+				if at.Newest == nil {
+					r.stores("ses_a", "two")
+					r.reads("ses_a")
+				}
+			}
+		})
+	}
+}
+
+func TestALossBelowANotedOneIsTold(t *testing.T) {
+	t.Parallel()
+	for _, next := range []struct {
+		name  string
+		needs func(r *rig, at State) (State, error)
+		since func(r *rig, at State) int64
+	}{
+		{"the list in force stands again at a higher number", func(r *rig, _ State) (State, error) {
+			r.listStandsAgain()
+			return r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		}, nil},
+		{"the list in force stands again below the lost number in a log that went back", func(r *rig, at State) (State, error) {
+			r.loses(at.Newest.Number, "log-a", "")
+			r.listStandsAgain()
+			require.Less(r.t, r.last(), at.Row.List.LogSeq)
+			r.others(int(at.Row.List.LogSeq))
+			r.places(r.last())
+			return r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		}, nil},
+		{"the log loses the list in force, and the copy has it", func(r *rig, at State) (State, error) {
+			require.NoError(r.t, r.js.DeleteMsg(bus.Stream, at.Newest.Number))
+			r.row("ses_a", 0, "")
+			r.others(1)
+			r.places(r.last())
+			return r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		}, nil},
+		{"a program's whole list ends the mark", func(r *rig, at State) (State, error) {
+			return r.Write(r.ctx(), r.store, at, Next{List: list("one", "two"), Kind: "list", Why: Change})
+		}, func(_ *rig, at State) int64 { return at.Mark.Since }},
+		{"a program names a list that nobody missed", func(r *rig, _ State) (State, error) {
+			return r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: &mailrules.LogPosition{LogID: r.logID(), LogSeq: 1}, BaseWrite: hex32("ee")})
+		}, nil},
+	} {
+		t.Run(next.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.others(1)
+			r.stores("ses_a", "one")
+			r.reads("ses_a")
+			r.bothLoseWhatTheRowNames()
+			at, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+			_, record, gaps := r.recordOf("ses_a")
+			require.Len(t, gaps, 1)
+			require.Equal(t, at.Row.List.LogSeq, record.NotedListLost)
+			require.Less(t, at.Newest.Number, record.NotedListLost, "an older list is in force")
+			r.confirms("ses_a")
+			at, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+			since := r.clock.Now().UnixMilli() - 3*dayMS
+			if next.since != nil {
+				since = next.since(r, at)
+			}
+
+			_, err = next.needs(r, at)
+			require.NoError(t, err)
+			_, record, gaps = r.recordOf("ses_a")
+			require.Len(t, gaps, 1)
+			require.Equal(t, since, gaps[0].Since)
+			require.Equal(t, at.Row.List.LogSeq, record.NotedListLost)
+		})
+	}
+}
+
+func TestANewIdentityOfTheLogStartsTheNotedNumbersAnew(t *testing.T) {
+	t.Parallel()
+	t.Run("the call stops once the identity is written", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.stores("ses_a", "one")
+		r.reads("ses_a")
+		r.listStandsAgain()
+		r.bothLoseWhatTheRowNames()
+		for range 2 {
+			_, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+		}
+		_, record, _ := r.recordOf("ses_a")
+		require.NotZero(t, record.NotedListLost)
+		require.NotZero(t, record.NotedListAgain)
+
+		r.loses(0, "log-b", hex32("a2"))
+		r.others(1)
+		r.compared()
+		r.places(r.last())
+		stopped := r.losing(recordsSubject+"session.ses_a", 1)
+		_, _ = stopped.Settle(r.short(), stopped.store, "ses_a", Ask{AllSlices: true})
+		_, record, gaps := r.recordOf("ses_a")
+		require.Equal(t, r.logID(), record.LogID)
+		require.Len(t, gaps, 2, "the identity comes with its gap")
+		require.Zero(t, record.NotedListLost)
+		require.Zero(t, record.NotedListAgain)
+	})
+	for _, loss := range listLosses() {
+		t.Run(loss.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.others(20)
+			r.stores("ses_a", "one")
+			r.reads("ses_a")
+			loss.needs(r)
+			_, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+			_, record, _ := r.recordOf("ses_a")
+			high := loss.noted(record)
+			require.NotZero(t, high)
+
+			r.loses(0, "log-b", hex32("a2"))
+			r.others(1)
+			r.compared()
+			r.places(r.last())
+			r.stores("ses_a", "two")
+			r.reads("ses_a")
+			r.confirms("ses_a")
+			loss.needs(r)
+			_, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+			_, record, gaps := r.recordOf("ses_a")
+			require.Len(t, gaps, 1)
+			require.NotZero(t, loss.noted(record))
+			require.Less(t, loss.noted(record), high)
 		})
 	}
 }

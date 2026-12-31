@@ -5,7 +5,7 @@
 # must fail: TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce/the_records_came_back
 # must fail: TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce/the_records_came_back_without_a_record_of_the_session
 # package: ./internal/catchup/calls/
-# must fail: TestARestoreThatAPageHasToldStaysToldWhenTheComparisonComesSecond
+# must fail: TestALossThatACallHasToldStaysToldWhenTheComparisonComesSecond/the_records_came_back
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
 @@ -262,3 +262,3 @@

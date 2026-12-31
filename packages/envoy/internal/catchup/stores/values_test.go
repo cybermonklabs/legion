@@ -91,6 +91,7 @@ func fullSession() Session {
 	value.OthersPlace, value.OthersPassedUnseen = copyAt, raw(`{"seq":%d,"by":%q,"told":true}`, last, name(0))
 	value.MaybeUpTo = raw(`{"mailbox_id":%q,"seq":%d}`, mailbox, last)
 	value.PlaceSetFor, value.FirstListOpen = last, true
+	value.NotedListLost, value.NotedListAgain = last, last
 	return value
 }
 

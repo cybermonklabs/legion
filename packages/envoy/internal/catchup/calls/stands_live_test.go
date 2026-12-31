@@ -62,6 +62,27 @@ func TestAListIsReadOnlyOnceFanoutNamesIt(t *testing.T) {
 	require.True(t, r.stands(session).ListRead)
 }
 
+func TestARowOfAnEarlierLogLeavesTheListUnread(t *testing.T) {
+	r := startRig(t)
+	const session, logBefore = "ses_a", "log-before." + lossValue
+	list := r.signIn(session, ownTopic)
+	r.fanoutReads(session, copied(5, 0))
+	_, row, err := r.store.ReadFanoutRow(r.context(), session)
+	require.NoError(t, err)
+	named := *row.List
+	named.LogID = logBefore
+	for _, log := range []string{logBefore, logIdentity} {
+		row.LogID, row.List = log, &named
+		r.putRow(session, row)
+		mail := r.stands(session)
+		require.Equal(t, list.ListSeq, *mail.ListSeq)
+		require.False(t, mail.ListRead, "fan-out has not stored a row with this list under the present log: %s", log)
+		require.False(t, mail.Gaps)
+	}
+	r.fanoutReads(session, copied(5, 0))
+	require.True(t, r.stands(session).ListRead)
+}
+
 func TestAClosedTopicIsTakenOffBeforeTheAnswer(t *testing.T) {
 	r := startRig(t)
 	const session, stopped = "ses_a", "ses_b"

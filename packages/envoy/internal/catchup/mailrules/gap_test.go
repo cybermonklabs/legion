@@ -954,7 +954,7 @@ func TestAFanoutListGapNeedsANewLostRowNumber(t *testing.T) {
 	if !first.Gap || first.WholeWanted == nil {
 		t.Fatalf("a newly lost row had no cause: %+v", first)
 	}
-	facts.WholeWanted = first.WholeWanted
+	facts.WholeWanted, facts.NotedListLost = first.WholeWanted, first.NotedListLost
 	if again := ReconcileList(facts); again.Gap {
 		t.Fatalf("an unchanged row invented a second cause: %+v", again)
 	}

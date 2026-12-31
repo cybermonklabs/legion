@@ -58,6 +58,7 @@ func (l Leaving) MarshalJSON() ([]byte, error) {
 }
 
 // Session retains fields whose detailed policy belongs to the mail rules as their original JSON.
+// NotedListLost and NotedListAgain are numbers of the log under LogID, and a new one starts both anew.
 type Session struct {
 	MailboxID          string          `json:"mailbox_id"`
 	LogID              string          `json:"log_id"`
@@ -71,6 +72,8 @@ type Session struct {
 	ContextID          string          `json:"context_id,omitempty"`
 	Withheld           [][2]uint64     `json:"withheld,omitempty"`
 	NotedLost          [][2]uint64     `json:"noted_lost,omitempty"`
+	NotedListLost      uint64          `json:"noted_list_lost,omitempty"`
+	NotedListAgain     uint64          `json:"noted_list_again,omitempty"`
 	MustAsk            json.RawMessage `json:"must_ask,omitempty"`
 	Late               json.RawMessage `json:"late,omitempty"`
 	GivenAgain         json.RawMessage `json:"given_again,omitempty"`
@@ -97,7 +100,8 @@ func DecodeSession(body []byte) (Session, error) {
 		return Session{}, errors.New("stores: the session record has no place")
 	}
 	if value.MailboxID == "" || value.LogID == "" || value.RecordsID == "" || value.FanoutID == "" ||
-		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) {
+		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) ||
+		value.NotedListLost > native.JSONSequenceMax || value.NotedListAgain > native.JSONSequenceMax {
 		return Session{}, errors.New("stores: session identities or place are malformed")
 	}
 	if err := checkRanges("noted_lost", fields, notedLostMaxRanges); err != nil {
