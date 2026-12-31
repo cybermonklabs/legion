@@ -172,6 +172,7 @@ var configCheckCases = map[string]configCheckCase{
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
 	"ENVOY_MACHINE_ID":                           {`host"1`, nil},
 	"ENVOY_STREAMS_OPERATOR_MADE":                {"invalid-secret", nil},
+	"DISPATCH_ROLE_DELIVERY":                     {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":           {"https://user:secret@worker.example", nil},
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
@@ -230,6 +231,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
+	"DISPATCH_CREATE_HELD_PLAN_FIELDS":           {"invalid-secret", nil},
 	"DISPATCH_CONVERSATION_TREE":                 {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
@@ -1118,6 +1120,8 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a pool size below its floor for the roles, with no connection budget", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"}, []string{"DISPATCH_POOL_SIZE_COMPACTION"}},
 		{"a pool size for a pool the roles do not open, with no connection budget", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
+		{"the role service with NATS off", map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: "dispatch", "DISPATCH_NATS_DISABLED": "1"}, []string{roleDeliverySetting}},
+		{"the role service with a dot in the id", map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: "example.dispatch"}, []string{machineIDSetting}},
 		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

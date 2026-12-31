@@ -891,6 +891,36 @@ func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
 	}
 }
 
+func TestCICopyWebhookAsksAgainForTheLeaderOfTheInterestStream(t *testing.T) {
+	t.Parallel()
+	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.InterestBucket)
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	client := setupPublishTestClient(t)
+	harness := newListenerDeliveryHarnessOver(t, client, setupPublishTestClientOn(t, member.URL()).Conn, nil, nil)
+	js := client.JS()
+	for _, stream := range []natsgo.StreamConfig{
+		{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
+		{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}},
+	} {
+		if _, err := js.AddStream(&stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	epoch := testCopyEpoch(t, js)
+	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", client, nil,
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		webhook.WithCICopies(true, func() int64 { return epoch }, func(context.Context) (int64, error) { return epoch, nil }),
+		webhook.WithCISessionFollowers(func(ctx context.Context, topic string) (bool, error) {
+			member.Answers(testnats.AnswersFirst, testnats.AnswersNever)
+			return harness.registry.CaughtUpInterest(ctx, topic)
+		}))
+	const delivery = "5b0a6c1e-3f0e-4d53-9a55-0d0f3f7f9c21"
+	answer := testwait.Receive(t, "the webhook to answer delivery "+delivery, startWebhookDelivery(handler, githubDelivery("workflow_job", delivery, copyEpochJob)))
+	if answer.Code != http.StatusOK {
+		t.Fatalf("delivery %s answered HTTP %d (%s) where a server that knows no leader of the interest stream answers before the leader, want 200", delivery, answer.Code, answer.Body.String())
+	}
+}
+
 func testCopyEpoch(t *testing.T, js natsgo.JetStreamContext) int64 {
 	t.Helper()
 	info, err := js.StreamInfo("ENVOY_CI_COPIES")
