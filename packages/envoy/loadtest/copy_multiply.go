@@ -1287,36 +1287,44 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 	if !copyKeepsRows(table) {
 		return false, nil
 	}
-	shift, rule := mp.rec.TimeShiftSeconds, copyRules[table]
-	bound := ""
+	sets, args := mp.timeSets(table, copyRules[table].OwnTimes)
+	if len(sets) == 0 {
+		return false, nil
+	}
+	return mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
+		if len(args) == 0 {
+			return nil
+		}
+		return updateWithoutTriggers(ctx, tx, table, sets, "", args...)
+	})
+}
+
+// timeSets gives what moves the times of a table's rows, where own says that a server on the copy can have
+// written some of them (ownTimeSQL). There are no arguments where the shift is under a second and moves none.
+func (mp *copyMultiplier) timeSets(table string, own bool) (sets []string, args []any) {
+	shift, bound := mp.rec.TimeShiftSeconds, ""
 	if shift >= 1 || shift <= -1 {
 		bound = "$1"
 	}
-	var sets []string
 	for _, c := range mp.meta[table].Columns {
 		col := quoteIdent(c.Name)
 		out, timed := copyShifted(table, c, col, bound)
 		if !timed {
 			continue
 		}
-		if c.TimeTZ && rule.OwnTimes {
+		if c.TimeTZ && own {
 			out = mp.rec.ownTimeSQL(col, out)
 		}
 		sets = append(sets, col+" = "+out)
 	}
-	if len(sets) == 0 {
-		return false, nil
+	if bound == "" {
+		return sets, nil
 	}
-	args := []any{shift}
-	if rule.OwnTimes {
+	args = []any{shift}
+	if own {
 		args = append(args, mp.rec.ownTimeArgs()...)
 	}
-	return mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
-		if bound == "" {
-			return nil
-		}
-		return updateWithoutTriggers(ctx, tx, table, sets, "", args...)
-	})
+	return sets, args
 }
 
 // copyKeepsRows says whether the copy holds the source's rows of a table.

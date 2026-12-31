@@ -341,6 +341,9 @@ Before it multiplies, each copy ends the server's fill of `meaning_vectors` and 
 Its times count from the start of that second run; *copy.json* keeps the scrub's start as `scrub_started_at`.
 The scrub's last step masks what is left of production's sessions: their titles, the names of their groups and tokens, the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events.
 So a `pg_dump` of the scrubbed database can be restored for each copy instead of a copy of its disk: the second run there scrubs, masks and checks nothing again.
+`-scrub-only -fill-source` then ends the fills of `meaning_vectors` and of the stored keys on the scrubbed source, so the dump carries both and no restore of it writes them again; run on a copy whose scrub has ended, it does only what is missing.
+While the fills run, each check that production added `NOT VALID` is dropped, since a stored row can break one; the command adds them back before it ends.
+The second run on a restore of the dump goes on from there with the declared indexes, and it refuses a restore in which one of these fills is missing or half done or such a check is still away. On the database of the scrub or a copy of its disk, it ends the fills itself.
 The disk still holds old row versions, index pages and log from before the scrub, which a superuser can read after the second run too; a dump carries none of them.
 A copy of the disk also takes every other database of the server, above all the ranking copy `dispatch_rank`, a file copy of the unscrubbed source.
 While the server holds one, `-scrub-only` records its scrub and ends with an error that names it: drop it (`loadgen copy -drop-rank-copy`), run the same command again, and copy the disk after that.
@@ -383,6 +386,7 @@ A copy that stopped after its own rename ends such a move itself.
 The scrub first empties the stored keys of row security (`copyEmptyColumns`) in each table that holds one, and a table without one is only read.
 A start that goes on with a stopped scrub empties them again, since a migration that it applies first can turn such a trigger on and write rows.
 With `-stored-keys carry`, the default, the multiply then has the server's own fill (`Store.FillKeys`) write them once, before the first replica, and each replica takes over its source's: only a session's id changes to the replica's session.
+Where `-fill-source` has written them before the multiply, it writes none again, and refuses `-stored-keys empty`.
 The copy then holds a row of `agent_sessions` for each session of its events, and `key_fills` with each step done.
 *copy.json* records the rows, the seconds and the bytes of write-ahead log of each step in `key_fill`.
 The fill has one walker, and no replica is written before it has ended; a multiply that stopped in it goes on where it was.

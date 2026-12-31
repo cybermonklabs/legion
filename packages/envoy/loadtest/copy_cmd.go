@@ -30,6 +30,7 @@ import (
 type copyOptions struct {
 	CopyID            string
 	ScrubOnly         bool
+	FillSource        bool
 	Multiple          int
 	Baselines         copyBaselines
 	MaxMultiple       int
@@ -285,6 +286,18 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, fmt.Errorf("the saved copy's stored_keys is %q and this invocation's is %q: go on with the saved one (-stored-keys)", saved, storedKeys)
 		}
 		rec.StoredKeys = storedKeys
+		begun, err := progress.done(ctx, copyStepKeyFill, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		if begun && !rec.carriesKeys() {
+			return nil, fmt.Errorf("-fill-source has begun to write the stored keys of copy %q, so each replica takes its source's: go on with -stored-keys %s", rec.CopyID, copyStoredKeysCarry)
+		}
+		if !opts.ScrubOnly {
+			if err := (&copyMultiplier{db: database, progress: progress, rec: rec}).refuseUnfilledRestore(ctx); err != nil {
+				return nil, err
+			}
+		}
 	}
 	logger.Printf("the stored keys of row security: %s", storedKeys)
 	counts, err := progress.requireDumpCounts(ctx, opts, rec, logger)
@@ -462,6 +475,20 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	if opts.ScrubOnly {
 		if err := masking.renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
 			return nil, err
+		}
+		if err := progress.recordScrubServer(ctx); err != nil {
+			return nil, err
+		}
+		if opts.FillSource {
+			if opts.StopAfterSteps > 0 {
+				masking.stopper = &copyStopper{left: opts.StopAfterSteps}
+			}
+			if err := masking.fillScrubbed(ctx, logger); err != nil {
+				return nil, fmt.Errorf("fill the scrubbed source (the same command goes on from there): %w", err)
+			}
+			if err := masking.renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
+				return nil, err
+			}
 		}
 		logCopyBuilds(logger, rec)
 		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
@@ -893,6 +920,7 @@ type copyCLIConfig struct {
 	writeTargetsTo    string
 	copyID            string
 	scrubOnly         bool
+	fillSource        bool
 	candidates        int
 	scrubSeed         uint64
 	probeProjects     bool
@@ -980,6 +1008,11 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    run. The disk still holds old row versions, index pages and log from before the
                    scrub, so keep it and each copy of it as closed as the source's dump. A dump of the
                    scrubbed database carries none of them.
+  -scrub-only -fill-source
+                   After the scrub, end the source's fills of meaning_vectors and, unless -stored-keys
+                   is empty, of the keys of row security, so that a dump taken then carries them. Run
+                   on a copy that -scrub-only ended, it does only what is missing. A restore of the
+                   dump of a scrubbed copy whose fills have not ended is refused with -multiple.
   -probe-projects  Create the probe projects, public, through Dispatch and record expected counts in
                    copy.json.
   -probe-visibility private|public
@@ -1042,6 +1075,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 		return nil
 	})
 	fs.BoolVar(&cfg.scrubOnly, "scrub-only", false, "end the copy after its scrub, before its multiple is chosen; a later run with the same -copy-id and -multiple N goes on with it")
+	fs.BoolVar(&cfg.fillSource, "fill-source", false, "with -scrub-only, end the fills of the source's meaning vectors and stored keys after the scrub, so that a dump of the scrubbed copy carries them")
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
@@ -1119,6 +1153,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		CountDump:         true,
 		CopyID:            strings.TrimSpace(cfg.copyID),
 		ScrubOnly:         cfg.scrubOnly,
+		FillSource:        cfg.fillSource,
 		Multiple:          cfg.multiple,
 		PublicProjects:    strings.TrimSpace(cfg.publicProjects),
 		OutDir:            strings.TrimSpace(cfg.outDir),
@@ -1255,6 +1290,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if cfg.scrubOnly && (cfg.multiple != 0 || cfg.maxMultiple != 0 || opts.Baselines != copyBaselines{}) {
 		return nil, copyOptions{}, errors.New("-scrub-only ends the copy before its multiple is chosen: give -multiple, -max-multiple and the -baseline- flags to the run that goes on with it")
+	}
+	if cfg.fillSource && !cfg.scrubOnly {
+		return nil, copyOptions{}, errors.New("-fill-source goes with -scrub-only alone: a run that multiplies fills its source by itself")
 	}
 	if cfg.multiple == 0 && !cfg.scrubOnly {
 		for _, b := range []struct {

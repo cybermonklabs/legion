@@ -31,6 +31,16 @@ _COPY_MASK_DUMP_PARTS = {
     "loadtest_copy_mask_straight_test": "TestACopyOfARestoredDumpEqualsTheStraightCopy",
 }
 
+_COPY_FILL_PARTS = {
+    "loadtest_copy_fill_refused_test": "TestARestoreWithoutItsFillsIsRefused",
+    "loadtest_copy_fill_stopped_test": "TestAMultiplyEndsAKeyFillThatStoppedAfterTheScrub",
+}
+
+_COPY_FILL_DUMP_PARTS = {
+    "loadtest_copy_fill_carried_test": "TestAScrubbedSourceIsFilledOnceAndItsDumpCarriesTheFills",
+    "loadtest_copy_fill_equal_test": "TestACopyOfAFilledDumpEqualsOneThatFillsItself",
+}
+
 _COPY_TITLE_CHECK_CASES = [
     "TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub",
     "TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted",
@@ -2021,6 +2031,78 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
+# gazelle:exclude copy_fill_dump_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_dump_test",
+    size = "small",
+    srcs = [
+        "copy_fill_dump_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_fills_test.go",
+        "copy_source_test.go",
+        "copy_stored_keys_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheFillsLeftOfASourceAreNamed",
+            "TestFillSourceGoesWithTheScrubAlone",
+        ]),
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shared_inner = True,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_fill_dump_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _COPY_FILL_PARTS.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_fill_dump_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["postgresql"],
+    )
+    for name, case in _COPY_FILL_DUMP_PARTS.items()
+]
 
 # gazelle:exclude copy_mask_test.go
 # gazelle:exclude copy_rows_fixture_test.go
