@@ -1,5 +1,7 @@
 const RING_6 = "M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0";
 const RING_5_5 = "M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0";
+const BOX =
+  "M4 2.5h8A1.5 1.5 0 0 1 13.5 4v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5z";
 
 export const ICONS = {
   clock: [RING_6, "M8 4.75V8l2.25 1.5"],
@@ -40,6 +42,22 @@ export const ICONS = {
     "M13 8A2 2 0 0 1 11 10 2 2 0 0 1 9 8 2 2 0 0 1 11 6 2 2 0 0 1 13 8z",
     "M9 12A2 2 0 0 1 7 14 2 2 0 0 1 5 12 2 2 0 0 1 7 10 2 2 0 0 1 9 12z",
   ],
+  check: ["m3.25 8.5 3 3 6.5-7"],
+  "check-box": [BOX, "m5.25 8.25 1.9 1.9 3.6-4.15"],
+  grip: [
+    "M4.5 3.5a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0z",
+    "M9 3.5a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0z",
+    "M4.5 8a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0z",
+    "M9 8a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0z",
+    "M4.5 12.5a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0z",
+    "M9 12.5a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0z",
+  ],
+  pencil: ["M11 2.75 13.25 5 5.5 12.75 2.5 13.5l.75-3z", "m9.5 4.25 2.25 2.25"],
+  "arrow-up-right": ["M4.75 11.25 11.25 4.75M5.75 4.75h5.5v5.5"],
+  warning: ["M8 2.25 14.25 13.25H1.75z", "M8 6.5v3M8 11.5h.01"],
+  rows: [BOX, "M2.5 6.25h11M2.5 9.75h11"],
+  "square-plus": [BOX, "M8 5.25v5.5M5.25 8h5.5"],
+  shift: ["M8 2.75 13.25 8H10.5v5.25h-5V8H2.75z"],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type IconName = keyof typeof ICONS;
@@ -48,4 +66,10 @@ export const ICON_NAMES = Object.keys(ICONS) as readonly IconName[];
 
 export const DOT_STROKE: Readonly<Partial<Record<IconName, number>>> = { more: 2.25 };
 
-export const SOLID_ICONS: ReadonlySet<IconName> = new Set(["dots", "funnel", "info", "sliders"]);
+export const SOLID_ICONS: ReadonlySet<IconName> = new Set([
+  "dots",
+  "funnel",
+  "grip",
+  "info",
+  "sliders",
+]);
