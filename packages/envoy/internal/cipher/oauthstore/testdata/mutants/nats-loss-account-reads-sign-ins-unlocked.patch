@@ -1,0 +1,14 @@
+# nats-loss-account-reads-sign-ins-unlocked: the end of an account locks the tokens of a sign-in before the sign-in, so it and the person's own end of that sign-in can wait for each other.
+# package: ./internal/cipher/enroll/
+# must fail: TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther/the_end_of_the_second_sign-in
+--- a/packages/envoy/internal/cipher/store/person_signin.go
++++ b/packages/envoy/internal/cipher/store/person_signin.go
+@@ -136,7 +136,7 @@
+ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account IssuerSubject) ([]string, error) {
+ 	rows, err := tx.Query(ctx, `select id::text from person_signins
+ 		where person = $1 and revoked_at is null and (subject is null or (issuer, subject) = ($2, $3))
+-		order by id for no key update`, person, account.Issuer, account.Subject)
++		order by id`, person, account.Issuer, account.Subject)
+ 	if err != nil {
+ 		return nil, err
+ 	}
