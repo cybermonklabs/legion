@@ -138,7 +138,6 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
 	var failed []error
-	defer func() { err = errors.Join(append(failed, err)...) }()
 	readBatch := func(numbers []int, expected map[int]windowReadinessCensusHead) error {
 		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
 		maps.Copy(uncovered, missing)
@@ -227,7 +226,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if len(failed) != 0 {
-		return readinessCoverageError(uncovered)
+		return errors.Join(append(failed, readinessCoverageError(uncovered))...)
 	}
 	if err := readinessCoverageError(uncovered); err != nil {
 		_, stampErr := r.pool.Exec(ctx, `
@@ -236,7 +235,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				where repo = $1 and github_readiness_complete_at is null
 				returning repo)
 			update pull_request_window_facts f
-			set github_readiness = (f.github_readiness - array['mergeability_pending', 'non_candidate', 'last_conflict', 'unknown_since', 'conflict_unanswered'])
+			set github_readiness = (f.github_readiness - array['mergeability_pending', 'non_candidate'])
 					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
 				github_readiness_invalidated_at = clock_timestamp()
 			from covered
