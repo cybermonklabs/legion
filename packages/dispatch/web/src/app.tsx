@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Icon } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -1043,7 +1043,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                   ref={agentSheetTrigger}
                   type="button"
                 >
-                  <span aria-hidden="true">▤</span>
+                  <span className="flex h-5 items-center">
+                    <Icon name="rows" />
+                  </span>
                 </button>
               ) : null}
               {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}

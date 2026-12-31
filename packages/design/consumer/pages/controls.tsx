@@ -29,6 +29,8 @@ const NAMED_ICON_ROWS = [
   ["icons", ["clock", "chevron-down", "more", "order"]],
   ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
   ["icons-solid", ["dots", "funnel", "info", "sliders"]],
+  ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
+  ["icons-marks", ["arrow-up-right", "grip", "rows", "shift"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
 const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
