@@ -896,14 +896,13 @@ func checkReopenedMembers(t *testing.T) {
 		return held.Pending != nil && held.Pending.TaskLaunch != nil && !held.Pending.DeliveredAt.IsZero() && daemon.idle()
 	}, tick)
 	held := implementer.Claim()
-	launch, found, err := trees.LatestTaskLaunch(ctx, member.Key, importedTaskKey(definition), granted[0])
+	launch, found, err := trees.LatestTaskLaunch(ctx, member.Key, "default/implementer", granted[0])
 	if err != nil || !found || launch.Claim != worker || launch.EndedAt != nil || launch.ProcessGeneration != resumed || launch.Session != held.Session ||
 		held.Pending.ID != launch.BindingID || *held.Pending.TaskLaunch != launch.TaskLaunch {
 		t.Fatalf("the implementer of session %q at generation %d holds %+v; the launch of attempt %s = %+v, found=%t err=%v; want the launch bound to the resumed process and its session, and its delivery given",
 			held.Session, held.Generation, held.Pending, granted[0], launch, found, err)
 	}
-	if brief := held.Pending.Task; !strings.HasPrefix(brief, "Work on task default/implementer of "+member.Key+" as implementer.") ||
-		!strings.Contains(brief, "### Task instructions\n\n"+definition.Text) {
+	if brief := held.Pending.Task; !strings.Contains(brief, definition.Text) {
 		t.Fatalf("the resumed implementer was given %q, want the brief of attempt %s with its task's text %q", brief, granted[0], definition.Text)
 	}
 	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {

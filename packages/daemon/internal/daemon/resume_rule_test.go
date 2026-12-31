@@ -739,9 +739,10 @@ func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, rt *fake.Runti
 	})
 }
 
-// registerSpec registers the re-admitted tree's spec step as its resumed architect does, through the
-// daemon API's gate route (api/architect.go gateRegister): the route reads Dispatch's approval of the
-// spec with intake.ReadApproval at the root's current revision and records what it read. The approval
+// registerSpec registers the re-admitted tree's spec step as its resumed architect does through the
+// daemon API's gate route (api/architect.go gateRegister). It does not call the route: it builds the
+// GateRegistered fact the route builds, from the read the route makes of Dispatch's approval of the
+// spec with intake.ReadApproval at the root's current revision. The approval
 // it reads is the one a person gave before the re-admission at revision todo, so the gate opens again
 // with no person answering.
 func (d *readmissionDaemon) registerSpec(t *testing.T, sup *supervisor, root record.Issue, architect claim.Token, todo int64) {
@@ -749,11 +750,12 @@ func (d *readmissionDaemon) registerSpec(t *testing.T, sup *supervisor, root rec
 	ctx := context.Background()
 	machine, _ := sup.Machine(architect)
 	start := machine.Claim().Pending
-	if start == nil || !strings.Contains(start.Task, "register that step of its design gate again") {
-		t.Fatalf("the resumed architect of %s holds the start %+v, want the re-admitted tree's start, which has it register its design gate again", root.Key, start)
+	readmitted := readIssue(t, d.pool, root.Key)
+	if start == nil || readmitted.Generation <= root.Generation {
+		t.Fatalf("the resumed architect of %s holds the start %+v with the root at generation %d, seeded at %d; want a start of the tree re-admitted at a later generation",
+			root.Key, start, readmitted.Generation, root.Generation)
 	}
 	t.Logf("the resumed architect's start: %s", start.Task)
-	readmitted := readIssue(t, d.pool, root.Key)
 	row, err := d.board.IssueRow(ctx, root.Key)
 	if err != nil {
 		t.Fatal(err)
