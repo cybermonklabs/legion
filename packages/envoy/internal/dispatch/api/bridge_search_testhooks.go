@@ -56,7 +56,7 @@ const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferr
 
 const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
 
-var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
+var FillPacingPauseForTest = FillPacing.pause
 
 var MisnamedAbsentForTest = misnamedAbsent
 
@@ -69,6 +69,8 @@ var RunBM25CountsFillOnForTest = runBM25CountsFillOn
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
+
+var RunKeyFillOnForTest = runKeyFillOn
 
 var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
 
