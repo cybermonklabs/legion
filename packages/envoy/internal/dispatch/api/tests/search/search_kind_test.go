@@ -55,6 +55,14 @@ func kindOf(corpus searchCorpus) map[string][]string {
 	}
 }
 
+// hitKind is the kind that a search of one kind answers its hits with: a post that a message was is a comment.
+func hitKind(kind string) string {
+	if kind == "message" {
+		return "comment"
+	}
+	return kind
+}
+
 func resultKinds(results []displaymodel.SearchResult) []string {
 	kinds := make([]string, 0, len(results))
 	for _, result := range results {
@@ -85,13 +93,9 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	for kind, ids := range kindOf(corpus) {
 		t.Run(kind, func(t *testing.T) {
 			body := apitest.SearchResponse(t, handler, "q=astrolabe&kind="+kind)
-			hitKind := kind
-			if kind == "message" {
-				hitKind = "comment"
-			}
 			var found []string
 			for _, result := range body.Results {
-				if result.Kind != hitKind {
+				if result.Kind != hitKind(kind) {
 					t.Fatalf("kind=%s answers a %s hit %s", kind, result.Kind, result.ID)
 				}
 				found = append(found, result.ID)

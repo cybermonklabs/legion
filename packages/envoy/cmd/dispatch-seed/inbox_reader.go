@@ -260,13 +260,6 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		if err != nil {
 			return err
 		}
-		parties := graphstore.ThreadParties(person, &target)
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{
-			graphstore.MessageNode(root, "", parties, person, at),
-			graphstore.MessageNode(reply, "", parties, agent, at.Add(time.Minute)),
-		}, nil); err != nil {
-			return fmt.Errorf("the nodes of the reader's message %s and its reply: %w", root, err)
-		}
 		if _, err := tx.Exec(ctx, `
 			insert into comments (id, direct_session_id, author, body, created_at, reply_to, node_kind, node_address)
 			values ($1, $5, $2::jsonb, $3, $4, null, $10, $11),
