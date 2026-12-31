@@ -217,21 +217,22 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		}
 		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
-	if readErr != nil {
-		return true, readErr
-	}
-	if found && recovering {
-		observed, err := s.runtime.Probe(ctx, loc)
-		if err != nil {
-			return true, err
-		}
+	if readErr == nil && found && recovering {
+		var observed runtime.Observation
+		observed, readErr = s.runtime.Probe(ctx, loc)
 		found = observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess
 	}
-	if found && recovering {
+	if readErr == nil && found && recovering {
 		// The claim runs nothing and its reservation is bound, yet a process answers for that
 		// generation. Adoption is not this path's to make, so the launch stays bound and held.
-		return true, fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
+		readErr = fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
 			loc.Incarnation, c.Generation, c.Token)
+	}
+	if readErr != nil {
+		if i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return l.ProcessGeneration == c.Generation }); i >= 0 {
+			readErr = unprovedEnd{readErr, launches[i]}
+		}
+		return true, readErr
 	}
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)

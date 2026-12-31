@@ -236,7 +236,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The projection refuses a record that names another session, whatever its kind.
   A fork copies the first session's entries, so its store leaves those out before projecting them.
   So no list, change or notice of the first session counts for the fork, and a host that lets it go on with the follows saves them in a record of the fork's own.
-  `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
+
+- `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
+  `legacyTakeoverSteps` computes the same records one card or person at a time, so a host can pace the work.
+  Completions of a legacy effect that follow the last initialization belong to a takeover that ended before its initialization was written.
+  A takeover leaves them out when it decides what was handled, and skips a card whose whole set of names one of them holds.
+  It also takes the earliest time of these completions as its own time, which the initialization keeps as the first upgrade,
+  so its result matches one takeover that was not stopped, also for a command sent between the two starts.
   What an earlier release marked as taken, where no line names the message, hides nothing by itself in Claude Code and Codex, and the words decide when a copy comes (`src/taken-lines.ts` of claude-envoy).
   The copy stays hidden, and its sender is told, where an unnamed line from five minutes before the note until the upgrade holds its words or Dispatch's present ones, or where that cannot be read.
   The lookback allows for a note written after the message's line.
