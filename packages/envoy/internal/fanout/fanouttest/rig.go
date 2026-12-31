@@ -299,9 +299,12 @@ func (r *Rig) awaitPlacement(ctx context.Context) error {
 	}
 	probe := &nats.StreamConfig{Name: "FANOUT_PACE_PLACEMENT", Subjects: []string{"fanout-pace.placement"}, Storage: nats.FileStorage, Replicas: 3}
 	for {
-		_, err := js.AddStream(probe, nats.Context(ctx))
+		err := askLeader(ctx, func(ctx context.Context) error {
+			_, err := js.AddStream(probe, nats.Context(ctx))
+			return err
+		})
 		if err == nil {
-			err = js.DeleteStream(probe.Name, nats.Context(ctx))
+			err = askLeader(ctx, func(ctx context.Context) error { return js.DeleteStream(probe.Name, nats.Context(ctx)) })
 		}
 		if err == nil {
 			return nil
