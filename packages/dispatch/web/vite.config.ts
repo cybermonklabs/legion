@@ -79,10 +79,16 @@ const sourceFile = (path: string) => fileURLToPath(new URL(`./src/${path}`, impo
 
 const FIRST_SCRIPT = sourceFile("main.tsx");
 const KEPT_IN_FIRST_SCRIPT = [
+  "components/PeoplePicker.tsx",
   "components/list/ControlRow.tsx",
   "components/list/holder.tsx",
   "features/conversation/delivery.ts",
   "features/going/answer-status.ts",
+  "features/refs/kind-icons.tsx",
+  "features/refs/ref-picker.ts",
+  "features/search/bar-scope.ts",
+  "features/search/search-model.ts",
+  "features/search/useTieredSearch.ts",
 ].map(sourceFile);
 
 const keptInFirstScript: Plugin = {
