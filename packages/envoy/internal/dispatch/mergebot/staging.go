@@ -239,7 +239,13 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		sameMode := mode != ModeLand || last.StartedMode == ModeLand &&
 			(last.EndedMode == ModeLand || tester == TesterGitHub && last.EndedMode == ModeStage)
 		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
-			return false, nil
+			if !hasHalf {
+				return false, nil
+			}
+			if err := skipHalf(selected, split, half, drops); err != nil {
+				return false, err
+			}
+			continue
 		}
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {
 			return false, nil

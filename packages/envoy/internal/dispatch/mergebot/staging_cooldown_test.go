@@ -151,8 +151,6 @@ func TestStagingAMembersSecondInfrastructureEndingWaitsAnHourInAnotherGroup(t *t
 	}
 }
 
-// deliverStagingPass gives the bot the window's judged pass as OnEvaluation does, with the window's
-// decision at the pass's judgement, so the bot's next step records its group and may stage it.
 func deliverStagingPass(t *testing.T, r *stagingRig) {
 	t.Helper()
 	var now time.Time

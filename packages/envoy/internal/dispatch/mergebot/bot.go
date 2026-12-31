@@ -440,9 +440,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	return unreadResults, nil
 }
 
-// groupWaitsChanged says that repo's last group no longer matches its pull requests' waits: a wait
-// began for one of its members, or ended for one it leaves out as cooling down (LeftOutCoolingDown),
-// so the bot builds the group again at once, with no pass of the window. It reads only the store.
 func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
 	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand || b.Stagings == nil {
 		return false
@@ -455,9 +452,11 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
 		return false
 	}
 	members := slices.Clone(group.Members)
+	waited := map[int]bool{}
 	for _, l := range group.LeftOut {
-		if l.Reason == LeftOutCoolingDown && l.Behind == 0 {
+		if l.Reason == LeftOutCoolingDown {
 			members = append(members, Member{Number: l.Number, Head: l.Head})
+			waited[l.Number] = true
 		}
 	}
 	if len(members) == 0 {
@@ -468,14 +467,7 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
 		b.log().Warn("dispatch: merge bot: read the retry deadlines of the group", "repo", repo, "error", err)
 		return false
 	}
-	for i, m := range members {
-		// The first len(group.Members) are the group's members; a member that now waits has
-		// changed, and so has a pull request left out as cooling down that no longer does.
-		if member, waits := i < len(group.Members), cooldowns[m.Number].Active; member == waits {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(members, func(m Member) bool { return cooldowns[m.Number].Active != waited[m.Number] })
 }
 
 func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {

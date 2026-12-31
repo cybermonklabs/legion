@@ -188,7 +188,7 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 	if left.RetryAfter.IsZero() {
 		return ""
 	}
-	return fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("The merge bot may test this pull request at this head again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 }
 
 func mergeBotTellEvidence(items []string, limit int) string {

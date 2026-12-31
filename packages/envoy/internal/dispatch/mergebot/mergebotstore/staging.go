@@ -159,12 +159,9 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, nil
 	}
 	members := memberRowsOf(staging.Members)
-	// The latest staging that ended on a result (stagingResult) stands for the same contents at the
-	// same base, except for land, which lands only a staging it started and that ended in land: land
-	// tests again what another mode tested, and what passed in drain, which landed nothing.
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode,tester)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,''),$8 where not exists (
- select 1 from (select r.base_sha,r.members,r.started_mode,r.ended_mode,r.tester from merge_bot_stagings r where r.repo=$1 and `+stagingResult("r")+` order by r.ended_at desc,r.id desc limit 1) e
+ select 1 from (select s.base_sha,s.members,s.started_mode,s.ended_mode,s.tester from merge_bot_stagings s where s.repo=$1 and `+stagingResult+` order by s.ended_at desc,s.id desc limit 1) e
  where e.base_sha=$5 and e.tester=$8 and ($7<>'land' or (e.started_mode='land' and e.ended_mode='land')) and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
  on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode, stagingTester(staging.Tester))
