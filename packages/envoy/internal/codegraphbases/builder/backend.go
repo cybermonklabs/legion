@@ -426,7 +426,7 @@ func (b jobStorage) publish(ctx context.Context, bucket, jobName, podUID string,
 		retentionCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err := Prune(retentionCtx, b.store, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, time.Now().UTC()); err != nil {
-			fmt.Fprintf(b.stderr, "prune %s after publication: %v\n", bucket, err)
+			fmt.Fprintf(b.stderr, "prune %s after publication: %v\n", bucket, withheldIntegrity("", err))
 		}
 	}
 	return codegraphbases.BucketResult{Result: status, Entry: entry.Generation}, bytes, nil
