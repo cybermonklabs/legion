@@ -1,5 +1,5 @@
 import { Icon, Listbox, ListboxRow } from "@legion/design/ui";
-import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from "react";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -12,9 +12,10 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { moveTheScroll, placeInView } from "../doc/readers-place";
+import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
+import { showInList, useListUnderField } from "./list-under-field";
 import { PlainText } from "./plain-text";
 import {
   REF_PICKER_DEFAULT_WORDS,
@@ -292,31 +293,8 @@ function sameRowsThrough(
   return true;
 }
 
-function showInList(option: HTMLElement): void {
-  const list = option.closest<HTMLElement>('[role="listbox"]');
-  if (list === null) return;
-  const at = option.getBoundingClientRect();
-  const top = list.getBoundingClientRect().top + list.clientTop;
-  const bottom = top + list.clientHeight;
-  if (at.top < top) list.scrollTop -= top - at.top;
-  else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
-}
-
-function showWithItsField(list: HTMLElement): void {
-  list.style.removeProperty("--available-height");
-  const { top } = list.getBoundingClientRect();
-  placeInView(list, { block: "nearest" });
-  if (list.getBoundingClientRect().top === top) return;
-  const field = document.activeElement;
-  if (!(field instanceof HTMLTextAreaElement)) return;
-  const { height } = list.getBoundingClientRect();
-  const cut = Math.ceil(-field.getBoundingClientRect().top);
-  if (cut <= 0 || cut > height / 2) return;
-  list.style.setProperty("--available-height", `${height - cut}px`);
-  moveTheScroll(list, Math.min(0, Math.floor(field.getBoundingClientRect().top)));
-}
-
 export function RefPickerList({
+  field,
   id,
   layoutAbove,
   onTake,
@@ -324,6 +302,7 @@ export function RefPickerList({
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
+  field?: RefObject<HTMLTextAreaElement | null>;
   id?: string;
   layoutAbove?: string;
   onTake: (insertion: RefPickerInsertion) => void;
@@ -334,7 +313,6 @@ export function RefPickerList({
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
-  const shown = useRef<{ height: number; layoutAbove: string | undefined } | undefined>(undefined);
   const tooltips = useTooltips();
   const placed = useRef<
     | {
@@ -347,18 +325,13 @@ export function RefPickerList({
   >(undefined);
   const activeIndex =
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `rows` is the trigger: a commit that changes them can give the list another height
-  useLayoutEffect(() => {
-    const box = list.current;
-    if (!picker.open || pageStill || box === null) {
-      shown.current = undefined;
-      return;
-    }
-    const last = shown.current;
-    if (last?.layoutAbove === layoutAbove && last?.height === box.offsetHeight) return;
-    showWithItsField(box);
-    shown.current = { height: box.offsetHeight, layoutAbove };
-  }, [picker.open, picker.rows, layoutAbove, pageStill]);
+  const follows = useListUnderField({
+    field: pageStill ? undefined : field,
+    layoutAbove,
+    list,
+    open: picker.open,
+    option: activeOption,
+  });
   useLayoutEffect(() => {
     if (!picker.open || activeIndex === -1) {
       placed.current = undefined;
@@ -382,9 +355,9 @@ export function RefPickerList({
       words,
     };
     if (activeOption.current === null) return;
-    if (pageStill) showInList(activeOption.current);
+    if (pageStill || !follows(previous?.index !== activeIndex)) showInList(activeOption.current);
     else placeInView(activeOption.current, { block: "nearest" });
-  }, [picker.open, activeIndex, picker.rows, layoutAbove, pageStill, words]);
+  }, [picker.open, activeIndex, picker.rows, layoutAbove, pageStill, follows, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);
@@ -437,7 +410,7 @@ export function RefPickerList({
   return (
     <Listbox
       aria-label={words.label}
-      className={`relative z-(--layer-popup) max-h-[min(var(--picker-limit,13rem),var(--available-height,13rem))] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`relative z-(--layer-popup) max-h-[var(--picker-limit,13rem)] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
       ref={list}

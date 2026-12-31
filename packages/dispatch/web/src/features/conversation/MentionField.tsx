@@ -319,6 +319,7 @@ export function MentionField({
 
   const list = (
     <RefPickerList
+      field={element}
       id={listboxId}
       layoutAbove={`${size} ${parties.join(" ")}`}
       onTake={takePick}

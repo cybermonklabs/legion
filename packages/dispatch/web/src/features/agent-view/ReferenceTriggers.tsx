@@ -59,8 +59,17 @@ const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
 
 const EDGE_PX = 8;
 
-function keepInSight(list: HTMLElement | null): void {
-  list?.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
+function keepInSight(list: HTMLElement | null): (() => void) | undefined {
+  if (list === null) return undefined;
+  const fit = () => list.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
+  fit();
+  const sizes = new ResizeObserver(fit);
+  if (list.offsetParent !== null) sizes.observe(list.offsetParent);
+  window.addEventListener("resize", fit);
+  return () => {
+    sizes.disconnect();
+    window.removeEventListener("resize", fit);
+  };
 }
 
 function doorChars(door: RefPickerDoor): string {
@@ -355,7 +364,7 @@ export function ReferenceTriggers({
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
-          ref={(list) => keepInSight(list)}
+          ref={keepInSight}
         >
           <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
           <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
