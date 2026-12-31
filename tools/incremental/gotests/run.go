@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -109,6 +108,8 @@ type runner struct {
 	plain  bool
 	to     io.Writer
 	unitOf func(test string) string
+	// begin starts a process, and is here where nobody says another one.
+	begin begin
 }
 
 // start runs these tests in one process, and calls hear with how many tests of the package may run beside each other as soon as the
@@ -119,12 +120,6 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	for i, name := range names {
 		units[i] = r.unitOf(name)
 	}
-	at, leave, err := claim(units)
-	if err != nil {
-		return p, err
-	}
-	defer leave()
-	p.home = at
 	quoted := make([]string, len(names))
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
@@ -133,26 +128,6 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	command := []string{r.binary, "-test.paniconexit0", "-test.v=test2json", "-test.run=^(" + strings.Join(quoted, "|") + ")$", "-test.timeout=" + r.limits.time.String()}
 	if r.limits.given {
 		command = append(command, "-test.parallel="+strconv.Itoa(r.limits.parallel))
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return p, err
-	}
-	command = slices.Concat([]string{self, "marked", string(p.home)}, units, []string{"--"}, command)
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
-	cmd.Env = append(os.Environ(), "TMPDIR="+p.home.temp(), "PWD="+r.dir)
-	if !r.plain {
-		cmd.Env = append(cmd.Env, hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1")
-	}
-	if r.programs != "" {
-		cmd.Env = append(cmd.Env, "PATH="+strings.TrimSuffix(r.programs+string(filepath.ListSeparator)+os.Getenv("PATH"), string(filepath.ListSeparator)))
-	}
-	if _, given := os.LookupEnv(counters); !given {
-		cmd.Env = append(cmd.Env, counters+"="+p.home.counters())
-	}
-	if _, given := os.LookupEnv(arenas); !given {
-		cmd.Env = append(cmd.Env, arenas+"=128")
 	}
 	another := ""
 	if now, err := os.Lstat(r.binary); !r.plain && (err != nil || stampOf(now) != r.made) {
@@ -163,14 +138,17 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 		return p, err
 	}
 	defer out.Close()
-	// Both outputs are one pipe, as under go test. With the standard error of this program, a test would see whether somebody has a
-	// terminal there, and a record that was made without one would not hold for them.
-	cmd.Stdout, cmd.Stderr = said, said
-	err = cmd.Start()
+	start := r.begin
+	if start == nil {
+		start = here
+	}
+	one, err := start(ctx, job{Units: units, Command: command, Dir: r.dir, Programs: r.programs, Plain: r.plain}, said)
 	_ = said.Close()
 	if err != nil {
 		return p, err
 	}
+	defer one.leave()
+	p.home = one.home
 	text := &output{from: out}
 	heard := make(chan map[string]outcome)
 	go func() {
@@ -187,21 +165,20 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 			}
 		})
 	}()
-	err = cmd.Wait()
+	end, err := one.wait()
 	// A program that a test left running can hold the output open. go test waits a little for it, and then
 	// calls the run failed.
 	late := out.SetReadDeadline(time.Now().Add(r.limits.leftover()))
 	p.outcomes = <-heard
-	var failed *exec.ExitError
-	if err != nil && !errors.As(err, &failed) || late != nil {
+	if err != nil || late != nil {
 		return p, errors.Join(err, late)
 	}
-	p.end = cmd.ProcessState.String()
+	p.end = end.State
 	if signal, err := os.ReadFile(p.home.signal()); err == nil {
 		p.end = string(signal)
 	}
 	switch {
-	case failed != nil:
+	case end.Failed:
 		p.exit = "the process then ended with " + p.end
 	case text.held:
 		p.exit = "a program that it started still held its output"
