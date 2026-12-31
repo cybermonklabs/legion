@@ -681,9 +681,9 @@ const server = Bun.serve({
       specQueries.push(`${pathname}${search}`);
       return Response.json(pageOf(specRunReads));
     }
-    if (pathname === "/api/v1/search" && request.method === "GET") {
+    if (pathname === "/api/v2/search-results" && request.method === "GET") {
       searchQueries.push(search);
-      return Response.json(routeAnswer("GET /api/v1/search", {}, 200));
+      return Response.json(routeAnswer("GET /api/v2/search-results", {}, 200));
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),

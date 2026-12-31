@@ -3982,7 +3982,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/search?q=astrolabe",
+          "path": "/api/v2/search-results?q=astrolabe",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

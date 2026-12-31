@@ -28,7 +28,7 @@ import {
   issueResultsBody,
   pageOf,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const SESSION = WHOAMI_NO_CUT.session;
@@ -74,14 +74,17 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}/artifacts/{slug}/blocks",
   "/api/v1/projects/{key}/artifacts/{slug}/blocks",
   "/api/v1/issues/{key}/results",
-  "/api/v1/search",
   "/api/v1/search/results",
   "/api/v1/agents/{session_id}/answers",
   "/api/v1/asks/open",
   "/api/v2/me/inbox",
 ];
 
-const PRESENT_ONLY_ROUTES = ["/api/v2/agents/{session_id}/answers", "/api/v2/issues/{key}/checks"];
+const PRESENT_ONLY_ROUTES = [
+  "/api/v2/agents/{session_id}/answers",
+  "/api/v2/issues/{key}/checks",
+  "/api/v2/search-results",
+];
 
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
@@ -335,7 +338,7 @@ function issueListing(when: When): Answered {
   };
 }
 
-function searchResults(when: When): Answered {
+function searchHit(when: When): SearchResult {
   const hit = {
     kind: "ask",
     owner: { kind: "issue", key: ISSUE, title: "Native workspace", status: "todo" },
@@ -345,10 +348,7 @@ function searchResults(when: When): Answered {
     href: `/issues/${ISSUE}/ask/${ASK}`,
     ask: { state: "open" },
   };
-  return {
-    body: fakeSearchResponse([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]),
-    absent: ["/results/*/href", "/results/*/snippet"],
-  };
+  return presentOnly(hit, when, ["href", "snippet"]) as SearchResult;
 }
 
 const SPEC_TABLE = "| Mode | Opens |\n| --- | --- |\n| native | yes |";
@@ -661,9 +661,13 @@ function answerFor(
       return results(when);
     case "GET /api/v2/issues/{key}/checks":
       return { body: checksPage(results(when).body) };
-    case "GET /api/v1/search":
     case "GET /api/v1/search/results":
-      return searchResults(when);
+      return {
+        body: fakeSearchResponse([searchHit(when)]),
+        absent: ["/results/*/href", "/results/*/snippet"],
+      };
+    case "GET /api/v2/search-results":
+      return { body: fakeSearchPage([searchHit(when)]) };
     case "GET /api/v1/agents/{session_id}/answers":
       return answers(when);
     case "GET /api/v2/agents/{session_id}/answers": {

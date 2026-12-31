@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch search` without `--kind` searches at `GET /api/v2/search-results`, as it does with
+  `--kind`, in place of `GET /api/v1/search`. What it prints is the same. A Dispatch server older
+  than that route answers no search: the command tries again for some seconds, then says that a new
+  release of Dispatch is in progress.
+time: 2026-12-31T18:00:00Z
+custom:
+  Issue: INFRA-10465

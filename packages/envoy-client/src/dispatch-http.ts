@@ -125,7 +125,6 @@ import {
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_INVALID_AS_OF,
-  everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
@@ -1927,9 +1926,6 @@ export class DispatchClient {
     const request = { q: query, ...options };
     if (read.asOf !== undefined) {
       return this.#read(["api", "v1", "search", "results"], request, read);
-    }
-    if (everyBuildReadsSearch(request)) {
-      return this.#read(["api", "v1", "search"], request, read);
     }
     const { items, ...answer } = await this.#read<SearchResultsV2>(
       ["api", "v2", "search-results"],

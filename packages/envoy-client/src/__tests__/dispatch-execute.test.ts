@@ -69,7 +69,7 @@ import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
 import { checksPage } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-execute");
@@ -2723,9 +2723,9 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname !== "/api/v1/search")
+      if (target.pathname !== "/api/v2/search-results")
         throw new Error(`unexpected request: ${target.pathname}`);
-      return response(fakeSearchResponse(results, { took_ms: 12 }));
+      return response(fakeSearchPage(results, { took_ms: 12 }));
     };
 
     const result = await executeDispatchTool({
@@ -2756,7 +2756,7 @@ describe("executeDispatchTool", () => {
       limit: 20,
     });
     expect(followedAsk(result.details)).toBeNull();
-    expect(requests).toEqual(["/api/v1/search?q=astrolabe"]);
+    expect(requests).toEqual(["/api/v2/search-results?q=astrolabe"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -2771,14 +2771,14 @@ describe("executeDispatchTool", () => {
     });
     const requests: string[] = [];
     const answers = [
-      fakeSearchResponse([hit("c-21"), hit("c-22")], {
+      fakeSearchPage([hit("c-21"), hit("c-22")], {
         total: 250,
         reachable: 120,
         limit: 2,
         offset: 20,
         took_ms: 9,
       }),
-      fakeSearchResponse([], { total: 250, reachable: 120, limit: 2, offset: 120, took_ms: 4 }),
+      fakeSearchPage([], { total: 250, reachable: 120, limit: 2, offset: 120, took_ms: 4 }),
     ];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -2817,27 +2817,44 @@ describe("executeDispatchTool", () => {
       ].join("\n")
     );
     expect(requests).toEqual([
-      "/api/v1/search?q=astrolabe&limit=2&offset=20",
-      "/api/v1/search?q=astrolabe&limit=2&offset=120",
+      "/api/v2/search-results?q=astrolabe&limit=2&offset=20",
+      "/api/v2/search-results?q=astrolabe&limit=2&offset=120",
     ]);
   });
 
-  test("dispatch_search refuses a later page from a Dispatch that predates paging", async () => {
-    const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
-      response({ results: [], took_ms: 3 });
+  test("dispatch_search against a Dispatch without its route says the release is older, and asks no other route", async () => {
+    const requests: string[] = [];
+    const waits: number[] = [];
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const { pathname } = new URL(String(url));
+      requests.push(pathname);
+      return pathname === "/api/v2/search-results"
+        ? Response.json(
+            { code: "NOT_FOUND", error: `no route for GET ${pathname}` },
+            { status: 404 }
+          )
+        : response({ results: [], took_ms: 3 });
+    };
 
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_search",
-        args: { query: "astrolabe", offset: 20 },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toThrow("it predates search paging and ignored offset 20");
+    const failure: unknown = await executeDispatchTool({
+      tool: "dispatch_search",
+      args: { query: "astrolabe" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    }).catch((error: unknown) => error);
+
+    expect(messageFor(failure)).toBe(
+      "NOT_FOUND: The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
+    );
+    expect(waits).toHaveLength(3);
+    expect(requests).toEqual(Array(4).fill("/api/v2/search-results"));
   });
 
   const notRun = [
@@ -2850,7 +2867,13 @@ describe("executeDispatchTool", () => {
   test.each([
     ...notRun.map(
       ([code, refusal]) =>
-        ["dispatch_search", code, "/api/v1/search?", { query: "astrolabe" }, refusal] as const
+        [
+          "dispatch_search",
+          code,
+          "/api/v2/search-results?",
+          { query: "astrolabe" },
+          refusal,
+        ] as const
     ),
     ...notRun.map(
       ([code, refusal]) =>
@@ -2867,8 +2890,8 @@ describe("executeDispatchTool", () => {
         [
           "dispatch_api",
           code,
-          "/api/v1/search?",
-          { path: "/api/v1/search?q=astrolabe" },
+          "/api/v2/search-results?",
+          { path: "/api/v2/search-results?q=astrolabe" },
           refusal,
         ] as const
     ),
@@ -2917,7 +2940,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response(fakeSearchResponse([]));
+      return response(fakeSearchPage([]));
     };
 
     const result = await executeDispatchTool({
@@ -2940,7 +2963,7 @@ describe("executeDispatchTool", () => {
       offset: 0,
       limit: 20,
     });
-    expect(requests).toEqual(["/api/v1/search?q=the"]);
+    expect(requests).toEqual(["/api/v2/search-results?q=the"]);
   });
 
   test("dispatch_search rejects a one-character query before any request", async () => {

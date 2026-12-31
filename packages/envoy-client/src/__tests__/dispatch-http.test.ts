@@ -395,8 +395,8 @@ describe("DispatchClient", () => {
     expect(requests).toHaveLength(1);
   });
 
-  test("search encodes q, project, limit, and offset and returns the response body", async () => {
-    const body = fakeSearchResponse(
+  test("search encodes q, project, limit, and offset and answers the page's items as results", async () => {
+    const page = fakeSearchPage(
       [
         {
           kind: "document" as const,
@@ -410,7 +410,8 @@ describe("DispatchClient", () => {
       ],
       { total: 1, reachable: 1, limit: 5, offset: 10, took_ms: 12 }
     );
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body)]);
+    const { items, ...answer } = page;
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(page)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -419,11 +420,11 @@ describe("DispatchClient", () => {
 
     await expect(
       client.search("astrolabe sextant", { project: "LEGION", limit: 5, offset: 10 })
-    ).resolves.toEqual(body);
+    ).resolves.toEqual({ ...answer, results: items });
 
     expect(requests).toHaveLength(1);
     expect(new URL(requests[0]?.url).pathname + new URL(requests[0]?.url).search).toBe(
-      "/api/v1/search?q=astrolabe+sextant&project=LEGION&limit=5&offset=10"
+      "/api/v2/search-results?q=astrolabe+sextant&project=LEGION&limit=5&offset=10"
     );
     expect(requests[0]?.init).toMatchObject({
       method: "GET",
@@ -431,8 +432,8 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("a search of q alone stays on /api/v1/search", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
+  test("a search of q alone asks for /api/v2/search-results", async () => {
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchPage([]))]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -441,10 +442,10 @@ describe("DispatchClient", () => {
 
     await client.search("astrolabe");
 
-    expect(new URL(requests[0]?.url ?? "").pathname).toBe("/api/v1/search");
+    expect(new URL(requests[0]?.url ?? "").pathname).toBe("/api/v2/search-results");
   });
 
-  test("a search carrying a member everyBuildReadsSearch drops asks for /api/v2/search-results, and answers its items as results", async () => {
+  test("a search of two kinds asks for /api/v2/search-results, and answers its items as results", async () => {
     const hit: SearchResult = {
       kind: "issue",
       id: "issue-1",
@@ -497,7 +498,7 @@ describe("DispatchClient", () => {
     expect(url.searchParams.getAll("as_of")).toEqual([past]);
   });
 
-  test("a boolean member reaches the URL, so the flag the path was picked for is sent", async () => {
+  test("a boolean member reaches the URL", async () => {
     const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchPage([]))]);
     const client = new DispatchClient(
       "http://dispatch.test",

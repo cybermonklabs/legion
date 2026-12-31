@@ -507,15 +507,14 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["results: an issue named owner/repo#n"],
   },
   {
-    routes: ["GET /api/v1/search", "GET /api/v1/search/results"],
+    routes: ["GET /api/v1/search/results"],
     kind: "answers",
-    calledBy: ["search: a query"],
-    calledAtACutBy: ["search: --kind"],
+    calledAtACutBy: ["search: a query", "search: --kind"],
   },
   {
     routes: ["GET /api/v2/search-results"],
     kind: "present only",
-    calledAtThePresentBy: ["search: --kind"],
+    calledAtThePresentBy: ["search: a query", "search: --kind"],
   },
   {
     routes: ["GET /api/v1/agents/{session_id}/answers"],
@@ -883,7 +882,6 @@ function answerFor(
       return Response.json(issueResultsBody());
     case "GET /api/v2/issues/{key}/checks":
       return Response.json(checksPage(issueResultsBody()));
-    case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
     case "GET /api/v2/search-results":

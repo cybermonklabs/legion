@@ -573,7 +573,7 @@ export async function searchCommand(
     .catch((error: unknown) => {
       throw searchNotRun(error);
     });
-  return searchAnswer(search, query, offset, linkBase, reading.cut?.asOf);
+  return searchAnswer(search, query, linkBase, reading.cut?.asOf);
 }
 
 export async function relatedCommand(context: CommandContext): Promise<DispatchToolResult> {
