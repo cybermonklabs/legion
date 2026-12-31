@@ -334,6 +334,11 @@ func TestAQuestionAnAgentsWriteRenamesKeepsTheAuthorThatOnlyTheStoreHolds(t *tes
 			}
 
 			settler := test.settles(pair)
+			if roomBehind(t, settler, pair.artifactID) {
+				if outcome, err := settler.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, settler.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+					t.Fatalf("catch the settling server's room up = %v, %v, want catchUpApplied", outcome, err)
+				}
+			}
 			settleCurrentGeneration(t, settler, pair.artifactID)
 			if author := askAuthorByQuestion(t, settler, pair.artifactID, question); author != bob {
 				t.Errorf("the question opened with author %+v, want bob", author)
