@@ -635,7 +635,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if err := due(ctx); err != nil {
 			return err
 		}
-		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, live); scopeErr != nil {
+		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, s.machinesGroup(issue)); scopeErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
 		}
 		return nil
@@ -681,9 +681,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	s.roundReplaced(ctx, replace, ended, told, recorded, !asked)
 }
 
-func (s *supervision) endOutsideTaskScopesBeforeReplacement(ctx context.Context, pod string, live []supervise.Claim) error {
+func (s *supervision) endOutsideTaskScopesBeforeReplacement(ctx context.Context, pod string, group []supervise.Claim) error {
 	stopper, canStop := s.runtime.(runtime.TaskScopeStopper)
-	for _, c := range live {
+	for _, c := range group {
 		if c.Generation == 0 {
 			continue
 		}
@@ -702,6 +702,10 @@ func (s *supervision) endOutsideTaskScopesBeforeReplacement(ctx context.Context,
 			if err := stopper.StopTaskScope(ctx, *loc, launch.ProcessGeneration); err != nil {
 				return fmt.Errorf("end the scope of %s task %s in pod %s before the round replaces it: %w", launch.Issue, launch.Task, pod, err)
 			}
+			s.supervisor.post(c.Token, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(), Displaced: true,
+				Detail: "the update round ended the scope of an outside task in the process before it replaces the pod",
+			}})
 			err := s.supervisor.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now()})
 			if errors.Is(err, store.ErrTaskCustodyChanged) {
 				err = s.scopeEndRecordedSince(ctx, launch, pod)
