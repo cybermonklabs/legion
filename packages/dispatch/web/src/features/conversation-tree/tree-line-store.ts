@@ -179,7 +179,8 @@ function isOlder({ node }: TreeRow, revision: string | undefined): boolean {
 }
 
 function isRefused(line: Line): boolean {
-  return line.refused?.some((words) => sameWords(line, words)) === true;
+  const out = goingOut(line);
+  return line.refused?.some((words) => sameWords(line, words) || sameWords(out, words)) === true;
 }
 
 function needsRevision({ stored }: Line): boolean {
@@ -560,7 +561,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     patch(key, {
       text,
       ...(more
-        ? { refused: refused?.map((words) => ({ ...words, text })) }
+        ? { refused: refused?.flatMap((words) => [words, { ...words, text }]) }
         : {
             clashed: undefined,
             edit: undefined,
