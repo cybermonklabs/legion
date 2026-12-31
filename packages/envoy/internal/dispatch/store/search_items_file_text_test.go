@@ -118,6 +118,45 @@ func TestTheQueueDrainsOnASchemaWithoutFileText(t *testing.T) {
 	}
 }
 
+// TestAWorkerThatSearchesNoFileFinishesTheirQueueRows: at off one drain takes the queue rows of a
+// file, of a document and of a comment, writes the items of the last two, and deletes the item that
+// the file had, so that no row stays queued and no old text of a file stays found.
+func TestAWorkerThatSearchesNoFileFinishesTheirQueueRows(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	file := seedQueuedTextFiles(t, store, "audit.log")[0]
+	drainSearchItems(t, store)
+	if _, _, ok := readSearchItemOf(t, store, file); !ok {
+		t.Fatal("the file has no search item while every file is searched")
+	}
+
+	store.FileSearch = FileSearchOff
+	storeFileVersion(t, store, nil, file, 2, []byte("the numbat of audit.log\n"), true)
+	extractFileTexts(t, store, nil)
+	document := seedFileTextArtifact(t, store, "doc", "notes.md")
+	seedSearchItemsExec(t, store, "the document's version", `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'Notes on the quokka.', '[]')`, document)
+	seedSearchItemsExec(t, store, "the comment", quokkaComment)
+	drainSearchItems(t, store)
+	requireFileText(t, store, "the file's second version", file, 2, "text", "the numbat of audit.log\n")
+	if text, _, ok := readSearchItemOf(t, store, file); ok {
+		t.Errorf("the file keeps the search item %q, want none", text)
+	}
+	if text, _, ok := readSearchItemOf(t, store, document); !ok || !strings.Contains(text, "quokka") {
+		t.Errorf("the document's search item is %q (there: %v), want its text", text, ok)
+	}
+	var comments, queued int
+	if err := store.Pool.QueryRow(context.Background(), `select
+		(select count(*) from search_items where kind = 'comment' and text like '%quokka%'),
+		(select count(*) from search_items_queue)`).Scan(&comments, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if comments != 1 || queued != 0 {
+		t.Errorf("the drain wrote %d comments and left %d queue rows, want 1 and none", comments, queued)
+	}
+}
+
 func seedQueuedTextFiles(t *testing.T, store *Store, names ...string) []string {
 	t.Helper()
 	files := make([]string, len(names))

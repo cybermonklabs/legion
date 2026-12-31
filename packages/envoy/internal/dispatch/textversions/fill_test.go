@@ -213,13 +213,13 @@ func TestAHeldHorizonsWakesDoNotHurryTheFill(t *testing.T) {
 	waits, wakes := make(chan time.Duration, 1000), make(chan (<-chan struct{}), 1)
 	fill := startFillWith(t, database, nil, true, func(config *Config) {
 		config.Clock = fake
-		config.waiting = func(due time.Duration) {
+		setBeforeWait(t, config, func(due time.Duration) {
 			select {
 			case wakes <- config.Events:
 			default:
 			}
 			waits <- due
-		}
+		})
 	})
 	wake := testwait.Receive(t, "the fill to wait after its first pass", wakes)
 	if due := testwait.Receive(t, "the wait after the fill's first pass", waits); due != 0 {
@@ -917,9 +917,9 @@ func holderText(holder uuid.UUID) string {
 var fakeStart = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 func testFiller(database *store.Store, horizon *events.Horizon, logs io.Writer) *filler {
-	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin, versions.HeadForm)
+	unpaced := func(context.Context, time.Duration) error { return nil }
+	fill := NewFiller(database.Pool, horizon, clock.Real(), unpaced, database.TextVersionsReachMargin, versions.HeadForm)
 	fill.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	fill.rest = func(context.Context, time.Duration) error { return nil }
 	return fill
 }
 

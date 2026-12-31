@@ -62,6 +62,8 @@ Search upkeep is active while `select activated_at from search_upkeep_state` ans
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 
+With `DISPATCH_FILE_SEARCH` at `off` or `uploads`, the backlog lane of the file text extractor still reads each text that is owed, and rows left in `file_text_search_owed` do not make it run.
+
 With `DISPATCH_SEARCH_FILL=off`, the boot reads whether the keyword table and its cursor table each hold a row.
 The read can still scan dead rows before it finds a live one, so it runs under a statement timeout as well as a lock timeout.
 PostgreSQL reports a lock timeout of that read as SQLSTATE `55P03` and a statement timeout as `57014`, and the boot goes on after either.

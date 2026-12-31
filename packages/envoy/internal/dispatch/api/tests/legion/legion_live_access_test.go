@@ -478,7 +478,7 @@ func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
 // LIVE-1 is refused NOT_FOUND. His event feed is open, and he is given LIVE: its access list names him, or
 // a group that it names gets him as a member. The feed sends him the event of that change, which is all
 // that tells his page to ask again, and the same subscription, sent again, is answered a snapshot. Control:
-// have eventVisible withhold the event and he hears nothing.
+// have seesEvent withhold the event and he hears nothing.
 func TestAReaderWhoIsGivenAnIssuesProjectHearsOfItAndIsServed(t *testing.T) {
 	t.Parallel()
 	for event, give := range map[string]func(t *testing.T, world *issueViewWorld){
