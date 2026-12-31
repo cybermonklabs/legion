@@ -2223,6 +2223,24 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"\t\tsql += \", \" + token\n\t}\n\t_, _ = tx.Exec(ctx, sql+\")\")\n}\n"),
 			refusal: []string{"a string a loop builds from its own value over a list that is no literal the source only reads at jobs/jobs.go:9:"}},
 
+		// The fixed point: a value a later round finds reaches each node that reads it, through
+		// nodes whose own reads have not grown yet, and through a function result read before.
+		{name: "a value a cycle gives a node a later round reads through another node", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, k) }\nvar a, b, k, m string\n" +
+				"func link() {\n\tb = a\n\tb = \"claims\"\n\ta = b\n\tm = a\n\tk = \"select * from \" + b\n\tk = \"delete from \" + m\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
+		{name: "a value a cycle gives a node a later round reads through a function result", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, k) }\nvar a, b, k, m string\n" +
+				"func link() {\n\tb = a\n\tb = \"claims\"\n\ta = b\n\tm = a\n\tk = \"select * from \" + b\n\tk = from(\"delete from \")\n}\n" +
+				"func from(verb string) string { return verb + m }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
+		{name: "a value a cycle gives a function result another call read first", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, k) }\n" +
+				"func forgetToo(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, j) }\nvar a, b, j, k, m string\n" +
+				"func link() {\n\tb = a\n\tb = \"claims\"\n\ta = b\n\tm = a\n\tk = \"select * from \" + b\n\tk = from(\"delete from \")\n\tj = from(\"delete from \")\n}\n" +
+				"func from(verb string) string { return verb + m }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
+
 		// os/exec runs: psql is read; another SQL client, a wrapper that names one or whose
 		// argument the check cannot resolve, and a shell script refuse; any other program is no sink.
 		{name: "a shell command that runs psql", previous: claimsTable, candidate: probeChild,
@@ -2282,7 +2300,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: goJobs("package jobs\n" + sinkImports +
 				"func forget(ctx context.Context, tx pgx.Tx) {\n\ttables := []string{\"audit\"}\n\ttables = append(tables, \"claims\")\n" +
 				"\t_, _ = tx.Exec(ctx, \"delete from \"+tables[1])\n}\n"),
-			refusal: []string{"an index of a list append built at jobs/jobs.go:6:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:"}},
 		{name: "a wrapper's callers by name whose arguments cannot fit its parameters", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports +
 				"type Statement struct{ sql string }\n" +
