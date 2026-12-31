@@ -5,7 +5,6 @@ import { useLocation } from "react-router-dom";
 
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { scopeAtCursor } from "../search/bar-scope";
-import { useBarScope } from "../search/useBarScope";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { type EarlyWords, NOTHING_SAID, type SayEarly, useEarlyWords } from "./early-words";
@@ -71,7 +70,6 @@ function WaitingSearch({
   say: SayEarly;
   words: EarlyWords;
 }): ReactNode {
-  const { header } = useBarScope("", words.openedAt);
   return (
     <EarlyDialog
       bar
@@ -83,9 +81,7 @@ function WaitingSearch({
       say={say}
       type="search"
       words={words}
-    >
-      {header}
-    </EarlyDialog>
+    />
   );
 }
 

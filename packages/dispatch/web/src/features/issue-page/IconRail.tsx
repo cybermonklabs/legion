@@ -13,7 +13,7 @@ import {
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
-import type { ShellSearch } from "../shell/shell-navigation";
+import type { ShellSearchOpening } from "../shell/shell-navigation";
 
 export function IconRail({
   inboxCount,
@@ -27,7 +27,7 @@ export function IconRail({
   navigationOpen: boolean;
   onOpenNavigation: () => void;
   project: string | undefined;
-  search: ShellSearch;
+  search: ShellSearchOpening;
   user: SignedInUser;
 }): ReactNode {
   const rail = useRef<HTMLElement>(null);

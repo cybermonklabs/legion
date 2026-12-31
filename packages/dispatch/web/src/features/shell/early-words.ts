@@ -53,7 +53,7 @@ export function useLeaveCaret(
 
 export function useTakeCaret(
   early: EarlyWords | undefined,
-  field: RefObject<HTMLInputElement | null>
+  field: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
 ): void {
   const caret = early?.caret;
   useLayoutEffect(() => {

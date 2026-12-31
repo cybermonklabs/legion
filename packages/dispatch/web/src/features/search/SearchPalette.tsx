@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, Kbd } from "@legion/design/ui";
+import { Button, Field, Input, Kbd } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -70,6 +70,8 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+import { KeyHints } from "../shell/KeyHints";
 import {
   appKeymap,
   DIALOG_SCOPE,
@@ -78,8 +80,6 @@ import {
   useKeymap,
 } from "../shell/keymap";
 import { OPEN_NEW_TAB_ACTION, openInNewTab } from "../shell/new-tab";
-import { type EarlyWords, useTakeCaret } from "../shell/early-words";
-import { KeyHints } from "../shell/KeyHints";
 import {
   PHONE_VIEWPORT_QUERY,
   useCloseOnNavigation,
@@ -455,7 +455,7 @@ function CommandOption({
       {step === undefined ? (
         <>
           <CommandLabel label={label} />
-          {hint}
+          {children}
         </>
       ) : (
         <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -513,16 +513,17 @@ function CommandGroup({
   if (section.options.length === 0) {
     return null;
   }
-  const options = section.options.map(({ hint, label, row }) => (
+  const options = section.options.map(({ label, row }) => (
     <CommandOption
       active={row.id === activeId}
-      hint={hint}
       id={row.id}
       key={row.id}
       label={label}
       onSelect={(press) => onSelect(row, press)}
       step={row.kind === "offer" ? row.step : undefined}
-    />
+    >
+      <CommandHint row={row} />
+    </CommandOption>
   ));
   if (section.bare === true) {
     return (
@@ -917,15 +918,7 @@ function PaletteDialog({
     {
       id: PROJECTS_GROUP_ID,
       label: "Projects",
-      options: projectRows.map((row) => ({
-        hint: (
-          <span className={`shrink-0 text-xs font-semibold ${textMutedOnSurface}`}>
-            {row.project.key}
-          </span>
-        ),
-        label: row.project.name,
-        row,
-      })),
+      options: projectRows.map((row) => ({ label: row.project.name, row })),
     },
   ];
   const newIssueSection = offerSection(

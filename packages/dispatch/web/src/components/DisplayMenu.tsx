@@ -7,7 +7,7 @@ import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
-  readonly detail?: CountSignalLine;
+  readonly detail?: CountSignalLine | string;
   readonly label: string;
   readonly value: string;
 }

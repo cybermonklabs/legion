@@ -24,11 +24,8 @@
     }
   },
   "required": [
-    "asks_waiting",
     "threads_unread",
-    "plans_waiting",
-    "needs_you",
-    "by_type"
+    "needs_you"
   ],
   "type": "object"
 }

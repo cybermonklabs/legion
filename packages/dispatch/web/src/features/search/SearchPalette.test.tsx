@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { GoingCapability, SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
+import type { GoingCapability } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -3039,7 +3039,7 @@ function onAPhone(): () => void {
 const instrumentOwner = {
   key: "LEGION-4",
   kind: "issue" as const,
-  status: "todo",
+  status: "todo" as const,
   title: "Instrument history",
 };
 

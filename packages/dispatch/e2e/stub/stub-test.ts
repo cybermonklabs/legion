@@ -12,20 +12,7 @@ import {
   type SentRequest,
   unknownMisses,
 } from "./known-misses";
-import {
-  captureReads,
-  normalise,
-  READS_ROUTE,
-  REPLAYED_ROUTES,
-  type ReplayedAnswer,
-  readAloneFromItsBatch,
-  readsBatchedAnotherWay,
-  recordable,
-  recordedWrite,
-  retargeted,
-  settleCapturedReads,
-  written,
-} from "./recording";
+import { captureReads, normalise, retargeted, settleCapturedReads, written } from "./recording";
 import { recordingPath } from "./recordings";
 import { type Replay, replayByFetch, replayByRoute } from "./replay";
 import { stubRecording } from "./selection";

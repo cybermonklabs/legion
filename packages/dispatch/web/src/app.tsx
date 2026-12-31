@@ -126,7 +126,7 @@ import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-befor
 import {
   type ShellNavigation,
   ShellNavigationContext,
-  type ShellSearch,
+  type ShellSearchOpening,
 } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -628,7 +628,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
-  const shellSearch = useMemo<ShellSearch>(
+  const shellSearch = useMemo<ShellSearchOpening>(
     () => ({ onOpen: () => setBarOpen(true), open: barOpen }),
     [barOpen]
   );

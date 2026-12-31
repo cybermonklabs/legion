@@ -17,8 +17,8 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  surfaceBg,
   pressClearanceAbove,
+  surfaceBg,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
@@ -155,7 +155,9 @@ export function ShortAnswerPanel({
         </AnswerBody>
       </div>
       {actions ? (
-        <div className={`flex flex-wrap items-center justify-end gap-2 px-3 pt-1 pb-3 ${pressClearanceAbove}`}>
+        <div
+          className={`flex flex-wrap items-center justify-end gap-2 px-3 pt-1 pb-3 ${pressClearanceAbove}`}
+        >
           {foot === undefined ? null : (
             <p className={`mr-auto text-xs ${textMutedOnSurface}`} data-testid="going-answer-foot">
               {foot}

@@ -9,7 +9,7 @@ export interface ShellNavigation {
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);
 
-export interface ShellSearch {
+export interface ShellSearchOpening {
   readonly open: boolean;
   readonly onOpen: () => void;
 }
