@@ -487,15 +487,33 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 		return err
 	}
 	for _, entry := range entries {
-		if entry.issue == nil || !workflow.StoppedTodoEvent(*recorded, *entry.issue) {
+		if entry.issue == nil {
+			continue
+		}
+		own, err := w.sessionOwnTodo(ctx, *recorded, *entry.issue, entry.seq)
+		if err != nil {
+			return err
+		}
+		if own == "" && !workflow.StoppedTodoEvent(*recorded, *entry.issue) {
 			continue
 		}
 		prepared, err := w.prepareIssueOn(ctx, *entry.issue, recorded, true)
 		if err != nil {
 			return fmt.Errorf("prepare the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
 		}
+		handlers := w.handlers
+		if own != "" {
+			// A session's todo clears only that session's own stop of the child, and only one older
+			// than the todo: the same custody write as the issue worker's for the delivered event
+			// (applyTaskLifecycle), in the same transaction and before the handlers.
+			key, seq := recorded.Key, entry.seq
+			handlers = append([]intake.Handler{taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := w.records.ResumeOwnStop(ctx, tx, key, own, seq)
+				return err
+			})}, w.handlers...)
+		}
 		var later *intake.RetryLater
-		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(entry.id), prepared, w.handlers...); errors.As(err, &later) {
+		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(entry.id), prepared, handlers...); errors.As(err, &later) {
 			w.log.Info("workflow: the todo of a stopped listed issue waits for its own status write to settle; its event applies when it arrives",
 				"issue", recorded.Key, "seq", entry.seq, "error", err)
 			return nil
@@ -514,6 +532,31 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 		return nil
 	}
 	return nil
+}
+
+// sessionOwnTodo names the session whose move of the child recorded to todo, at seq, clears that
+// session's own stop of the child: the child holds itself in the session's name, at a stop older
+// than the move (record.ResumeOwnStop, which the issue worker's custody write runs for the delivered
+// event). A listing that missed that todo replays it, so the session's stop does not outlive it and
+// stand in the way of a later park and its own todo. It is empty for any other fact.
+func (w *workflowRuntime) sessionOwnTodo(ctx context.Context, recorded record.Issue, fact intake.DispatchIssue, seq int64) (string, error) {
+	if recorded.Parent == nil || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq || fact.Status != "todo" ||
+		!fact.StatusChanged || fact.Observed || fact.DaemonActor || fact.ActorSession == "" || fact.PersonActor != "" ||
+		fact.ControllerStatusMove || fact.StatusRole == claim.RoleController {
+		return "", nil
+	}
+	actor := record.StopActorOf("session", fact.ActorSession, false)
+	held, err := store.ReadOnly(ctx, w.pool, "read the stop a listed session's todo may clear", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		by, actor, err := w.records.IssueStop(ctx, tx, recorded.Key)
+		if by != recorded.Key {
+			actor = ""
+		}
+		return actor, err
+	})
+	if err != nil || held != actor {
+		return "", err
+	}
+	return actor, nil
 }
 
 func (w *workflowRuntime) listedEvents(ctx context.Context, recorded record.Issue, after int64) ([]json.RawMessage, error) {
