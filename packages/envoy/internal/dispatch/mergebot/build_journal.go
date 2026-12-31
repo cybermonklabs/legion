@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -125,6 +126,13 @@ func (e BuildEvent) ReplayableResult() bool {
 }
 
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
+
+// JournalNUL stands for a NUL character in the journal's text. The journal is PostgreSQL jsonb,
+// which holds no U+0000, and a container's termination message or a test's log can carry one.
+const JournalNUL = '\uFFFD'
+
+// journalText is s as the journal keeps it.
+func journalText(s string) string { return strings.ReplaceAll(s, "\x00", string(JournalNUL)) }
 
 // BuildJournal is the build-service tester's journal.
 type BuildJournal interface {

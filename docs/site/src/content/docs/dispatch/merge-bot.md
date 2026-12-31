@@ -960,6 +960,8 @@ From the start of the manager's watch until the tester has read from the journal
 A Job that the manager places on a cluster that `workers` does not name is refused: the tester journals `job_refused` with a reason that names that cluster and the workers, deletes the Job, and the run has no result, so the bot tests again.
 `GET /api/v2/merge-bot/staging` shows such a Job with `end` `lost` and that reason in `lost_reason`.
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
+PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event, such as a termination message or the log a cause copies, as U+FFFD.
+A pod's end that differs from the journaled one only there is the same end.
 After that same Job completes, the tester ties the result to one pod that it saw on the Job's worker, owned by the worker's copy of the Job, with a journaled end.
 For a Job whose `test` container sets `RT_ONE_SHOT=1`, that is the pod that the run's `one-shot-claim` object names, and its last journaled phase is not `Failed`; for any other Job, it is the one pod that succeeded.
 The pod's `test` container must exit 0 with the termination message `LEGION_REMOTE_TEST_EXIT=0`, then `LEGION_REMOTE_TEST_MANIFEST_SHA256=` and a lowercase hex SHA-256, then optionally `LEGION_REMOTE_TEST_DISPATCHED=1`, one per line.

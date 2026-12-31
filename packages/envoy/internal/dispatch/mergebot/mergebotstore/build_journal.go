@@ -22,12 +22,13 @@ func stagingTester(tester string) string {
 
 const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`
 
-// jsonNUL is how encoding/json writes a NUL character in a string.
-var jsonNUL = []byte(`\u0000`)
+// jsonNUL is how encoding/json writes a NUL character in a string, and journalNUL is
+// mergebot.JournalNUL as a JSON escape.
+var jsonNUL, journalNUL = []byte(`\u0000`), fmt.Appendf(nil, `\u%04x`, mergebot.JournalNUL)
 
-// buildEventPayload is e as the journal stores it: its JSON, with U+FFFD for each NUL character in
-// its text. jsonb holds no U+0000, and a container's termination message or a test's log can carry
-// one; the insert would fail, and the run's every later step with it.
+// buildEventPayload is e as the journal stores it: its JSON, with mergebot.JournalNUL for each NUL
+// character in its text. jsonb holds no U+0000, and a container's termination message or a test's
+// log can carry one; the insert would fail, and the run's every later step with it.
 func buildEventPayload(e mergebot.BuildEvent) ([]byte, error) {
 	payload, err := json.Marshal(e)
 	if err != nil || !bytes.Contains(payload, jsonNUL) {
@@ -39,7 +40,7 @@ func buildEventPayload(e mergebot.BuildEvent) ([]byte, error) {
 		case payload[i] != '\\':
 			out = append(out, payload[i])
 		case bytes.HasPrefix(payload[i:], jsonNUL):
-			out = append(out, `\ufffd`...)
+			out = append(out, journalNUL...)
 			i += len(jsonNUL) - 1
 		default:
 			// Any other escape: its backslash and the byte after it go over together, so the
