@@ -207,10 +207,6 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 	}
 }
 
-// Mail that was handed out twice and never answered is lost when it leaves the stream, and one notice tells it. A purge
-// of such mail also leaves the consumer's acknowledgement floor behind the messages that the session answers next, which
-// mail that leaves by its age does not. The listener reads that floor as mail that it cannot vouch for, so it can tell of
-// one more loss, which was none.
 func TestAYoungMessageThatSomebodyRemovesIsToldOnce(t *testing.T) {
 	t.Parallel()
 	removed := func(t *testing.T, rig *expiryRig, sequence uint64) {
@@ -269,6 +265,10 @@ func TestAYoungMessageThatSomebodyRemovesIsToldOnce(t *testing.T) {
 	}
 }
 
+// Mail that was handed out twice and never answered is lost when it leaves the stream, and one notice tells it. A purge
+// of such mail also leaves the consumer's acknowledgement floor behind the messages that the session answers next, which
+// mail that leaves by its age does not. The listener reads that floor as mail that it cannot vouch for, so it can tell of
+// one more loss, which was none.
 func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -1415,13 +1415,14 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **How far one cycle goes:** a cycle has a 40 s budget (`expiryWalkBudget`), walks in the first 30 s of it (`expiryWalkTime`) and keeps the rest for the calls that it has begun, for saving the place and for the sessions the listener runs, so it ends 20 s before the next presence cycle.
   The walk stops at any recipient, and the place moves through the last message whose recipients are all recorded, whether the budget, an error or the last old message ended the walk.
   A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left: the walk records the recipients of each 4 floors that it reads before it reads the next ones.
+  A recipient whose record already names an unsettled message of the same access facts, stored no later, costs no read, except for the messages that the record names behind that one (`session.KnownExpiry.Covers`).
+  While walking, the listener keeps up to 4 reads by number in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, stops the place before the first read that fails even when later reads have answered, and waits for none of the reads left over when the walk ends.
+  A listener that is not walking reads only the number after the place.
+
 - **When others write the same record:** a session's record is written by its answers, by its judgements and by the walk, in each listener that holds it.
   A write that another one beats three times in a row waits 5 to 10 ms and tries again, with a wait that doubles up to 160 ms, until the 5 s for that one record are over (`sessionRelays.updateExpiry`).
   The walk then records the other sessions of that message and stays before the message until its next cycle.
   A stop tries three times and no more, since its time also has to do for the consumer's delete.
-  A recipient whose record already names an unsettled message of the same access facts, stored no later, costs no read (`session.KnownExpiry.Covers`).
-  While walking, the listener keeps up to 4 reads by number in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, stops the place before the first read that fails even when later reads have answered, and waits for none of the reads left over when the walk ends.
-  A listener that is not walking reads only the number after the place.
 
 - **How the listener reads the stream by number:** each read of the walk names one sequence and no subject, so the server searches nothing (`bus.Client.StoredMessageAtInTurn`, `bus.Client.StoredMessageExists`).
   These pass one gate for the whole listener: at most 4 are open at once (`bus.StoredReadsAtOnce`), and one starts each millisecond at most, so 1,000 a second in even steps, whether a number holds a message or not.
@@ -1534,8 +1535,9 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   `noted` on the message says that it does, and `noted_from` in the walk's place says since which sequence every walker has written such names.
   An older listener writes neither and drops both, and then a loss leaves its set open.
   Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).
-  The session has answered each message of the set through the place, or a loss is recorded that stands for it, and no message after the place was stored before that time.
-  The rules are functions of the record alone (`internal/session/known_expiry_rule.go`), and the listener feeds them what it has read.
+  The session has answered each message of the set through the place, or the record names that message, or a loss is recorded that stands for it, and no message after the place was stored before that time.
+  The rules are functions of the record and of what the listener has read (`internal/session/known_expiry_rule.go`).
+  They ask the server one thing: when the first message after an open set's place was stored, where the time on the record is too old to judge by (`ExpiryRead.StoredFrom`).
   `TestNoOrderOfEventsLeavesALossUntold` walks through every order of the steps around two and three messages against a truth of its own, the server's own steps among them, with a restart of the listener, a relay that restarts or a session that stops while a judgement goes on, and a failed write.
   `TestEachPartOfTheRuleIsNeeded` takes one part of the rule out at a time and finds an order that then goes wrong.
 
