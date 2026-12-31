@@ -463,17 +463,11 @@ func (k SearchKinds) exclusion() string {
 }
 
 func (k SearchKinds) versionsOn(column string) string {
-	k &^= 1 << searchDocumentKind
-	switch read := (k | 1<<searchDocumentKind).ranked(); {
-	case k == 0:
-		return "true"
-	case len(read) == 0:
+	read := (k | 1<<searchDocumentKind).ranked()
+	if len(read) == 0 {
 		return "false"
-	case k&(1<<searchCommentKind) == 0:
-		return column + " not " + strings.TrimPrefix(k.exclusion(), "kind ")
-	default:
-		return column + " in ('" + strings.Join(read, "', '") + "')"
 	}
+	return column + " in ('" + strings.Join(read, "', '") + "')"
 }
 
 func (k SearchKinds) candidateKinds() SearchKinds {

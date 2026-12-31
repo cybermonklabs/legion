@@ -282,7 +282,7 @@ text_issues_by_key as materialized (
 
 func searchAsOfIssueOf(row string) string {
 	return `
-    cross join lateral (select (select k.issues from text_issues_by_key k) -> ` + row + `.issue_key as at_cut offset 0) held
+    left join lateral (select jsonb_build_array(x.project_key, x.title, x.status, x.updated_at) as at_cut from text_issues x where x.key = ` + row + `.issue_key) held on true
     cross join lateral (select held.at_cut ->> 0 as project_key, held.at_cut ->> 1 as title, held.at_cut ->> 2 as status,
                                (held.at_cut ->> 3)::timestamptz as updated_at) i`
 }
