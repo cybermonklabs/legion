@@ -765,6 +765,63 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 	}
 }
 
+// A turn that waits begins as soon as the last one ends, before the launcher has found a message from its very end.
+func TestAMessageFoundOnlyInTheNextTurnGetsATurnUnlessThatOneReadIt(t *testing.T) {
+	t.Parallel()
+	const reads = "What came in before this message, at the very end of your turn"
+	for name, tc := range map[string]struct {
+		ends        agentruntest.Outcome
+		late, reads bool
+		want        []string
+	}{
+		"it fails without an answer":      {ends: agentruntest.Overloaded(), want: []string{"Do it.", "Go on.", reads}},
+		"the message comes in at its end": {late: true, want: []string{"Do it.", "Go on.", reads}},
+		"it reads the message":            {reads: true, want: []string{"Do it.", "Go on."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.unseen.Store(!tc.reads)
+				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
+				r.launch()
+				var steered string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turn.Text() {
+					case "Do it.":
+						steered = <-turn.Steers()
+						time.Sleep(10 * time.Millisecond)
+						if !tc.late {
+							turn.ShowSteered(steered)
+						}
+						return agentruntest.Outcome{}
+					case "Go on.":
+						time.Sleep(10 * time.Millisecond)
+						if tc.late {
+							turn.ShowSteered(steered)
+						}
+						if tc.reads {
+							turn.ShowAnswer()
+						}
+						return tc.ends
+					}
+					return agentruntest.Outcome{}
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				v.prompt("m-83", "Go on.")
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Hour)
+				v.wantStates("m-81", "saved")
+				wantPrompts(t, r, tc.want...)
+				wantShown(t, r, "Use main.", 1)
+			})
+		})
+	}
+}
+
 func afterRestart(t *testing.T, r *rig) *viewer {
 	t.Helper()
 	r.dies()

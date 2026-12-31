@@ -540,8 +540,9 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // held back is owed again. actor is who sent the message, and blocks is how many blocks it has. An empty one
 // keeps the actor or the number from before. The good end of the turn proves the message of a client, as Shown
 // does.
-// A new turn reads each unread message. Only a compaction does not, so the message stays unread, unless no turn is
-// to start for it by itself.
+// A new turn reads each unread message that has its proof. One without a proof can come into the conversation after
+// what the turn reads, so it stays unread. A compaction reads none, so each stays unread, unless no turn is to start
+// for it by itself.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client bool) (Turn, error) {
@@ -558,10 +559,13 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		last, _ := s.lastEnd()
-		unread := kind == KindCompact && !last.Holds()
 		for id, m := range s.Messages {
 			m.Stopped = false
-			m.Inside = m.Inside && unread
+			if kind == KindCompact {
+				m.Inside = m.Inside && !last.Holds()
+			} else {
+				m.Inside = m.Inside && m.Proof == ""
+			}
 			s.Messages[id] = m
 		}
 		if message != "" {
