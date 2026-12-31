@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 )
 
@@ -24,9 +25,11 @@ var full = []string{"maximum bytes exceeded", "maximum messages exceeded", "maxi
 
 var missing = []error{
 	ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded,
+	bus.ErrNotFromLeader,
 }
 
-// Is reports whether err is a missing answer, or an answer that the server could not take the request for now
+// Is reports whether err is a missing answer, an answer that only the stream's leader could have given and
+// another server gave, or an answer that the server could not take the request for now
 // (kvpublish.Unavailable). A full stream and a message too large for it come under one of those codes too,
 // and are answers: asking again changes nothing. The end of the sender's own context is no missing answer.
 func Is(err error) bool {

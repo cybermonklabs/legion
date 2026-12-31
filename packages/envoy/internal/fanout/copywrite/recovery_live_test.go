@@ -36,8 +36,9 @@ func TestLowerNumberHoldsOnlyItsSession(t *testing.T) {
 	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
 		t.Fatalf("lower number did not hold session: %+v", got)
 	}
-	waiting := make(chan Result, 1)
-	w.Send(c, m, func(r Result) { waiting <- r })
+	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || !errors.Is(got.Err, errHeld) {
+		t.Fatalf("a held session's copy: %+v, want it to end unwritten", got)
+	}
 	c.Session = "passing"
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored {
 		t.Fatalf("recovery hold blocked another session: %+v", got)
@@ -46,8 +47,11 @@ func TestLowerNumberHoldsOnlyItsSession(t *testing.T) {
 	if err != nil || info.State.Msgs != 3 {
 		t.Fatalf("held session wrote again: %+v, %v", info, err)
 	}
-	w.Known("held", 1, time.Now().UnixNano())
-	if got := result(t, waiting); got.Answer.Outcome != Stored || got.Before != 1 {
+	if !w.Known("held", 1, time.Now().UnixNano()) {
+		t.Fatal("Known did not end the hold of an idle session")
+	}
+	c.Session = "held"
+	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Before != 1 {
 		t.Fatalf("recovered session did not resume: %+v", got)
 	}
 	closeWriter(t, w)
@@ -312,70 +316,25 @@ func TestAWriteThatIsTriedAgainKeepsNoEntryTwice(t *testing.T) {
 	}
 }
 
-func TestKnownReadsForTheQueueOfAHeldSession(t *testing.T) {
-	mail := func(seq uint64) owed {
-		return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
-	}
-	for _, tc := range []struct {
-		name          string
-		stand, queued []owed
-		named         int
-	}{
-		{"the queue stands at the named entry", []owed{mail(9), mail(10), mail(11), mail(12)}, []owed{mail(10), mail(11), mail(12)}, 4},
-		{"the queue stands above the named entry", []owed{mail(9), mail(10), mail(11), mail(12)}, []owed{mail(10), mail(11), mail(12)}, 1},
-		{"the last of the queue does not stand", []owed{mail(9), mail(10), mail(11)}, []owed{mail(10), mail(11), mail(12)}, 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			js, reads := clusterWriter(t)
-			stood := store(t, js, "session", tc.stand...)
-			w := New(js, Config{MailboxID: "mailbox"})
-			defer closeWriter(t, w)
-			var lookups atomic.Int32
-			w.reads = checkedReads{reads, func() error {
-				if lookups.Add(1) == 1 {
-					return errors.New("the read failed")
-				}
-				return nil
-			}}
-			done := make(chan Result, len(tc.queued))
-			for _, next := range tc.queued {
-				c, m := next()
-				w.Send(c, m, func(r Result) { done <- r })
-			}
-			if got := result(t, done); got.Answer.Outcome != Unknown {
-				t.Fatalf("the copy whose read failed: %+v", got)
-			}
-			w.Known("session", stood[tc.named], 0)
-			for range tc.queued[1:] {
-				if got := result(t, done); got.Answer.Outcome != Stored {
-					t.Errorf("a queued copy after Known: %+v", got)
-				}
-			}
-			if standing := held(t, reads, "session"); len(standing) != 4 {
-				t.Fatalf("the mailbox holds %q, want each queued copy once", kinds(standing))
-			}
-		})
-	}
-}
-
 func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
 	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
 	other := func() (route.Copy, route.Message) { return copyFor("other", strings.Repeat("a", 64), 1) }
 	for _, tc := range []struct {
-		name   string
-		lost   func(stream jetstream.Stream, gapAt uint64) error
-		missed int32
-		want   Outcome
+		name          string
+		lost          func(stream jetstream.Stream, gapAt uint64) error
+		missed, times int32
+		want          Outcome
 	}{
-		{"the gap is not found and the stream holds it", nil, 2, Unknown},
-		{"the known entry is not found and the stream holds it", nil, 1, Unknown},
+		{"the gap is never found and the stream holds it", nil, 2, 2, Unknown},
+		{"the known entry is never found and the stream holds it", nil, 1, 2, Unknown},
+		{"the known entry is found by the second read", nil, 1, 1, Stored},
 		{"the gap was removed from inside the stream", func(stream jetstream.Stream, gapAt uint64) error {
 			return stream.DeleteMsg(context.Background(), gapAt)
-		}, 0, Stored},
+		}, 0, 0, Stored},
 		{"the gap ended with all that stood below it", func(stream jetstream.Stream, gapAt uint64) error {
 			return stream.Purge(context.Background(), jetstream.WithPurgeSequence(gapAt+1))
-		}, 0, Stored},
+		}, 0, 0, Stored},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js, reads := clusterWriter(t)
@@ -395,7 +354,7 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
 			w.reads = checkedReads{reads, func() error {
-				if lookups.Add(1) == tc.missed {
+				if n := lookups.Add(1); n >= tc.missed && n < tc.missed+tc.times {
 					return nats.ErrMsgNotFound
 				}
 				return nil
@@ -415,6 +374,55 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 			}
 			if standing != 2 {
 				t.Fatalf("the mailbox holds %d entries, want the word and one gap", standing)
+			}
+		})
+	}
+}
+
+type firstAnswer struct {
+	bus.Requester
+	answer string
+	asked  atomic.Int32
+}
+
+func (f *firstAnswer) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if f.asked.Add(1) == 1 {
+		return &nats.Msg{Data: []byte(f.answer)}, nil
+	}
+	return f.Requester.RequestWithContext(ctx, subject, data)
+}
+
+func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
+	const ended = `{"config":{"num_replicas":1},"state":{"first_seq":1,"last_seq":1},"cluster":{"leader":"n1","replicas":[%s]}}`
+	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
+	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
+	for _, tc := range []struct {
+		name, others string
+		want         int
+	}{
+		{"the leader's stream ends before the known entry", ``, 3},
+		{"another server's stream ends before the known entry", `{"name":"n1"}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			js, reads := clusterWriter(t)
+			stood := store(t, js, "session", gap, word)
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.leader.Requests = &firstAnswer{Requester: w.leader.Requests, answer: fmt.Sprintf(ended, tc.others)}
+			w.Known("session", stood[2], 0)
+			var lookups atomic.Int32
+			w.reads = checkedReads{reads, func() error {
+				if lookups.Add(1) == 1 {
+					return nats.ErrMsgNotFound
+				}
+				return nil
+			}}
+			c, m := gap()
+			if got := send(t, w, c, m); got.Answer.Outcome != Stored {
+				t.Errorf("the gap: %+v", got)
+			}
+			if standing := kinds(held(t, reads, "session")); len(standing) != tc.want {
+				t.Fatalf("the mailbox holds %q, want %d entries", standing, tc.want)
 			}
 		})
 	}
@@ -443,13 +451,15 @@ func TestARefusalAtZeroEndsTheCopyAndHoldsItsSession(t *testing.T) {
 		t.Fatalf("the copy whose mailbox the server cannot read has no result after %d writes", refused.Load())
 	}
 	next, message := copyFor("session", strings.Repeat("a", 64), 2)
-	w.Send(next, message, func(Result) {})
+	if got := send(t, w, next, message); got.Answer.Outcome != Unknown || !errors.Is(got.Err, errHeld) {
+		t.Fatalf("the held session's next copy: %+v, want it to end unwritten", got)
+	}
 	other, message := copyFor("other", strings.Repeat("a", 64), 3)
 	if got := send(t, w, other, message); got.Answer.Outcome != Stored {
 		t.Fatalf("another quiet session's copy: %+v", got)
 	}
 	if standing := held(t, reads, "session"); len(standing) != 0 || refused.Load() != 1 {
-		t.Fatalf("the mailbox holds %q after %d writes, want the held session's next copy to wait", kinds(standing), refused.Load())
+		t.Fatalf("the mailbox holds %q after %d writes, want nothing written for the held session", kinds(standing), refused.Load())
 	}
 }
 

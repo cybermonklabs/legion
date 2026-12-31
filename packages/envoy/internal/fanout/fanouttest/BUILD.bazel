@@ -240,6 +240,7 @@ go_control_run_test(
     )
     for fault, case, message in [
         ("last-place-not-judged", "TestASliceWhoseLastPlaceIsNotStoredIsNotDone", "want done and no error only where the last place stands"),
+        ("place-judged-by-the-entries-passed", "TestASliceIsJudgedByThePlaceThatItStored", "want a slice that passes its end during the write of its last place not done"),
         ("claim-not-looked-at", "TestAnOldOwnerWritesNoRowOverTheNewOwners", "the row that stands is \"own\"'s"),
         ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the end of long ago is stored over the newer write"),
         ("missing-answer-counts", "TestAWriteIsSentAgainForAsLongAsNoServerAnswers", "that no server answered 22 times:"),
@@ -412,6 +413,7 @@ control_run_inventory_test(
         ":control_old_blocks_stay_in_memory",
         ":control_one_leaders_clock_taken_for_two",
         ":control_own_end_in_the_window_leaves_mail_out",
+        ":control_place_judged_by_the_entries_passed",
         ":control_play_after_a_restart",
         ":control_play_with_clocks_apart",
         ":control_play_without_its_leads",

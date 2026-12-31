@@ -35,7 +35,10 @@ type Answer struct {
 	Seq     uint64
 }
 
-var errLaterStay = errors.New("copywrite: a copy of a later stay stands in the mailbox; recovery is required")
+var (
+	errLaterStay = errors.New("copywrite: a copy of a later stay stands in the mailbox; recovery is required")
+	errHeld      = errors.New("copywrite: an earlier copy of the session did not come to stand; the session is held")
+)
 
 // Config sets the mailbox identity, brake and the limit of each request.
 type Config struct {
@@ -68,8 +71,8 @@ type request struct {
 type session struct {
 	name string
 	position
-	queue         []request
-	busy, blocked bool
+	queue      []request
+	busy, held bool
 }
 
 type position struct {
@@ -78,7 +81,6 @@ type position struct {
 	known    uint64
 	unread   uint64
 	looked   bool
-	queued   bool
 	otherLog bool
 	read     entries
 }
@@ -93,6 +95,7 @@ func (p *position) overtaken(req request) bool {
 type Writer struct {
 	js       jetstream.JetStream
 	reads    nats.JetStreamContext
+	leader   bus.JetStreamAPI
 	cfg      Config
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -121,11 +124,25 @@ func New(js jetstream.JetStream, cfg Config) *Writer {
 	reads, err := bus.JetStreamOn(js.Conn())
 	drained := make(chan struct{})
 	close(drained)
-	return &Writer{js: js, reads: reads, readErr: err, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained}
+	return &Writer{
+		js: js, reads: reads, readErr: err, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained,
+		leader: bus.JetStreamAPI{Requests: limited{ctx: ctx, conn: js.Conn(), limit: cfg.RequestTimeout}},
+	}
 }
 
-// Known sets startup or recovered knowledge for an idle or held session and releases its hold.
-func (w *Writer) Known(name string, seq uint64, at int64) {
+type limited struct {
+	ctx   context.Context
+	conn  *nats.Conn
+	limit time.Duration
+}
+
+func (l limited) RequestWithContext(_ context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return unanswered.Ask(l.ctx, l.limit, func(ctx context.Context) (*nats.Msg, error) { return l.conn.RequestWithContext(ctx, subject, data) })
+}
+
+// Known sets what the caller knows of a session with nothing under way, and ends its hold. It reports
+// false, and changes nothing, while a copy of the session has no result yet.
+func (w *Writer) Known(name string, seq uint64, at int64) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.sessions[name]
@@ -133,20 +150,15 @@ func (w *Writer) Known(name string, seq uint64, at int64) {
 		s = &session{name: name}
 		w.sessions[name] = s
 	}
-	if s.busy && !s.blocked {
-		return
+	if len(s.queue) > 0 || s.busy && !s.held {
+		return false
 	}
-	s.position = position{seq: seq, at: at, known: seq, unread: seq, queued: len(s.queue) > 0}
-	if s.blocked {
-		s.blocked = false
-		if len(s.queue) > 0 && !s.busy {
-			w.ready = append(w.ready, s)
-		}
-	}
-	w.startLocked()
+	s.position, s.held = position{seq: seq, at: at, known: seq, unread: seq}, false
+	return true
 }
 
-// Send queues a copy after this session's earlier copies; the caller retains immutable inputs.
+// Send queues a copy after this session's earlier copies; the caller retains immutable inputs. A held
+// session's copy ends at once, unwritten.
 func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 	w.mu.Lock()
 	if w.closed {
@@ -154,17 +166,22 @@ func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 		done(Result{Copy: c, Answer: Answer{Outcome: Unknown}, Err: errors.New("copywrite: writer is closed")})
 		return
 	}
-	if w.pending == 0 {
-		w.drained = make(chan struct{})
-	}
-	w.pending++
 	s := w.sessions[c.Session]
 	if s == nil {
 		s = &session{name: c.Session}
 		w.sessions[c.Session] = s
 	}
+	if s.held && !s.busy {
+		w.mu.Unlock()
+		done(Result{Copy: c, Err: errHeld})
+		return
+	}
+	if w.pending == 0 {
+		w.drained = make(chan struct{})
+	}
+	w.pending++
 	s.queue = append(s.queue, request{copy: c, message: m, done: done})
-	if len(s.queue) == 1 && !s.busy && !s.blocked {
+	if len(s.queue) == 1 && !s.busy {
 		w.ready = append(w.ready, s)
 	}
 	w.startLocked()
@@ -194,22 +211,28 @@ func (w *Writer) run(s *session, quiet bool, req request, pos position) {
 	result, pos := w.write(req, pos)
 	pos.read = pos.read.pruned()
 	w.mu.Lock()
-	s.position = pos
-	s.queue[0] = request{}
-	s.queue = s.queue[1:]
-	if len(s.queue) == 0 {
-		s.queue = nil
+	s.position, s.held = pos, result.Answer.Outcome != Stored
+	for {
+		s.queue[0] = request{}
+		s.queue = s.queue[1:]
+		if len(s.queue) == 0 {
+			s.queue = nil
+		}
+		w.mu.Unlock()
+		req.done(result)
+		w.mu.Lock()
+		w.pending--
+		if !s.held || len(s.queue) == 0 {
+			break
+		}
+		req = s.queue[0]
+		result = Result{Copy: req.copy, Err: errHeld}
 	}
-	s.blocked = result.Answer.Outcome != Stored
-	w.mu.Unlock()
-	req.done(result)
-	w.mu.Lock()
 	s.busy = false
 	if quiet {
 		w.quiet--
 	}
-	w.pending--
-	if len(s.queue) > 0 && !s.blocked {
+	if len(s.queue) > 0 {
 		w.ready = append(w.ready, s)
 	}
 	if w.pending == 0 {
@@ -336,13 +359,13 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
 		removal := req.copy.Kind == native.SessionMailCopyKindProjectRemoved
 		toTheEnd := later || removal && pos.overtaken(req)
-		if (removal || req.copy.Kind == native.SessionLiveGap || pos.queued) && pos.unread != 0 && (toTheEnd || !pos.looked) {
+		if (removal || req.copy.Kind == native.SessionLiveGap) && pos.unread != 0 && (toTheEnd || !pos.looked) {
 			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
 			if err != nil {
 				r.Err = err
 				return r, pos
 			}
-			pos.unread, pos.looked, pos.queued, pos.read = 0, true, false, append(pos.read, read...)
+			pos.unread, pos.looked, pos.read = 0, true, append(pos.read, read...)
 			if len(read) > 0 {
 				last := read[len(read)-1]
 				pos.unread, pos.looked = last.Before, !last.proves(req)
@@ -558,42 +581,23 @@ func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) 
 }
 
 func (w *Writer) stored(seq uint64) (*nats.RawStreamMsg, error) {
-	found, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
-		return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
-	})
-	if !errors.Is(err, nats.ErrMsgNotFound) {
-		return found, err
+	for again := false; ; again = true {
+		found, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+			return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
+		})
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			return found, err
+		}
+		held, stateErr := bus.HoldsSequence(w.ctx, w.leader, w.cfg.Stream, seq)
+		switch {
+		case stateErr != nil:
+			return nil, stateErr
+		case !held:
+			return nil, err
+		case again:
+			return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
+		}
 	}
-	held, stateErr := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (bool, error) { return w.holds(ctx, seq) })
-	switch {
-	case stateErr != nil:
-		return nil, stateErr
-	case held:
-		return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
-	}
-	return nil, err
-}
-
-const listedMost = 100_000
-
-func (w *Writer) holds(ctx context.Context, seq uint64) (bool, error) {
-	stream, err := w.js.Stream(ctx, w.cfg.Stream)
-	if err != nil {
-		return false, err
-	}
-	switch state := stream.CachedInfo().State; {
-	case seq < state.FirstSeq || seq > state.LastSeq:
-		return false, nil
-	case seq == state.FirstSeq || state.NumDeleted == 0:
-		return true, nil
-	case state.NumDeleted > listedMost:
-		return false, nil
-	}
-	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
-	if err != nil {
-		return false, err
-	}
-	return seq >= info.State.FirstSeq && !slices.Contains(info.State.Deleted, seq), nil
 }
 
 // Close stops admission and waits for all queued copies, up to ctx's deadline.
