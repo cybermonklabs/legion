@@ -279,7 +279,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 				t.Fatalf("the old writer must clear debt and stamp the incoming source version despite stale covers: %v", err)
 			}
 
-			if err := database.MigrateThrough(ctx, 20261230225200); err != nil {
+			if err := storetest.MigrateThrough(ctx, database, 20261230225200); err != nil {
 				t.Fatalf("install window preparation without another source write: %v", err)
 			}
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
