@@ -105,7 +105,10 @@ const (
 
 // maxRounds bounds the rounds of the fixed point before the check stops following the values that
 // still grow, which only a string built through a recursive function does.
-const maxRounds = 30
+const maxRounds = 150
+
+// debugRound is a scratch hook (not for merge).
+var debugRound func(flow *goFlow, round int)
 
 // maxBound bounds the calls whose results the check reads with each call's own arguments, one inside
 // another; past it a result is the union over every call. MaxExpansions bounds the call sites
@@ -1603,6 +1606,9 @@ func (flow *goFlow) settle() {
 			}
 			sink.reads = flow.reading[len(flow.reading)-1]
 			flow.reading = flow.reading[:len(flow.reading)-1]
+		}
+		if debugRound != nil {
+			debugRound(flow, round)
 		}
 		if !flow.grew {
 			flow.frozenReach()
