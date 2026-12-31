@@ -52,10 +52,11 @@ var (
 	// EarlierPageRefusedMessage.
 	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
 	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
-	// other than the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
+	// below the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
 	// document has been deleted since the caller read the text it wrote against, and maybe
 	// restored, so the write can carry what the delete took away. Nothing is written, and the
-	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage.
+	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage. A count above
+	// the document's is ErrDeleteCountNotRead.
 	ErrDocumentDeletedSinceRead = errors.New("the write was refused: the document has been deleted since its text was read")
 	errRoomReloading            = fmt.Errorf("%w: the document's room is reloading", ErrServiceUnavailable)
 )
