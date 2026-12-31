@@ -1,5 +1,6 @@
 import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
+import type { MyReplyRow } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
@@ -16,6 +17,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
+import { MuteControl } from "./DismissControl";
 import { HeadActsContext } from "./head-acts";
 
 function answerControlNear(
@@ -42,6 +44,7 @@ export function AskMoreMenu({
   askId,
   assign,
   label,
+  mute,
   namesQuestion,
   onNextChange,
   onShowInDocument,
@@ -56,6 +59,7 @@ export function AskMoreMenu({
   askId?: string;
   assign?: { readonly className: string; readonly facts: AssignFacts } | undefined;
   label: string;
+  mute?: { readonly className: string; readonly thread: MyReplyRow } | undefined;
   namesQuestion: boolean;
   onNextChange?: () => void;
   onShowInDocument?: () => void;
@@ -82,6 +86,7 @@ export function AskMoreMenu({
   const empty =
     (acts === undefined || headActs(acts.of) === null) &&
     assign === undefined &&
+    mute === undefined &&
     onNextChange === undefined &&
     onShowInDocument === undefined &&
     onSkipToAnswer === undefined &&
@@ -169,6 +174,11 @@ export function AskMoreMenu({
         {acts === undefined ? null : (
           <span className={`flex flex-col empty:hidden ${acts.className}`}>
             {headActs(acts.of, () => shutAndHandOn(undefined))}
+          </span>
+        )}
+        {mute === undefined ? null : (
+          <span className={`flex px-2 empty:hidden ${mute.className}`}>
+            <MuteControl place="menu" thread={mute.thread} />
           </span>
         )}
         {onSkipToAnswer === undefined ? null : (

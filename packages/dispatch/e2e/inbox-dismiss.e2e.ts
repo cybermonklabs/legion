@@ -19,6 +19,7 @@ import { controlRow } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { pressDone, typeFilterCount } from "./inbox-filter";
 import {
+  cardMute,
   headControls,
   inboxList,
   inboxPane,
@@ -222,6 +223,7 @@ test("a muted thread stays out of the Inbox until Move to Inbox @phone", async (
   const alice = await asUser(browser, "alice");
   try {
     const page = isMobile ? await alice.newPage() : await inboxPage(alice);
+    if (!isMobile) await page.setViewportSize({ height: 900, width: 1440 });
     if (isMobile) {
       await page.setViewportSize({ height: 844, width: 390 });
       await holdReadMarks(page);
@@ -236,18 +238,13 @@ test("a muted thread stays out of the Inbox until Move to Inbox @phone", async (
     const sent = page.waitForRequest(
       (request) => request.method() === "POST" && new URL(request.url()).pathname === MUTE_PATH
     );
-    if (isMobile) {
-      await selectRow(page, id);
-      await readingView(page).getByRole("button", { name: "More", exact: true }).click();
-      await readingView(page)
-        .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
-        .click();
-    } else {
-      await selectRow(page, id);
-      await inboxPane(page)
-        .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
-        .click();
-    }
+    await selectRow(page, id);
+    const mute = await cardMute(
+      await headControls(page),
+      isMobile ? "More" : "head",
+      `Mute: ${REPLY_SUBJECT}`
+    );
+    await mute.click();
     await page.mouse.move(0, 0);
     expect((await sent).postDataJSON()).toEqual({
       seen_replies: { [id]: seen[id] },
@@ -333,10 +330,11 @@ test("the desktop pane and the Inbox drawer offer the same Mute action, and the 
   const alice = await asUser(browser, "alice");
   try {
     const page = await inboxPage(alice);
+    await page.setViewportSize({ height: 900, width: 1440 });
     const id = replyRowId(seeded.reply);
     await selectRow(page, id);
     const mute = { name: `Mute: ${REPLY_SUBJECT}` };
-    await expect(inboxPane(page).getByRole("button", mute)).toBeVisible();
+    await cardMute(await headControls(page), "head", mute.name);
     const actions = row(page, id).locator("[data-inbox-row-actions] button");
     await expect(actions).toHaveCount(2);
     expect(
@@ -347,7 +345,7 @@ test("the desktop pane and the Inbox drawer offer the same Mute action, and the 
     const opened = drawer(page);
     const drawn = opened.locator(`[data-inbox-row="${id}"]`);
     await expect(drawn).toBeVisible();
-    await drawn.getByRole("button", mute).click();
+    await (await cardMute(drawn, "More", mute.name)).click();
     await page.mouse.move(0, 0);
     await expect.poll(dismissedThreads).toBe(1);
     await expect(drawn).toHaveCount(0);
@@ -359,7 +357,7 @@ test("the desktop pane and the Inbox drawer offer the same Mute action, and the 
 });
 
 // SLOW(>=2s): Seed a real Inbox and mute the selected thread from the reading column's More.
-test("at the split width the reading column's More holds the thread's Mute", async ({
+test("at the split width the card's head is under 516 px and its More holds the thread's Mute", async ({
   browser,
 }) => {
   const seeded = await seedInbox();
@@ -374,9 +372,7 @@ test("at the split width the reading column's More holds the thread's Mute", asy
     const seen = await seenReplies();
     await selectRow(page, id);
     const writes = watchWrites(page, "POST", MUTE_PATH);
-    await (await headControls(page))
-      .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
-      .click();
+    await (await cardMute(await headControls(page), "More", `Mute: ${REPLY_SUBJECT}`)).click();
     await expect.poll(dismissedThreads).toBe(1);
     expect(writes.map(({ input }) => input)).toEqual([
       { seen_replies: { [id]: seen[id] }, threads: [id] },
@@ -409,9 +405,8 @@ test("on a phone a row leaves Mute to its reading view's More and keeps its titl
     ).toEqual([expect.stringMatching(/^Copy /), `Dismiss: ${REPLY_SUBJECT}`]);
     await expect(thread.locator("[data-inbox-mute]")).toHaveCount(0);
     await selectRow(page, id);
-    await readingView(page).getByRole("button", { name: "More", exact: true }).click();
     await expect(
-      readingView(page).getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
+      await cardMute(await headControls(page), "More", `Mute: ${REPLY_SUBJECT}`)
     ).toBeEnabled();
   } finally {
     await alice.close();
