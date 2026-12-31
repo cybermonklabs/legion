@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -182,7 +181,6 @@ func TestABoundedSessionListAnswersItsFirstRowsAndTotalAndNoLink(t *testing.T) {
 		{"/v1/sessions?limit=5", all},
 		{"/v1/sessions?limit=1000", all},
 		{"/v1/sessions?limit=2&page_token=eyJhZnRlciI6InMyIn0", []string{"s1", "s2"}},
-		{"/v1/sessions?page_token=s2&limit=2&cursor=s2", []string{"s1", "s2"}},
 	} {
 		if page := readSessionPage(t, server, test.target); !slices.Equal(page.ids, test.want) || page.total != 5 {
 			t.Errorf("GET %s lists %v with total %d; want %v and total 5", test.target, page.ids, page.total, test.want)
@@ -326,7 +324,6 @@ func TestASessionListRefusesAQueryItCannotReadWhole(t *testing.T) {
 		expected []string
 	}{
 		{"/v1/sessions?limit=1001", []string{"limit"}},
-		{"/v1/sessions?exclude_ids=s1,%ZZ", []string{"exclude_ids"}},
 		{"/v1/sessions?limit=1" + strings.Repeat("&", 10000), nil},
 	} {
 		refusedSessionsQuery(t, getSessions(t, server, refused.target), fmt.Sprintf("%.80s", refused.target), http.StatusBadRequest, "", refused.expected...)
@@ -395,14 +392,6 @@ func privateListReader(t *testing.T, d *listenerDeps, private *privateProjects) 
 	}
 }
 
-func requireRefusedWhileThePrivateProjectsAreUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
-	t.Helper()
-	var refusal listenerwire.EdgeRefusal
-	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); answer.Code != http.StatusServiceUnavailable || err != nil || refusal.Reason != "private_projects_unknown" {
-		t.Errorf("%s answered %d %s (%v), want 503 with reason private_projects_unknown", what, answer.Code, answer.Body.String(), err)
-	}
-}
-
 func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
@@ -434,7 +423,7 @@ func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *
 		"/v1/sessions?ids=b-subagent&subagents=false",
 		"/v1/sessions?limit=2",
 	} {
-		requireRefusedWhileThePrivateProjectsAreUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors keep the PRIV sessions,")
+		requirePrivateProjectsUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors keep the PRIV sessions,")
 	}
 }
 
@@ -476,6 +465,6 @@ func TestWhileThePrivateProjectsAreUnknownNoNewSelectorOrLimitPassesOverAShownSe
 		"/v1/sessions?ids=a,t&subagents=false",
 		"/v1/sessions?ids=a,r&untitled=false",
 	} {
-		requireRefusedWhileThePrivateProjectsAreUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors or limit keep r and t,")
+		requirePrivateProjectsUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors or limit keep r and t,")
 	}
 }

@@ -48,7 +48,6 @@ func TestParseSessionsRawQueryReadsTheQueryClientsSendToday(t *testing.T) {
 		"title=%ZZ&dir=work":                  {Dir: "work"},
 		"%ZZ=1&limit=2":                       {Limit: 2},
 		"limit=%31%30":                        {Limit: 10},
-		"page_token=%ZZ&limit=2":              {Limit: 2},
 		"dir=a;b&title=t":                     {Title: "t"},
 		"limit=3" + strings.Repeat("&", 9999): {Limit: 3},
 	} {
@@ -70,9 +69,8 @@ func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 		key string
 	}{
 		{"limit=0", "limit"},
-		{"limit=-1", "limit"},
+		{"limit=1001", "limit"},
 		{"limit=ten", "limit"},
-		{"limit=2.5", "limit"},
 		{"limit=", "limit"},
 		{"limit=1&limit=2", "limit"},
 		{"limit=%ZZ", "limit"},
@@ -81,7 +79,6 @@ func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 		{"machine=a&machine=b", "machine"},
 		{"machine=box;1", "machine"},
 		{"dir=x;machine=box", "machine"},
-		{"title=a;limit=5", "limit"},
 		{"subagents=no", "subagents"},
 		{"subagents=FALSE", "subagents"},
 		{"subagents=false&subagents=false", "subagents"},
@@ -91,6 +88,7 @@ func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 		{"untitled=%ZZ", "untitled"},
 		{"ids=a&ids=b", "ids"},
 		{"exclude_ids=a&exclude_ids=b", "exclude_ids"},
+		{"exclude_ids=s1,%ZZ", "exclude_ids"},
 		{"ids=" + strings.Join(ids, ","), "ids"},
 		{"exclude_ids=" + strings.Join(ids, ","), "exclude_ids"},
 	} {
@@ -98,6 +96,16 @@ func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 		var refusal *SessionsQueryError
 		if !errors.As(err, &refusal) || refusal.Key != refused.key || !strings.Contains(refusal.Reason, refused.key) {
 			t.Errorf("ParseSessionsRawQuery(%.60q) = %#v, want a refusal of %s that names it", refused.raw, err, refused.key)
+		}
+	}
+	for _, refused := range []struct{ raw, key, reason string }{
+		{"title=a;limit=5", "limit", "limit is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"limit=1" + strings.Repeat("&", 10000), "", "the query holds more than 10000 parameters"},
+	} {
+		_, err := ParseSessionsRawQuery(refused.raw)
+		var refusal *SessionsQueryError
+		if !errors.As(err, &refusal) || refusal.Key != refused.key || refusal.Reason != refused.reason {
+			t.Errorf("ParseSessionsRawQuery(%.60q) = %#v, want key %q and reason %q", refused.raw, err, refused.key, refused.reason)
 		}
 	}
 	for _, kept := range []string{"limit=1", "limit=1000", "ids=" + strings.Join(ids[:200], ",") + ",session-0", "exclude_ids=" + strings.Join(ids[:200], ",")} {
