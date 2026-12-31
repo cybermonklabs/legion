@@ -23,8 +23,8 @@ var storeMissingSource = map[string]string{
 
 // TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored writes rows that name a source that nobody stores, and stored
 // rows that come to name one. Each save is taken. The row holds the mark that no reader has among their projects, and it
-// counts as complete. Once the source is stored in the same transaction, the row has the source's project and no mark. An
-// issue's insert need not reach the row in this stage, so there the row is stamped once more.
+// counts as complete. Once the source is stored in the same transaction, the row has the source's project and no mark. The
+// insert of an issue, a document, a comment or a message reaches no such row, so there the row is stamped once more.
 func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -300,7 +300,8 @@ func missingSourceClosesRow(t *testing.T, database *Store, table, source, id str
 	run(statement, values...)
 	want("without its source", true, false)
 	run(source, id)
-	run("update " + relation + " set " + key + " = " + key + " where exists (select from issues where key = '" + id + "')")
+	run("update " + relation + " set " + key + " = " + key + " where '" + id + "' in (select key from issues" +
+		" union all select id::text from artifacts union all select id::text from comments union all select id::text from messages)")
 	want("beside its source", false, true)
 }
 

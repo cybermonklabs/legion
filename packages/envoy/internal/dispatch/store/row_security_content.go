@@ -18,6 +18,8 @@ var contentMigrationRegistry RowSecurityList
 
 var contentInstalledRegistry RowSecurityList
 
+var contentNewestInstalled RowSecurityList
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
 	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
@@ -309,6 +311,8 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	narrowInserts(RowSecurityClasses)
+	contentNewestInstalled = beforeJoinedStage(RowSecurityClasses)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
@@ -396,8 +400,14 @@ func contentSQLRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentMigrationRegistry)
 }
 
+// contentFinalRegistry is what the files up to 20261229080306_doc_room_state_keys install.
 func contentFinalRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentInstalledRegistry)
+}
+
+// contentNewestRegistry is what every file together installs. The joined stage has no file yet.
+func contentNewestRegistry() RowSecurityList {
+	return contentOnlyRegistry(contentNewestInstalled)
 }
 
 func activePropagationTables(classes RowSecurityList) []string {
