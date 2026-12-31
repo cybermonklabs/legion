@@ -216,6 +216,7 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 		"/api/v1/issues/" + reads.Seen.Issue,
 		"/api/v1/issues/" + reads.Seen.Issue + "?" + past,
 		"/api/v2/issues/" + reads.Seen.Issue + "?include=children",
+		"/api/v2/issues/" + reads.Seen.Issue + "?include=children&" + past,
 	} {
 		type issue struct {
 			Children []model.IssueChild `json:"children"`
@@ -279,6 +280,7 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 		{"/api/v1/issues/" + reads.waitingChild, reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.waitingChild + "?" + past, reads.Hidden.Issue},
 		{waiting, reads.Hidden.Issue},
+		{waiting + "?" + past, reads.Hidden.Issue},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.HiddenChild},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},
