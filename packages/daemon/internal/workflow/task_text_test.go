@@ -135,15 +135,21 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
 
+	var resumedText string
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
 			return err
 		}
-		return engine.startCurrentStep(ctx, tx, *issue, claim.RoleReviewer)
+		scope, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		resumedText, err = engine.ResumeTask(ctx, tx, scope)
+		return err
 	})
 
-	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
+	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, resumedText), text)
 	hasPrefix(t, "resumed reviewer", resumed, copyLine+continued+"reviewing.")
 	if !namesInOrder(resumed,
 		" Task: a.", " Step 2 of 2: reviewer.", steps, " Step 1 (implementer) reported: implement version 1.",
