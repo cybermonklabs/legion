@@ -621,7 +621,7 @@ func TestAHandOverPastTheBoundIsAnsweredBusyAndStoresNothing(t *testing.T) {
 		t.Fatalf("the send past the bound stored %+v, want nothing", copies)
 	}
 	testwait.Eventually(t, "the refused send's line, with its caller and its id", func() bool {
-		return len(passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": string(outcomeRolePassBusy),
+		return len(passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeRolePassBusy,
 			"principal": "session/" + passSender, "publication_id": next.PublicationID})) == 1
 	})
 	release()
@@ -726,6 +726,9 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 	rig.pass.drain()
 	if late := rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable); late.refusal.Code != listenerwire.CodeListenerStopping {
 		t.Fatalf("the send after the stop answered %s, want the code %s", late.body, listenerwire.CodeListenerStopping)
+	}
+	if lines := passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeListenerStopping, "publication_id": request.PublicationID}); len(lines) != 1 {
+		t.Fatalf("the send after the stop has %d lines with the outcome %s, want one:\n%s", len(lines), listenerwire.CodeListenerStopping, rig.harness.logs.String())
 	}
 	if !rig.pass.await(testwait.Context(t)) {
 		t.Fatal("the stop waited for a subscription that is gone")
@@ -1253,10 +1256,10 @@ func TestAHandOverIsCountedOnItsOwnPathUnderItsCaller(t *testing.T) {
 	}{
 		{"an event, which Dispatch's outbox counts", passOf(t, passDispatch(), event), http.StatusAccepted, nil},
 		{"that event under a wrong id", altered(passDispatch(), event, "another-id"), http.StatusBadRequest, nil},
-		{"a post that Dispatch keeps again", altered(passDispatch(), post, bus.KeptAttemptMsgID(post.DedupeKey, passRole, 2)), http.StatusAccepted, nil},
+		{"a post that Dispatch keeps again", altered(passDispatch(), post, bus.RolePublicationID(post.DedupeKey, passRole, 2)), http.StatusAccepted, nil},
 		{"a post under a wrong id", altered(passDispatch(), post, "another-id"), http.StatusBadRequest, []string{dispatchs}},
 		{"an event that no outbox sends", passOf(t, passDispatch(), words), http.StatusBadRequest, []string{dispatchs}},
-		{"that event under the id of a later attempt", altered(passDispatch(), words, bus.KeptAttemptMsgID(words.DedupeKey, passRole, 2)), http.StatusBadRequest, []string{dispatchs}},
+		{"that event under the id of a later attempt", altered(passDispatch(), words, bus.RolePublicationID(words.DedupeKey, passRole, 2)), http.StatusBadRequest, []string{dispatchs}},
 		{"a session's message under a wrong id", altered(passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "refused-"+id.New(), "refused"), "another-id"),
 			http.StatusBadRequest, []string{"role_service " + passRole + " session " + passSender}},
 		{"a message to no role", passOf(t, passDispatch(), elsewhere), http.StatusBadRequest, nil},

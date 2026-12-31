@@ -1185,7 +1185,7 @@ func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ e
 	return p.PublishAsync(item)
 }
 
-func (p *refusingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (p *refusingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ envoybustest.Keep) <-chan error {
 	return p.PublishAsync(item)
 }
 

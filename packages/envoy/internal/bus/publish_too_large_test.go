@@ -1,10 +1,12 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -554,6 +556,99 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	}
 }
 
+func TestASecondAttemptAtThePayloadLimitIsStoredWithoutLosingItsOrigin(t *testing.T) {
+	t.Parallel()
+	rig := newSizeRig(t)
+	sender := rig.client.WindowUntil(nil)
+	ways := []struct {
+		name   string
+		limit  int
+		header nats.Header
+		send   func(subject string, item contracts.Envelope, msgID string, keep Keep) error
+	}{
+		{"first", rig.maxPayload - native.OriginHeaderRoomBytes, nats.Header{nats.ExpectedStreamHdr: {Stream}}, func(subject string, item contracts.Envelope, msgID string, keep Keep) error {
+			return <-sender.PublishStoredAsync(subject, item, msgID, keep)
+		}},
+		{"later", rig.maxPayload, nil, func(subject string, item contracts.Envelope, msgID string, keep Keep) error {
+			_, err := rig.client.PublishStoredAckKeptFor(testnats.Context(t), subject, item, msgID, keep)
+			return err
+		}},
+	}
+	for _, row := range []struct {
+		name, role, key, storedKey, originProject string
+		refusesPastTheLimit                       bool
+	}{
+		{"a key stored as it is written", "attempt-key-as-written", "dispatch-size", "dispatch-size", "ACME.", true},
+		{"a key that begins with a space", "attempt-key-space", " dispatch-size", "dispatch-size", "ACME.", true},
+		{"a key that holds a line break", "attempt-key-line-break", "dispatch\r\nsize", "dispatch  size", "ACME.", true},
+		{"an origin that names no more than the topic", "attempt-own-origin", "dispatch-size", "dispatch-size", "", false},
+	} {
+		for _, way := range ways {
+			t.Run(row.name+"/"+way.name+" copy", func(t *testing.T) {
+				role := row.role + "-" + way.name
+				topic := contracts.RoleTopicPrefix + role
+				origin := contracts.RoleTopicPrefix + row.originProject + role
+				subject := KeptRoleSubject(role)
+				item := sizeEnvelope(topic, "p")
+				item.DedupeKey = row.key
+				msgID := KeptAttemptMsgID(item.DedupeKey, role, 2)
+				storedID := row.storedKey + ":notifications.envoy.kept.role." + role + ":attempt:2"
+				header := nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {origin}}
+				maps.Copy(header, way.header)
+				headerBytes := MessageBytes(&nats.Msg{Header: header})
+				fixed := encodedSize(t, item) - 1
+				item.Payload = strings.Repeat("p", way.limit-headerBytes-fixed)
+				data := mustEncode(t, item)
+				if size := len(data) + headerBytes; size != way.limit {
+					t.Fatalf("the sized copy takes %d bytes, want its limit of %d", size, way.limit)
+				}
+				keep := ForwardKeep(origin, Keep{Attempt: 2})
+				if err := way.send(subject, item, msgID, keep); err != nil {
+					t.Fatalf("store the second attempt at its limit: %v", err)
+				}
+				stored, err := rig.client.LastStoredMessage(testnats.Context(t), subject)
+				if err != nil {
+					t.Fatalf("read the stored second attempt: %v", err)
+				}
+				if stored.MsgID != storedID || !bytes.Equal(stored.Data, data) {
+					t.Fatalf("the stream holds %d bytes under %q, want the full %d-byte envelope under %q", len(stored.Data), stored.MsgID, len(data), storedID)
+				}
+				header, err = nats.DecodeHeadersMsg(stored.HeaderBlock)
+				if err != nil {
+					t.Fatalf("read the stored second attempt's headers: %v", err)
+				}
+				if got := header.Get(KeptAttemptHeader); got != "" {
+					t.Errorf("the copy at the payload limit carries attempt header %q, want its attempt recovered from its stored id", got)
+				}
+				if got := header.Get(native.HeaderOriginSubject); got != origin || stored.Keep.Origin != origin {
+					t.Errorf("the stored origin is %q and reads back as %q, want %q", got, stored.Keep.Origin, origin)
+				}
+				if size := MessageBytes(&nats.Msg{Data: stored.Data, Header: header}); size != way.limit {
+					t.Errorf("the stored copy takes %d bytes, want its limit of %d to the byte", size, way.limit)
+				}
+				held, err := listenerwire.DecodeEnvelope(stored.Data)
+				if err != nil {
+					t.Fatalf("read the stored second attempt's envelope: %v", err)
+				}
+				if got := KeptCopyAttempt(stored, held.DedupeKey, role); got != 2 {
+					t.Errorf("the stored copy reads back as attempt %d, want 2", got)
+				}
+				if way.limit == rig.maxPayload && !row.refusesPastTheLimit {
+					return
+				}
+				opaque := strings.Repeat("x", len(storedID))
+				if err := way.send(subject, item, opaque, keep); !errors.Is(err, ErrTooLarge) {
+					t.Errorf("a second attempt at the payload limit under an id that names no attempt: %v, want ErrTooLarge", err)
+				}
+				item.Payload += "p"
+				if err := way.send(subject, item, msgID, keep); !errors.Is(err, ErrTooLarge) {
+					t.Fatalf("one byte past the payload limit without the attempt header: %v, want ErrTooLarge", err)
+				}
+			})
+		}
+	}
+}
+
 func mustEncode(t *testing.T, item contracts.Envelope) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -616,7 +711,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		}, refusedFor(ErrWindowEndedBeforePublish), nil},
 		{"a publish window's send", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, Keep{})
 		}, sent, pinned},
 		{"a publish window's batch refusal", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
@@ -694,7 +789,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		send func(payload string) error
 	}{
 		{"a publish window's send", func(payload string) error {
-			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, Keep{})
 		}},
 		{"a publish window's request", func(payload string) error {
 			return <-spentWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
@@ -776,7 +871,7 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 	}
 	send := func(subject string) func(contracts.Envelope, string) error {
 		return func(item contracts.Envelope, id string) error {
-			return <-window().PublishStoredAsync(subject, item, id)
+			return <-window().PublishStoredAsync(subject, item, id, Keep{})
 		}
 	}
 	request := func(later bool) func(contracts.Envelope, string) error {
