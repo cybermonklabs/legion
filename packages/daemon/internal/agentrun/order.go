@@ -70,7 +70,7 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
-	if t := r.turn; t == nil || t.kind == journal.KindProgram {
+	if t := r.turn; t != nil && t.kind == journal.KindProgram {
 		r.came()
 	}
 	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
