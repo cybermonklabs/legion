@@ -89,7 +89,7 @@ const UNTAKEN_ROW = "A message from Dispatch stood here. The session could not t
 
 const SESSION_ID_WAIT_MS = 30
 const SESSION_ID_FOLLOW_MS = 5_000
-const SESSION_ID_LATE_WAIT_MS = 1_000
+const SESSION_ID_LATE_WAIT_MS = 10_000
 
 const EVENT_QUEUE_MAX = 2048
 
