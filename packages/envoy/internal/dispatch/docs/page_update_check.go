@@ -22,11 +22,21 @@ import (
 )
 
 func (s *Service) judgedOrigin(origin any) bool {
-	if isGuardedLanding(origin) {
-		return true
-	}
+	return isGuardedLanding(origin) || s.isPageApply(origin)
+}
+
+func (s *Service) isPageApply(origin any) bool {
 	_, page := s.pageApplies.Load(origin)
 	return page
+}
+
+var pageRoots = []string{fragmentName, marksMapName}
+
+func (s *Service) allowedRoots(origin any) []string {
+	if s.isPageApply(origin) {
+		return pageRoots
+	}
+	return nil
 }
 
 func isGuardedLanding(origin any) bool {
@@ -39,6 +49,7 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	holds := heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
+	doc.SetAllowedRoots(s.allowedRoots)
 	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 	return holds
@@ -209,9 +220,13 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
-		if instance := s.liveInstance(room); instance != nil {
+		instance := s.liveInstance(room)
+		if load := s.currentLoad(room); instance == nil && load != nil {
+			instance = load.refuse(refused)
+		}
+		if instance != nil {
 			for _, id := range refused {
-				instance.refuseSuffix(id.Client, id.Clock)
+				s.refuseSuffix(instance, id.Client, id.Clock)
 			}
 		}
 		s.serviceSeams.runAfterGuardedRefusal(room, won, err)
@@ -244,23 +259,55 @@ func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (map
 	return refused, nil
 }
 
-func (instance *roomInstance) refuseSuffix(client crdt.ClientID, from uint64) {
-	instance.refusedMu.Lock()
-	if instance.refused == nil {
-		instance.refused = make(map[crdt.ClientID]uint64)
-	}
-	if known, ok := instance.refused[client]; !ok || from < known {
-		instance.refused[client] = from
-	}
-	from = instance.refused[client]
-	instance.refusedMu.Unlock()
-	instance.refusedSuffix(client, from)
+type roomClients struct {
+	retired map[crdt.ClientID]struct{}
+	mu      sync.Mutex
+	refused map[crdt.ClientID]uint64
 }
 
-func (instance *roomInstance) refusedSuffixesOf(ranges []guardedRange) [][2]uint64 {
-	instance.refusedMu.Lock()
-	defer instance.refusedMu.Unlock()
-	return refusedSuffixesIn(instance.refused, ranges)
+func (c *roomClients) count() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int64(len(c.retired) + len(c.refused))
+}
+
+func (c *roomClients) refuse(client crdt.ClientID, from uint64) (refusedFrom uint64, added bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refused == nil {
+		c.refused = make(map[crdt.ClientID]uint64)
+	}
+	known, refused := c.refused[client]
+	if !refused || from < known {
+		c.refused[client] = from
+	}
+	return c.refused[client], !refused
+}
+
+func (c *roomClients) refusesNone() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.refused) == 0
+}
+
+func (c *roomClients) refusedIn(ranges []guardedRange) [][2]uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return refusedSuffixesIn(c.refused, ranges)
+}
+
+func (s *Service) refuseSuffix(instance *roomInstance, client crdt.ClientID, from uint64) {
+	if clients := instance.clients.Value(); clients != nil {
+		refusedFrom, added := clients.refuse(client, from)
+		if added {
+			s.raiseCharge(instance.resident, roomHeapPerClient)
+		}
+		from = refusedFrom
+	}
+	instance.refusedSuffix(client, from)
 }
 
 func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
@@ -284,21 +331,15 @@ func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) 
 }
 
 func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
-	instance := s.instanceOf(info.Doc)
-	if instance == nil {
-		return nil
-	}
-	instance.refusedMu.Lock()
-	none := len(instance.refused) == 0
-	instance.refusedMu.Unlock()
-	if none {
+	clients := s.clientsOf(info.Doc)
+	if clients == nil || clients.refusesNone() {
 		return nil
 	}
 	ranges, err := insertedRanges(info.Update)
 	if err != nil {
 		return nil
 	}
-	pairs := instance.refusedSuffixesOf(ranges)
+	pairs := clients.refusedIn(ranges)
 	if len(pairs) == 0 {
 		return nil
 	}

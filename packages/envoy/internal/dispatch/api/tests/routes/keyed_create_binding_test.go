@@ -50,6 +50,7 @@ var createProofBindings = map[string][]map[string]string{
 		{"project_key": "path:key", "commit": "answer:value.*.last_commit"},
 	},
 	"architecture_sources": {{"project_key": "path:key", "repo": "answer:repo"}},
+	"spec_sources":         {{"project_key": "path:key", "repo": "answer:repo"}},
 	"artifact_reviews": {
 		{"artifact_id": "event artifact.approved:artifact_id", "version": "event artifact.approved:version"},
 		{"id": "answer:id", "artifact_id": "path:id", "version": "answer:version"},

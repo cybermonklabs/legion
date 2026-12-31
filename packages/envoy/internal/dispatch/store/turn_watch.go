@@ -90,6 +90,27 @@ func watchLocks(q any, owners []Owner) {
 	}
 }
 
+// WatchDocument reports a write in its turn that changes a document which its opening did not claim
+// (ClaimDocument).
+func WatchDocument(tx pgx.Tx, document string) {
+	watch := watchedTurns.Load()
+	turn := turnOf(tx)
+	if watch != nil && turn != nil && !turn.writer.queue.claimed(turn.writer.turn, document) {
+		watch.fault(tx, "changes a document, which its opening did not claim (store.ClaimDocument)")
+	}
+}
+
+func (q *turnQueue) claimed(t *turn, document string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for lock := range t.claims {
+		if lock.load == document {
+			return true
+		}
+	}
+	return false
+}
+
 func watchWaits(q any, queued []*pgx.QueuedQuery) {
 	if watch := watchedTurns.Load(); watch != nil {
 		for _, query := range queued {
@@ -137,7 +158,7 @@ func (w *turnWatch) waits(q any, sql string) {
 
 func (w *turnWatch) rows(tx pgx.Tx, sql string) {
 	if opened, _ := w.openedOn(tx); opened != nil && opened.opening && waitsForRows(sql) {
-		w.fault(tx, "waits in its opening for a row's lock: "+strings.Join(strings.Fields(sql), " "))
+		w.fault(tx, "waits in its opening for a row's lock, which store.LockRows only tries: "+strings.Join(strings.Fields(sql), " "))
 	}
 }
 

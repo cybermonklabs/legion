@@ -179,7 +179,6 @@ func lendAll(t *testing.T, pool *store.Pool) (giveBack func()) {
 
 func TestEachRawLoanIsTheLastUseOfItsConnectionByTheStore(t *testing.T) {
 	t.Parallel()
-	pid := func(conn *pgxpool.Conn) int { return int(conn.Conn().PgConn().PID()) }
 	for name, lend := range map[string]func(ctx context.Context, pool *store.Pool) (int, error){
 		"Acquire": func(ctx context.Context, pool *store.Pool) (int, error) {
 			conn, err := pool.Acquire(ctx)
@@ -187,37 +186,37 @@ func TestEachRawLoanIsTheLastUseOfItsConnectionByTheStore(t *testing.T) {
 				return 0, err
 			}
 			defer conn.Release()
-			return pid(conn), nil
+			return lentBackend(conn), nil
 		},
 		"AcquireFunc": func(ctx context.Context, pool *store.Pool) (lent int, err error) {
 			err = pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-				lent = pid(conn)
+				lent = lentBackend(conn)
 				return nil
 			})
 			return lent, err
 		},
-		"AcquireAllIdle": func(ctx context.Context, pool *store.Pool) (lent int, err error) {
-			for _, conn := range pool.AcquireAllIdle(ctx) {
-				lent = pid(conn)
-				conn.Release()
-			}
-			return lent, nil
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
-			pool := poolOf(t, 1)
-			before := backendOf(t, pool)
-			for range 2 {
-				if lent, err := lend(ctx, pool); err != nil || lent != before {
-					t.Fatalf("the loan is of backend %d, %v; want %d, which the pool holds", lent, err, before)
-				}
-			}
-			if after := backendOf(t, pool); after == before {
-				t.Error("a statement of the pool ran on a connection that it had lent")
-			}
+			loanIsTheLastUse(t, lend)
 		})
+	}
+}
+
+func lentBackend(conn *pgxpool.Conn) int { return int(conn.Conn().PgConn().PID()) }
+
+func loanIsTheLastUse(t *testing.T, lend func(ctx context.Context, pool *store.Pool) (int, error)) {
+	t.Helper()
+	ctx := t.Context()
+	pool := poolOf(t, 1)
+	before := backendOf(t, pool)
+	for range 2 {
+		if lent, err := lend(ctx, pool); err != nil || lent != before {
+			t.Fatalf("the loan is of backend %d, %v; want %d, which the pool holds", lent, err, before)
+		}
+	}
+	if after := backendOf(t, pool); after == before {
+		t.Error("a statement of the pool ran on a connection that it had lent")
 	}
 }
 

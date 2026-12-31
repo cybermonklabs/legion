@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,25 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-// importFirstKey marks a context whose list read holds its ask statement until the importer's
-// transaction stands (WithImportFirst).
-type importFirstKey struct{}
-
-// WithImportFirst is ctx for a test that pins the statements of the list's import shape: Read
-// holds its ask statement until the importer's transaction stands, so the importer always imports
-// the snapshot and reads the thread statement, which no race between the halves decides. Without
-// it, the ask half reads the thread statement itself where its own statement ends first (Read).
-// Only tests set it: on a pool whose every connection a read already holds, the ask half would
-// wait for an importer that cannot get one.
-func WithImportFirst(ctx context.Context) context.Context {
-	return context.WithValue(ctx, importFirstKey{}, true)
-}
-
-func importsFirst(ctx context.Context) bool {
-	first, _ := ctx.Value(importFirstKey{}).(bool)
-	return first
-}
 
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
 // read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
@@ -93,15 +73,11 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		importDropped
 	)
 	var importState atomic.Int32
-	// settled closes once the importer's transaction stands or it gives up; only a read under
-	// WithImportFirst waits for it.
-	settled := make(chan struct{})
+	hooks := importHooksOf(ctx)
 	importerCtx, dropImporter := context.WithCancel(ctx)
 	defer dropImporter()
 	err = beside(importerCtx, func(ctx context.Context) error {
-		var once sync.Once
-		settle := func() { once.Do(func() { close(settled) }) }
-		defer settle()
+		defer hooks.runAfterImporterHeld()
 		importCtx, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			return err
@@ -113,7 +89,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			}
 			return nil
 		}
-		settle()
+		hooks.runAfterImporterHeld()
 		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
 		}
@@ -122,9 +98,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		return err
 	}, func(context.Context) error {
 		var err error
-		if importsFirst(ctx) {
-			<-settled
-		}
+		hooks.runBeforeAskStatement()
 		askPage, err = readHalf(exportCtx, exporter, asks)
 		if importState.CompareAndSwap(importPending, importDropped) {
 			dropImporter()

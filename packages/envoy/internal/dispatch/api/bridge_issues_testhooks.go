@@ -72,7 +72,7 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
-	return &v.IssueStreamBeforeFetch
+	return &v.Hooks.IssueStreamBeforeFetch
 }
 
 func ServerIssueStreamBlockCapForTest(v *server) *int { return &v.IssueStreamBlockCap }
@@ -91,7 +91,7 @@ var ServerLoadIssueForTest = (*server).LoadIssue
 
 var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
-func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
+func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
 
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)

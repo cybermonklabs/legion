@@ -46,15 +46,32 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	if !facts.Opened {
 		return store.OwnerLock{}, fmt.Errorf("ask %q has no event", facts.ID)
 	}
-	if write == asking.ToRewordInRun {
+	if write == asking.ToStartRun || write == asking.ToRewordInRun {
 		lock, _, _, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
-		return lock, err
+		if err != nil || write == asking.ToStartRun {
+			return lock, err
+		}
+		return lock, claimAskBlock(tx, facts)
 	}
 	if write == asking.ToReword && facts.BlockArtifactID != nil {
 		s.PauseContentWrite(ctx, *facts.BlockArtifactID)
 	}
 	lock, _, err := HoldOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
-	return lock, err
+	if err != nil || write == asking.ToHandOn {
+		return lock, err
+	}
+	return lock, claimAskBlock(tx, facts)
+}
+
+func claimAskBlock(tx pgx.Tx, facts asks.Facts) error {
+	if facts.BlockArtifactID == nil {
+		return nil
+	}
+	return store.ClaimDocument(tx, facts.Owner(), *facts.BlockArtifactID)
+}
+
+func (s askServer) ClaimQuoted(ctx context.Context, tx pgx.Tx, owner asking.Owner, quote *model.AnchorInput) error {
+	return s.claimAnchorDocument(ctx, tx, OwnerOf(owner.IssueKey, owner.ArtifactID), quote)
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {

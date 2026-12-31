@@ -283,6 +283,50 @@ func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 	}
 }
 
+func TestAReadWaitsForThePublishOfAWriteAndNotForItsCheck(t *testing.T) {
+	t.Parallel()
+	lagging := newLaggingRoom(t)
+	publishing, publish := make(chan *liveWrite, 1), make(chan struct{})
+	lagging.service.beforePublish = func(write *liveWrite) {
+		publishing <- write
+		<-publish
+	}
+	var workers sync.WaitGroup
+	release := lagging.holdCatchUp(t, &workers)
+	let := sync.OnceFunc(func() { close(publish) })
+	testcleanup.Add(t, let)
+	answered, read := make(chan error, 1), make(chan error, 1)
+	workers.Go(func() {
+		_, err := joinedApplyOps(lagging.service, lagging.room, []model.EditOp{{Op: "replace", Find: "First.", With: "First, edited."}},
+			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+		answered <- err
+	})
+	write := testwait.Receive(t, "the edit to come to its publish", publishing)
+	reading := make(chan uint64, 1)
+	workers.Go(func() {
+		reading <- goroutinetest.ID()
+		read <- lagging.service.awaitLiveWriter(testwait.Context(t), lagging.room)
+	})
+	reader := testwait.Receive(t, "the read to start", reading)
+	testwait.UntilBeforeAnswer(t, "the read to wait for the publish", "the read", read, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(reader)
+		return trace, strings.Contains(trace, "awaitLiveWriter(") && strings.Contains(trace, "[select")
+	})
+	let()
+	if err := testwait.Receive(t, "the read to go on while the edit's text is checked", read); err != nil {
+		t.Fatalf("wait for the publish: %v", err)
+	}
+	select {
+	case <-write.done:
+		t.Fatal("the edit's check ended while another read holds the room, so nothing here is tested")
+	default:
+	}
+	release()
+	if err := testwait.Receive(t, "the edit to answer", answered); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestASettlementEndsWithItsCallerWhileACatchUpHoldsItsRoom(t *testing.T) {
 	t.Parallel()
 	const limit = 5 * time.Second

@@ -176,7 +176,6 @@ func createProofNonCreates() map[string]string {
 		"PUT /api/v2/projects/{key}/access":                                      "changes the visibility or owner of an existing project; project_access_changes and project_privacy_preparations record that change",
 		"PUT /api/v2/settings/new-issue":                                         "replaces deployment defaults; singleton persistence does not file an issue",
 		"DELETE /api/v2/artifacts/{id}":                                          "removes the untouched existing document and appends artifact.removed without replacement; a state tuple marks its node",
-		"DELETE /api/v2/agent-tokens/{id}":                                       "an administrator revokes an existing token, which keeps its identity, its owner and its first revoked_at",
 		"DELETE /api/v2/comments/{id}/followers/{session_id}":                    "ends a session's follow of the thread; the leave of a session that never followed it is recorded, and is no follow",
 		"DELETE /api/v2/asks/{id}/followers/{session_id}":                        "removes the existing ask-follow relation",
 		"DELETE /api/v2/issues/{key}/claim":                                      "releases existing claim; already unclaimed issue writes nothing",
@@ -188,6 +187,7 @@ func createProofNonCreates() map[string]string {
 		"DELETE /api/v2/priorities/{id}":                                         "marks the existing priority gone with a state tuple; facts and events are its history",
 		"DELETE /api/v2/projects/{key}/access/persons/{email}":                   "removes existing access relation; revocation obligations are bookkeeping",
 		"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":      "removes existing source and projected components without replacement",
+		"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":              "removes the existing source without replacement",
 		"DELETE /api/v2/settings/new-issue":                                      "removes stored defaults so environment defaults apply; no issue creation",
 	}
 }

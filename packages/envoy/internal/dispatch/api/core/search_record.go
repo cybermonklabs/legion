@@ -354,6 +354,12 @@ func (t *SearchTrace) noteEmbedding(us int64, reason string) {
 	}
 }
 
+func (t *SearchTrace) noteUncollectedEmbedding(us int64, reason string) {
+	if t != nil && t.fallback == "" {
+		t.noteEmbedding(us, reason)
+	}
+}
+
 func embeddingOutcome(reason string) string {
 	switch reason {
 	case SearchFallbackEmbedCancelled:

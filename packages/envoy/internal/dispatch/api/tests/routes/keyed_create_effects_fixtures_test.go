@@ -494,7 +494,7 @@ func goingSourceCreateProofFixtures() []createProofFixture {
 func rewriteQuestionCreateProofFixtures() []createProofFixture {
 	var fixtures []createProofFixture
 	for route, body := range map[string]map[string]any{
-		"POST /api/v1/asks/{id}/rewrites": nil, "POST /api/v2/asks/{id}/rewrites": nil,
+		"POST /api/v2/asks/{id}/rewrites":            nil,
 		"POST /api/v1/asks/{id}/instructed-rewrites": {"instructions": "Make it shorter."}, "POST /api/v2/asks/{id}/instructed-rewrites": {"instructions": "Make it shorter."},
 	} {
 		fixtures = append(fixtures, rewriteQuestionCreateProofFixture(route, body, false), rewriteQuestionCreateProofFixture(route, body, true))

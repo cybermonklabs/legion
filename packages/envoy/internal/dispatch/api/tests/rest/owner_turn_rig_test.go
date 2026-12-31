@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -199,6 +200,7 @@ type turnProcess struct {
 	handler     http.Handler
 	served      *api.ServerForTest
 	documents   *docs.Service
+	subscribe   func() (<-chan model.Event, func())
 	store       *store.Store
 	seen        *store.Store
 	observer    *turnObserver
@@ -231,7 +233,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	}
 	registry := metrics.New()
 	return &turnProcess{
-		application: application, handler: handler, served: served, documents: documents,
+		application: application, handler: handler, served: served, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}

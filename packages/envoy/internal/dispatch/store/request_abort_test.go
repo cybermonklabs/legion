@@ -1588,7 +1588,7 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	system := servingPool(t, database)
-	requests, err := OpenRequestPool(context.Background(), system)
+	requests, err := openRequestPoolAtItsShare(context.Background(), system)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}

@@ -1162,9 +1162,9 @@ func (s *pendingRewriteStore) AppendRoomFlush(ctx context.Context, room string, 
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
 	if s.refuse && len(updates) > 0 {
-		return 0, 0, docs.ErrIssueClosed
+		return 0, nil, docs.ErrIssueClosed
 	}
 	return s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 }
@@ -2350,7 +2350,7 @@ func TestARewriteThatConflictsRecordsOnlyTheRequestThatStarts(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{TestHooks: true})
 			askID := rig.Ask(apitest.RewriteQuestion)
-			path := "/api/v1/asks/" + askID + "/rewrites"
+			path := "/api/v2/asks/" + askID + "/rewrites"
 			apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, conflict.attempts, store.BeforeStatement, "insert into ask_rewrites")
 			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, nil, "alice")
 			if attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path); response.Code != conflict.status || len(attempts) != conflict.runs {

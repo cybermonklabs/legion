@@ -48,7 +48,7 @@ var createProofDomain = []createProofTables{
 	}},
 	{"repositories and outages", []string{
 		"architecture_sources", "architecture_snapshots", "components", "component_depends", "deploys", "core_outage_items",
-		"core_outage_effects",
+		"core_outage_effects", "spec_sources",
 	}},
 	{"command runs", []string{
 		"going_requests", "going_request_posts", "going_request_sources", "going_runs", "going_run_steps",
@@ -118,8 +118,8 @@ var createProofAuxiliary = []createProofTables{
 	{"who a caller is, which its sign-in check writes on any call", []string{
 		"session_owners", "people", "agent_sessions",
 	}},
-	{"which projects a session reached", []string{
-		"session_reached_projects",
+	{"which projects a session wrote in or reached", []string{
+		"session_projects", "session_reached_projects",
 	}},
 	{"a lock with an end", []string{
 		"duty_holds",

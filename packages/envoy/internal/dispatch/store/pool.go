@@ -621,7 +621,7 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 	return p.separate(&p.roomAppends, roomAppendsPool, nil, closeWhenContextEnds)
 }
 
-// Healthy reports the highest schema migration Postgres has applied, read within
+// HealthyOn reports the highest schema migration Postgres has applied, read within
 // healthProbeTimeout on a connection of a pool nothing else uses; the read is the reachability
 // probe too, so an error means the database did not answer. /healthz makes this read through
 // HealthyOnBy on clock.Real, under the end its handler is given (the zero value, healthProbeTimeout,
@@ -636,20 +636,17 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 //
 // It answers while Close waits for the connections still in use, so a caller waiting on Close
 // (cmd/dispatch's shutdown) can tell a database still finishing work from one that has stopped
-// answering; once Close has closed every other pool it closes this one and Healthy refuses
+// answering; once Close has closed every other pool it closes this one and HealthyOn refuses
 // (ErrPoolClosed).
-func (p *Pool) Healthy(ctx context.Context) (int, error) {
-	return p.HealthyOn(ctx, clock.Real())
-}
-
-// HealthyOn is Healthy with healthProbeTimeout armed on c, for a caller whose own waits run on a
+//
+// healthProbeTimeout is armed on c, for a caller whose own waits run on a
 // clock a test moves, such as a shutdown that counts failed probes toward its decision to exit
 // and whose test ends each probe by moving a clocktest.Fake to the bound. The bound is the read's,
 // armed on c alone with no wall-clock bound beneath it, so a read on a fake ends when the test
 // moves the fake there and never because the test was slow to: on a fake, the read's context
 // reports no deadline of its own (TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock). It is not a
 // cold dial's: pgxpool's two-minute ConnectTimeout bounds a dial on the wall clock
-// (healthProbeTimeout). Healthy is HealthyOn on clock.Real, and a nil c is clock.Real.
+// (healthProbeTimeout). A nil c is clock.Real.
 func (p *Pool) HealthyOn(ctx context.Context, c clock.Clock) (int, error) {
 	return p.HealthyOnBy(ctx, c, clock.Deadline{})
 }
@@ -672,7 +669,7 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 	return p.readSchemaVersion(ctx, health)
 }
 
-// HealthyWithin is Healthy with a bound the caller names, for the one caller whose read is not
+// HealthyWithin is HealthyOn with a bound the caller names, for the one caller whose read is not
 // the serving process's: it reads the highest schema migration Postgres has applied, within
 // bound, on a connection of a pool nothing else uses, and an error means the database did not
 // answer. healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
@@ -1160,13 +1157,6 @@ func (c *LeaseCallers) ForAll(names ...string) (*RawLeasePool, error) {
 	return &c.raw, nil
 }
 
-// Reserved is the names that have reserved a connection, in the order they took it.
-func (c *LeaseCallers) Reserved() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.reserved)
-}
-
 // Complete checks that the reservations and the declared callers are the same set, and names the
 // difference when they are not. The process checks this before opening the database and starting
 // any loop, and refuses to serve on its error: a caller short of a connection waits for one for as
@@ -1232,14 +1222,6 @@ func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return pool.Acquire(ctx)
 }
 
-func (p *LeasePool) Stat() *pgxpool.Stat {
-	pool, err := p.Pool()
-	if err != nil {
-		return nil
-	}
-	return pool.Stat()
-}
-
 // StartLeasePass registers the session only for the callback, which does not use conn.
 // A cancelled callback that has not started by the exit deadline must not start one now.
 func (p *LeasePool) StartLeasePass(ctx context.Context, conn *pgxpool.Conn) bool {
@@ -1286,10 +1268,6 @@ type RawLeasePool struct {
 
 func (p *RawLeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return p.leases.Acquire(ctx)
-}
-
-func (p *RawLeasePool) Stat() *pgxpool.Stat {
-	return p.leases.Stat()
 }
 
 func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -1340,9 +1318,6 @@ const outboxPoolSize = 2
 // stamp this process's row. The pool is separate from the shared pool but counts toward
 // ConnectionsPerProcess.
 const registryPoolSize = 1
-
-// RegistryPoolSize returns the maximum number of connections in the server process registry's pool.
-func RegistryPoolSize() int32 { return registryPoolSize }
 
 // ListenerConnections counts the production listener rows for all roles: the shared hub, event
 // relay and outbox LISTEN. The event relay holds its listener only while subscribed.
@@ -1547,8 +1522,7 @@ type relayPoolKey struct{}
 // A pool with no relay pool open ignores the mark and sends the statement on the shared pool, as
 // a Pool that NewPool wrapped around another pool does - the Outbox and TextTrees views, which
 // nothing opens a relay pool on - and as this pool does before the boot opens one. So does a
-// read-only transaction a decorator opens with Conn.BeginRead. AcquireAllIdle takes the shared
-// pool's idle connections whatever the mark: its one caller is a test of that pool.
+// read-only transaction a decorator opens with Conn.BeginRead.
 func OnRelayPool(ctx context.Context) context.Context {
 	return context.WithValue(ctx, relayPoolKey{}, true)
 }
@@ -1850,7 +1824,7 @@ func (p *Pool) openSeparateForRoleLocked(field **pgxpool.Pool, row PoolRow, size
 
 // healthPool is separate for the health probe's pool, whose close rule is its own: it opens and
 // is handed out while Close waits for the other pools' connections, and refuses once Close has
-// closed every other pool (healthClosed), so Healthy answers for as long as Close waits.
+// closed every other pool (healthClosed), so HealthyOn answers for as long as Close waits.
 //
 // Acquire-time ping is disabled on this pool alone: each health probe executes its own statement
 // immediately after Acquire, whereas a ping cancelled inside Acquire is destroyed by pgxpool where
@@ -1980,7 +1954,7 @@ func (p *Pool) ArmLeaseExit(deadline time.Time) {
 
 // Close closes the shared pool and its separate pools. It waits for acquired connections to
 // come back, except for cancelled lease callbacks still running at the armed exit deadline.
-// Healthy answers while Close waits, because Close closes the health probe's pool last and then
+// HealthyOn answers while Close waits, because Close closes the health probe's pool last and then
 // waits for any in-flight health retirement registered before its pool permit was freed. A
 // caller-supplied BeforeClose hook on a retiring health connection has no context and therefore
 // carries no wall-time bound of its own. Use keeps counting the closing pools' connections. No
@@ -2030,21 +2004,6 @@ func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
 		pools = append(pools, request.pool)
 	}
 	return pools
-}
-
-// Reset closes every connection of the shared pool and of each separate pool it has opened, as
-// pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
-// comes back, and the next Acquire opens a new one. A test copies its database with it
-// (storetest.Twin), since CREATE DATABASE refuses a template another session is connected to.
-func (p *Pool) Reset() {
-	p.mu.Lock()
-	pools := append(p.separatePoolsLocked(), p.pool, p.health)
-	p.mu.Unlock()
-	for _, pool := range pools {
-		if pool != nil {
-			pool.Reset()
-		}
-	}
 }
 
 // Config returns a copy of the pool's configuration.
@@ -2294,22 +2253,6 @@ func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) er
 		return err
 	}
 	return p.pgxFor(ctx).AcquireFunc(ctx, func(conn *pgxpool.Conn) error { return fn(lend(conn)) })
-}
-
-// AcquireAllIdle takes every idle connection the pool holds, and none where Acquire refuses one.
-// Each is lent as Acquire lends one.
-func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
-	if err := p.guard(ctx); err != nil {
-		return nil
-	}
-	if err := p.mayLend(ctx, "AcquireAllIdle"); err != nil {
-		return nil
-	}
-	idle := p.pool.AcquireAllIdle(ctx)
-	for _, conn := range idle {
-		lend(conn)
-	}
-	return idle
 }
 
 // CopyFrom streams rows into a table on a pooled connection.

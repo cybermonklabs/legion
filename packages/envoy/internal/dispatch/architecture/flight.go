@@ -94,7 +94,7 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 	}
 	defer i.running.Done()
 	store.AttemptFrom(ctx).RecordDurable("an architecture sync started")
-	detached := store.WithBeforeWrite(context.WithoutCancel(ctx), nil)
+	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err

@@ -416,7 +416,22 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 	return writes
 }
 
-func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
+const firstV1CommitParts = 3
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused1(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 0)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused2(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 1)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused3(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 2)
+}
+
+func requireFirstV1CommitsRefused(t *testing.T, part int) {
+	t.Helper()
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	prepared, sends, steps := preparedFirstCommitWrites(), callerWriteSends(), callerTourWrites(testserver.TourSteps())
@@ -427,6 +442,9 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 			continue
 		}
 		mounted[name] = true
+		if len(mounted)%firstV1CommitParts != part {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			tour, write, known := knownFirstCommitWrite(t, tour, name, prepared, sends)
 			if step, held := steps[name]; !known && held {

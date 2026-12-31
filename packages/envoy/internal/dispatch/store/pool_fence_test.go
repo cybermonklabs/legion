@@ -18,7 +18,7 @@ func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 
 // A transaction a request opens takes its steps before its COMMIT (BeforeCommit): the Legion
 // fence's (WithFenceStep), then a request-write step (WithBeforeRequestWriteCommit), then the write
-// check's (WithBeforeWriteCommit), then the keyed layer's commit mark (WithBeforeCommit), in that
+// check's (WithBeforeWrite), then the keyed layer's commit mark (WithBeforeCommit), in that
 // order whichever was set first. What clears a request's write check for other work clears that step
 // with it. AsideFromRequest takes all of them off but the fence's step, so a write a request makes
 // beside its own (api's insertRelatedChecks) is still fenced. A transaction whose record holds no
@@ -56,7 +56,7 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 	}
 	checkRefusal := &stepRefusal{step: "the write check"}
 	four := func(ctx context.Context, check error) context.Context {
-		return WithBeforeWriteCommit(WithBeforeWrite(three(ctx, nil), nil), step("write check", check))
+		return WithBeforeWrite(three(ctx, nil), nil, step("write check", check))
 	}
 	tracked := poolguard.WithTransactionTracking(context.Background())
 	for n, row := range []struct {
@@ -96,7 +96,7 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 		{name: "a transaction that began read-only", ctx: three(tracked, requestRefusal), reads: true},
 		{name: "a write check's step", ctx: four(tracked, nil), ran: []string{"fence", "request write", "write check", "mark"}},
 		{name: "the write check's step refuses", ctx: four(tracked, checkRefusal), ran: []string{"fence", "request write", "write check"}, refusal: checkRefusal},
-		{name: "the write check cleared", ctx: WithBeforeWrite(four(tracked, checkRefusal), nil), ran: []string{"fence", "request write", "mark"}},
+		{name: "the write check cleared", ctx: WithoutBeforeWrite(four(tracked, checkRefusal)), ran: []string{"fence", "request write", "mark"}},
 		{name: "the write check taken off with the rest", ctx: AsideFromRequest(four(tracked, checkRefusal)), ran: []string{"fence"}},
 		{name: "a transaction already failed", ctx: both(tracked, nil, nil), failed: true},
 	} {

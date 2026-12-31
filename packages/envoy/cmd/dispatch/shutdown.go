@@ -330,7 +330,7 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 func closedButHealth(pool *store.Pool) bool {
 	ended, end := context.WithCancel(context.Background())
 	end()
-	_, err := pool.Healthy(ended)
+	_, err := pool.HealthyOn(ended, nil)
 	return errors.Is(err, store.ErrPoolClosed)
 }
 

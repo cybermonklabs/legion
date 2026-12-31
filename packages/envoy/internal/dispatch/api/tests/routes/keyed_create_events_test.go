@@ -372,7 +372,7 @@ func createProofEventContract(fixture *createProofFixture) {
 		fixture.ExpectEvents = createProofCommentEvents(*fixture)
 	case "POST /agents/{session_id}/messages", "POST /issues/{key}/messages", "POST /messages/{id}/reply", "POST /messages/{id}/replies", "POST /messages/{id}/deliveries", "PATCH /messages/{id}", "DELETE /messages/{id}", "POST /broadcasts":
 		fixture.ExpectEvents = createProofMessageEvents(*fixture)
-	case "POST /issues/{key}/handoffs", "POST /issues/{key}/handoffs/{phase}", "POST /issues/{key}/results", "POST /issues/{key}/result-carries", "POST /results/{id}/retract", "PUT /results/{id}/state", "POST /priorities", "POST /projects", "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/experiment", "PUT /issues/{key}/steps/{id}/rating", "PUT /issues/{key}/steps/{id}/commit-set", "PUT /issues/{key}/plans/{id}", "PUT /projects/{key}/architecture-sources/{owner}/{repo}", "POST /projects/{key}/architecture-source/sync", "POST /projects/{key}/architecture-sources/sync", "POST /projects/{key}/architecture-sources/{owner}/{repo}/sync", "POST /projects/{key}/architecture-syncs", "POST /issues/{key}/artifacts/{slug}/premortem-convert":
+	case "POST /issues/{key}/handoffs", "POST /issues/{key}/handoffs/{phase}", "POST /issues/{key}/results", "POST /issues/{key}/result-carries", "POST /results/{id}/retract", "PUT /results/{id}/state", "POST /priorities", "POST /projects", "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/experiment", "PUT /issues/{key}/steps/{id}/rating", "PUT /issues/{key}/steps/{id}/commit-set", "PUT /issues/{key}/plans/{id}", "PUT /projects/{key}/architecture-sources/{owner}/{repo}", "PUT /projects/{key}/spec-sources/{owner}/{repo}", "POST /projects/{key}/architecture-source/sync", "POST /projects/{key}/architecture-sources/sync", "POST /projects/{key}/architecture-sources/{owner}/{repo}/sync", "POST /projects/{key}/architecture-syncs", "POST /issues/{key}/artifacts/{slug}/premortem-convert":
 		fixture.ExpectEvents = createProofRecordEvents(*fixture)
 	}
 }
@@ -1455,8 +1455,12 @@ func createProofRecordEvents(fixture createProofFixture) func(*testing.T, *tests
 					"artifact_id": id, "ref_key": graphstore.ArtifactRefKey(key, "", "", request.Path["slug"]),
 					"name": document.Artifact.Name, "reason": "converted into the pre-mortem lens " + *report.Lens.Address, "versions_through": document.Version,
 				})}
-			case strings.HasPrefix(fixture.Route, "PUT ") && strings.Contains(fixture.Route, "/architecture-sources/"):
-				return []createProofExpectedEvent{createProofEventFields("settings.architecture_source.updated", "project:"+key, map[string]any{
+			case strings.HasPrefix(fixture.Route, "PUT ") && (strings.Contains(fixture.Route, "/architecture-sources/") || strings.Contains(fixture.Route, "/spec-sources/")):
+				updated := "settings.architecture_source.updated"
+				if strings.Contains(fixture.Route, "/spec-sources/") {
+					updated = "settings.spec_source.updated"
+				}
+				return []createProofExpectedEvent{createProofEventFields(updated, "project:"+key, map[string]any{
 					"deleted": false, "source.project": key, "source.repo": request.Path["owner"] + "/" + request.Path["repo"], "source.branch": body["branch"],
 					"source.enabled": true, "source.created_at": answer["created_at"], "source.created_by": answer["created_by"],
 				})}
