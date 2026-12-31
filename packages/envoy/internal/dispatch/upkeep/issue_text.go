@@ -26,7 +26,7 @@ type IssueTextState struct {
 }
 
 var issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
-	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'),
+	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'), body.text,
 	coalesce(octet_length(vt.markdown_text), 0)
 	from search_upkeep_marks m
 	left join artifact_versions v on m.source = 'issue_text' and v.id = m.version_id
@@ -72,7 +72,7 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 	var mark IssueTextMark
 	var textIDs []int64
 	var markedWorkerKeys []string
-	_, err = pgx.ForEachRow(rows, []any{&key, &source, &mark.ID, &mark.XID, &mark.WrittenAt, &mark.Hash, &mark.MarkdownBytes}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&key, &source, &mark.ID, &mark.XID, &mark.WrittenAt, &mark.Hash, new(*string), &mark.MarkdownBytes}, func() error {
 		state := states[key]
 		if opts.includeItemMarks {
 			state.markIDs = append(state.markIDs, mark.ID)
