@@ -1,0 +1,14 @@
+# nats-monitored-clients-take-a-refused-login: a connection whose login the server refused counts as a client.
+# package: ./natscensus/
+# must fail: TestLiveConnectionsAreReadFromTheMonitoringPort
+--- a/packages/envoy/natscensus/clients_monitor.go
++++ b/packages/envoy/natscensus/clients_monitor.go
+@@ -121,7 +121,7 @@
+ 			s.earliest = c.Ended
+ 		}
+ 	}
+-	if !slices.Contains(refusedLogins, l.Reason) {
++	if !slices.Contains(refusedLogins, l.Name) {
+ 		s.Clients = append(s.Clients, c)
+ 	}
+ }

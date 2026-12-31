@@ -1,0 +1,14 @@
+# nats-monitored-clients-take-an-answer-without-a-list: an answer without a list says that nobody is connected.
+# package: ./natscensus/
+# must fail: TestLiveConnectionsOfAServerThatCannotBeReadAreAReason
+--- a/packages/envoy/natscensus/clients_monitor.go
++++ b/packages/envoy/natscensus/clients_monitor.go
+@@ -194,7 +194,7 @@
+ 			return fail(err)
+ 		}
+ 	}
+-	if !listing || s.ID == "" || s.Now.IsZero() {
++	if s.ID == "" || s.Now.IsZero() {
+ 		return errNoList
+ 	}
+ 	if err := opens('}'); err != nil {

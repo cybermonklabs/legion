@@ -1,0 +1,14 @@
+# nats-monitored-clients-take-a-list-of-another-start: the connections of a server that started anew count for the one from before.
+# package: ./natscensus/
+# must fail: TestLiveConnectionsOfAServerThatCannotBeReadAreAReason
+--- a/packages/envoy/natscensus/clients_monitor.go
++++ b/packages/envoy/natscensus/clients_monitor.go
+@@ -93,7 +93,7 @@
+ 	if read, err = m.connections(ctx); err != nil {
+ 		return read, err
+ 	}
+-	if read.ID != before.ID {
++	if read.ID == "" {
+ 		return read, fmt.Errorf("%w: %q started anew while its connections were read", ErrPartial, m.Name)
+ 	}
+ 	read.EndedSince = before.Started

@@ -1,0 +1,14 @@
+# nats-monitored-clients-take-each-account-for-one-with-a-store: an account that could hold a stream counts as one that does.
+# package: ./natscensus/
+# must fail: TestLiveConnectionsAreReadFromTheMonitoringPort
+--- a/packages/envoy/natscensus/clients_monitor.go
++++ b/packages/envoy/natscensus/clients_monitor.go
+@@ -218,7 +218,7 @@
+ 		return nil, fmt.Errorf("natscensus: %q's /jsz: %w", m.Name, err)
+ 	}
+ 	for _, account := range answer.Accounts {
+-		if len(account.Streams) > 0 {
++		if account.Name != "" {
+ 			accounts = append(accounts, account.Name)
+ 		}
+ 	}

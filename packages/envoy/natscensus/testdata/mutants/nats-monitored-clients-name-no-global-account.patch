@@ -1,0 +1,14 @@
+# nats-monitored-clients-name-no-global-account: a client of the global account has none.
+# package: ./natscensus/
+# must fail: TestLiveConnectionsAreReadFromTheMonitoringPort
+--- a/packages/envoy/natscensus/clients_monitor.go
++++ b/packages/envoy/natscensus/clients_monitor.go
+@@ -111,7 +111,7 @@
+ }
+ 
+ func (s *ServerClients) add(l listed) {
+-	c := ServerClient{ID: l.ID, Name: l.Name, User: l.User, Account: cmp.Or(l.Account, globalAccount), Started: l.Started}
++	c := ServerClient{ID: l.ID, Name: l.Name, User: l.User, Account: l.Account, Started: l.Started}
+ 	if l.Ended != nil {
+ 		c.Ended = *l.Ended
+ 		if l.Kind == clientKind {

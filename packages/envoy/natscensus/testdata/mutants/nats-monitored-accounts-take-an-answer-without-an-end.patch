@@ -1,0 +1,15 @@
+# nats-monitored-accounts-take-an-answer-without-an-end: an answer of the monitoring port is read whole however long it is.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfAMonitoringPortThatFailsAreRefused
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -206,9 +206,6 @@
+ func (m monitor) get(ctx context.Context, path string, query url.Values) (body []byte, err error) {
+ 	return body, m.ask(ctx, path, query, func(answer io.Reader) (err error) {
+ 		body, err = io.ReadAll(io.LimitReader(answer, monitorAnswerBound+1))
+-		if err == nil && len(body) > monitorAnswerBound {
+-			err = errMonitorAnswerBound
+-		}
+ 		return err
+ 	})
+ }

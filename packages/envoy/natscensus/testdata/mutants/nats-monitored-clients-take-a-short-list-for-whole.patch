@@ -1,0 +1,14 @@
+# nats-monitored-clients-take-a-short-list-for-whole: a server that no longer lists each ended connection counts as one that does.
+# package: ./natscensus/
+# must fail: TestLiveConnectionsThatAServerNoLongerListsAreTold
+--- a/packages/envoy/natscensus/clients_monitor.go
++++ b/packages/envoy/natscensus/clients_monitor.go
+@@ -97,7 +97,7 @@
+ 		return read, fmt.Errorf("%w: %q started anew while its connections were read", ErrPartial, m.Name)
+ 	}
+ 	read.EndedSince = before.Started
+-	if before.Open+read.ended < before.Total {
++	if before.Total < before.Open {
+ 		read.EndedSince = cmp.Or(read.earliest, read.Now)
+ 	}
+ 	if read.Stores, err = m.stores(ctx); err != nil {
