@@ -296,8 +296,8 @@ An unread error returned while recording a CI observation makes the delivery ans
 and publishes no envelope, but its CI copy is stored.
 Other readable records of the commit still take the observation.
 This read error takes precedence over a record-bound refusal, regardless of their order.
-A refusal at an overflow-marked record's own bound permits the delivery to continue; a bare
-size refusal answers `422`, and a storage-size refusal answers retryable `503`.
+A refusal at an overflow-marked record's own bound permits the delivery to continue; a
+storage-size refusal answers retryable `503`.
 A new record is not created while its pending attempts are listed but unread.
 Existing records still take updates without that creation-time read.
 The precheck and post-create application of pending attempts are separate.
@@ -370,6 +370,11 @@ Slack's `url_verification` challenge included, and answers `401` to one that doe
 `chat:write`, `files:read`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
+
+A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
+Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
+So a listener without Dispatch gives no session a mention, and `envoy_private_projects_absent` reads 1 there.
+The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
 agent calls to read the thread of a mention posted inside one, needs
@@ -780,10 +785,12 @@ role, the listener raises the role's wake report again every five minutes, so a 
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that is known to have stored nothing returns the same refusal, except in the cases below.
-For `keep: false`, the listener confirms with the leaders of the role and session buckets that no
-live session holds the role. When it cannot read them, or they name a live holder that it had not
-seen, it hands nothing to the role's daemon and returns `503` with `Retry-After: 1`, and the sender
-can send the message again. A sender that may not see the holder still gets the `404`.
+A role of a Legion project whose daemon takes handoffs has one more check, unless the request says
+`handoff: false`. Before the listener hands a `keep: false` message to that daemon, it confirms with
+the leaders of the role and session buckets that no live session holds the role. When it cannot read
+them, or they name a live holder that it had not seen, it hands nothing over and returns `503` with
+`Retry-After: 1`, and the sender can send the message again. A sender that may not see the holder
+still gets the `404`. For every other role the `404` comes with no such check.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
@@ -1485,9 +1492,12 @@ request. In this case, `legion state` still shows the waiting count and reports 
 unavailable. With scoped intake, the daemon reports the age only when it holds the message.
 
 For repository recovery and admission holds, the daemon uses short-lived consumers to ask the
-stream leader about matching Dispatch events. These requests use `CONSUMER.CREATE`. If shared
-intake cannot confirm the last matching event, recovery waits for the stream's last sequence.
+stream leader about matching Dispatch events. These requests use `CONSUMER.CREATE`. While the last
+matching event is not confirmed, recovery changes nothing and tries again.
 An unanswered probe cannot establish that a quiet consumer reached a hold's target.
+
+The daemon does not ask for the stream's info: `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` is in the
+grant, and no part of the daemon uses it.
 
 Once its consumers are open, the daemon requests deletion of its project's retired
 `legion-go-<project>-dispatch-server` consumer.
@@ -1564,6 +1574,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_PROXY_PORT` | An optional second port for a trusted TCP proxy. This port requires a PROXY protocol v1 or v2 TCP header and uses the peer address from that header. Only trusted proxies may reach it. The main port does not read PROXY headers. Both ports use the same authentication. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | The proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names and none `/0`; an entry refused, an IPv4-mapped IPv6 prefix among them, refuses startup, naming its position. From a peer in them, the caller is the entry second to last of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; every entry left of it is the client's own text and chooses nothing. That address is the caller record's `peer` and the broker token check's per-address bucket. A request from such a peer without that line is answered `400`, and one without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) `401`, counted in `envoy_listener_proxy_refusals_total` by route and logged with its forwarded caller: every machine that reaches the proxy reaches the listener through it. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. A peer outside the ranges is served as before. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. |
 | `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | Set to `1` for old daemons that do not include `source_session` in role publishes. If the role has no live holder, the listener can keep the publish for one hour. For these publishes, the listener hands the message to a stopped role's daemon only if the publish explicitly requests a handoff. The default behavior stays unchanged. |
+| `ENVOY_LISTENER_FINISHED_BODY_LIMIT` | Set to `1` to add a 1,000,000-byte finished-body limit on send and publish: the stored envelope, including its sender stamp, encoded again as one JSON string. Live role forwards include their prefix and holder epoch; a kept forward reserves the widest epoch and time it can be given. Refusals are `413`, recorded `too_large` and counted separately from server payload refusals. Off by default. The server's wire limit applies in both modes. |
 | `ENVOY_API_TOKEN` | The bearer token `/v1` callers must send. |
 | `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE` | Also accept Kubernetes service-account tokens from that issuer for that audience. Set both or neither. The listener reads the issuer's discovery document in the background and when such a token needs it, never before it starts: while the issuer cannot be read, the listener serves everything else and answers such a token `503` with `Retry-After`, so its caller tries again. A listener started then still becomes ready, so watch `/healthz`'s `oidc` field or the `envoy_listener_oidc_issuer_discovered{issuer="cluster"}` gauge, which read `false` and `0` until the issuer is read. |
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
