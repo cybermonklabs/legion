@@ -238,32 +238,76 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 	testserver.WantClosed(t, testwait.Receive(t, "the exact close once its owner is free", answered), core.CloseOutcomeClosedForTest)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAnExactCloseWaitsForItsBusyProjectPastTheWindowOfItsBranches(t *testing.T) {
-	t.Parallel()
-	rig := newCloseDeployRig(t, "", true, true)
+func (rig closeDeployRig) closeBehind(t *testing.T, held func() *lockstep.Hold, meanwhile func()) (response *httptest.ResponseRecorder, askedAgain bool) {
+	t.Helper()
 	timers := clocktest.New(time.Now())
 	rig.Served.Deps.Clock = timers
-	var asks atomic.Int32
-	_, handler, pid := rig.Serve(t, func(sql string) {
-		if sql == store.OwnerLockStatement {
-			asks.Add(1)
-		}
-	})
-	project, _, _ := strings.Cut(rig.Key, "-")
-	holder := lockstep.HoldOwner(t, rig.Database, &lockstep.Hold{Name: project + "'s owner lock"}, store.ProjectOwner(project))
+	_, handler, pid := rig.Serve(t, nil)
+	var asked atomic.Int32
+	rig.Github.Mu.Lock()
+	rig.Github.BeforeExactBranch = func() { asked.Add(1) }
+	rig.Github.Mu.Unlock()
+	holder := held()
 	defer holder.Release()
 	answered := rig.startClose(t, t.Context(), handler)
 	if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
-		t.Fatalf("the close answered %d %s before it waited for its project", response.Code, response.Body)
+		t.Fatalf("the close answered %d %s before it waited for %s", response.Code, response.Body, holder.Name)
 	}
-	before := asks.Load()
+	before := asked.Load()
 	timers.Advance(time.Minute)
-	testwait.Eventually(t, "the close to ask for its locks again after the window of its branches, or to answer", func() bool {
-		return asks.Load() > before || len(answered) > 0
-	})
+	meanwhile()
 	holder.Release()
-	testserver.WantClosed(t, testwait.Receive(t, "the close once its project is free", answered), core.CloseOutcomeClosedForTest)
+	response = testwait.Receive(t, "the close once "+holder.Name+" is free", answered)
+	return response, asked.Load() > before
+}
+
+func TestAnExactCloseWaitsForEachOfItsLocksPastTheAgeOfItsBranches(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, rig closeDeployRig) *lockstep.Hold
+	}{
+		{"a deploy", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			return lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "its repository's deploys"},
+				`select pg_advisory_xact_lock(hashtextextended('deploy-program-set:' || $1, 0))`, apitest.CloseRepo)
+		}},
+		{"its tree", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			return lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "its tree"},
+				`select pg_advisory_xact_lock(x'54524545'::int, hashtext($1))`, rig.Key)
+		}},
+		{"its issue", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			return apitest.HoldKeyOwner(t, rig.Database, rig.Key)
+		}},
+		{"its project", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
+			project, _, _ := strings.Cut(rig.Key, "-")
+			return lockstep.HoldOwner(t, rig.Database, &lockstep.Hold{Name: "its project"}, store.ProjectOwner(project))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseDeployRig(t, "", true, true)
+			response, askedAgain := rig.closeBehind(t, func() *lockstep.Hold { return row.hold(t, rig) }, func() {})
+			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+			if !askedAgain {
+				t.Error("after its wait the close did not ask GitHub again for its branch")
+			}
+			var closes int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from issue_close_requests where issue_key = $1`, rig.Key).Scan(&closes); err != nil || closes != 1 {
+				t.Errorf("%d closes are stored, %v; want one", closes, err)
+			}
+		})
+	}
+}
+
+func TestAnExactCloseWhoseBranchLosesItsCommitDuringTheWaitIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newCloseDeployRig(t, "", true, true)
+	response, _ := rig.closeBehind(t, func() *lockstep.Hold { return apitest.HoldKeyOwner(t, rig.Database, rig.Key) }, func() {
+		rig.Github.Mu.Lock()
+		defer rig.Github.Mu.Unlock()
+		rig.Github.Carries["main"] = []string{apitest.AfterMergeM}
+	})
+	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "branch")
 }
 
 func TestACloseThatWaitedReadsTheDeployThatWasRecordedMeanwhile(t *testing.T) {

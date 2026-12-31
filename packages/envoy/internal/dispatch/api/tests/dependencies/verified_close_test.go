@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -34,6 +36,8 @@ func aCloseWaitsWhileItsTreeIsHeld(t *testing.T) {
 	}
 	testserver.SettledResultsCut(t, rig.Database, rig.Served)
 
+	timers := clocktest.New(time.Now())
+	rig.Served.Deps.Clock = timers
 	var asked atomic.Int32
 	rig.Github.Mu.Lock()
 	rig.Github.BeforeExactBranch = func() { asked.Add(1) }
@@ -48,15 +52,10 @@ func aCloseWaitsWhileItsTreeIsHeld(t *testing.T) {
 	const askedByAnAttempt = 2
 
 	held := holding()
-	refused := start(t, rig.Handler, closes(), nil).answers(t)
-	apitest.CloseCheckRefusal(t, refused, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
-	apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
-	held.release(t)
-
-	held = holding()
-	asked.Store(0)
 	write := start(t, rig.Handler, closes(), nil)
 	storetest.WaitForLockWaiters(t, held.tx, 1)
+	timers.Advance(time.Minute)
+	apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
 	held.release(t)
 	apitest.WantStatus(t, "the close whose tree came free", write.answers(t), http.StatusOK)
 	if asked.Load() <= askedByAnAttempt {

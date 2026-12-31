@@ -85,12 +85,11 @@ type IssueAdmissionRecovery struct {
 }
 
 type IssueWriteCall struct {
-	Writer         IssueWriter       `json:"-" dispatch:"private"`
-	Key            string            `json:"-" dispatch:"private"`
-	Fields         UpdateIssueInput  `json:"-" dispatch:"private"`
-	Gates          []IssueDesignGate `json:"-" dispatch:"private"`
-	CloseRead      *CloseCheckRead   `json:"-" dispatch:"private"`
-	closeRetry     *closeLockRetry
+	Writer         IssueWriter         `json:"-" dispatch:"private"`
+	Key            string              `json:"-" dispatch:"private"`
+	Fields         UpdateIssueInput    `json:"-" dispatch:"private"`
+	Gates          []IssueDesignGate   `json:"-" dispatch:"private"`
+	CloseRead      *CloseCheckRead     `json:"-" dispatch:"private"`
 	Outliving      context.Context     `json:"-" dispatch:"private"`
 	AdviceRoute    string              `json:"-" dispatch:"private"`
 	Comment        *IssueComment       `json:"-" dispatch:"private"`
@@ -446,18 +445,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	return read, nil
 }
 
-func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ IssueWriteResult, attemptErr error) {
-	requestCtx := ctx
-	if call.closeRetry != nil && call.closeRetry.ctx != nil {
-		ctx = call.closeRetry.ctx
-	}
-	readingClose := true
-	defer func() {
-		if readingClose && call.closeRetry != nil && call.closeRetry.ctx != nil && call.closeRetry.ctx.Err() != nil &&
-			requestCtx.Err() == nil && errors.Is(attemptErr, context.DeadlineExceeded) {
-			attemptErr = errCloseLocksContended
-		}
-	}()
+func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
 	read, err := ReadIssueWrite(ctx, s.Database(), call)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -476,44 +464,38 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	exact := verifiedRead.readsExactBranches()
-	if exact {
-		if err := s.confirmVerifiedCloseExactBranches(ctx, verifiedRead); err != nil {
-			return IssueWriteResult{}, err
-		}
-		if call.closeRetry.ctx == nil {
-			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
-		}
-	}
 	var opening issueWriteOpening
 	open := func(_ context.Context, tx pgx.Tx) (err error) {
 		opening = issueWriteOpening{}
-		if err := GoingMutation(requestCtx).PrepareIssueWrite(requestCtx, tx); err != nil {
+		if err := GoingMutation(ctx).PrepareIssueWrite(ctx, tx); err != nil {
 			return err
 		}
 		if verifiedRead != nil {
-			err = lockCloseDeploys(requestCtx, tx, verifiedRead.comparisons.deploys)
+			err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
 		} else {
-			err = LockCloseReads(requestCtx, tx, call.CloseRead)
+			err = LockCloseReads(ctx, tx, call.CloseRead)
 		}
 		if err != nil {
 			return err
 		}
-		opening, err = s.openIssueWrite(requestCtx, tx, call, read, nil)
+		opening, err = s.openIssueWrite(ctx, tx, call, read, nil)
 		return err
 	}
 	var tx pgx.Tx
-	if exact {
-		tx, err = openInCloseWindow(requestCtx, call.closeRetry.ctx, pool, &opening, open)
+	if verifiedRead.readsExactBranches() {
+		if err := s.confirmVerifiedCloseExactBranches(ctx, verifiedRead); err != nil {
+			return IssueWriteResult{}, err
+		}
+		tx, err = s.openWhileBranchesAreFresh(ctx, pool, open)
 	} else {
-		tx, err = pool.BeginInTurnAt(requestCtx, pgx.ReadCommitted, open)
+		tx, err = pool.BeginInTurnAt(ctx, pgx.ReadCommitted, open)
 	}
-	s.CountTreeLocks(opening.trees)
+	if !errors.Is(err, errCloseBranchesOld) {
+		s.CountTreeLocks(opening.trees)
+	}
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	readingClose = false
-	ctx = requestCtx
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
@@ -523,24 +505,25 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	})
 }
 
-func openInCloseWindow(
-	ctx, window context.Context, pool *store.Pool, opening *issueWriteOpening, open func(ctx context.Context, tx pgx.Tx) error,
+// The close waits for its locks as long as any write does. GitHub's answer about its branches must
+// be fresh once it holds the last one: an older answer gives the locks back, and the next try asks
+// GitHub again before it stands at its place in the queue.
+func (s *Server) openWhileBranchesAreFresh(
+	ctx context.Context, pool *store.Pool, open func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
-	ran, atProjects := false, false
-	tx, err := pool.BeginInTurnAt(store.WithAcquireBound(window, window), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		if ran && !atProjects {
-			return errCloseLocksContended
+	fresh, stop := s.Clock().WithTimeout(ctx, closeSampleAge)
+	defer stop()
+	tx, err := pool.BeginInTurnAt(store.WithAcquireBound(ctx, fresh), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		if err := open(ctx, tx); err != nil {
+			return err
 		}
-		ran = true
-		err := open(ctx, tx)
-		atProjects = opening.atProjects
-		return err
+		if fresh.Err() != nil {
+			return errCloseBranchesOld
+		}
+		return nil
 	})
-	switch {
-	case err != nil && atProjects && window.Err() != nil && ctx.Err() == nil:
+	if err != nil && ctx.Err() == nil && fresh.Err() != nil && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, store.ErrAcquireWait) {
 		return nil, errCloseBranchesOld
-	case errors.Is(err, store.ErrAcquireWait):
-		return nil, errCloseLocksContended
 	}
 	return tx, err
 }
@@ -561,11 +544,7 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 		}
 	}
 	if call.Close != nil {
-		settleCtx := call.Outliving
-		if call.closeRetry.ctx != nil {
-			settleCtx = ctx
-		}
-		s.SettleIssueBeforeClose(settleCtx, call.Key)
+		s.SettleIssueBeforeClose(call.Outliving, call.Key)
 		return s.ReadVerifiedCloseChecks(ctx, call.Key)
 	}
 	if call.CloseRead != nil {
@@ -610,7 +589,6 @@ type issueWriteOpening struct {
 	named, stopOwners, chain          []string
 	before                            model.Issue
 	rankProjects                      []string
-	atProjects                        bool
 }
 
 func (s *Server) openIssueWrite(
@@ -841,7 +819,6 @@ func (s *Server) openIssueWrite(
 		for _, below := range opening.inheriting {
 			seeds = append(seeds, below.Key)
 		}
-		opening.atProjects = true
 		if opening.rankProjects, err = s.LockRankProjects(ctx, tx, seeds); err != nil {
 			return opening, err
 		}
