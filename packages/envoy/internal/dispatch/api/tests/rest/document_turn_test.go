@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,7 +72,7 @@ func TestAnUploadThatWaitedFindsItsDocumentByTheNameItHasThen(t *testing.T) {
 func TestARebuildThatWaitedJudgesTheDocumentItFindsThen(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T) (process *turnProcess, busy model.Issue, document string) {
-		process = newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+		process = newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{Rooms: roombus.None()})
 		turnProject(t, process.handler, "TEST")
 		busy = turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 		return process, busy, turnIssueDocument(t, process.handler, busy.Key, "broken.md", "beta\n")
