@@ -23,5 +23,5 @@ func ProvenSessionsRigOn(t *testing.T, serving TestServerOptions) *LegionStatusR
 
 func SetChildStatusAsPerson(t *testing.T, rig *LegionStatusRig, key, status string) {
 	t.Helper()
-	apitest.RequireTaken(t, "person sets status to "+status, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
+	apitest.RequireTaken(t, "person sets status to "+status, rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}), http.StatusOK)
 }

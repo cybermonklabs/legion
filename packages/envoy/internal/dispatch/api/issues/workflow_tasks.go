@@ -65,7 +65,7 @@ func (s *Server) authorizeTaskLaunch(ctx context.Context, target core.RunReportT
 		return text, err
 	}
 	ctx = core.TaskDependencyContext(ctx, writer.CallerProject)
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if err := core.TaskSourceScope(ctx, tx, writer, target.Issue); err != nil {
 			return err
 		}
@@ -141,7 +141,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		return err
 	}
 	repository := ""
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.Issue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -234,7 +234,8 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
 	latest := a.LatestLaunch()
 	return latest == nil || latest.Retired && number == latest.Number+1 &&
-		(latest.EndResult == report.CheckoutMismatch || a.Definition.PullRequest > 0 && workflowstore.GeneratedMerger(a.TaskKey))
+		(latest.EndResult == report.CheckoutMismatch ||
+			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
 }
 
 func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
@@ -354,7 +355,10 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, core.Errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
 	opening := taskLaunchOpeningPull(workflow, a)
-	choice, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead)
+	choice, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead,
+		func(repository string, pull int) (workflowstore.TaskPullHead, error) {
+			return readLockedTaskPullHead(ctx, write.tx, repository, pull)
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +497,7 @@ type taskLaunchChoice struct {
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
-	input report.Binding, number int64, opening *report.ResultPullRequest, defaultHead taskLaunchHead) (*taskLaunchChoice, error) {
+	input report.Binding, number int64, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*taskLaunchChoice, error) {
 	request := input
 	requested, err := taskLaunchCapabilityRepository(workflow, a, input.Repository)
 	if err != nil {
@@ -524,7 +528,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !assigned.MatchesIdentity(a.PreparedPlacement.RepositoryID, a.PreparedPlacement.PullID) {
 			return nil, core.ErrReportStale
 		}
-		placement, err := preparedTaskLaunchPlacement(ctx, tx, workflow.Issue, a, input)
+		placement, err := preparedTaskLaunchPlacement(workflow.Issue, a, input, pullHead)
 		return &taskLaunchChoice{placement: placement}, err
 	}
 	input.Repository = requested
@@ -535,7 +539,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			pull = workflow.Pull(assigned.Repository, assigned.Number)
 		}
 		if assigned.RepositoryID != 0 || assigned.PullID != 0 {
-			current, err := readLockedTaskPullHead(ctx, tx, assigned.Repository, assigned.Number)
+			current, err := pullHead(assigned.Repository, assigned.Number)
 			if err != nil {
 				return nil, err
 			}
@@ -684,8 +688,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	return &taskLaunchChoice{placement: place, join: basis}, nil
 }
 
-func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt,
-	input report.Binding) (*report.Placement, error) {
+func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttempt,
+	input report.Binding, pullHead taskPullHeadReader) (*report.Placement, error) {
 	prepared := attempt.PreparedPlacement
 	placement := prepared
 	latest := attempt.LatestLaunch()
@@ -711,7 +715,7 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		}
 		placement = latest.Placement
 	}
-	current, err := readLockedTaskPullHead(ctx, tx, placement.Repository, placement.PullRequest)
+	current, err := pullHead(placement.Repository, placement.PullRequest)
 	if err != nil {
 		return nil, err
 	}
@@ -725,6 +729,8 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 	}
 	return placement, nil
 }
+
+type taskPullHeadReader func(repository string, pull int) (workflowstore.TaskPullHead, error)
 
 func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) (workflowstore.TaskPullHead, error) {
 	var locked bool

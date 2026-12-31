@@ -321,7 +321,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
-		return true
+		return w.retroMayLaunch(a)
 	}
 	if !w.Open && !retainedOutside {
 		return false
@@ -330,7 +330,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
 	slot, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
+	if task == nil || task.TaskKey() != a.TaskKey || w.heldForNextChange(slot) {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)

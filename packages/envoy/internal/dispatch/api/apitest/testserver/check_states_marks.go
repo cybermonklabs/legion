@@ -44,7 +44,7 @@ func (r *MarksRig) Project(t *testing.T, key, repo string) {
 
 func (r *MarksRig) FileIssue(t *testing.T, project string, n int) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": fmt.Sprintf("Issue %d of %s", n, project),
 		"spec": fmt.Sprintf("The spec of issue %d of %s.\n", n, project), "force": true,
 	}, "alice")

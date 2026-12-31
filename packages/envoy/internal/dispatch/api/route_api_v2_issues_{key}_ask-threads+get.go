@@ -19,10 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IncludedPageLimitText(core.ThreadList, askroutes.AskThreadsV2Query{})),
 		Handler:  (&server{Server: s}).listIssueAskThreadsV2,
 		Resource: "ask-threads", Kind: core.KindLogForAPI, Position: core.ThreadPosition,
-		Query:       askroutes.AskThreadsV2Query{},
-		List:        core.ThreadList,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.AskThreadV2]{}},
-		Refusals:    core.ThreadLogRefusals(core.ActingSessionMismatchRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    askroutes.AskThreadsV2Query{},
+		List:     core.ThreadList,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.AskThreadV2]{}},
+		Refusals: core.ThreadLogRefusals(core.ActingSessionMismatchRefusal),
 	}
 })
