@@ -183,6 +183,8 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			retried: true, cluster: "same"},
 		{name: "daemon_stopped_left_sandbox_retried_and_deleted_on_another_cluster", laterDelete: true, daemonStop: true,
 			unproved: "elsewhere", cluster: "other"},
+		{name: "daemon_stopped_left_sandbox_deleted_on_another_cluster_with_no_start_after", laterDelete: true, daemonStop: true,
+			unproved: "other_cluster", cluster: "other"},
 		{name: "listed_working_by_a_release_then_stopped_and_deleted_by_the_next", delivery: true, workingFirst: true},
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
