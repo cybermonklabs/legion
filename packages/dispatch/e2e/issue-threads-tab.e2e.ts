@@ -2461,7 +2461,8 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
       for (const item of items) {
         const at = `${item.name} at ${width} px`;
         await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
-        const inMenu = item.name === "ask" && (width === 390 || (await tightHead(pane(page))));
+        const inMenu =
+          item.name === "ask" && (width === 390 || (await tightHead(pane(page), item.record)));
         const pin = (name: "Pin" | "Unpin") =>
           pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
         const openMenu = async () => {
@@ -2902,8 +2903,10 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
   }
 });
 
-async function tightHead(scope: Locator): Promise<boolean> {
-  const controls = scope
+async function tightHead(scope: Locator, askId: string): Promise<boolean> {
+  const card = scope.locator(`article[data-ask-card="${askId}"]`).filter({ visible: true });
+  await expect(card, "the ask's card, drawn once its thread is read").toHaveCount(1);
+  const controls = card
     .locator("[data-ask-card-head] [data-ask-head-controls]")
     .filter({ visible: true });
   await expect(controls, "the ask's head").toHaveCount(1);
@@ -3027,10 +3030,10 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
           (response.request().postDataJSON() as { dismissed?: unknown } | null)?.dismissed !==
             undefined
       );
-    const pinIn = async (path: string, ofAsk = false) => {
+    const pinIn = async (path: string, askId?: string) => {
       await page.goto(path);
       const stored = pinStored();
-      if (ofAsk && (await tightHead(pane(page)))) {
+      if (askId !== undefined && (await tightHead(pane(page), askId))) {
         const more = pane(page).locator("[data-ask-more]");
         await more.click();
         await pane(page).getByRole("menuitem", { exact: true, name: "Pin" }).click();
@@ -3050,7 +3053,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       );
     };
     await pinIn(threadsAt(seeded.key, seeded.note));
-    await pinIn(threadsAt(seeded.key, ask.id), true);
+    await pinIn(threadsAt(seeded.key, ask.id), ask.id);
     await pinIn(`${threadsAt(seeded.key, seeded.second)}&section=agents`);
 
     const pinned = async () => {
