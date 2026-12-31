@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 const (
@@ -135,80 +137,77 @@ func name(w word) string {
 	return trimmed(w.text)
 }
 
-func subcommand(cmd *cobra.Command, name string) *cobra.Command {
-	for _, sub := range cmd.Commands() {
-		if !sub.Hidden && (sub.Name() == name || slices.Contains(sub.Aliases, name)) {
-			return sub
+// noWord stands for a word that names no command and no flag of envoy: a placeholder, a quoted --,
+// or a dash word that isFlag refuses.
+const noWord = "\x00"
+
+// argument gives the word that the program's parser reads for w.
+func argument(w word, p place) string {
+	switch {
+	case w.text == "--":
+		if w.quoted {
+			return noWord
 		}
+		return "--"
+	case placeholderWord(w, p):
+		return noWord
+	case isFlag(w):
+		if before, after, ok := strings.Cut(w.text, "="); ok {
+			return trimmed(before) + "=" + after
+		}
+		dashes := "-"
+		if strings.HasPrefix(w.text, "--") {
+			dashes = "--"
+		}
+		return dashes + trimmed(strings.TrimLeft(w.text, "-"))
+	case strings.HasPrefix(w.text, "-") && w.text != "-":
+		return noWord
+	default:
+		return name(w)
 	}
-	return nil
 }
 
-func cobraFlag(cmd *cobra.Command, name string, short bool) (found, valued bool) {
-	if short && len(name) != 1 {
-		return false, false
+// anyValue takes any text: the check judges which flags a command has, not their values.
+type anyValue string
+
+func (v *anyValue) String() string     { return string(*v) }
+func (v *anyValue) Set(s string) error { *v = anyValue(s); return nil }
+func (*anyValue) Type() string         { return "string" }
+
+// flagsOf copies the flags that cmd takes, its own and those its ancestors share with it: names,
+// shorthands and NoOptDefVal, with values that take any text, and no hidden flag. A copy keeps each
+// text apart from the next and from the program's own flags.
+func flagsOf(cmd *cobra.Command) *pflag.FlagSet {
+	flags := pflag.NewFlagSet(cmd.CommandPath(), pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+	add := func(f *pflag.Flag) {
+		if f.Hidden || flags.Lookup(f.Name) != nil {
+			return
+		}
+		short := f.Shorthand
+		if flags.ShorthandLookup(short) != nil {
+			short = ""
+		}
+		flags.AddFlag(&pflag.Flag{Name: f.Name, Shorthand: short, Value: new(anyValue), NoOptDefVal: f.NoOptDefVal})
 	}
-	local, persistent, inherited := cmd.Flags(), cmd.PersistentFlags(), cmd.InheritedFlags()
-	f := local.Lookup(name)
-	if short {
-		f = local.ShorthandLookup(name)
-	}
-	if f == nil && short {
-		f = persistent.ShorthandLookup(name)
-	} else if f == nil {
-		f = persistent.Lookup(name)
-	}
-	if f == nil && short {
-		f = inherited.ShorthandLookup(name)
-	} else if f == nil {
-		f = inherited.Lookup(name)
-	}
-	if f == nil || f.Hidden {
-		return false, false
-	}
-	return true, f.NoOptDefVal == "" && f.Value.Type() != "bool"
+	cmd.LocalFlags().VisitAll(add)
+	cmd.InheritedFlags().VisitAll(add)
+	return flags
 }
 
-func hasFlag(cmd *cobra.Command, token string) bool {
-	flagName, _, _ := strings.Cut(strings.TrimLeft(token, "-"), "=")
-	flagName = trimmed(flagName)
-	if strings.HasPrefix(token, "--") {
-		found, _ := cobraFlag(cmd, flagName, false)
-		return flagName == "help" || found
+// unknownFlag names the flag of a *pflag.NotExistError as envoy does, or gives "" for any other
+// result.
+func unknownFlag(err error) string {
+	var unknown *pflag.NotExistError
+	switch {
+	case !errors.As(err, &unknown):
+		return ""
+	case unknown.GetSpecifiedShortnames() != "":
+		return "-" + unknown.GetSpecifiedName()
+	default:
+		return "--" + unknown.GetSpecifiedName()
 	}
-	for _, short := range flagName {
-		if short == 'h' {
-			continue
-		}
-		found, valued := cobraFlag(cmd, string(short), true)
-		if !found {
-			return false
-		}
-		if valued {
-			return true
-		}
-	}
-	return true
-}
-
-func takesValue(cmd *cobra.Command, w word) bool {
-	if strings.Contains(w.text, "=") {
-		return false
-	}
-	if strings.HasPrefix(w.text, "--") {
-		_, valued := cobraFlag(cmd, trimmed(w.text[2:]), false)
-		return valued
-	}
-	cluster := w.text[1:]
-	for k, short := range cluster {
-		if short == 'h' {
-			continue
-		}
-		if found, valued := cobraFlag(cmd, string(short), true); !found || valued {
-			return valued && k+1 == len(cluster)
-		}
-	}
-	return false
 }
 
 var metavariable = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
@@ -238,87 +237,75 @@ type verdict struct {
 	row          bool
 }
 
+// problem judges the words after envoy as the program's own parser reads them: cobra's Find gives
+// the command, and pflag, on a copy of that command's flags, gives its positional words and its
+// first unknown flag. Then the contract's policy: a placeholder where a subcommand goes passes, a
+// retired form fails with its row of the migration table, an unknown first word fails only where
+// the text shows a command (decision 78), an unknown path fails with --help too, and a leaf's
+// operands and the flags' values are not judged. Of an unknown path and an unknown flag, it names
+// the one that the text writes first.
 func (c formCheck) problem(words []word, p place) verdict {
 	first := showsCommand(words, p)
 	if first && len(words) > 1 && words[0].text == "--" && !words[0].quoted {
 		return verdict{problem: "envoy runs no command after --"}
 	}
-	cmd, i := c.root, 0
-	var flags []word
-	for ; i < len(words); i++ {
-		w := words[i]
-		if w.text == "--" && !w.quoted {
-			break
+	args := make([]string, len(words))
+	for i, w := range words {
+		args[i] = argument(w, p)
+	}
+	// Find fails only at a root with no Args, such as the small tree of
+	// TestAValuedFlagTakesTheNextWord, and then for the word that the policy below judges.
+	cmd, rest, _ := c.root.Find(args)
+	loose := flagsOf(cmd)
+	loose.ParseErrorsAllowlist.UnknownFlags = true
+	_ = loose.Parse(rest)
+	strict := flagsOf(cmd)
+	unknown := unknownFlag(strict.Parse(rest))
+	retiredGroup := func() (verdict, bool) {
+		if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root && cmd.HasSubCommands() {
+			return oldForm(row), true
 		}
-		if isFlag(w) {
-			flags = append(flags, w)
-			if takesValue(cmd, w) {
-				i++
-			}
-			continue
+		return verdict{}, false
+	}
+	noFlag := func() verdict {
+		if v, ok := retiredGroup(); ok {
+			return v
 		}
-		if placeholderWord(w, p) {
-			if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root {
-				return oldForm(row)
+		return verdict{problem: fmt.Sprintf("%s has no flag %s", cmd.CommandPath(), unknown)}
+	}
+	if positional := loose.Args(); cmd.HasSubCommands() && len(positional) > 0 {
+		next := positional[0]
+		// The strict parse stops at the unknown flag, so the words it kept come before that flag.
+		flagFirst := unknown != "" && len(strict.Args()) == 0
+		switch {
+		case next == noWord:
+			if v, ok := retiredGroup(); ok {
+				return v
 			}
 			return verdict{}
-		}
-		next := name(w)
-		sub := subcommand(cmd, next)
-		if sub == nil {
-			if cmd == c.root {
-				if row, ok := c.row(next); ok {
-					return oldForm(row)
-				}
-				if first && commandWord.MatchString(next) {
-					return verdict{problem: "envoy has no command " + next}
-				}
-				break
-			}
-			if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root {
+		case cmd == c.root:
+			if row, ok := c.row(next); ok {
 				return oldForm(row)
+			}
+			if flagFirst {
+				return noFlag()
+			}
+			if first && commandWord.MatchString(next) {
+				return verdict{problem: "envoy has no command " + next}
+			}
+		case flagFirst:
+			return noFlag()
+		default:
+			if v, ok := retiredGroup(); ok {
+				return v
 			}
 			return verdict{problem: fmt.Sprintf("%s has no command %s", cmd.CommandPath(), next)}
 		}
-		cmd = sub
-		if !cmd.HasSubCommands() {
-			i++
-			break
-		}
 	}
-	if cmd.HasSubCommands() {
-		lacking := slices.IndexFunc(flags, func(flag word) bool { return !hasFlag(cmd, flag.text) })
-		if lacking < 0 {
-			return verdict{}
-		}
-		if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root {
-			return oldForm(row)
-		}
-		return verdict{problem: fmt.Sprintf("%s has no flag %s", cmd.CommandPath(), flagName(flags[lacking]))}
-	}
-	for k := i; k < len(words); k++ {
-		w := words[k]
-		if w.text == "--" && !w.quoted {
-			break
-		}
-		if isFlag(w) {
-			flags = append(flags, w)
-			if takesValue(cmd, w) {
-				k++
-			}
-		}
-	}
-	for _, flag := range flags {
-		if !hasFlag(cmd, flag.text) {
-			return verdict{problem: fmt.Sprintf("%s has no flag %s", cmd.CommandPath(), flagName(flag))}
-		}
+	if unknown != "" {
+		return noFlag()
 	}
 	return verdict{}
-}
-
-func flagName(w word) string {
-	before, _, _ := strings.Cut(w.text, "=")
-	return trimmed(before)
 }
 
 type textScan struct {
@@ -649,7 +636,7 @@ func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 	}
 }
 
-// TestAValuedFlagTakesTheNextWord holds the flag walk to pflag's rules on a small tree: a flag that
+// TestAValuedFlagTakesTheNextWord holds the check to pflag's rules on a small tree: a flag that
 // takes a value takes the next word as its value, before the command path is complete and after
 // it, in long and short form, and a Boolean flag takes no word.
 func TestAValuedFlagTakesTheNextWord(t *testing.T) {
@@ -681,6 +668,100 @@ func TestAValuedFlagTakesTheNextWord(t *testing.T) {
 		}
 		if got := check.problem(words, shellCommand).problem; got != tc.want {
 			t.Errorf("envoy %s: the check said %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+// programRefuses says whether a fresh envoy refuses args before a command runs, and what it does
+// with them: the migration table (Before), the path (Root.Find), an unknown flag (ParseFlags),
+// --help, and a group's Args. A leaf's operands and the flags' values are not in the contract.
+func programRefuses(args []string) (bool, string) {
+	program := newProgram(migration)
+	if _, err := program.Before(args); err != nil {
+		return true, "refuses it by the migration table: " + err.Error()
+	}
+	cmd, rest, err := program.Root.Find(args)
+	if err != nil {
+		return true, "finds no command: " + err.Error()
+	}
+	if err := cmd.ParseFlags(rest); err != nil {
+		var unknown *pflag.NotExistError
+		if errors.As(err, &unknown) {
+			return true, "refuses a flag of " + cmd.CommandPath() + ": " + err.Error()
+		}
+		return false, "runs " + cmd.CommandPath() + " with a flag value that the contract does not judge: " + err.Error()
+	}
+	if help, _ := cmd.Flags().GetBool("help"); help {
+		return false, "prints the help of " + cmd.CommandPath()
+	}
+	if cmd.HasSubCommands() {
+		if err := cmd.ValidateArgs(cmd.Flags().Args()); err != nil {
+			return true, "refuses a word after " + cmd.CommandPath() + ": " + err.Error()
+		}
+	}
+	return false, "runs " + cmd.CommandPath()
+}
+
+// TestTheFormCheckAgreesWithTheProgram holds the check to the program's own parser. For each text of
+// the table and of the repository that shows a command (decision 78), holds no placeholder and is
+// not a retired script or executable, the check finds it exactly when a fresh envoy refuses it
+// (programRefuses). Each exception is a row where the contract's policy differs from the program.
+func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
+	exceptions := map[string]string{
+		"c5-lower-case-word": "an unknown path fails with --help too (decision 70), where envoy prints the group's help",
+	}
+	type source struct {
+		id, path string
+		readings []reading
+	}
+	var table, repository []source
+	for _, c := range callerCases {
+		readings, _ := readText(c.path, []byte(c.text))
+		table = append(table, source{c.id, c.path, readings})
+	}
+	root := testcheckout.RepositoryRoot(t)
+	tracked := trackedFiles(t, root)
+	for i, f := range readTree(root, tracked) {
+		repository = append(repository, source{"", tracked[i], f.readings})
+	}
+	check := newFormCheck(migration)
+	used := map[string]bool{}
+	for _, group := range []struct {
+		name    string
+		sources []source
+	}{{"table", table}, {"repository", repository}} {
+		compared, left := 0, 0
+		for _, s := range group.sources {
+			for _, r := range s.readings {
+				args := make([]string, len(r.words))
+				for i, w := range r.words {
+					args[i] = argument(w, r.place)
+				}
+				if r.retired != "" || !showsCommand(r.words, r.place) || slices.Contains(args, noWord) {
+					left++
+					continue
+				}
+				compared++
+				found := check.problem(r.words, r.place).problem
+				refused, why := programRefuses(args)
+				if (found != "") == refused {
+					continue
+				}
+				if _, ok := exceptions[s.id]; ok {
+					used[s.id] = true
+					continue
+				}
+				t.Errorf("%s %s %s:%d: envoy %s: the check finds %q, and envoy %s", group.name, s.id, s.path, r.line, strings.Join(args, " "), found, why)
+			}
+		}
+		if compared == 0 {
+			t.Errorf("UNKNOWN: the test compared no %s text with the program and left out %d", group.name, left)
+		}
+		t.Logf("%s: compared %d texts with the program and left out %d", group.name, compared, left)
+	}
+	for id, why := range exceptions {
+		if !used[id] {
+			t.Errorf("the exception for %s (%s) excused no text; remove it", id, why)
 		}
 	}
 }

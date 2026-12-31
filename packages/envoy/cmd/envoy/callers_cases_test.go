@@ -24,6 +24,7 @@ const (
 	byWordData = "prose: data that starts with the word envoy, an unknown first word in a string literal or argument list with no flag word, no -- after envoy and no command/args keys"
 	byData     = "data that no program runs: a heredoc body, a JSON or YAML string value"
 	byFileType = "a file type outside the four places"
+	byUsage    = "a placeholder where a subcommand goes (an upper-case word, ..., or an opaque word), which passes with the words after it"
 )
 
 type callerCase struct {
@@ -523,6 +524,29 @@ var callerCases = []callerCase{
 	find("r5-daemon-job-shape", "scripts/e2e/a-job.yaml", "spec:\n  template:\n    spec:\n      containers:\n        - name: job\n          command: [\"/bin/bash\", \"-c\"]\n          args:\n            - |\n              set -euo pipefail\n              envoy ps --json\n", 10, envoyPs),
 	limited(byFileType, "r4-S4-diff", "internal/codesurvival/testdata/diffs/a.diff", "-Run the `envoy broadcast` script.\n+Run `envoy session broadcast`.\n"),
 	find("r5-dashdash-string", "cmd/a/main.go", "s := \"envoy -- ps\"\n", 1, "envoy runs no command after --"),
+
+	pass("r6-A1", "docs/a.md", "Run `envoy session --title wip list --json`.\n"),
+	pass("r6-A1c", "docs/a.md", "Run `envoy session list --title wip --json`.\n"),
+	pass("r6-A2", "scripts/a.sh", "#!/bin/sh\nenvoy session --title wip list\n"),
+	pass("r6-A5", "src/a.ts", "spawn(\"envoy\", [\"session\", \"--title\", \"wip\", \"list\"])\n"),
+	pass("r6-A6", "docs/a.md", "Run `envoy --title wip session list`.\n"),
+	pass("r6-A8", "docs/a.md", "Run `envoy topic --message-file - publish t`.\n"),
+	pass("r6-A10", "docs/a.md", "Run `envoy session --dir . list --json`.\n"),
+	pass("r6-H1", "docs/a.md", "Run `envoy help session send`.\n"),
+	find("r6-A3", "docs/a.md", "Run `envoy session --json list`.\n", 1, "envoy session has no flag --json"),
+	find("r6-A4", "docs/a.md", "Run `envoy --json session list`.\n", 1, "envoy has no flag --json"),
+	find("r6-A7", "docs/a.md", "Run `envoy session --all list`.\n", 1, "envoy session has no flag --all"),
+	find("r6-A9", "docs/a.md", "Run `envoy session --title wip list --bogus`.\n", 1, "envoy session list has no flag --bogus"),
+	find("r6-N1", "docs/a.md", "Run `envoy session --bogus list`.\n", 1, "envoy session has no flag --bogus"),
+	find("r6-N2", "scripts/a.sh", "#!/bin/sh\nenvoy session --bogus list\n", 2, "envoy session has no flag --bogus"),
+	find("r6-N3", "src/a.ts", "spawn(\"envoy\", [\"session\", \"--bogus\", \"list\"])\n", 1, "envoy session has no flag --bogus"),
+	find("r6-N4", "cmd/a/main.go", "s := \"envoy topic --bogus publish t --message x\"\n", 1, "envoy topic has no flag --bogus"),
+	find("r6-N5", "docs/a.md", "Run `envoy --bogus session list`.\n", 1, "envoy has no flag --bogus"),
+	find("r6-M8", "docs/a.md", "Run `envoy session --bogus COMMAND`.\n", 1, "envoy session has no flag --bogus"),
+	find("r6-V2", "docs/a.md", "Run `envoy --json role ops-lead`.\n", 1, "envoy has no flag --json"),
+	find("r6-W1", "docs/a.md", "Run `envoy whoami --json`.\n", 1, noWhoami),
+	find("r6-W2", "docs/a.md", "Run `envoy session lst --json`.\n", 1, "envoy session has no command lst"),
+	limited(byUsage, "r6-E8", "docs/a.md", "Run `envoy session LIST --bogus`.\n"),
 
 	find("c-ts-literal", "packages/example/src/send.ts", "spawn(\"sh\", [\"-c\", \"envoy send \" + target + \" ready\"])\n", 1, "envoy send "),
 	find("c-shell", "scripts/example.sh", "#!/bin/sh\nholder=$(envoy role --json ops-lead | jq -r .holder)\n", 2, "envoy role "),
