@@ -4,6 +4,7 @@ go_library(
     name = "envoy-infra_lib",
     srcs = [
         "cloudsql_backup_probe.go",
+        "ecs_task_arn.go",
         "main.go",
         "role_token.go",
     ],
@@ -48,6 +49,7 @@ go_test(
     srcs = [
         "census_test.go",
         "cloudsql_backup_probe_test.go",
+        "ecs_task_arn_test.go",
         "generation_test.go",
         "main_test.go",
         "reads_test.go",
