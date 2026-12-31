@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Outside a held writer hold, `envoy-infra barrier-read` also counts a client of catch-up's storage login
+  as an old client when it signed in below the login level that the read needs. Such a client can
+  still write keys of the presence bucket that login level 3 takes from it. It must sign in again
+  before the read passes, as each other old client must.
+time: 2026-12-31T11:00:00Z
+custom:
+  Issue: INFRA-9582

@@ -213,10 +213,10 @@ func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
 		{"a client tagged at the level, ended", "session", new(hubLevel), 0, 10 * time.Second, false, false},
 		{"an untagged ClickHouse reader, open", "clickhouse", nil, 1, 0, false, false},
 		{"an untagged ClickHouse reader, ended", "clickhouse", nil, 0, 10 * time.Second, false, false},
-		{"a lower-level catchup-store client, open", "catchup-store", new(hubLevel - 1), 1, 0, false, false},
-		{"a lower-level catchup-store client, ended", "catchup-store", new(hubLevel - 1), 0, 10 * time.Second, false, false},
-		{"an untagged catchup-store client, open", "catchup-store", nil, 1, 0, false, false},
-		{"an untagged catchup-store client, ended", "catchup-store", nil, 0, 10 * time.Second, false, false},
+		{"a lower-level catchup-store client, open", "catchup-store", new(hubLevel - 1), 1, 0, false, true},
+		{"a lower-level catchup-store client, ended", "catchup-store", new(hubLevel - 1), 0, 10 * time.Second, false, true},
+		{"an untagged catchup-store client, open", "catchup-store", nil, 1, 0, false, true},
+		{"an untagged catchup-store client, ended", "catchup-store", nil, 0, 10 * time.Second, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reading := levelReading()

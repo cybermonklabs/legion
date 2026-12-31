@@ -77,9 +77,9 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 		{"an ended static user", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", Class: census.ClassStaticUser, AuthorizedUser: "example-static", User: "example-static"}, false, false},
 		{"an open static login service", census.Connection{State: "open", Class: census.ClassStaticUser, AuthorizedUser: "example-auth", User: "example-auth"}, false, false},
 		{"an ended ClickHouse reader", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "clickhouse/example"}, false, false},
-		{"an open catchup-store client", census.Connection{State: "open", AuthorizedUser: "catchup-store/example"}, false, false},
+		{"an open catchup-store client", census.Connection{State: "open", AuthorizedUser: "catchup-store/example"}, true, false},
 		{"an open ClickHouse reader", census.Connection{State: "open", AuthorizedUser: "clickhouse/example"}, false, false},
-		{"an ended catchup-store client", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "catchup-store/example"}, false, false},
+		{"an ended catchup-store client", census.Connection{State: "closed", Stop: "2026-12-23T11:59:30Z", AuthorizedUser: "catchup-store/example"}, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reading := levelReading()
@@ -104,7 +104,7 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 			require.Equal(t, row.old, len(old) > 0)
 			if row.old {
 				require.Equal(t, "hub-2", old[0].Server)
-				require.Equal(t, "session", old[0].Kind)
+				require.Equal(t, strings.Split(connection.AuthorizedUser, "/")[0], old[0].Kind)
 				require.ErrorContains(t, oldClientsLeft(old, 2), "hub-2")
 			}
 		})
