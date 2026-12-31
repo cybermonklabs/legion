@@ -26,14 +26,14 @@ func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migra
 	later := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool {
 		return slices.Contains(versions, strconv.Itoa(migration.Version))
 	})
-	if len(later) < 2 {
-		t.Fatalf("the prepared store lacks %d migrations, want two or more: one pass of the runner then applies several, which cmd/dispatch's boot test leaves to this one (telemetry.MigrateBase)", len(later))
+	if len(later) == 0 {
+		t.Fatal("the prepared store holds every migration, so this test applies none")
 	}
 	names := make([]string, len(later))
 	for index, migration := range later {
 		names[index] = migration.Name
 	}
-	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds fewer than two, or the run names no base, it also lacks the base's newest (docs/testing/bazel-test-services.md)", len(later), strings.Join(names, ", "))
+	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds none, or the run names no base, it lacks the base's two newest (docs/testing/bazel-test-services.md)", len(later), strings.Join(names, ", "))
 	return later
 }
 

@@ -125,11 +125,11 @@ The checks catch that growth and a collection outside the expected ones; they do
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
-`state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), less its newest ones where the change adds fewer than two, so that it lacks at least two; a run that names no base counts as a change that adds none.
+`state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), or all but the two newest where the change adds none or the run names no base.
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
-`clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least two migrations.
+`clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
 `clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
@@ -151,14 +151,14 @@ Four tests apply all of them on purpose.
 Both start from `state_change_base`, so they apply what a running store has yet to apply, and their time grows with the migrations of one change, not with the schema.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` refreshes the timeline once before the migrations and, to save time, not after them.
 In `ci` the base is `main`'s side of the tested merge, so an old branch adds none of `main`'s files, and in a merge group it is the `main` commit under the group, so the new files of the whole group run together.
-Where the change adds fewer than two files, the store also lacks the base's newest ones, so that one pass of the runner applies at least two: the boot test of `cmd/dispatch` applies one.
+Where the change adds none, the store lacks the base's two newest files, so that one pass of the runner applies several: the boot test of `cmd/dispatch` applies one.
 A migration that merges with an older version than the newest stored one runs over stored rows too, after the newer ones, as a running store applies it.
-After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is one of the two newest and no change adds two.
+After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is one of the two newest and the change adds none.
 The test stores its rows at the base's schema, so a change's migration does not meet rows that an older release stored, for example from before a column existed.
 An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`migrate` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
 Such a store can hold rows, as production does between the file's merge and its deploy, so write an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
 The log of both tests names the files that the run applied.
-A plain local run names no base, so it applies the two newest files; to test the files of a change there, stage the base as the header of `bazel/change_base.bzl` shows.
+A plain local run names no base, so it applies the two newest files; to test the files of a change alone there, stage the base as the header of `bazel/change_base.bzl` shows.
 Leave `state_before_phase_session_end` cut before `20261227063300`: the two tests of the stored visits need the store just before that migration.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
