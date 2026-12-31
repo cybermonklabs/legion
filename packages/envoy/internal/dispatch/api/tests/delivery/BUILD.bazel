@@ -157,6 +157,7 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/events/relaytest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/horizontest",
