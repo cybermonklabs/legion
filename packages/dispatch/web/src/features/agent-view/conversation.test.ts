@@ -1224,6 +1224,15 @@ describe("a row that was being written when the connection went", () => {
     expect(mergeHistory(live, [message(20, "a10", 10, "First words and", true)])).toBe(live);
   });
 
+  test.each(["a10", "a5"])("goes on when a replay with %s and the loaded copy are older", (id) => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(10, "a10", 10, "Newest", true)]);
+    const joined = mergeReplay(held, [message(5, id, 5, "New", false)]);
+    const loaded = mergeHistory(joined, [message(8, "a10", 10, "Newe", false)]);
+    expect(loaded).toBe(joined);
+    const next = message(11, "a10", 10, "Newest words", true);
+    expect(applyFrames(loaded, [next]).messages.at(-1)).toEqual(next.message);
+  });
+
   test("stays as it is when it was complete", () => {
     const held = applyFrames(EMPTY_CONVERSATION, [message(5, "a10", 10, "All of it", false)]);
     expect(mergeHistory(held, [message(1, "a10", 10, "All", false)])).toBe(held);
@@ -1237,11 +1246,23 @@ test("a loaded row says what became of its message since, and nothing older", ()
     return { ...frame, message: state === undefined ? told : { ...told, state } };
   };
   const waiting = sent(5, { at: 5, name: "waiting" });
-  const page = applyFrames(EMPTY_CONVERSATION, [waiting]);
   const dropped = sent(9, { at: 9, name: "dropped" });
-  for (const later of [sent(9), dropped])
-    expect(mergeHistory(page, [later]).messages).toEqual([later.message]);
-  expect(mergeHistory(applyFrames(page, [dropped]), [sent(7)]).messages).toEqual([dropped.message]);
+  const page = applyFrames(EMPTY_CONVERSATION, [waiting]);
+  const refused = (seq: number, reason: string) => sent(seq, { at: 5, name: "refused", reason });
+  for (const [held, later] of [
+    [waiting, dropped],
+    [waiting, sent(12)],
+    [sent(5), dropped],
+    [refused(5, "Busy."), refused(12, "Gone.")],
+  ] as const) {
+    const loaded = mergeHistory(applyFrames(EMPTY_CONVERSATION, [held]), [later]);
+    expect(loaded.messages).toEqual([later.message]);
+    for (const older of [sent(7), sent(7, { at: 7, name: "waiting" })]) {
+      expect(mergeHistory(loaded, [older])).toBe(loaded);
+      expect(applyFrames(loaded, [older])).toBe(loaded);
+      expect(mergeReplay(loaded, [older]).messages).toEqual([later.message]);
+    }
+  }
   expect(mergeHistory(page, [waiting])).toBe(page);
 });
 

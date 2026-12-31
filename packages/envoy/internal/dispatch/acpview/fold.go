@@ -26,6 +26,8 @@ const (
 	textPart      = "text"
 	notShown      = "… (the start of this output is not shown)\n"
 	forgottenText = contracts.AgentStreamHistoryBytes
+
+	claudeInterrupted = "[Request interrupted by user"
 )
 
 var failures = map[string]string{
@@ -92,6 +94,7 @@ type row struct {
 	before     int
 	user       bool
 	event      string
+	said       string
 	message    string
 	deliveryID string
 	author     *shownAuthor
@@ -304,6 +307,9 @@ func (f *fold) closeReply(l line) {
 
 func (f *fold) userMessage(l line, saved bool) {
 	u := l.update
+	if u.Meta.DeliveryID+u.Meta.ActingFor == "" && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
+		return
+	}
 	r := f.writing
 	if r == nil || u.MessageID == "" || r.message != u.MessageID {
 		if saved {
@@ -401,29 +407,30 @@ var compactionSaid = map[string]string{
 func (f *fold) compaction(l line) {
 	u := l.update
 	key := "compaction:" + u.CompactionID
-	known, shown := f.events[key], ""
-	if known != nil {
-		shown = known.parts[1].text.String()
-	}
-	body := wordsOf(u.Summary)
+	known, body, said := f.events[key], wordsOf(u.Summary), ""
 	switch {
 	case u.Kind == "compaction_summary_chunk":
 		body = wordsOf(readBlocks(u.Content))
-		switch shown {
-		case "", compactionSaid["in_progress"], compactionSaid["completed"]:
-		case compactionSaid["failed"], compactionSaid["cancelled"]:
+		if known == nil {
+			break
+		}
+		switch known.said {
+		case "failed", "cancelled":
 			return
-		default:
+		case "":
 			known.parts[1].text.add(body, contracts.AgentStreamPartChars)
 			known.size += len(body)
 			known.touch(l)
 			return
 		}
 	case u.Status == "failed" || u.Status == "cancelled",
-		body == "" && (u.Status == "in_progress" || shown == "" || shown == compactionSaid["in_progress"]):
-		body = compactionSaid[u.Status]
+		body == "" && (u.Status == "in_progress" || known == nil || known.said == "in_progress"):
+		said = u.Status
+		body = compactionSaid[said]
 	}
-	f.event(l, key, "compaction", "Compaction:", body)
+	if r := f.event(l, key, "compaction", "Compaction:", body); r != nil {
+		r.said = said
+	}
 }
 
 func (f *fold) sessionMessage(l line) {

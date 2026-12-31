@@ -245,8 +245,8 @@ func TestTheLauncherDropsLinesWhileALongTurnIsRead(t *testing.T) {
 		}
 		if !strings.Contains(text, "I run it.") {
 			ended++
-			if replay.Earlier != nil {
-				t.Errorf("with lines dropped at read %d the page says that more is there", at)
+			if replay.Earlier != nil || replay.fromTheStart {
+				t.Errorf("with lines dropped at read %d the page says that more is there, or that this is all: %v", at, replay.fromTheStart)
 			}
 		}
 	}

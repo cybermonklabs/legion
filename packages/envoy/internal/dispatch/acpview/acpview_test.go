@@ -143,8 +143,8 @@ func TestAPageShowsATurnOfEachProgram(t *testing.T) {
 			l.say(programSession, program.lines...)
 			replay := watch(t, newSource(t, l, agentstream.NewMemory())).replay()
 			newScreen(t).apply(replay.Frames).want(program.want)
-			if replay.Earlier != nil {
-				t.Errorf("earlier = %q, and the page has the whole conversation", *replay.Earlier)
+			if replay.Earlier != nil || !replay.fromTheStart {
+				t.Error("the page has the whole conversation, and the replay does not say so")
 			}
 			if replay.Conversation.ID == "" {
 				t.Error("the replay names no conversation, so a page cannot see that the program started again")
@@ -306,10 +306,13 @@ result c1 ok: hi⏎`)
 func TestNothingIsBeingWrittenAfterANewStartOfTheProgram(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
-	l.load(person("d1", "Hello."), said("m1", "Hi."))
+	l.load(person("d0", "[Request interrupted by user]"), person("d1", "Hello."), said("m1", "Hi."),
+		`{"sessionUpdate":"user_message_chunk","messageId":"c1","content":{"type":"text","text":"[Request interrupted by user for tool use]"}}`)
 	v := watch(t, newSource(t, l, agentstream.NewMemory()))
 	shown := newScreen(t).apply(v.replay().Frames)
 	shown.want(`
+user (message d0) (user ana@example.com)
+  text: [Request interrupted by user]
 user (message d1) (user ana@example.com)
   text: Hello.
 assistant
@@ -359,7 +362,9 @@ func TestACompactionThatIsStoppedOrWritesItsSummaryInPieces(t *testing.T) {
 		piece("k4", "They "), piece("k4", "spoke."), update("k5", "completed"), piece("k5", "We fixed it."),
 		update("k6", "in_progress"), piece("k6", "All is "), piece("k6", "done."),
 		`{"sessionUpdate":"compaction_update","compactionId":"k6","status":"completed","summary":[{"type":"text","text":"All is done."}]}`,
-		update("k7", "failed"), piece("k7", "We "), turnEnded("t1", "cancelled"))
+		update("k7", "failed"), piece("k7", "We "),
+		`{"sessionUpdate":"compaction_update","compactionId":"k8","status":"completed","summary":[{"type":"text","text":"The earlier conversation was shortened."}]}`,
+		piece("k8", " It was long."), turnEnded("t1", "cancelled"))
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
 user (event compaction)
   text: Compaction:
@@ -381,7 +386,10 @@ user (event compaction)
   text: All is done.
 user (event compaction)
   text: Compaction:
-  text: The earlier conversation could not be shortened.`)
+  text: The earlier conversation could not be shortened.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation was shortened. It was long.`)
 }
 
 func TestTheStateBesideTheConversation(t *testing.T) {

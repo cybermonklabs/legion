@@ -101,8 +101,8 @@ func TestAnAgentPastTheRelaysLimitOfViews(t *testing.T) {
 	for name, err := range map[string]error{
 		"a view": view, "a stop": stop, "earlier rows": earlier, "a setting": source.Set(ctx, dispatchSession, "model", "opus", ana),
 	} {
-		if !errors.Is(err, agentstream.ErrTooManyViews) {
-			t.Errorf("%s answered %v, want %v", name, err, agentstream.ErrTooManyViews)
+		if !errors.Is(err, agentstream.ErrTooManyViews) || errors.Is(err, agentstream.ErrNoResponder) {
+			t.Errorf("%s answered %v, want only %v", name, err, agentstream.ErrTooManyViews)
 		}
 	}
 }
