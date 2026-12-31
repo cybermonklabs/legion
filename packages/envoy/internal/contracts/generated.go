@@ -269,6 +269,14 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 // mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
 
+// SearchDegradedMeaningPartial marks the answer of a search of the present whose meaning half
+// left out a slice: a document or comment slice whose graph no search may walk yet, a slice whose
+// walk outran its share of the search's time, a failed reach read or a graph a rebuild swapped in
+// (the api package's meaningQueue.degraded, whose causes the search record keeps).
+// runMeaningSearch marks the answer, and SearchDegradedIndexesBuilding does not replace the mark.
+// Generated from SEARCH_DEGRADED_MEANING_PARTIAL.
+const SearchDegradedMeaningPartial = "meaning_partial"
+
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
 // quoted phrase, the OR between two words, and a -word it leaves out. Generated from
@@ -572,29 +580,6 @@ var DispatchEventTypes = []string{
 	"workflow.task.github_readiness.changed",
 	"workflow.wait.acknowledged",
 	"workflow.wait.declared",
-}
-
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-	"artifact.version",
-	"ask.answered",
-	"ask.edited",
-	"ask.opened",
-	"comment.answered",
-	"comment.created",
-	"comment.deleted",
-	"comment.edited",
-	"issue.closed",
-	"issue.created",
-	"issue.updated",
-	"message.answered",
-	"message.created",
-	"message.deleted",
-	"message.edited",
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -1395,6 +1380,25 @@ const (
 	AgentStreamHistoryCursorBytes = 256
 	AgentStreamHistoryMessages    = 200
 	AgentStreamHistoryBytes       = 524288
+)
+
+// The live stream's limits on one row and on the lists beside the rows. Characters are UTF-16 code units,
+// as the page counts them.
+const (
+	AgentStreamPartChars               = 16000
+	AgentStreamToolChars               = 8000
+	AgentStreamToolTitleChars          = 200
+	AgentStreamModelChars              = 200
+	AgentStreamCommands                = 500
+	AgentStreamCommandNameChars        = 100
+	AgentStreamCommandDescriptionChars = 200
+	AgentStreamImages                  = 16
+	AgentStreamImageTypeChars          = 100
+	AgentStreamSnapshotIntervalMS      = 100
+	AgentStreamPlanEntries             = 100
+	AgentStreamSubagents               = 64
+	AgentStreamWorkTextChars           = 500
+	AgentStreamTruncationSuffix        = "\n… truncated"
 )
 
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
