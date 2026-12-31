@@ -58,6 +58,7 @@ export async function claimLegionRole(deps: {
         signal: deps.signal,
         ...(replaces ? { previousSessionID: replaces } : {}),
       })
+      if (process.env["LEGION_CONTROL"] === "ended-thread" && !claiming()) return false
       if (result.claimed) {
         logRoleClaimWarnings(deps.log, role, sessionID, result.warnings)
         await deps.session.rememberRole(role, claiming)

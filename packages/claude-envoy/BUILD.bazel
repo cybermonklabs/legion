@@ -879,3 +879,153 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_role_late_session",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role granted once the session has changed'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "late-session"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_left_behind",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role that moved to the next session id stays there'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "left-behind"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_granted_kept",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role whose record cannot be saved'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "granted-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_note_dropped",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a role that could not even be noted as one to give back'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "note-dropped"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_legion_late",
+    size = "small",
+    srcs = ["tests/legion-role-stays.test.ts"],
+    bun_args = [
+        "-t",
+        "'gets after Legion set its own'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "legion-late"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_ended_thread",
+    size = "small",
+    srcs = ["tests/legion-role-stays.test.ts"],
+    bun_args = [
+        "-t",
+        "'once the Codex thread has ended'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "ended-thread"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_at_once",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'two roles that a session asks for at once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "at-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_turn_unchecked",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'a session that stops asks for no role'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "turn-unchecked"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_unnamed_outage",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the listener names no holder'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "unnamed-outage"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_left_guessed",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'is not taken as the one that a refused role replaced'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "left-guessed"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)

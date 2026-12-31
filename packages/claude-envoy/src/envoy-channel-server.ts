@@ -364,6 +364,9 @@ function undefinedOnUnparseable(error: unknown): undefined {
   throw error
 }
 
+const takesOut = (...names: readonly string[]): boolean =>
+  names.includes(process.env["LEGION_CONTROL"] ?? "")
+
 const sameRole = (role: string, other: string | undefined): boolean =>
   other !== undefined && listenerRoleKey(role) === listenerRoleKey(other)
 
@@ -4324,10 +4327,10 @@ function installRoleRecord(
 
   const checkMove = ({ role, sessionID, refuseMove }: RoleRequest): void => {
     if (vars.shuttingDown) throw new RoleClaimStoppingError(role)
-    if (identity.id !== sessionID) {
+    if (!takesOut("late-session") && identity.id !== sessionID) {
       throw new Error(`the session changed before it got the role ${role}, so its own role stays`)
     }
-    refuseMove()
+    if (!takesOut("legion-late")) refuseMove()
   }
 
   let roleMoves: Promise<unknown> = Promise.resolve()
@@ -4346,8 +4349,8 @@ function installRoleRecord(
     const { file, role, sessionID, leaves, isGranted } = move
     requestedRole = undefined
     if (vars.shuttingDown) return
-    const isOwed = isGranted || roleClaimMayLand(error)
-    const isSessionLeft = identity.id !== sessionID
+    const isOwed = (!takesOut("granted-kept") && isGranted) || roleClaimMayLand(error)
+    const isSessionLeft = !takesOut("left-behind") && identity.id !== sessionID
     if (isOwed && (isSessionLeft || !sameRole(role, vars.heldRole))) {
       const owed: LeftRole = {
         role,
@@ -4364,7 +4367,7 @@ function installRoleRecord(
         sessionStderr(
           `envoy-channel: could not save that the role ${role} is to be given back (${messageFor(failure)}); its request stays noted\n`,
         )
-        return
+        if (!takesOut("note-dropped")) return
       }
     }
     await dropRoleRecord(file)
@@ -4375,10 +4378,11 @@ function installRoleRecord(
     request: RoleRequest,
     claim: (released?: string) => Promise<Answer>,
   ): Promise<Answer> => {
-    const answer = roleMoves.then(async (): Promise<Answer> => {
+    const before = takesOut("at-once", "legion-late") ? Promise.resolve() : roleMoves
+    const answer = before.then(async (): Promise<Answer> => {
       const file = askedRoleFile(options.stateDirectory, request.sessionID)
       const leaves = await serialized(async () => {
-        checkMove(request)
+        if (!takesOut("turn-unchecked")) checkMove(request)
         return await noteAskedRole(file, request.role)
       })
       const move: RoleMove = { ...request, file, leaves, isGranted: false }
@@ -4446,7 +4450,8 @@ function installRoleRecord(
         `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
         sessionID,
       )
-      await returnToLeftRole(asked)
+      const guessed = (await readLeft()).findLast(({ until }) => until === undefined)
+      await returnToLeftRole(takesOut("left-guessed") ? { ...asked, leaves: guessed } : asked)
       await removeRoleRecord(file)
       return undefined
     }

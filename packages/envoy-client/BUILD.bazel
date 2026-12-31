@@ -683,3 +683,23 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_role_unnamed_outage",
+    size = "small",
+    srcs = ["src/__tests__/transport.test.ts"],
+    api = True,
+    bun_args = [
+        "--timeout",
+        "45000",
+        "./src/__tests__/transport.test.ts",
+        "-t",
+        "'whose holder the listener does not name'",
+    ],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "unnamed-outage"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

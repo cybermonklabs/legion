@@ -1384,7 +1384,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             throw error;
           }
           const held = RoleHeldWireSchema.safeParse(answer);
-          if (held.success) {
+          const isOutage =
+            process.env["LEGION_CONTROL"] === "unnamed-outage" && held.data?.holder === undefined;
+          if (held.success && !isOutage) {
             return {
               claimed: false,
               holder: held.data.holder ?? UNNAMED_HOLDER,
