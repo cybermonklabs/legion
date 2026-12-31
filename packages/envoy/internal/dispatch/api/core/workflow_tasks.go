@@ -44,11 +44,6 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
 			return err
 		}
-		if caller != nil {
-			if err := workflow.ResolveAttestationJoins(ctx, tx); err != nil {
-				return err
-			}
-		}
 		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
 			return err
 		}

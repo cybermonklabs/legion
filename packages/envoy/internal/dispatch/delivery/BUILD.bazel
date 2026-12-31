@@ -3,9 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
-# keep
-UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
-
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
@@ -15,6 +12,9 @@ WALL_CLOCK = [
 
 # keep
 WINDOW_CENSUS = ["TestGitHubReadinessCensusFitsItsBudget"]
+
+# keep
+PEERS_EVENT = ["TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt"]
 
 # gazelle:build_tags testhooks
 
@@ -430,6 +430,7 @@ go_test(
         "window_reread_test.go",
         "window_reviews_test.go",
         "window_rows_test.go",
+        "window_slim_body_test.go",
         "window_snapshot_test.go",
         "window_subjects_test.go",
         "window_sweep_test.go",
@@ -440,7 +441,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WINDOW_CENSUS + WALL_CLOCK),
+        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -448,6 +449,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
         "//packages/envoy/internal/dispatch/model:event_payload_recordings",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
@@ -462,7 +464,6 @@ go_test(
     tools = ["git"],  # keep
     # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
-        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",  # keep
@@ -581,20 +582,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "delivery_unique_strings_test",
-    size = "small",
-    timeout = "short",
-    of = "delivery_test",
-    args = [
-        "-test.run",
-        anchored(UNIQUE_STRINGS),
-    ],
-    deadline = 60,
-    shared = True,
-)
-
-# keep
-go_test_part(
     name = "delivery_window_census_test",
     size = "small",
     timeout = "short",
@@ -602,6 +589,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(WINDOW_CENSUS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_peers_event_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(PEERS_EVENT),
     ],
     deadline = 60,
     shared = True,
