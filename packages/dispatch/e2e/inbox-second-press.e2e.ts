@@ -5,6 +5,7 @@ import {
   createAsk,
   createIssue,
   createProject,
+  editArtifact,
   getAsk,
   requestApproval,
   withOpenedAsk,
@@ -12,6 +13,7 @@ import {
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxList, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, openThread, seedAskThread } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 
 const PROJECT = "TWICE";
@@ -481,6 +483,84 @@ test("the second click beside the Decline dialog never presses the Answer under 
   await expect.poll(() => stateOf(asked)).toBe("answered");
 });
 
+const CHANGES_REASON = "Name the step.";
+
+const readsTheRequest = (url: URL): boolean =>
+  inboxRead(url) || /^\/api\/v1\/(asks|artifacts)\//.test(url.pathname);
+
+async function changesRefusedForANewVersion(
+  page: Page,
+  asked: string,
+  card: Locator,
+  press: (page: Page, spot: Spot) => Promise<void>
+): Promise<void> {
+  const artifact = (await getAsk(asked)).ask.approval?.artifact_id;
+  if (artifact === undefined) throw new Error("the request names no document");
+  await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+  const reason = card.getByRole("textbox", { name: "Reason (required)" });
+  await reason.click();
+  await page.keyboard.type(CHANGES_REASON);
+  const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
+  const spot = await centreOf(send);
+  const { promise: drawn, resolve: draw } = Promise.withResolvers<void>();
+  await page.route(readsTheRequest, async (route) => {
+    if (route.request().method() === "GET") await drawn;
+    await route.continue();
+  });
+  await editArtifact(
+    artifact,
+    {
+      ops: [{ find: "mirror clock.", op: "replace", with: "mirror clock at noon." }],
+      summary: "The clock moves at noon.",
+    },
+    asSession()
+  );
+  await expect.poll(async () => (await getAsk(asked)).ask.approval?.version).toBe(2);
+  const refused = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v1/asks/${asked}/answer`
+  );
+  await press(page, spot);
+  expect((await refused).status()).toBe(409);
+  draw();
+
+  await expect(page.getByLabel("Document version 2")).toBeVisible();
+  const control = await send.elementHandle();
+  await page.waitForFunction(
+    ({ control: drawnSend, spot: { x, y } }) =>
+      drawnSend?.getAttribute("aria-disabled") !== "true" &&
+      drawnSend?.contains(document.elementFromPoint(x, y)) === true,
+    { control, spot },
+    { polling: "raf" }
+  );
+  await press(page, spot);
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await stateOf(asked)).toBe("open");
+  await expect(reason).toHaveValue(CHANGES_REASON);
+
+  await press(page, spot);
+  await expect
+    .poll(async () => (await getAsk(asked)).ask.answer?.selected)
+    .toEqual(["Request changes"]);
+  expect((await getAsk(asked)).ask.answer?.text).toBe(CHANGES_REASON);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+}
+
+// SLOW(>=2s): seeds a document, saves a second version under the open request, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("a click like the Send request for changes that Dispatch refused for a new version stores nothing until a second after the new version is drawn", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = await approval("Ledger");
+  await page.goto(`/?item=${asked}`);
+  const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
+  await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
+  await changesRefusedForANewVersion(page, asked, card, POINTERS.click);
+});
+
 test.describe("on a phone", () => {
   test.use({ isMobile: true, viewport: { height: 664, width: 390 } });
 
@@ -580,5 +660,15 @@ test.describe("on a phone", () => {
     await pressBeside();
     await expect.poll(() => stateOf(next)).toBe("answered");
     expect(await stateOf(first)).toBe("open");
+  });
+
+  // SLOW(>=2s): seeds a document, saves a second version under the open request, and waits out the hold.
+  // If this test fails because it is brittle, delete it.
+  test("a tap like the Send request for changes that Dispatch refused for a new version stores nothing until a second after the new version is drawn", async ({
+    page,
+  }) => {
+    const [asked = ""] = await openFirst(page, ["Ledger"]);
+    const card = page.getByTestId("inbox-reading-view").locator(`[data-ask-card="${asked}"]`);
+    await changesRefusedForANewVersion(page, asked, card, POINTERS.tap);
   });
 });

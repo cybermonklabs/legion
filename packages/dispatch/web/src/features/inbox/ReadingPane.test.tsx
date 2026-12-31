@@ -2533,6 +2533,127 @@ test("a click on Approve while an edited request's new document is read waits it
   }
 });
 
+const MOVED_AT = "2026-10-09T00:00:00Z";
+const CHANGES_REASON = "Name the step.";
+
+function movedTo5(ask: InboxRow): InboxRow {
+  const approval = ask.approval;
+  if (approval === undefined || approval === null) throw new Error("the row is no approval");
+  return {
+    ...ask,
+    approval: { ...approval, requested_version: 5, version: 5 },
+    edited_at: MOVED_AT,
+  };
+}
+
+const MOVE_PRESSES = ["click", "click held down across the move", "Enter"] as const;
+
+for (const control of ["Approve", "Send request for changes"] as const) {
+  for (const cause of ["Dispatch refused it", "a read alone moved it"] as const) {
+    test.each([...MOVE_PRESSES])(
+      `${control}: a %s like an earlier press, within a second after the request's new version is drawn because ${cause}, sends nothing, and a second later sends it once for that version`,
+      async (kind) => {
+        const refused = cause === "Dispatch refused it";
+        const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+        const refusal = Promise.withResolvers<Ask>();
+        if (refused) answerAsk.mockReturnValueOnce(refusal.promise);
+        const { close, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+        const five = Promise.withResolvers<void>();
+        defaultGetArtifactVersion.mockImplementation(async (_artifactId, number) => {
+          if (number === 5 && !refused) await five.promise;
+          return versionText(number, "# Spec\n");
+        });
+        const at = control === "Approve" ? 300 : 500;
+        const user = userOnFakeClock();
+        const whole = async (target = footButton(control)) => {
+          if (kind === "Enter") {
+            act(() => target.focus());
+            await user.keyboard("{Enter}");
+            await tick(FRAME_WAIT_MS);
+          } else {
+            await pressAt(target, at);
+          }
+        };
+        const down = () =>
+          user.pointer([
+            {
+              coords: { clientX: at, clientY: 200 },
+              keys: "[MouseLeft>]",
+              target: footButton(control),
+            },
+          ]);
+        const up = async () => {
+          await user.pointer([
+            {
+              coords: { clientX: at, clientY: 200 },
+              keys: "[/MouseLeft]",
+              target: footButton(control),
+            },
+          ]);
+          await tick(FRAME_WAIT_MS);
+        };
+        const held = kind === "click held down across the move";
+        const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+        try {
+          if (control !== "Approve") {
+            await pressAt(footButton("Request changes"), 420);
+            const reason = within(heldFoot()).getByRole("textbox", { name: "Reason (required)" });
+            act(() => reason.focus());
+            await user.clear(reason);
+            await user.keyboard(CHANGES_REASON);
+          }
+          if (refused) {
+            await whole();
+            expect(sends()).toEqual([null]);
+            await act(async () =>
+              refusal.reject(
+                new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" })
+              )
+            );
+            await tick(FRAME_WAIT_MS);
+          }
+          if (held) await down();
+          rerender(movedTo5(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)));
+          await tick(FRAME_WAIT_MS);
+          if (!refused) {
+            expect(footButton(control)).toHaveAttribute("aria-disabled", "true");
+            if (!held) await whole();
+            await tick(3_000);
+            await act(async () => five.resolve());
+            await tick(FRAME_WAIT_MS);
+          }
+          expect(screen.getByLabelText("Document version 5")).toBeInTheDocument();
+          expect(footButton(control)).not.toHaveAttribute("aria-disabled");
+          if (control !== "Approve") {
+            expect(
+              within(heldFoot()).getByRole("textbox", { name: "Reason (required)" })
+            ).toHaveValue(CHANGES_REASON);
+          }
+          await tick(100);
+          if (held) await up();
+          else await whole();
+          const before = refused ? [null] : [];
+          expect(sends()).toEqual(before);
+
+          await tick(1_000);
+          const pressed = footButton(control);
+          await whole(pressed);
+          await whole(pressed);
+          expect(sends()).toEqual([...before, MOVED_AT]);
+          expect(answerAsk.mock.calls.at(-1)?.[1]).toEqual({
+            expected_edited_at: MOVED_AT,
+            selected: [control === "Approve" ? "Approve" : "Request changes"],
+            text: control === "Approve" ? QUESTION_BACK : CHANGES_REASON,
+          });
+        } finally {
+          close();
+          answerAsk.mockRestore();
+        }
+      }
+    );
+  }
+}
+
 test("Approve sends the note typed in the card's foot", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();

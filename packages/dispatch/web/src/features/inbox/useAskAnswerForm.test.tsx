@@ -1764,6 +1764,111 @@ function editedCard(open: Ask, edited: Ask, client: QueryClient) {
   );
 }
 
+const EDITED_AT = "2026-10-09T00:00:00Z";
+const ANSWER_SPOT = { clientX: 300, clientY: 200 };
+
+for (const cause of ["Dispatch refused it", "a read alone brought it"] as const) {
+  test.each(["click", "click held down across the edit", "Enter"] as const)(
+    `Answer: a %s like an earlier press, within a second after the question's edit is drawn because ${cause}, sends nothing, and a second later answers the edit once`,
+    async (kind) => {
+      jest.useFakeTimers();
+      const refused = cause === "Dispatch refused it";
+      const open = answeredAsk({ answer: null, state: "open" });
+      const edited: Ask = {
+        ...open,
+        edited_at: EDITED_AT,
+        options: [{ label: "Ship" }, { label: "Hold" }, { label: "Later" }],
+      };
+      const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+      if (refused) {
+        answerAsk.mockRejectedValueOnce(
+          new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+        );
+      }
+      const client = signedInClient();
+      const drawn = (ask: Ask) => (
+        <AskCard
+          ask={ask}
+          getAskThread={async () => thread(edited, [])}
+          initialThread={thread(open, [])}
+        />
+      );
+      const { rerender, view } = renderCard(drawn(open), client);
+      const card = within(view.container);
+      const user = userOnFakeClock();
+      const answer = () => card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+      const whole = async (target = answer()) => {
+        if (kind === "Enter") {
+          act(() => target.focus());
+          await user.keyboard("{Enter}");
+        } else {
+          await user.pointer([{ coords: ANSWER_SPOT, keys: "[MouseLeft]", target }]);
+        }
+        await tick(50);
+      };
+      const held = kind === "click held down across the edit";
+      const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+      try {
+        await user.pointer([
+          {
+            coords: { ...ANSWER_SPOT, clientX: 100 },
+            keys: "[MouseLeft]",
+            target: await card.findByRole("radio", { name: "Ship" }),
+          },
+        ]);
+        const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+        act(() => box.focus());
+        await user.keyboard("Ship it today.");
+        if (refused) {
+          await whole();
+          expect(sends()).toEqual([null]);
+        } else if (kind === "Enter") {
+          await user.keyboard("{Shift>}{Enter}{/Shift}");
+        } else if (!held) {
+          await user.pointer([
+            {
+              coords: { ...ANSWER_SPOT, clientX: 310 },
+              keys: "[MouseLeft]",
+              target: view.container,
+            },
+          ]);
+        }
+        if (held) {
+          await user.pointer([{ coords: ANSWER_SPOT, keys: "[MouseLeft>]", target: answer() }]);
+        }
+        if (!refused) rerender(drawn(edited));
+        expect(await card.findByRole("radio", { name: /^Later/ })).toBeInTheDocument();
+        const words = box instanceof HTMLTextAreaElement ? box.value : "";
+        expect(words.trim()).toBe("Ship it today.");
+        await tick(100);
+        if (held) {
+          await user.pointer([{ coords: ANSWER_SPOT, keys: "[/MouseLeft]", target: answer() }]);
+          await tick(50);
+        } else {
+          await whole();
+        }
+        const before = refused ? [null] : [];
+        expect(sends()).toEqual(before);
+
+        await tick(1_000);
+        const pressed = answer();
+        await whole(pressed);
+        await whole(pressed);
+        expect(sends()).toEqual([...before, EDITED_AT]);
+        expect(answerAsk.mock.calls.at(-1)?.[1]).toEqual({
+          expected_edited_at: EDITED_AT,
+          selected: ["Ship"],
+          text: words,
+        });
+      } finally {
+        writesOf(client).clear();
+        view.unmount();
+        realClock();
+      }
+    }
+  );
+}
+
 test("an answer refused because the question changed keeps the pick the edit still offers, and the action answers with it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {

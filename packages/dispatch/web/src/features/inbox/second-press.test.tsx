@@ -21,10 +21,11 @@ function Card({
   held = false,
   landing,
   sent,
-}: Outbox & { askId: string; held?: boolean }): ReactNode {
-  const submitGuard = useAskSubmitGuard(askId, held);
+  version,
+}: Outbox & { askId: string; held?: boolean; version?: string | undefined }): ReactNode {
+  const submitGuard = useAskSubmitGuard(askId, held, version);
   const send = () => {
-    sent.push(askId);
+    sent.push(version === undefined ? askId : `${askId} ${version}`);
     landing.set(askId, submitGuard.release);
   };
   const answer = () => held || submitGuard.guard("answer", send);
@@ -50,6 +51,9 @@ function Card({
       </button>
       <button onClick={submitGuard.cancelled} type="button">
         Cancel {askId}
+      </button>
+      <button onClick={() => submitGuard.guard("ask back", send)} type="button">
+        Ask back {askId}
       </button>
     </>
   );
@@ -113,17 +117,22 @@ afterEach(() => {
   else Object.defineProperty(Event.prototype, "isTrusted", eventTrust);
 });
 
-function onePlace(free?: "after" | "before") {
+function onePlace(free?: "after" | "before", firstVersion?: string) {
   const { landing, sent } = outbox();
   let show: (askId: string | undefined) => void = () => {};
   let hold: (held: boolean) => void = () => {};
+  let name: (version: string | undefined) => void = () => {};
   function Place(): ReactNode {
     const [askId, setAskId] = useState<string | undefined>("first");
     const [held, setHeld] = useState(false);
+    const [version, setVersion] = useState(firstVersion);
     show = setAskId;
     hold = setHeld;
+    name = setVersion;
     if (askId === undefined) return null;
-    const card = <Card askId={askId} held={held} key={askId} landing={landing} sent={sent} />;
+    const card = (
+      <Card askId={askId} held={held} key={askId} landing={landing} sent={sent} version={version} />
+    );
     if (free === undefined) return card;
     const other = <SecondControl askId={askId} key={`free ${askId}`} />;
     return free === "before" ? [other, card] : [card, other];
@@ -132,6 +141,7 @@ function onePlace(free?: "after" | "before") {
   return {
     hold: (held: boolean) => act(() => hold(held)),
     landing,
+    name: (version: string | undefined) => act(() => name(version)),
     sent,
     show: (askId: string | undefined) => act(() => show(askId)),
   };
@@ -287,6 +297,144 @@ test("a press on a held question after a paste still waits a second after the ho
   await tick(1_050);
   await press("Answer second");
   expect(sent).toEqual(["first", "second"]);
+});
+
+async function enterOn(name: string): Promise<void> {
+  act(() => screen.getByRole("button", { name }).focus());
+  await pressKeys("{Enter}");
+}
+
+async function enterInNote(): Promise<void> {
+  const field = noteField();
+  act(() => field.focus());
+  await pressKeys("{Enter}");
+}
+
+const tapNear = () =>
+  userOnFakeClock().pointer([
+    { coords: { ...SPOT, clientX: SPOT.clientX + 60 }, keys: "[TouchA]", target: document.body },
+  ]);
+
+const LIKE_PRESSES = [
+  ["click", () => pressBeside(SPOT.clientX + 10), (name: string) => press(name)],
+  ["tap", tapNear, (name: string) => tap(name)],
+  ["Enter", enterInNote, enterOn],
+] as const;
+
+test.each(LIKE_PRESSES)(
+  "a %s like the one Dispatch refused because the question changed waits a second from the new version, then sends it once",
+  async (_, _near, again) => {
+    const { landing, name, sent } = onePlace(undefined, "v4");
+    await again("Answer first");
+    act(() => landing.get("first")?.());
+    await tick(100);
+    name("v5");
+    await tick(57);
+    await again("Answer first");
+    expect(sent).toEqual(["first v4"]);
+
+    await tick(1_000);
+    await again("Answer first");
+    await again("Answer first");
+    expect(sent).toEqual(["first v4", "first v5"]);
+  }
+);
+
+test.each(LIKE_PRESSES)(
+  "a %s like an earlier press waits a second from a new version that a read alone drew, then sends it once",
+  async (_, near, again) => {
+    const { name, sent } = onePlace(undefined, "v4");
+    await near();
+    await tick(2_000);
+    name("v5");
+    await tick(300);
+    await again("Answer first");
+    expect(sent).toEqual([]);
+
+    await tick(1_000);
+    await again("Answer first");
+    await again("Answer first");
+    expect(sent).toEqual(["first v5"]);
+  }
+);
+
+test.each([
+  ["mouse button", "[MouseLeft>]", "[/MouseLeft]", "[MouseLeft]"],
+  ["finger", "[TouchA>]", "[/TouchA]", "[TouchA]"],
+  ["Space key", "[Space>]", "[/Space]", "[Space]"],
+] as const)(
+  "a press whose %s went down on the older version and comes up on the newer one sends nothing, and the same press a second later sends it once",
+  async (_, down, up, whole) => {
+    const { name, sent } = onePlace(undefined, "v4");
+    const answer = screen.getByRole("button", { name: "Answer first" });
+    const user = userOnFakeClock();
+    const pressWith = async (keys: string) => {
+      if (keys.includes("Space")) await user.keyboard(keys);
+      else await user.pointer([{ coords: SPOT, keys, target: answer }]);
+    };
+    act(() => answer.focus());
+    await pressWith(down);
+    await tick(200);
+    name("v5");
+    await tick(100);
+    await pressWith(up);
+    expect(sent).toEqual([]);
+
+    await tick(1_000);
+    await pressWith(whole);
+    expect(sent).toEqual(["first v5"]);
+  }
+);
+
+test.each(LIKE_PRESSES)(
+  "a %s like an earlier press waits a second from a new version that comes after a hold, however long the hold",
+  async (_, near, again) => {
+    const { name, sent } = onePlace(undefined, "v4");
+    await near();
+    await tick(2_000);
+    name(undefined);
+    await tick(2_000);
+    name("v5");
+    await tick(300);
+    await again("Answer first");
+    expect(sent).toEqual([]);
+
+    await tick(1_000);
+    await again("Answer first");
+    expect(sent).toEqual(["first v5"]);
+  }
+);
+
+test.each(LIKE_PRESSES)(
+  "a %s like an earlier press sends at once when the controls name the same version again after a hold for another one, as after the reader's pick of an older version",
+  async (_, near, again) => {
+    const { name, sent } = onePlace(undefined, "v4");
+    await near();
+    await tick(2_000);
+    name(undefined);
+    await tick(300);
+    name("v4");
+    await tick(100);
+    await again("Answer first");
+    expect(sent).toEqual(["first v4"]);
+  }
+);
+
+test("a press more than 24 px from an earlier one sends a new version at once", async () => {
+  const { name, sent } = onePlace(undefined, "v4");
+  await pressBeside(SPOT.clientX + 10);
+  name("v5");
+  await press("Answer first", { ...SPOT, clientX: SPOT.clientX + 40 });
+  expect(sent).toEqual(["first v5"]);
+});
+
+test("Ask back pressed again at once after Dispatch refused it sends again though the version changed, since it names none", async () => {
+  const { landing, name, sent } = onePlace(undefined, "v4");
+  await press("Ask back first");
+  act(() => landing.get("first")?.());
+  name("v5");
+  await press("Ask back first");
+  expect(sent).toEqual(["first v4", "first v5"]);
 });
 
 test("a Retry of the question just sent works at once at the same spot when its hold ends after the send", async () => {
