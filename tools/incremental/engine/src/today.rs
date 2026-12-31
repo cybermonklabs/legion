@@ -124,11 +124,11 @@ pub struct Today {
     /// The rights on which an answer of the plug-in in this attempt rests, and at which the engine looked only after that
     /// answer came. The plug-in may have seen another right than the engine then did: one that went between the two looks,
     /// with something written after it, shows the same answer at both of the engine's looks and times that say nothing but
-    /// a write. So only the times of what such a right is about say whether it is the same ([`since_of`]).
+    /// a write. So only the times of what such a right is about say whether it is the same ([`since_of`]), and where they
+    /// moved the decision gets its one more attempt, in which the looks that are kept come before the plug-in's. Where looks
+    /// are not kept from one attempt to the next, as for a host while units of others run, that attempt looks after the
+    /// plug-in again, so a unit whose right only had content written to it runs: a needless start, never a wrong keep.
     late: Set<QuestionNo>,
-    /// The rights that the engine looks at first in the next attempt of a decision, before it asks the plug-in anything:
-    /// those that were late in the attempt before ([`Today::look_first_next`]).
-    first: Vec<QuestionNo>,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -250,24 +250,6 @@ impl Today {
         self.given = Set::default();
         self.late = Set::default();
         self.began = Some(now);
-    }
-
-    /// Before one more attempt of a decision in which something changed: the rights that were late in this one
-    /// ([`Today::late`]) are looked at first in the next, so that what the plug-in answers about them there comes after the
-    /// engine's look, and their answers are compared ([`Today::looks_first`]).
-    pub fn look_first_next(&mut self) {
-        self.first = self.late.iter().copied().collect();
-    }
-
-    /// Looks at the rights that [`Today::look_first_next`] named, as the first thing of this attempt. It is the look at them
-    /// that the attempt makes anyway once the plug-in answered, made before.
-    pub fn looks_first(&mut self, from: &mut Sources) -> Result<()> {
-        let first = std::mem::take(&mut self.first);
-        if first.is_empty() {
-            return Ok(());
-        }
-        crate::profile::note("rights_looked_first", u64::try_from(first.len()).unwrap_or(u64::MAX));
-        self.settle(from, None, &first, &mut Set::default())
     }
 
     /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.

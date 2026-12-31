@@ -977,9 +977,9 @@ fn a_right_that_changed_while_the_unit_ran() {
 ///
 /// The plug-in looks at the right itself, as Pivot's does, and each change comes after its look and before the engine's:
 /// the engine looks at what an answer rests on once the answer came. So a right that is taken then, and hidden by a
-/// write, is the same answer at the engine's look and at the end of the attempt, and only the next attempt, which looks
-/// first, shows it to the plug-in. Each row says how often the plug-in was asked in the decision, how many looks the
-/// engine made, and how many rights it looked at first.
+/// write, is the same answer at the engine's look and at the end of the attempt; its times moved, so the decision gets one
+/// more attempt, in which the plug-in sees the right as it is. Each row says how often the plug-in was asked in the
+/// decision, and how many looks the engine made.
 #[test]
 fn a_file_that_another_process_writes_while_the_unit_is_decided() {
     if unsafe { libc::geteuid() } == 0 {
@@ -1058,24 +1058,14 @@ fn a_file_that_another_process_writes_while_the_unit_is_decided() {
         scratch.drive(&mut plugin);
         before_a_load();
         deciding.set(true);
-        let counts = || {
+        let looks = || {
             let line = incremental::profile::line(std::time::Instant::now());
-            let count = |at: &serde_json::Value| at.as_u64().unwrap_or(0);
-            (
-                count(&line["profile"]["classes"]["look"]["calls"]),
-                count(&line["profile"]["counts"]["rights_looked_first"]),
-            )
+            line["profile"]["classes"]["look"]["calls"].as_u64().unwrap_or(0)
         };
-        let was = counts();
+        let was = looks();
         let ends = scratch.drive(&mut plugin);
-        let now = counts();
-        println!(
-            "{what}: asked {} times, {} looks, {} rights looked at first: {:?}",
-            asks.get(),
-            now.0 - was.0,
-            now.1 - was.1,
-            ends["u"]
-        );
+        let now = looks();
+        println!("{what}: asked {} times, {} looks: {:?}", asks.get(), now - was, ends["u"]);
         if !made.get() {
             wrong.push(format!("{what}: the scene was not made: {:?} before, {:?} now", before, stamp(&at)));
         } else if (ends["u"] == KEPT) != is_kept {

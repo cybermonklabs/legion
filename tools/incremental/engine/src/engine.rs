@@ -2403,10 +2403,6 @@ impl<'a> Engine<'a> {
             }
             let withdrawn = self.store.withdrawn()?;
             self.today.begin(at, self.ended(), &self.world, &self.store.facts);
-            {
-                let (today, mut from) = self.sources();
-                today.looks_first(&mut from)?;
-            }
             for (asker, question, given) in given {
                 self.take(asker.as_deref(), question, given)?;
             }
@@ -2432,8 +2428,6 @@ impl<'a> Engine<'a> {
             }
             if !changed.is_empty() && !is_last {
                 is_last = true;
-                // The plug-in may have answered about a right before the engine looked at it: the next attempt looks first
-                self.today.look_first_next();
                 continue;
             }
             self.runs |= runs;
