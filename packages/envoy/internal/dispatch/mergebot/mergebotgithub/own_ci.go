@@ -115,14 +115,15 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     event, not at the read.
 //
 // A read that fails, and a timeout these records do not tie to this pull request, is
-// mergebot.OwnCIUnread. Each read is the bot's call to GitHub (botRepo), and a complete read of a
-// finished run's attempt is kept (ownCIKept).
+// mergebot.OwnCIUnread. The runs come from the stored runs where their answer is whole
+// (WithStoredRuns); every other read is the bot's call to GitHub (botRepo), and a complete read of
+// a finished run's attempt is kept (ownCIKept).
 func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef string) mergebot.OwnCI {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head)
+	runs, err := r.runsAt(ctx, repo, owner, name, ownCIEvent, head)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}

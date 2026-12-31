@@ -2,33 +2,136 @@ package mergebotgithub
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// CIWorkflow is the workflow file whose runs the bot reads.
+// CIWorkflow is the workflow file whose runs the bot reads: GitHub's ci.yaml, the file its runs
+// listings name.
 const CIWorkflow = ".github/workflows/ci.yaml"
 
-// StoredRuns reads the stored runs at a head.
+const mergeGroupEvent = "merge_group"
+
+// StoredRuns reads the CI record's attempts of CIWorkflow's runs that event started at sha in repo
+// (cievents.WorkflowRunsAt).
 type StoredRuns func(ctx context.Context, repo, sha, event string) (cievents.StoredRuns, error)
 
-// WithStoredRuns sets the stored runs reader.
+// WithStoredRuns makes OwnCI, MergeGroupRuns and EventRun take run state from stored where its
+// answer is whole and holds each run's attempts from attempt 1 with that attempt's start. Any other
+// answer, or a failed read, reads GitHub as the reads without a store do.
 func (r Reads) WithStoredRuns(stored StoredRuns) Reads {
 	r.stored = stored
 	return r
 }
 
-// EventRun reads one run.
+func (r Reads) storedAttempts(ctx context.Context, repo, sha, event string) ([][]cievents.StoredAttempt, bool) {
+	if r.stored == nil {
+		return nil, false
+	}
+	stored, err := r.stored(ctx, repo, sha, event)
+	if err != nil {
+		log := r.log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.WarnContext(ctx, "dispatch: merge bot: unreadable stored workflow runs; reading GitHub",
+			"repo", repo, "sha", sha, "event", event, "error", err)
+		return nil, false
+	}
+	if !stored.Whole || len(stored.Attempts) == 0 {
+		return nil, false
+	}
+	var runs [][]cievents.StoredAttempt
+	for i, attempt := range stored.Attempts {
+		if i == 0 || attempt.RunID != stored.Attempts[i-1].RunID {
+			runs = append(runs, nil)
+		}
+		run := &runs[len(runs)-1]
+		if attempt.Attempt != len(*run)+1 {
+			return nil, false
+		}
+		*run = append(*run, attempt)
+	}
+	for _, attempts := range runs {
+		if attempts[0].RunStartedAt == nil {
+			return nil, false
+		}
+	}
+	return runs, true
+}
+
+func storedRun(sha, event string, attempts []cievents.StoredAttempt) delivery.FetchedRun {
+	newest := attempts[len(attempts)-1]
+	attempt, created := newest.Attempt, attempts[0].RunStartedAt.UTC()
+	run := delivery.FetchedRun{RunID: newest.RunID, RunAttempt: &attempt, HeadSHA: sha, Event: &event, Path: CIWorkflow,
+		Status: newest.Status, CreatedAt: created, StartedAt: created}
+	if newest.Conclusion != "" {
+		conclusion := newest.Conclusion
+		run.Conclusion = &conclusion
+	}
+	if newest.HeadBranch != "" {
+		branch := newest.HeadBranch
+		run.HeadBranch = &branch
+	}
+	if newest.RunStartedAt != nil {
+		started := newest.RunStartedAt.UTC()
+		run.RunStartedAt, run.StartedAt = &started, started
+	}
+	if newest.Status == "completed" {
+		completed := newest.UpdatedAt.UTC()
+		run.CompletedAt = &completed
+	}
+	return run
+}
+
+func (r Reads) runsAt(ctx context.Context, repo, owner, name, event, sha string) ([]delivery.FetchedRun, error) {
+	if runs, ok := r.storedAttempts(ctx, repo, sha, event); ok {
+		out := make([]delivery.FetchedRun, len(runs))
+		for i, attempts := range runs {
+			out[i] = storedRun(sha, event, attempts)
+		}
+		return out, nil
+	}
+	return delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
+}
+
+func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, bool) {
+	runs, ok := r.storedAttempts(ctx, repo, sha, mergeGroupEvent)
+	if !ok {
+		return nil, false
+	}
+	var out []mergebot.GroupRun
+	for _, attempts := range runs {
+		for n := range attempts {
+			out = append(out, groupRunOf(storedRun(sha, mergeGroupEvent, attempts[:n+1])))
+		}
+	}
+	return out, true
+}
+
+// EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt. It takes
+// that attempt from the stored runs (WithStoredRuns) where their answer is whole and holds the run;
+// otherwise it reads EventRuns. The stored runs name no actor, so EventRuns alone finds which runs
+// are the bot's.
 func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	if runs, ok := r.storedAttempts(ctx, repo, sha, event); ok {
+		for _, attempts := range runs {
+			if attempts[0].RunID == run {
+				return []mergebot.StagingRun{stagingRunOf(storedRun(sha, event, attempts[:1]))}, nil
+			}
+		}
+	}
 	runs, err := r.EventRuns(ctx, repo, sha, event)
 	if err != nil {
 		return nil, err
 	}
 	var out []mergebot.StagingRun
-	for _, s := range runs {
-		if s.ID == run {
-			out = append(out, s)
+	for _, listed := range runs {
+		if listed.ID == run {
+			out = append(out, listed)
 		}
 	}
 	return out, nil

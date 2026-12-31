@@ -32,6 +32,9 @@ func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot
 	if err != nil {
 		return nil, err
 	}
+	if runs, ok := r.storedGroupRuns(ctx, repo, sha); ok {
+		return runs, nil
+	}
 	r.attempts.Lock()
 	defer r.attempts.Unlock()
 	now := r.clock.Now()

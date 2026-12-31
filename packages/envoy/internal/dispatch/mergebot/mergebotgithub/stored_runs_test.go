@@ -28,12 +28,8 @@ func storedAttempt(run int64, attempt int, branch, status, conclusion string, st
 		RunStartedAt: &start, UpdatedAt: nineAt(updated)}
 }
 
-type runReads struct{ listings, attempts, jobs atomic.Int32 }
+type runReads struct{ listings, attempts atomic.Int32 }
 
-// runsGitHub answers the same runs the stored attempts of each case hold: pull request run 31 at
-// head on its attempt 2, merge-group run 21 at group on its attempt 2, and the writer App's push
-// run 701 at head on its attempt 2, with attempt 1 of runs 21 and 701, and the jobs of run 31's
-// attempt 2.
 func runsGitHub(t *testing.T, counts *runReads) mergebotgithub.Reads {
 	t.Helper()
 	listings := map[string]string{
@@ -64,9 +60,7 @@ func runsGitHub(t *testing.T, counts *runReads) mergebotgithub.Reads {
 			}
 			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[`+item+`]}`, r.URL.Query().Get("head_sha"))
 		case attempts[path] != "":
-			if strings.HasSuffix(path, "/jobs") {
-				counts.jobs.Add(1)
-			} else {
+			if !strings.HasSuffix(path, "/jobs") {
 				counts.attempts.Add(1)
 			}
 			_, _ = fmt.Fprint(w, attempts[path])

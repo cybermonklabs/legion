@@ -162,6 +162,12 @@ func (g *stagingReads) EventRuns(_ context.Context, _, sha, event string) ([]mer
 	}
 	return runs, nil
 }
+
+// EventRun is EventRuns' listing cut to the run whose id is run.
+func (g *stagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	runs, err := g.EventRuns(ctx, repo, sha, event)
+	return slices.DeleteFunc(runs, func(listed mergebot.StagingRun) bool { return listed.ID != run }), err
+}
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
